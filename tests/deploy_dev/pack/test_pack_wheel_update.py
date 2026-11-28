@@ -404,6 +404,28 @@ class TestWheelDiffRename:
         assert 'demo/chunk-A.js' in diff.refinfo
         assert diff.refinfo['demo/chunk-A.js'].size == len(CHUNK_V1)
 
+    def test_a_moved_folder_carries_no_data(self, fs):
+        """Every file of a folder the build moved is an R record of no data."""
+        contents = [CHUNK_V1 + f'{index}\n'.encode() for index in range(20)]
+        old_files = {'demo/__init__.py': b''}
+        new_files = {'demo/__init__.py': b''}
+        for index, content in enumerate(contents):
+            old_files[f'demo/old/{index}.js'] = content
+            new_files[f'demo/new/{index}.js'] = content
+        old, new = self._packs(old_files, new_files)
+        diff = WheelDiff(old, new)
+        info = diff.diff_info
+        assert len(diff.renames) == 20
+        for index in range(20):
+            record = info[f'demo/new/{index}.js']
+            assert record.edit == 3
+            assert record.source_path == f'demo/old/{index}.js'
+            # the client moves the file it has, the pack carries no content
+            assert record.data_size == 0
+            assert record.data == b''
+            # the moved file is not deleted by a record of its own either
+            assert f'demo/old/{index}.js' not in info
+
     def test_unrelated_content_is_added(self, fs):
         """A pair below the similarity bar stays an A + D pair."""
         old, new = self._packs(
