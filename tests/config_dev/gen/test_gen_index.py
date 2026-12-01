@@ -4,7 +4,10 @@ Tests of IndexGenerator._generate() as the orchestrator of the generators.
 The generated files are covered by the subdirectories, this file only checks
 the order of the steps that belongs to IndexGenerator itself.
 """
+import pytest
+
 from alasio.config_dev.gen_index import IndexGenerator
+from alasio.config_dev.parse.base import DefinitionError
 from alasio.ext.path.calc import joinpath
 from alasio.testing.filesystem import fs  # noqa: F401
 from tests.config_dev.gen.helpers import make_entry, nav_dir
@@ -27,6 +30,45 @@ def build(fs, navs):
     gen = IndexGenerator(entry)
     gen._generate()
     return gen
+
+
+class TestValidateTaskIndex:
+    """
+    A row is stored as (ref.task, group), two tasks can point at the same row.
+
+    The generator never produces a row with two models: a cross task group
+    inherits the model of the task that owns it, see build_group_mro(). The check
+    is the guard of that rule, for a hand-written index and for a change of the
+    generator.
+    """
+
+    @staticmethod
+    def index_of(groups):
+        """A task.index.json shape, only the groups matter for the check"""
+        return {task: {'group': data, 'config': {'task': [], 'group': []}}
+                for task, data in groups.items()}
+
+    def test_one_row_with_two_models_is_rejected(self, fs):
+        gen = IndexGenerator(make_entry(fs))
+        gen.task_index_data = self.index_of({
+            'Main': {'Shared': {'file': 'main/main_model.py', 'cls': 'One', 'task': 'Main'}},
+            'Alas': {'Shared': {'file': 'gems/gems_model.py', 'cls': 'Two', 'task': 'Main'}},
+        })
+        with pytest.raises(DefinitionError) as e:
+            gen.validate_task_index()
+        assert e.value.msg == (
+            '"Shared" of task "Main" is declared with different models '
+            '"main/main_model.py:One" and "gems/gems_model.py:Two"')
+        assert e.value.file == gen.task_index_file
+
+    def test_one_row_with_one_model_is_accepted(self, fs):
+        """A global bind group is declared by its task and by _global_bind"""
+        gen = IndexGenerator(make_entry(fs))
+        gen.task_index_data = self.index_of({
+            '_global_bind': {'Global': {'file': 'main/main_model.py', 'cls': 'Global', 'task': 'Main'}},
+            'Main': {'Global': {'file': 'main/main_model.py', 'cls': 'Global', 'task': 'Main'}},
+        })
+        gen.validate_task_index()
 
 
 class TestModelIndex:

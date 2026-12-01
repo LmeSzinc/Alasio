@@ -1,12 +1,37 @@
 from collections import defaultdict
 
+from msgspec import DecodeError
+from msgspec.json import decode as json_decode
+
+from alasio.config.const import DataInconsistent
+from alasio.config.entry.mod_scheduler import ModScheduler
+from alasio.config.entry.model import MODEL_TASK_INDEX
 from alasio.config_dev.gen.gen_config import ConfigGenerator
 from alasio.config_dev.gen.gen_cross import CrossNavGenerator
 from alasio.config_dev.parse.base import DefinitionError
 from alasio.ext.cache import cached_property
 from alasio.ext.deep import deep_iter, deep_iter_depth2
-from alasio.ext.file.jsonfile import NoIndent
+from alasio.ext.file.jsonfile import NoIndent, json_dumps_custom_indent
 from alasio.ext.path.calc import to_posix
+
+
+class _PendingIndex(ModScheduler):
+    """
+    A mod whose task index is the one about to be written.
+
+    list_repair_refs() only reads task_index_data(), so the check of a generation
+    in progress runs on the index that will land on disk.
+    """
+
+    def __init__(self, index):
+        """
+        Args:
+            index (MODEL_TASK_INDEX): Decoded task index of this generation
+        """
+        self._index = index
+
+    def task_index_data(self):
+        return self._index
 
 
 class GenConfigIndex(CrossNavGenerator):
@@ -155,6 +180,37 @@ class GenConfigIndex(CrossNavGenerator):
                 'config': config,
             }
         return out
+
+    def validate_task_index(self):
+        """
+        Reject a task index that binds one config row to two models.
+
+        A row is stored as (ref.task, group): the task that owns it, not the task
+        that declares it, so two declarations may point at the same row. They have
+        to agree on the model, otherwise the two tasks validate the same bytes
+        differently and nothing has one answer for it.
+
+        The check runs on task_index_data, encoded and decoded back the way
+        ModBase reads it: the walk takes ModelGroupRef attributes, not the
+        mapping of the json.
+
+        Raises:
+            DefinitionError: The index cannot be decoded, or one row is declared
+                with two models
+        """
+        try:
+            data = json_dumps_custom_indent(self.task_index_data)
+        except TypeError as e:
+            # A value the json encoder does not know: nothing would be written
+            raise DefinitionError(f'Cannot encode task index: {e}', file=self.task_index_file) from None
+        try:
+            index = json_decode(data, type=MODEL_TASK_INDEX)
+        except (DecodeError, TypeError) as e:
+            raise DefinitionError(f'Invalid task index: {e}', file=self.task_index_file) from None
+        try:
+            _PendingIndex(index).list_repair_refs(raise_on_conflict=True)
+        except DataInconsistent as e:
+            raise DefinitionError(str(e), file=self.task_index_file) from None
 
     """
     Generate config.index.json

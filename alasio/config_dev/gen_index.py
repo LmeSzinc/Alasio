@@ -96,6 +96,8 @@ class IndexGenerator(
                 remove_stale_file(f, gitadd)
 
         # task.index.json
+        # One row, one model: an index that breaks it is never written
+        self.validate_task_index()
         write(self.task_index_file, self.task_index_data)
 
         # config.index.json

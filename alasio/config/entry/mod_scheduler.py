@@ -4,6 +4,7 @@ from msgspec import NODEFAULT, Struct
 from msgspecerror import load_msgpack_with_default
 
 from alasio.base.filter import parse_filter
+from alasio.config.const import DataInconsistent
 from alasio.config.entry.mod_base import ModBase
 from alasio.config.entry.model import TaskItem
 from alasio.config.entry.utils import validate_task_name
@@ -65,6 +66,70 @@ class ModScheduler(ModBase):
                 raise KeyError(f'No such task "{task}"')
             for group, group_ref in task_ref.group.items():
                 yield group, group_ref
+
+    def list_repair_refs(self, raise_on_conflict=False):
+        """
+        The group references a config row is read with, one per storage key.
+
+        Every task of the mod is covered: a config database belongs to one mod,
+        and whether a row is broken does not depend on which task asks.
+
+        A row is stored as (ref.task, group): the task that owns it, not the task
+        that declares it. Two tasks pointing at the same row therefore name the
+        same key. It is listed once, with the model of its first declaration,
+        which is also the model the row is bound with. A key declared with two
+        models is left out: repairing it with either one would fight the other.
+
+        Args:
+            raise_on_conflict (bool): True to raise when one row is declared with
+                two models, instead of reporting it and leaving the row out.
+
+        Returns:
+            list[tuple[str, ModelGroupRef]]: (group, ref), _global_bind first,
+                then the order of the index.
+
+        Raises:
+            DataInconsistent: A row is declared with two models and
+                raise_on_conflict is set.
+        """
+        index = self.task_index_data()
+
+        def iter():
+            # _global_bind first, then the order of the index, so the first
+            # declaration of a row wins exactly like the binding of init_task()
+            global_bind = index.get('_global_bind', None)
+            if global_bind is not None:
+                yield from global_bind.group.items()
+            for task, task_ref in index.items():
+                if task == '_global_bind':
+                    continue
+                yield from task_ref.group.items()
+
+        refs = {}
+        conflicts = set()
+        for group, ref in iter():
+            key = (ref.task, group)
+            if key in conflicts:
+                continue
+            entry = refs.get(key)
+            if entry is None:
+                refs[key] = (group, ref)
+                continue
+            prev = entry[1]
+            if (prev.file, prev.cls) == (ref.file, ref.cls):
+                # Declared again with the same model, see _global_bind and cross
+                # task references: the same row, reached from two tasks
+                continue
+            message = (f'"{group}" of task "{key[0]}" is declared with different models '
+                       f'"{prev.file}:{prev.cls}" and "{ref.file}:{ref.cls}"')
+            if raise_on_conflict:
+                raise DataInconsistent(message)
+            # The row is still declared, it just is not repaired: neither model
+            # is the right one to write it with
+            logger.warning(f'DataInconsistent: {message}')
+            del refs[key]
+            conflicts.add(key)
+        return list(refs.values())
 
     def iter_task_scheduler_group(self, dict_task_priority=None):
         """
