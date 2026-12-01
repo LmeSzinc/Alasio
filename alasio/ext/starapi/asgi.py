@@ -104,6 +104,8 @@ class RequestASGI:
 
         # prepare request inject
         dict_dep = {}
+        # the response injectors of this request (see ResponseInject.for_request)
+        request_response_di = {}
         try:
             # run parent dependencies first
             for dep in self.depends_endpoint:
@@ -115,6 +117,12 @@ class RequestASGI:
             for name, dep in self.request_di.items():
                 dict_dep[name] = await dep.from_request(request)
             for name, dep in self.response_di.items():
+                # a fresh injector per request: the one held by the route is
+                # shared by every request it serves, see
+                # ResponseInject.for_request. The endpoint writes into this
+                # instance and the response loop below reads the same one
+                dep = dep.for_request()
+                request_response_di[name] = dep
                 dict_dep[name] = dep
         except ValidationError as e:
             response = MsgspecResponse(e.to_error_response(), status_code=422)
@@ -128,7 +136,7 @@ class RequestASGI:
             response = MsgspecResponse(response)
 
         # prepare response inject
-        for name, dep in self.response_di.items():
+        for dep in request_response_di.values():
             await dep.from_response(response)
 
         await response(scope, receive, send)

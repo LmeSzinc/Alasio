@@ -110,6 +110,22 @@ class ResponseInject:
     async def from_response(self, response: Response):
         pass
 
+    def for_request(self):
+        """
+        A fresh injector bound to one request.
+
+        The injector object is created once when the route is built, so every
+        request would otherwise share whatever it accumulates while serving a
+        request (the cookies queued by SetCookie): the next request would
+        replay them, and a request that raised after queuing one would leak it
+        into the next. A subclass that cannot be built without arguments must
+        override this method.
+
+        Returns:
+            ResponseInject: A new injector of the same class
+        """
+        return type(self)()
+
 
 class Body(RequestInject):
     def __init__(self):
