@@ -1,6 +1,8 @@
 <script lang="ts">
   import * as Card from "$lib/components/ui/card";
   import { ScrollAreaOnBackground } from "$lib/components/ui/scroll-area";
+  import { cardWidth } from "$lib/use/cardWidth.svelte";
+  import { elementSize } from "$lib/use/size.svelte";
   import { cn } from "$lib/utils.js";
 
   type $props = {
@@ -8,6 +10,10 @@
   };
 
   let { class: className }: $props = $props();
+
+  // the width of the cards follows the config pages, see cardWidth()
+  let containerSize = $state({ width: 0, height: 0 });
+  const cardClass = $derived(cardWidth(containerSize.width));
 
   // Test states
   let transformSupported = $state(false);
@@ -35,20 +41,20 @@
   });
 </script>
 
-<ScrollAreaOnBackground viewportClasses="p-4">
-  <div class={cn("w-full space-y-4", className)}>
+<ScrollAreaOnBackground>
+  <div class={cn("w-full space-y-4 px-2.5 py-4", className)} use:elementSize={containerSize}>
     <!--
       No page title here: the layout header already shows the entry's label
       ("Browser Compatibility"), so a heading would repeat it. The intro keeps
       only what the header does not say.
     -->
-    <div class="space-y-2">
+    <div class={cn("mx-auto space-y-2", cardClass)}>
       <p class="text-muted-foreground">Testing PostCSS polyfills for Tailwind v4 backwards compatibility</p>
       <div class="text-sm text-muted-foreground">Target: Chrome 99+, Safari 15.5+, iOS Safari 16.1+</div>
     </div>
 
     <!-- Feature Support Status -->
-    <Card.Root>
+    <Card.Root class={cn("mx-auto", cardClass)}>
       <Card.Header>
         <Card.Title>Native Browser Support Detection</Card.Title>
       </Card.Header>
@@ -89,7 +95,7 @@
     </Card.Root>
 
     <!-- Test 1: Transform Shortcuts -->
-    <Card.Root>
+    <Card.Root class={cn("mx-auto", cardClass)}>
       <Card.Header>
         <Card.Title>1. Transform Shortcuts</Card.Title>
         <Card.Description>
@@ -141,7 +147,7 @@
     </Card.Root>
 
     <!-- Test 2: Modern Color Functions (OKLAB) -->
-    <Card.Root>
+    <Card.Root class={cn("mx-auto", cardClass)}>
       <Card.Header>
         <Card.Title>2. OKLAB Color Space</Card.Title>
         <Card.Description>Testing oklab() color function (compiled to rgb() for older browsers)</Card.Description>
@@ -169,7 +175,7 @@
     </Card.Root>
 
     <!-- Test 3: Color Mix -->
-    <Card.Root>
+    <Card.Root class={cn("mx-auto", cardClass)}>
       <Card.Header>
         <Card.Title>3. color-mix() Function</Card.Title>
         <Card.Description>
@@ -199,7 +205,7 @@
     </Card.Root>
 
     <!-- Test 4: Gradient with Colorspace -->
-    <Card.Root>
+    <Card.Root class={cn("mx-auto", cardClass)}>
       <Card.Header>
         <Card.Title>4. Gradients with Color Space</Card.Title>
         <Card.Description>Testing gradients (colorspace removed for older browsers)</Card.Description>
@@ -226,7 +232,7 @@
     </Card.Root>
 
     <!-- Test 5: CSS Nesting & Dark Mode -->
-    <Card.Root>
+    <Card.Root class={cn("mx-auto", cardClass)}>
       <Card.Header>
         <Card.Title>5. CSS Nesting (Dark Mode)</Card.Title>
         <Card.Description>Testing nested CSS used by dark: variant (polyfilled for older browsers)</Card.Description>
@@ -273,7 +279,7 @@
     </Card.Root>
 
     <!-- Test 6: Media Query Range Syntax -->
-    <Card.Root>
+    <Card.Root class={cn("mx-auto", cardClass)}>
       <Card.Header>
         <Card.Title>6. Media Query Range Syntax</Card.Title>
         <Card.Description>
@@ -299,7 +305,7 @@
     </Card.Root>
 
     <!-- Test 7: CSS Variables with Empty Fallbacks -->
-    <Card.Root>
+    <Card.Root class={cn("mx-auto", cardClass)}>
       <Card.Header>
         <Card.Title>7. CSS Variable Fallbacks</Card.Title>
         <Card.Description>Testing CSS variables with empty fallbacks (space added for older browsers)</Card.Description>
@@ -318,7 +324,7 @@
     </Card.Root>
 
     <!-- Test 8: Tailwind Opacity Modifiers (Color-Mix Polyfill) -->
-    <Card.Root>
+    <Card.Root class={cn("mx-auto", cardClass)}>
       <Card.Header>
         <Card.Title>8. Tailwind Opacity Modifiers (color-mix polyfill)</Card.Title>
         <Card.Description>
@@ -476,7 +482,7 @@
     </Card.Root>
 
     <!-- Test 9: Complex Combined Test -->
-    <Card.Root>
+    <Card.Root class={cn("mx-auto", cardClass)}>
       <Card.Header>
         <Card.Title>9. Combined Features Test</Card.Title>
         <Card.Description>Testing multiple polyfilled features together</Card.Description>
@@ -503,7 +509,7 @@
     </Card.Root>
 
     <!-- Browser Info -->
-    <Card.Root>
+    <Card.Root class={cn("mx-auto", cardClass)}>
       <Card.Header>
         <Card.Title>Browser Information</Card.Title>
       </Card.Header>
@@ -524,7 +530,7 @@
     </Card.Root>
 
     <!-- Instructions -->
-    <Card.Root class="border-blue-500/50 bg-blue-50 dark:bg-blue-950/30">
+    <Card.Root class={cn("mx-auto border-blue-500/50 bg-blue-50 dark:bg-blue-950/30", cardClass)}>
       <Card.Header>
         <Card.Title class="text-blue-900 dark:text-blue-100">Testing Instructions</Card.Title>
       </Card.Header>

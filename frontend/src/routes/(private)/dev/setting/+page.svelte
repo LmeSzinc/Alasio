@@ -16,7 +16,7 @@
 </script>
 
 <ScrollAreaOnBackground>
-  <div class="container mx-auto w-full space-y-4 p-4 pb-20" use:elementSize={containerSize}>
+  <div class="w-full space-y-4 px-2.5 py-4" use:elementSize={containerSize}>
     <ArgGroupCard title={t.DevTool.Display()} class={cardClass}>
       <DisplayTool />
     </ArgGroupCard>

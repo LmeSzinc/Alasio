@@ -4,7 +4,7 @@
 </script>
 
 <ScrollAreaOnBackground>
-  <div class="container mx-auto flex w-full flex-col gap-4 p-4 pb-20">
+  <div class="flex w-full flex-col gap-4 px-2.5 py-4">
     <ModManager />
   </div>
 </ScrollAreaOnBackground>
