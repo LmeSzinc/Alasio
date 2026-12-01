@@ -5,6 +5,7 @@
   import ChevronRight from "@lucide/svelte/icons/chevron-right";
   import { type InputProps, getArgName, i18nTextToOneLine, useArgValue } from "$lib/components/arg/utils.svelte";
   import * as Popover from "$lib/components/ui/popover";
+  import { ScrollArea } from "$lib/components/ui/scroll-area";
   import { cn } from "$lib/utils";
 
   let { data = $bindable(), class: className, handleEdit, isDesc = false }: InputProps = $props();
@@ -220,84 +221,91 @@
     >
       {#if groups.length > 0}
         <div class="grid grid-cols-[0.5fr_1fr] text-sm">
-          <div
-            role="tablist"
-            aria-orientation="vertical"
-            tabindex={-1}
-            onpointerenter={() => (focusColumn = "group")}
-            class="max-h-(--bits-floating-available-height) overflow-y-auto overscroll-contain border-r border-border py-1"
+          <ScrollArea
+            class="border-r border-border"
+            viewportClasses="max-h-(--bits-floating-available-height) overscroll-contain"
           >
-            {#each groups as group, index (group)}
-              <button
-                type="button"
-                role="tab"
-                id={tabId(index)}
-                aria-selected={group === activeGroup}
-                aria-controls={panelId}
-                tabindex={-1}
-                bind:this={tabEls[group]}
-                class={cn(
-                  "flex w-full cursor-default items-center gap-1 px-2 py-1 text-left outline-hidden",
-                  "hover:bg-accent hover:text-accent-foreground",
-                  group === activeGroup ? "bg-accent text-accent-foreground" : "text-muted-foreground",
-                )}
-                onclick={() => {
-                  // Safari does not focus a button on click, so the column is
-                  // tracked here instead of relying on the focus event.
-                  focusColumn = "group";
-                  previewGroup(group);
-                }}
-              >
-                <span class="flex-1 truncate">{arg.getLabel(group)}</span>
-                {#if focusColumn === "group" && index === activeTabIndex}
-                  <ChevronRight class="size-3.5 shrink-0 opacity-70" />
-                {/if}
-              </button>
-            {/each}
-          </div>
-
-          <div role="tabpanel" id={panelId} aria-labelledby={tabId(activeTabIndex)} class="min-w-0">
             <div
-              role="listbox"
-              id={listboxId}
-              aria-label={i18nTextToOneLine(getArgName(data))}
-              aria-activedescendant={options.length ? optionId(highlighted) : undefined}
-              tabindex={0}
-              bind:this={listboxEl}
-              onfocus={() => (focusColumn = "option")}
-              onpointerenter={() => (focusColumn = "option")}
-              class="max-h-(--bits-floating-available-height) overflow-y-auto overscroll-contain py-1 outline-hidden"
+              role="tablist"
+              aria-orientation="vertical"
+              tabindex={-1}
+              onpointerenter={() => (focusColumn = "group")}
+              class="py-1"
             >
-              {#each options as option, index (option)}
-                <!-- Selection by keyboard is handled by the listbox container
-                     (aria-activedescendant pattern), so an option needs no key
-                     handler of its own and must stay out of the tab order -->
-                <!-- svelte-ignore a11y_click_events_have_key_events -->
-                <div
-                  role="option"
-                  id={optionId(index)}
-                  aria-selected={option === arg.value}
+              {#each groups as group, index (group)}
+                <button
+                  type="button"
+                  role="tab"
+                  id={tabId(index)}
+                  aria-selected={group === activeGroup}
+                  aria-controls={panelId}
                   tabindex={-1}
-                  bind:this={optionEls[option]}
+                  bind:this={tabEls[group]}
                   class={cn(
-                    "flex cursor-default items-center gap-2 px-2 py-1",
-                    index === highlighted && "bg-accent text-accent-foreground",
+                    "flex w-full cursor-default items-center gap-1 px-2 py-1 text-left outline-hidden",
+                    "hover:bg-accent hover:text-accent-foreground",
+                    group === activeGroup ? "bg-accent text-accent-foreground" : "text-muted-foreground",
                   )}
-                  onclick={() => commit(option)}
-                  onpointermove={() => (highlighted = index)}
+                  onclick={() => {
+                    // Safari does not focus a button on click, so the column is
+                    // tracked here instead of relying on the focus event.
+                    focusColumn = "group";
+                    previewGroup(group);
+                  }}
                 >
-                  <span class="flex-1 truncate">{arg.getLabel(option)}</span>
-                  <!-- Same column indicator as the groups column, so it is
-                       visible which column the arrow keys act on -->
-                  {#if focusColumn === "option" && index === highlighted}
+                  <span class="flex-1 truncate">{arg.getLabel(group)}</span>
+                  {#if focusColumn === "group" && index === activeTabIndex}
                     <ChevronRight class="size-3.5 shrink-0 opacity-70" />
                   {/if}
-                  {#if option === arg.value}
-                    <Check class="size-3.5 shrink-0" />
-                  {/if}
-                </div>
+                </button>
               {/each}
             </div>
+          </ScrollArea>
+
+          <div role="tabpanel" id={panelId} aria-labelledby={tabId(activeTabIndex)} class="min-w-0">
+            <ScrollArea viewportClasses="max-h-(--bits-floating-available-height) overscroll-contain">
+              <div
+                role="listbox"
+                id={listboxId}
+                aria-label={i18nTextToOneLine(getArgName(data))}
+                aria-activedescendant={options.length ? optionId(highlighted) : undefined}
+                tabindex={0}
+                bind:this={listboxEl}
+                onfocus={() => (focusColumn = "option")}
+                onpointerenter={() => (focusColumn = "option")}
+                class="py-1 outline-hidden"
+              >
+                {#each options as option, index (option)}
+                  <!-- Selection by keyboard is handled by the listbox container
+                       (aria-activedescendant pattern), so an option needs no key
+                       handler of its own and must stay out of the tab order -->
+                  <!-- svelte-ignore a11y_click_events_have_key_events -->
+                  <div
+                    role="option"
+                    id={optionId(index)}
+                    aria-selected={option === arg.value}
+                    tabindex={-1}
+                    bind:this={optionEls[option]}
+                    class={cn(
+                      "flex cursor-default items-center gap-2 px-2 py-1",
+                      index === highlighted && "bg-accent text-accent-foreground",
+                    )}
+                    onclick={() => commit(option)}
+                    onpointermove={() => (highlighted = index)}
+                  >
+                    <span class="flex-1 truncate">{arg.getLabel(option)}</span>
+                    <!-- Same column indicator as the groups column, so it is
+                         visible which column the arrow keys act on -->
+                    {#if focusColumn === "option" && index === highlighted}
+                      <ChevronRight class="size-3.5 shrink-0 opacity-70" />
+                    {/if}
+                    {#if option === arg.value}
+                      <Check class="size-3.5 shrink-0" />
+                    {/if}
+                  </div>
+                {/each}
+              </div>
+            </ScrollArea>
           </div>
         </div>
       {:else}

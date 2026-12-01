@@ -3,6 +3,7 @@
   import { toast } from "svelte-sonner";
   import type { ArgData, CardData, InfoData } from "$lib/components/arg/utils.svelte";
   import type { DashboardEditEvent } from "$lib/components/dashboard/dashboardEdit";
+  import { ScrollAreaOnBackground } from "$lib/components/ui/scroll-area";
   import { t } from "$lib/i18n";
   import { useTopic } from "$lib/ws";
   import ArgCardList from "$src/lib/components/arg/ArgCardList.svelte";
@@ -79,16 +80,18 @@
   });
 </script>
 
-<div class="min-h-full w-full">
+<div class="h-full w-full">
   {#if topicClient.data}
-    <ArgCardList
-      class="w-full px-2.5 py-4"
-      bind:data={topicClient.data}
-      {ui}
-      {handleEdit}
-      {handleReset}
-      {handleMultiEdit}
-      {handleCardReset}
-    />
+    <ScrollAreaOnBackground>
+      <ArgCardList
+        class="w-full px-2.5 py-4"
+        bind:data={topicClient.data}
+        {ui}
+        {handleEdit}
+        {handleReset}
+        {handleMultiEdit}
+        {handleCardReset}
+      />
+    </ScrollAreaOnBackground>
   {/if}
 </div>

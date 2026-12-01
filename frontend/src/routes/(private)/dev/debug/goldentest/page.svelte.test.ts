@@ -37,12 +37,20 @@ class IntersectionObserverStub {
   disconnect() {}
 }
 
+/** jsdom has no ResizeObserver; the ScrollAreas of the page only need one that exists */
+class ResizeObserverStub {
+  observe() {}
+  unobserve() {}
+  disconnect() {}
+}
+
 describe("TestGoldenTestDemo", () => {
   let target: HTMLElement;
   let component: Record<string, unknown> | undefined;
 
   beforeEach(async () => {
     vi.stubGlobal("IntersectionObserver", IntersectionObserverStub);
+    vi.stubGlobal("ResizeObserver", ResizeObserverStub);
     // jsdom lays nothing out, scrolling to the first screenshot is a no-op
     Element.prototype.scrollIntoView = vi.fn();
     target = document.createElement("div");

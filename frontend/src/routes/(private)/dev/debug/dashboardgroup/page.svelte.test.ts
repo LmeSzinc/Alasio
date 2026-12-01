@@ -148,8 +148,8 @@ describe("TestDashboardGroupPageSave", () => {
 
     const rows = dialog()!.querySelectorAll('[data-slot="dashboard-edit-row"]');
     expect(rows.length).toBe(30);
-    const port = dialog()!.querySelector<HTMLElement>('[class*="overflow-y-auto"]');
-    expect(port).not.toBeNull();
+    const port = dialog()!.querySelector<HTMLElement>('[data-slot="scroll-area-viewport"]');
+    expect(port, "the dialog does not scroll its rows in a ScrollArea").not.toBeNull();
     expect(port!.contains(rows[0])).toBe(true);
     expect(port!.contains(rows[29])).toBe(true);
   });

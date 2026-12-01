@@ -1,6 +1,7 @@
 <script lang="ts">
   // !!![svelte-drop-dev-page]!!!
   import type { WORKER_STATE } from "$lib/components/aside/types";
+  import { ScrollAreaOnBackground } from "$lib/components/ui/scroll-area";
   import PreviewDisplay from "$private/config/[config_name]/overview/PreviewDisplay.svelte";
 
   // Helper to wrap raw JPEG bytes into the Preview_ protocol format
@@ -78,24 +79,26 @@
   ]);
 </script>
 
-<div class="flex flex-wrap gap-4 p-4">
-  {#each cases as c, i}
-    <div class="w-[360px]">
-      <div class="h-[202px]">
-        <PreviewDisplay
-          class="h-full w-full"
-          config_name={c.label}
-          data={c.data}
-          previewMode={cardModes[i]}
-          workerState={c.workerState}
-          onPreviewStart={() => {}}
-          onPreviewStop={() => {}}
-          onModeChange={(mode) => {
-            cardModes[i] = mode;
-          }}
-        />
+<ScrollAreaOnBackground>
+  <div class="flex flex-wrap gap-4 p-4">
+    {#each cases as c, i}
+      <div class="w-[360px]">
+        <div class="h-[202px]">
+          <PreviewDisplay
+            class="h-full w-full"
+            config_name={c.label}
+            data={c.data}
+            previewMode={cardModes[i]}
+            workerState={c.workerState}
+            onPreviewStart={() => {}}
+            onPreviewStop={() => {}}
+            onModeChange={(mode) => {
+              cardModes[i] = mode;
+            }}
+          />
+        </div>
+        <p class="mt-1 text-center text-xs text-muted-foreground">{c.label}</p>
       </div>
-      <p class="mt-1 text-center text-xs text-muted-foreground">{c.label}</p>
-    </div>
-  {/each}
-</div>
+    {/each}
+  </div>
+</ScrollAreaOnBackground>

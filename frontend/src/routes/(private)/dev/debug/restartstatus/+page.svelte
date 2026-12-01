@@ -2,6 +2,7 @@
   // !!![svelte-drop-dev-page]!!!
   import ArgGroupCard from "$lib/components/arg/ArgGroupCard.svelte";
   import type { RestartTopicLike, WORKER_STATE } from "$lib/components/aside/types";
+  import { ScrollAreaOnBackground } from "$lib/components/ui/scroll-area";
   import { cardWidth } from "$lib/use/cardWidth.svelte";
   import { elementSize } from "$lib/use/size.svelte";
   import RestartBackendTool from "$private/dev/setting/RestartBackendTool.svelte";
@@ -130,41 +131,43 @@
   ];
 </script>
 
-<div class="container mx-auto flex w-full flex-col gap-6 p-4 pb-20" use:elementSize={containerSize}>
-  <h1 class="text-3xl font-bold">RestartStatus Debug Page</h1>
+<ScrollAreaOnBackground>
+  <div class="container mx-auto flex w-full flex-col gap-6 p-4 pb-20" use:elementSize={containerSize}>
+    <h1 class="text-3xl font-bold">RestartStatus Debug Page</h1>
 
-  <section class="space-y-2">
-    <div>
-      <h2 class="text-lg font-semibold">Live</h2>
-      <p class="text-xs text-muted-foreground">
-        Subscribes the real Restart and Worker topics: the banner stays hidden unless a graceful restart is in progress.
-        The tool buttons call the real rpc.
-      </p>
-    </div>
-    <ArgGroupCard title="System Tool" class={cardClass}>
-      <RestartBackendTool />
-      <RestartStatus />
-    </ArgGroupCard>
-  </section>
+    <section class="space-y-2">
+      <div>
+        <h2 class="text-lg font-semibold">Live</h2>
+        <p class="text-xs text-muted-foreground">
+          Subscribes the real Restart and Worker topics: the banner stays hidden unless a graceful restart is in
+          progress. The tool buttons call the real rpc.
+        </p>
+      </div>
+      <ArgGroupCard title="System Tool" class={cardClass}>
+        <RestartBackendTool />
+        <RestartStatus />
+      </ArgGroupCard>
+    </section>
 
-  <div class="flex flex-col gap-6">
-    {#each cases as testCase (testCase.label)}
-      <section class="space-y-2">
-        <div>
-          <h2 class="text-lg font-semibold">{testCase.label}</h2>
-          <p class="text-xs text-muted-foreground">{testCase.note}</p>
-        </div>
-        <ArgGroupCard title="System Tool" class={cardClass}>
-          <!-- the phase override drives the tool row too: the cancel button of a
+    <div class="flex flex-col gap-6">
+      {#each cases as testCase (testCase.label)}
+        <section class="space-y-2">
+          <div>
+            <h2 class="text-lg font-semibold">{testCase.label}</h2>
+            <p class="text-xs text-muted-foreground">{testCase.note}</p>
+          </div>
+          <ArgGroupCard title="System Tool" class={cardClass}>
+            <!-- the phase override drives the tool row too: the cancel button of a
                restart still waiting for the configs to stop -->
-          <RestartBackendTool phase={testCase.phase} />
-          <RestartStatus phase={testCase.phase} workers={testCase.workers} />
-        </ArgGroupCard>
-        <pre
-          class="text-xs break-all whitespace-pre-wrap text-muted-foreground">phase={testCase.phase} workers={JSON.stringify(
-            testCase.workers,
-          )}</pre>
-      </section>
-    {/each}
+            <RestartBackendTool phase={testCase.phase} />
+            <RestartStatus phase={testCase.phase} workers={testCase.workers} />
+          </ArgGroupCard>
+          <pre
+            class="text-xs break-all whitespace-pre-wrap text-muted-foreground">phase={testCase.phase} workers={JSON.stringify(
+              testCase.workers,
+            )}</pre>
+        </section>
+      {/each}
+    </div>
   </div>
-</div>
+</ScrollAreaOnBackground>

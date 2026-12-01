@@ -2,6 +2,7 @@
   // !!![svelte-drop-dev-page]!!!
   import ArgCard from "$lib/components/arg/ArgCard.svelte";
   import type { ArgData, CardData, InfoData } from "$lib/components/arg/utils.svelte";
+  import { ScrollAreaOnBackground } from "$lib/components/ui/scroll-area";
   import { cardWidth } from "$lib/use/cardWidth.svelte";
   import { elementSize } from "$lib/use/size.svelte";
 
@@ -101,66 +102,68 @@
   ]);
 </script>
 
-<div class="container mx-auto flex flex-col gap-8 p-6 pb-20" use:elementSize={containerSize}>
-  <h1 class="text-3xl font-bold">Config Display Test</h1>
-  <p class="text-muted-foreground">
-    ArgCard rendering under different data shapes: card header combinations, single-group arg counts, and multi-group
-    counts.
-  </p>
-
-  <!-- 1. Header test -->
-  <section class="space-y-3">
-    <h2 class="text-xl font-semibold">1. Header Test</h2>
-    <p class="text-sm text-muted-foreground">
-      <code class="rounded bg-muted px-1">_info.help</code> × Scheduler group, 2×2 = 4 combinations. Scheduler
-      <code class="rounded bg-muted px-1">Enable</code> / <code class="rounded bg-muted px-1">NextRun</code> are
-      rendered as the card badge; extra Scheduler args (e.g. <code class="rounded bg-muted px-1">ServerUpdate</code>)
-      appear inside the header.
+<ScrollAreaOnBackground>
+  <div class="container mx-auto flex flex-col gap-8 p-6 pb-20" use:elementSize={containerSize}>
+    <h1 class="text-3xl font-bold">Config Display Test</h1>
+    <p class="text-muted-foreground">
+      ArgCard rendering under different data shapes: card header combinations, single-group arg counts, and multi-group
+      counts.
     </p>
-    <div class="space-y-4">
-      {#each headerCases as _, i (i)}
-        <ArgCard
-          bind:cardData={headerCases[i]}
-          parentWidth={containerSize.width}
-          handleEdit={noop}
-          handleReset={noop}
-          class={cardClass}
-        />
-      {/each}
-    </div>
-  </section>
 
-  <!-- 2. Single group test -->
-  <section class="space-y-3">
-    <h2 class="text-xl font-semibold">2. Single Group Test</h2>
-    <p class="text-sm text-muted-foreground">One group with 0 / 1 / 2 / 3 args.</p>
-    <div class="space-y-4">
-      {#each singleGroupCases as _, i (i)}
-        <ArgCard
-          bind:cardData={singleGroupCases[i]}
-          parentWidth={containerSize.width}
-          handleEdit={noop}
-          handleReset={noop}
-          class={cardClass}
-        />
-      {/each}
-    </div>
-  </section>
+    <!-- 1. Header test -->
+    <section class="space-y-3">
+      <h2 class="text-xl font-semibold">1. Header Test</h2>
+      <p class="text-sm text-muted-foreground">
+        <code class="rounded bg-muted px-1">_info.help</code> × Scheduler group, 2×2 = 4 combinations. Scheduler
+        <code class="rounded bg-muted px-1">Enable</code> / <code class="rounded bg-muted px-1">NextRun</code> are
+        rendered as the card badge; extra Scheduler args (e.g. <code class="rounded bg-muted px-1">ServerUpdate</code>)
+        appear inside the header.
+      </p>
+      <div class="space-y-4">
+        {#each headerCases as _, i (i)}
+          <ArgCard
+            bind:cardData={headerCases[i]}
+            parentWidth={containerSize.width}
+            handleEdit={noop}
+            handleReset={noop}
+            class={cardClass}
+          />
+        {/each}
+      </div>
+    </section>
 
-  <!-- 3. Multi group test -->
-  <section class="space-y-3">
-    <h2 class="text-xl font-semibold">3. Multi Group Test</h2>
-    <p class="text-sm text-muted-foreground">0 / 1 / 2 / 3 groups, 3 args each.</p>
-    <div class="space-y-4">
-      {#each multiGroupCases as _, i (i)}
-        <ArgCard
-          bind:cardData={multiGroupCases[i]}
-          parentWidth={containerSize.width}
-          handleEdit={noop}
-          handleReset={noop}
-          class={cardClass}
-        />
-      {/each}
-    </div>
-  </section>
-</div>
+    <!-- 2. Single group test -->
+    <section class="space-y-3">
+      <h2 class="text-xl font-semibold">2. Single Group Test</h2>
+      <p class="text-sm text-muted-foreground">One group with 0 / 1 / 2 / 3 args.</p>
+      <div class="space-y-4">
+        {#each singleGroupCases as _, i (i)}
+          <ArgCard
+            bind:cardData={singleGroupCases[i]}
+            parentWidth={containerSize.width}
+            handleEdit={noop}
+            handleReset={noop}
+            class={cardClass}
+          />
+        {/each}
+      </div>
+    </section>
+
+    <!-- 3. Multi group test -->
+    <section class="space-y-3">
+      <h2 class="text-xl font-semibold">3. Multi Group Test</h2>
+      <p class="text-sm text-muted-foreground">0 / 1 / 2 / 3 groups, 3 args each.</p>
+      <div class="space-y-4">
+        {#each multiGroupCases as _, i (i)}
+          <ArgCard
+            bind:cardData={multiGroupCases[i]}
+            parentWidth={containerSize.width}
+            handleEdit={noop}
+            handleReset={noop}
+            class={cardClass}
+          />
+        {/each}
+      </div>
+    </section>
+  </div>
+</ScrollAreaOnBackground>

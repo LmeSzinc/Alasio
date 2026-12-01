@@ -3,6 +3,7 @@
   import CircleCheck from "@lucide/svelte/icons/circle-check";
   import LoaderCircle from "@lucide/svelte/icons/loader-circle";
   import X from "@lucide/svelte/icons/x";
+  import { ScrollArea } from "$lib/components/ui/scroll-area";
   import { cn } from "$lib/utils";
   import Button from "../ui/button/button.svelte";
   import type { UploadState } from "./uploadState.svelte";
@@ -69,7 +70,7 @@
     </div>
 
     <!-- File List -->
-    <div class="max-h-60 overflow-y-auto">
+    <ScrollArea viewportClasses="max-h-60">
       {#each uploadState.queue as upload}
         <div class="flex items-center gap-3 border-b border-border px-4 py-2 last:border-b-0">
           <!-- Status Icon -->
@@ -109,6 +110,6 @@
           </div>
         </div>
       {/each}
-    </div>
+    </ScrollArea>
   </div>
 {/if}

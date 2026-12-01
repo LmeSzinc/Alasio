@@ -2,6 +2,7 @@
   // !!![svelte-drop-dev-page]!!!
   import type { ArgData } from "$lib/components/arg/utils.svelte";
   import DashboardCard from "$lib/components/dashboard/DashboardCard.svelte";
+  import { ScrollAreaOnBackground } from "$lib/components/ui/scroll-area";
 
   // Mock data based on ExampleMod/module/config/dashboard/dashboard_config.json
   // Format: groupName -> argName -> ArgData
@@ -498,7 +499,7 @@
   });
 </script>
 
-<div class="container mx-auto flex h-full w-full flex-col gap-4 overflow-auto p-4 pb-20">
+<ScrollAreaOnBackground viewportClasses="container mx-auto flex flex-col gap-4 p-4 pb-20">
   <h1 class="text-3xl font-bold">Dashboard Component Debug Page</h1>
 
   <section class="space-y-4">
@@ -598,4 +599,4 @@
       </div>
     {/each}
   </section>
-</div>
+</ScrollAreaOnBackground>

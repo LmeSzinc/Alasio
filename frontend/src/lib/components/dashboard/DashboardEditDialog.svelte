@@ -3,6 +3,7 @@
   import { toast } from "svelte-sonner";
   import { Button } from "$lib/components/ui/button";
   import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "$lib/components/ui/dialog";
+  import { ScrollArea } from "$lib/components/ui/scroll-area";
   import { t } from "$lib/i18n";
   import { belowDragBand } from "$lib/window/dragRegion.svelte";
   import Arg from "../arg/Arg.svelte";
@@ -220,19 +221,21 @@
          ring of the first and last row and of the right column. 12px clears
          the ring, and keeps the input column at the width it has on a page
          (45% of 448px is still above the 12.5rem cap). -->
-    <div class="flex min-h-0 flex-1 flex-col gap-y-2 overflow-y-auto p-3" oninput={onRowEdit} onfocusout={onRowEdit}>
-      {#each drafts as draft, index (draft.arg)}
-        <!-- A focused row lifts above its neighbours, so its focus ring is never
-             painted under the row below it -->
-        <div data-slot="dashboard-edit-row" data-arg={draft.arg} class="relative focus-within:z-10">
-          <Arg
-            bind:data={drafts[index]}
-            handleReset={() => resetField(index)}
-            onInvalidChange={(invalid) => trackValidity(draft.arg, invalid)}
-          />
-        </div>
-      {/each}
-    </div>
+    <ScrollArea class="flex min-h-0 flex-1 flex-col" viewportClasses="min-h-0 flex-1">
+      <div class="flex flex-col gap-y-2 p-3" oninput={onRowEdit} onfocusout={onRowEdit}>
+        {#each drafts as draft, index (draft.arg)}
+          <!-- A focused row lifts above its neighbours, so its focus ring is never
+               painted under the row below it -->
+          <div data-slot="dashboard-edit-row" data-arg={draft.arg} class="relative focus-within:z-10">
+            <Arg
+              bind:data={drafts[index]}
+              handleReset={() => resetField(index)}
+              onInvalidChange={(invalid) => trackValidity(draft.arg, invalid)}
+            />
+          </div>
+        {/each}
+      </div>
+    </ScrollArea>
 
     <DialogFooter>
       <Button variant="outline" onclick={cancel}>{t.Input.Cancel()}</Button>

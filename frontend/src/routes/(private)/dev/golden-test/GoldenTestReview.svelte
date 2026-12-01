@@ -2,6 +2,7 @@
   import Images from "@lucide/svelte/icons/images";
   import RefreshCw from "@lucide/svelte/icons/refresh-cw";
   import { Button } from "$lib/components/ui/button/index.js";
+  import { ScrollArea } from "$lib/components/ui/scroll-area/index.js";
   import { Toggle } from "$lib/components/ui/toggle/index.js";
   import { t } from "$lib/i18n";
   import FilepathTitle from "./FilepathTitle.svelte";
@@ -66,7 +67,7 @@
 -->
 <div class="flex h-full min-h-0 w-full min-w-[864px] flex-col bg-background">
   <div class="flex min-h-0 flex-1">
-    <div class="w-56 shrink-0 overflow-auto border-r border-border">
+    <ScrollArea class="flex w-56 shrink-0 flex-col border-r border-border" viewportClasses="min-h-0 flex-1">
       {#if empty !== ""}
         <div class="p-3 text-xs text-muted-foreground">
           {empty}
@@ -77,7 +78,7 @@
           <TestTree {dirs} {selected} {initialExpanded} {onSelect} {onSubFolder} {onUnsubFolder} />
         {/key}
       {/if}
-    </div>
+    </ScrollArea>
 
     <div class="flex min-h-0 min-w-0 flex-1 flex-col">
       <!-- The toolbar belongs to the file being reviewed, so it sits over the

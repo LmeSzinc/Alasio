@@ -1,5 +1,6 @@
 <script lang="ts">
   // !!![svelte-drop-dev-page]!!!
+  import { ScrollAreaOnBackground } from "$lib/components/ui/scroll-area";
   import LogDisplay from "$private/config/[config_name]/overview/LogDisplay.svelte";
   import type { LogDataProps } from "$private/config/[config_name]/overview/types";
 
@@ -58,7 +59,7 @@
   ];
 </script>
 
-<div class="mx-auto flex h-full w-full flex-col gap-6 overflow-auto p-4">
+<ScrollAreaOnBackground viewportClasses="mx-auto flex flex-col gap-6 p-4">
   <header class="flex items-center justify-between">
     <h1 class="text-3xl font-bold tracking-tight">Log Viewer</h1>
   </header>
@@ -87,4 +88,4 @@
       </div>
     </div>
   </section>
-</div>
+</ScrollAreaOnBackground>

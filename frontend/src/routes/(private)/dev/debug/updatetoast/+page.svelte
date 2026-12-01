@@ -4,6 +4,7 @@
   import { toast } from "svelte-sonner";
   import type { UPDATE_STATE, UpdateInfoLike, UpdateTopicLike } from "$lib/components/aside/types";
   import { Button } from "$lib/components/ui/button";
+  import { ScrollAreaOnBackground } from "$lib/components/ui/scroll-area";
   import UpdateAvailableToast from "$lib/components/update/UpdateAvailableToast.svelte";
   import { UPDATE_TOAST_ID_PREFIX, dismissUpdateToast } from "$lib/components/update/updateToast";
   import { prettyVersion } from "$lib/components/update/utils";
@@ -221,67 +222,70 @@
   <UpdateAvailableToast update={mockTopic} />
 {/key}
 
-<div class="container mx-auto flex flex-col gap-8 p-4 pb-20">
-  <div class="space-y-2">
-    <h1 class="text-3xl font-bold">Update Toast Debug Page</h1>
-    <p class="text-sm text-muted-foreground">
-      Every scenario of the "update available" toast: the persistent notification of the mod update flow. It stays on
-      screen until the user closes it, and a newer set of updates replaces it (the previous toast is dismissed with its
-      exit animation while the new one enters -- the toasts never stack, and the newest toast always carries the whole
-      set of available updates). The toast always reads as a title row plus one row per mod (the name left, its version
-      right), so one update and five look alike. The buttons below only change the mock topic: the page mounts the
-      production trigger (UpdateAvailableToast), so the filter, the per-session announcement and the toast itself are
-      the production ones, not a copy. Closing the toast closes that one message: a newer version pops again, while the
-      pair already announced stays quiet (the backend re-reports the same version every check, it must not nag).
-    </p>
-  </div>
-
-  <section class="space-y-4">
-    <h2 class="text-lg font-semibold">Scenarios</h2>
-    <div class="flex flex-col gap-4">
-      {#each actions as action (action.label)}
-        <div class="flex items-center gap-4">
-          <Button variant="outline" class="w-60 justify-start" onclick={action.run}>{action.label}</Button>
-          <p class="text-xs text-muted-foreground">{action.note}</p>
-        </div>
-      {/each}
+<ScrollAreaOnBackground>
+  <div class="container mx-auto flex flex-col gap-8 p-4 pb-20">
+    <div class="space-y-2">
+      <h1 class="text-3xl font-bold">Update Toast Debug Page</h1>
+      <p class="text-sm text-muted-foreground">
+        Every scenario of the "update available" toast: the persistent notification of the mod update flow. It stays on
+        screen until the user closes it, and a newer set of updates replaces it (the previous toast is dismissed with
+        its exit animation while the new one enters -- the toasts never stack, and the newest toast always carries the
+        whole set of available updates). The toast always reads as a title row plus one row per mod (the name left, its
+        version right), so one update and five look alike. The buttons below only change the mock topic: the page mounts
+        the production trigger (UpdateAvailableToast), so the filter, the per-session announcement and the toast itself
+        are the production ones, not a copy. Closing the toast closes that one message: a newer version pops again,
+        while the pair already announced stays quiet (the backend re-reports the same version every check, it must not
+        nag).
+      </p>
     </div>
-  </section>
 
-  <section class="space-y-2">
-    <h2 class="text-lg font-semibold">Mock topic</h2>
-    <p class="text-xs text-muted-foreground">
-      The Update topic the page hands to the trigger, the way the backend would report it. The Update topic owns this
-      state in production; the page only fakes it.
-    </p>
-    <p class="font-mono text-xs">
-      {mockMods.length === 0
-        ? "(no mod reported)"
-        : mockMods
-            .map(([mod, info]) => `${mod} ${info.state} @ ${prettyVersion(info.latest_version ?? "") || "(none)"}`)
-            .join(", ")}
-    </p>
-  </section>
-
-  <section class="space-y-2">
-    <h2 class="text-lg font-semibold">Live toasts</h2>
-    <p class="text-xs text-muted-foreground">
-      The active toasts of the Toaster, polled every 500 ms. The update toast is the entry whose id starts with
-      <code>update-available</code> and shows <code>duration=never</code>; a replacement keeps the list at a single
-      update entry at any moment (the one leaving is already dismissed, the next one is a fresh id).
-    </p>
-    <p class="text-sm">
-      Update toast on screen:
-      <span class="font-medium">{updateToastOnScreen ? "yes" : "no"}</span>
-    </p>
-    {#if liveToasts.length === 0}
-      <p class="font-mono text-xs text-muted-foreground">(no toast on screen)</p>
-    {:else}
-      <ul class="font-mono text-xs">
-        {#each liveToasts as entry (entry.id)}
-          <li>id={entry.id} type={entry.type} duration={entry.duration}</li>
+    <section class="space-y-4">
+      <h2 class="text-lg font-semibold">Scenarios</h2>
+      <div class="flex flex-col gap-4">
+        {#each actions as action (action.label)}
+          <div class="flex items-center gap-4">
+            <Button variant="outline" class="w-60 justify-start" onclick={action.run}>{action.label}</Button>
+            <p class="text-xs text-muted-foreground">{action.note}</p>
+          </div>
         {/each}
-      </ul>
-    {/if}
-  </section>
-</div>
+      </div>
+    </section>
+
+    <section class="space-y-2">
+      <h2 class="text-lg font-semibold">Mock topic</h2>
+      <p class="text-xs text-muted-foreground">
+        The Update topic the page hands to the trigger, the way the backend would report it. The Update topic owns this
+        state in production; the page only fakes it.
+      </p>
+      <p class="font-mono text-xs">
+        {mockMods.length === 0
+          ? "(no mod reported)"
+          : mockMods
+              .map(([mod, info]) => `${mod} ${info.state} @ ${prettyVersion(info.latest_version ?? "") || "(none)"}`)
+              .join(", ")}
+      </p>
+    </section>
+
+    <section class="space-y-2">
+      <h2 class="text-lg font-semibold">Live toasts</h2>
+      <p class="text-xs text-muted-foreground">
+        The active toasts of the Toaster, polled every 500 ms. The update toast is the entry whose id starts with
+        <code>update-available</code> and shows <code>duration=never</code>; a replacement keeps the list at a single
+        update entry at any moment (the one leaving is already dismissed, the next one is a fresh id).
+      </p>
+      <p class="text-sm">
+        Update toast on screen:
+        <span class="font-medium">{updateToastOnScreen ? "yes" : "no"}</span>
+      </p>
+      {#if liveToasts.length === 0}
+        <p class="font-mono text-xs text-muted-foreground">(no toast on screen)</p>
+      {:else}
+        <ul class="font-mono text-xs">
+          {#each liveToasts as entry (entry.id)}
+            <li>id={entry.id} type={entry.type} duration={entry.duration}</li>
+          {/each}
+        </ul>
+      {/if}
+    </section>
+  </div>
+</ScrollAreaOnBackground>

@@ -1441,7 +1441,9 @@ describe("TestFilterRegex", () => {
       // The box of a select takes the same column: every column class of a
       // hydrated trigger is on the placeholder too, so the swap moves nothing
       // (the trigger marks its height important, the token is the same)
-      const triggerClasses = regexTriggers(regexRows()[0])[0].className.split(/\s+/).map((name) => name.replace(/!$/, ""));
+      const triggerClasses = regexTriggers(regexRows()[0])[0]
+        .className.split(/\s+/)
+        .map((name) => name.replace(/!$/, ""));
       for (const box of boxes) {
         const boxClasses = box.className.split(/\s+/);
         for (const shared of ["h-6", "min-w-0", "flex-1", "items-center", "rounded-md", "bg-accent"]) {
@@ -1603,8 +1605,9 @@ describe("TestFilterRegex", () => {
     await openDialog(target);
 
     const list = regexComposer().querySelector<HTMLElement>('[data-slot="filter-commands"]')!;
-    expect(list.className).toContain("max-h-20");
-    expect(list.className).toContain("overflow-y-auto");
+    const port = list.closest<HTMLElement>('[data-slot="scroll-area-viewport"]');
+    expect(port, "the command list does not scroll in a ScrollArea").not.toBeNull();
+    expect(port!.className).toContain("max-h-20");
     expect(list.querySelectorAll('[data-slot="filter-command"]')).toHaveLength(12);
   });
 

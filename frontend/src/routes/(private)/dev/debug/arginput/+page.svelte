@@ -2,6 +2,7 @@
   // !!![svelte-drop-dev-page]!!!
   import ArgCardList from "$lib/components/arg/ArgCardList.svelte";
   import type { ArgData, CardData, InfoData } from "$lib/components/arg/utils.svelte";
+  import { ScrollAreaOnBackground } from "$lib/components/ui/scroll-area";
 
   // --- Mock helpers ---
 
@@ -624,7 +625,7 @@
   }
 </script>
 
-<div class="container mx-auto flex flex-col gap-6 overflow-auto p-6 pb-20">
+<ScrollAreaOnBackground viewportClasses="container mx-auto flex flex-col gap-6 p-6 pb-20">
   <div class="space-y-2">
     <h1 class="text-3xl font-bold">Arg Input</h1>
     <p class="text-sm text-muted-foreground">
@@ -642,4 +643,4 @@
   </div>
 
   <ArgCardList class="w-full" bind:data {handleEdit} {handleReset} {handleCardReset} />
-</div>
+</ScrollAreaOnBackground>

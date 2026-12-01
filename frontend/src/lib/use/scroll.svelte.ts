@@ -2,11 +2,19 @@ import { tick } from "svelte";
 
 /**
  * Find the closest scrollable parent of an element.
+ *
+ * A `ScrollArea` viewport is a scroll port as well, but it is called out by its
+ * attribute instead of by its computed overflow: the overflow is set from the
+ * scrollbars that mounted into it, so at the moment a child reads its ancestors
+ * it may still read `hidden`.
  */
 export function findScrollParent(node: HTMLElement | null) {
   if (!node) return null;
   let parent = node.parentElement;
   while (parent) {
+    if (parent.dataset.slot === "scroll-area-viewport") {
+      return parent;
+    }
     const style = getComputedStyle(parent);
     if (style.overflowY === "auto" || style.overflowY === "scroll") {
       return parent;

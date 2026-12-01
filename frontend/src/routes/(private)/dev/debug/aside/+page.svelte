@@ -6,6 +6,7 @@
   // derived from): this page can never miss a state
   import { WORKER_STATES } from "$lib/components/aside/types";
   import * as Card from "$lib/components/ui/card";
+  import { ScrollAreaOnBackground } from "$lib/components/ui/scroll-area";
 
   // The three configs of every preview aside: a short name, the two-line wrap
   // the sidebar meets in the app and a long one. The data is fixed instead of
@@ -54,7 +55,7 @@
   </aside>
 {/snippet}
 
-<div class="container mx-auto flex h-full w-full flex-col gap-4 overflow-auto p-4">
+<ScrollAreaOnBackground viewportClasses="container mx-auto flex flex-col gap-4 p-4">
   <h1 class="text-3xl font-bold">Config Aside Debug Page</h1>
   <p class="text-xs text-muted-foreground">
     Every worker state in a vertical config column of three configs. The middle config of each column is the selected
@@ -88,4 +89,4 @@
       </Card.Content>
     </Card.Root>
   {/each}
-</div>
+</ScrollAreaOnBackground>

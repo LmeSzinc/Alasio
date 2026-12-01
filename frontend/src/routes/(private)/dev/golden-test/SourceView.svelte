@@ -5,6 +5,7 @@
   import { Button } from "$lib/components/ui/button/index.js";
   import * as Dialog from "$lib/components/ui/dialog/index.js";
   import Image from "$lib/components/ui/image/Image.svelte";
+  import { ScrollArea } from "$lib/components/ui/scroll-area";
   import { t } from "$lib/i18n";
   import { cn } from "$lib/utils.js";
   import { dragRegionState } from "$lib/window/dragRegion.svelte";
@@ -78,7 +79,7 @@
   let zoomOpen = $state(false);
   let actualSize = $state(false);
 
-  let scrollEl: HTMLDivElement | undefined = $state();
+  let scrollEl: HTMLElement | null = $state(null);
   /** The file the page last scrolled for, an update of it must not move the page */
   let scrolledFor = "";
 
@@ -141,7 +142,7 @@
     </div>
   {/if}
 
-  <div class="min-h-0 flex-1 overflow-auto" bind:this={scrollEl}>
+  <ScrollArea class="min-h-0 flex-1" orientation="both" bind:viewportRef={scrollEl}>
     {#if segments.length === 0}
       <div class="p-6 text-sm text-muted-foreground">
         {data.file ? t.GoldenTest.NoSource() : t.GoldenTest.NoFile()}
@@ -228,7 +229,7 @@
         {/each}
       </div>
     {/if}
-  </div>
+  </ScrollArea>
 </div>
 
 <Dialog.Root bind:open={zoomOpen}>
@@ -285,7 +286,11 @@
         {/snippet}
       </Dialog.Close>
     </div>
-    <div class="flex min-h-0 flex-1 cursor-zoom-out overflow-auto rounded bg-muted/40">
+    <ScrollArea
+      class="flex min-h-0 flex-1 cursor-zoom-out flex-col rounded bg-muted/40"
+      orientation="both"
+      viewportClasses="min-h-0 flex-1"
+    >
       <button
         type="button"
         class={cn("flex h-full w-full p-2", actualSize ? "items-start justify-start" : "items-center justify-center")}
@@ -301,6 +306,6 @@
           style={actualSize ? "image-rendering: pixelated" : undefined}
         />
       </button>
-    </div>
+    </ScrollArea>
   </Dialog.Content>
 </Dialog.Root>

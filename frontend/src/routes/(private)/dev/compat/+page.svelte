@@ -1,6 +1,6 @@
 <script lang="ts">
   import * as Card from "$lib/components/ui/card";
-  import { ScrollArea } from "$lib/components/ui/scroll-area";
+  import { ScrollAreaOnBackground } from "$lib/components/ui/scroll-area";
   import { cn } from "$lib/utils.js";
 
   type $props = {
@@ -35,7 +35,7 @@
   });
 </script>
 
-<div class="h-full w-full overflow-auto p-4">
+<ScrollAreaOnBackground viewportClasses="p-4">
   <div class={cn("w-full space-y-4", className)}>
     <!--
       No page title here: the layout header already shows the entry's label
@@ -542,7 +542,7 @@
       </Card.Content>
     </Card.Root>
   </div>
-</div>
+</ScrollAreaOnBackground>
 
 <style>
   /*

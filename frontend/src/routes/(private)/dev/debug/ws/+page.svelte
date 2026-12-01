@@ -8,6 +8,7 @@
   import Help from "$lib/components/ui/help/help.svelte";
   import { Input } from "$lib/components/ui/input";
   import { Label } from "$lib/components/ui/label";
+  import { ScrollArea, ScrollAreaOnBackground } from "$lib/components/ui/scroll-area";
   import { t } from "$lib/i18n";
   import { websocketClient } from "$lib/ws";
   import { createRpc } from "$lib/ws/rpc.svelte";
@@ -113,7 +114,7 @@
   });
 </script>
 
-<div class="mx-auto flex h-full w-full flex-col gap-4 overflow-auto p-4">
+<ScrollAreaOnBackground viewportClasses="mx-auto flex flex-col gap-4 p-4">
   <header class="flex items-center justify-between">
     <h1 class="text-3xl font-bold tracking-tight">{t.WebsocketTest.Title()}</h1>
   </header>
@@ -215,14 +216,16 @@
                   {/if}
                 </div>
               </Card.Header>
-              <Card.Content class="grow overflow-auto">
-                {#if typeof data === "object" && data !== null}
-                  <pre class="h-full font-mono text-sm whitespace-pre-wrap select-text"><code
-                      >{JSON.stringify(data, null, 2)}</code
-                    ></pre>
-                {:else}
-                  <div class="font-mono text-sm whitespace-pre-wrap select-text">{data}</div>
-                {/if}
+              <Card.Content class="flex min-h-0 grow overflow-hidden">
+                <ScrollArea class="flex min-h-0 w-full flex-1 flex-col" viewportClasses="min-h-0 flex-1">
+                  {#if typeof data === "object" && data !== null}
+                    <pre class="h-full font-mono text-sm whitespace-pre-wrap select-text"><code
+                        >{JSON.stringify(data, null, 2)}</code
+                      ></pre>
+                  {:else}
+                    <div class="font-mono text-sm whitespace-pre-wrap select-text">{data}</div>
+                  {/if}
+                </ScrollArea>
               </Card.Content>
             </Card.Root>
           {/each}
@@ -230,4 +233,4 @@
       {/if}
     </div>
   </div>
-</div>
+</ScrollAreaOnBackground>

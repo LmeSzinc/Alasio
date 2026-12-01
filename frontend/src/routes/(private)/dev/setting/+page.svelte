@@ -1,5 +1,6 @@
 <script lang="ts">
   import ArgGroupCard from "$lib/components/arg/ArgGroupCard.svelte";
+  import { ScrollAreaOnBackground } from "$lib/components/ui/scroll-area";
   import { t } from "$lib/i18n";
   import { cardWidth } from "$lib/use/cardWidth.svelte";
   import { elementSize } from "$lib/use/size.svelte";
@@ -14,15 +15,17 @@
   const cardClass = $derived(cardWidth(containerSize.width));
 </script>
 
-<div class="container mx-auto w-full space-y-4 p-4 pb-20" use:elementSize={containerSize}>
-  <ArgGroupCard title={t.DevTool.Display()} class={cardClass}>
-    <DisplayTool />
-  </ArgGroupCard>
-  <ArgGroupCard title={t.DevTool.SystemTool()} class={cardClass}>
-    <RestartBackendTool />
-    <!-- Status of the restart in progress (phase + configs still running) -->
-    <RestartStatus />
-    <ReturnToLoginTool />
-    <WindowControlsSimulateTool />
-  </ArgGroupCard>
-</div>
+<ScrollAreaOnBackground>
+  <div class="container mx-auto w-full space-y-4 p-4 pb-20" use:elementSize={containerSize}>
+    <ArgGroupCard title={t.DevTool.Display()} class={cardClass}>
+      <DisplayTool />
+    </ArgGroupCard>
+    <ArgGroupCard title={t.DevTool.SystemTool()} class={cardClass}>
+      <RestartBackendTool />
+      <!-- Status of the restart in progress (phase + configs still running) -->
+      <RestartStatus />
+      <ReturnToLoginTool />
+      <WindowControlsSimulateTool />
+    </ArgGroupCard>
+  </div>
+</ScrollAreaOnBackground>

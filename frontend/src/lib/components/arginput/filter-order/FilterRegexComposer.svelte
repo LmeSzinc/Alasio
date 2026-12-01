@@ -4,6 +4,7 @@
   import Plus from "@lucide/svelte/icons/plus";
   import RotateCcw from "@lucide/svelte/icons/rotate-ccw";
   import { Button } from "$lib/components/ui/button";
+  import { ScrollArea } from "$lib/components/ui/scroll-area";
   import { t } from "$lib/i18n";
   import { cn } from "$lib/utils";
   import FilterCommandItem from "./FilterCommandItem.svelte";
@@ -159,13 +160,17 @@
     <!-- The commands wrap, and stop at three lines: a filter may declare a dozen
          of them, and the add area must not push the list out of the dialog. The
          box scrolls instead, so every command stays reachable -->
-    <div
-      data-slot="filter-commands"
-      class="mt-1.5 flex max-h-20 flex-wrap content-start items-center gap-1 overflow-y-auto"
-    >
-      {#each commands as command (command)}
-        <FilterCommandItem {command} label={label(command)} used={usedSet.has(command)} onAdd={() => onAdd(command)} />
-      {/each}
-    </div>
+    <ScrollArea class="mt-1.5" viewportClasses="max-h-20">
+      <div data-slot="filter-commands" class="flex flex-wrap content-start items-center gap-1">
+        {#each commands as command (command)}
+          <FilterCommandItem
+            {command}
+            label={label(command)}
+            used={usedSet.has(command)}
+            onAdd={() => onAdd(command)}
+          />
+        {/each}
+      </div>
+    </ScrollArea>
   {/if}
 </div>

@@ -5,10 +5,14 @@
 	let {
 		ref = $bindable(null),
 		class: className,
+		thumbClass = "",
 		orientation = "vertical",
 		children,
 		...restProps
-	}: WithoutChild<ScrollAreaPrimitive.ScrollbarProps> = $props();
+	}: WithoutChild<ScrollAreaPrimitive.ScrollbarProps> & {
+		/** Classes of the thumb, on top of the default `bg-border` */
+		thumbClass?: string | undefined;
+	} = $props();
 </script>
 
 <ScrollAreaPrimitive.Scrollbar
@@ -25,6 +29,6 @@
 	{@render children?.()}
 	<ScrollAreaPrimitive.Thumb
 		data-slot="scroll-area-thumb"
-		class="rounded-full relative flex-1 bg-border"
+		class={cn("rounded-full relative flex-1 bg-border", thumbClass)}
 	/>
 </ScrollAreaPrimitive.Scrollbar>

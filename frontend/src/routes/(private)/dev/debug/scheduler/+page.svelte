@@ -13,6 +13,7 @@
   import type { RestartPhase, TaskItem } from "$lib/components/scheduler/types";
   import { Button } from "$lib/components/ui/button";
   import * as Card from "$lib/components/ui/card";
+  import { ScrollAreaOnBackground } from "$lib/components/ui/scroll-area";
 
   // The config column of the sheet previews: fixed data so every preview shows
   // the same column (see MockConfigColumn)
@@ -223,7 +224,7 @@
   </div>
 {/snippet}
 
-<div class="container mx-auto flex h-full w-full flex-col gap-4 overflow-auto p-4">
+<ScrollAreaOnBackground viewportClasses="container mx-auto flex flex-col gap-4 p-4">
   <h1 class="text-3xl font-bold">Scheduler Component Debug Page</h1>
 
   <div class="grid gap-4 md:grid-cols-2">
@@ -450,7 +451,7 @@
       </Card.Content>
     </Card.Root>
   </div>
-</div>
+</ScrollAreaOnBackground>
 
 <style>
   /* The page renders about a hundred schedulers, so their state icons animate

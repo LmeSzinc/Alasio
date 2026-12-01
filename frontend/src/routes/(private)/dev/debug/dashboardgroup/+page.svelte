@@ -3,6 +3,7 @@
   import ArgCard from "$lib/components/arg/ArgCard.svelte";
   import type { ArgData, CardData } from "$lib/components/arg/utils.svelte";
   import type { DashboardEditEvent } from "$lib/components/dashboard/dashboardEdit";
+  import { ScrollAreaOnBackground } from "$lib/components/ui/scroll-area";
   import { cardWidth } from "$lib/use/cardWidth.svelte";
   import { elementSize } from "$lib/use/size.svelte";
 
@@ -298,27 +299,29 @@
   const noopReset = () => {};
 </script>
 
-<div class="container mx-auto flex flex-col gap-8 p-6 pb-20" use:elementSize={containerSize}>
-  <h1 class="text-3xl font-bold">Dashboard Group Types</h1>
-  <p class="text-muted-foreground">
-    Each dashboard datatype has a card of its own, holding exactly one group with
-    <code class="rounded bg-muted px-1">_info.dashboard</code>, so the row of one type can be compared with another one
-    card at a time. Every dashboard group carries one summary row; the edit button right of its value opens a dialog
-    with every editable arg of the group, saved as one batch.
-  </p>
+<ScrollAreaOnBackground>
+  <div class="container mx-auto flex flex-col gap-8 p-6 pb-20" use:elementSize={containerSize}>
+    <h1 class="text-3xl font-bold">Dashboard Group Types</h1>
+    <p class="text-muted-foreground">
+      Each dashboard datatype has a card of its own, holding exactly one group with
+      <code class="rounded bg-muted px-1">_info.dashboard</code>, so the row of one type can be compared with another
+      one card at a time. Every dashboard group carries one summary row; the edit button right of its value opens a
+      dialog with every editable arg of the group, saved as one batch.
+    </p>
 
-  {#each sections as section, index (section.title)}
-    <section class="space-y-3">
-      <h2 class="text-xl font-semibold">{section.title}</h2>
-      <p class="text-sm text-muted-foreground">{section.help}</p>
-      <ArgCard
-        bind:cardData={sections[index].card}
-        parentWidth={containerSize.width}
-        {handleEdit}
-        handleReset={noopReset}
-        {handleMultiEdit}
-        class={cardClass}
-      />
-    </section>
-  {/each}
-</div>
+    {#each sections as section, index (section.title)}
+      <section class="space-y-3">
+        <h2 class="text-xl font-semibold">{section.title}</h2>
+        <p class="text-sm text-muted-foreground">{section.help}</p>
+        <ArgCard
+          bind:cardData={sections[index].card}
+          parentWidth={containerSize.width}
+          {handleEdit}
+          handleReset={noopReset}
+          {handleMultiEdit}
+          class={cardClass}
+        />
+      </section>
+    {/each}
+  </div>
+</ScrollAreaOnBackground>
