@@ -40,6 +40,16 @@ pytestmark = [
     pytest.mark.parallel,
 ]
 
+# Seconds an adb command of this file may take. The contract tested here is the
+# signature of adb, not the speed of the runner: the suite runs in parallel on a
+# loaded machine, and the first adb call of a job starts the daemon, so a limit
+# tight enough to measure a slow machine would fail a test the machine passed.
+ADB_TIMEOUT = 60
+# Seconds the server may take to offer a token once it was asked to connect.
+# adb signs the token before it looks at the rest of the connection, so a
+# healthy server offers it long before the connect command returns.
+SIGNATURE_TIMEOUT = 30
+
 
 @pytest.fixture
 def folder(monkeypatch):
@@ -82,7 +92,19 @@ def run_adb(*args):
     """
     # a test asks adb a question a failure answers as well, e.g. the usage of a
     # command, so the exit code is data here and not an error
-    return run_cmd([keygen.adb_path(), *args], check=False)
+    return run_cmd([keygen.adb_path(), *args], timeout=ADB_TIMEOUT, check=False)
+
+
+def start_server():
+    """
+    Start the adb server of this machine and wait until it answers.
+
+    The first adb command that needs a server starts the daemon, which costs
+    seconds on a loaded runner: a connect that pays for the start inside its own
+    timeout reports a slow machine as a server that never answered.
+    """
+    result = run_adb('start-server')
+    assert result.returncode == 0, f'adb start-server failed: {result.stderr or result.stdout}'
 
 
 def decode_public_key(blob):
@@ -249,6 +271,10 @@ def capture_server_signature(token):
     asks for one signature and then lets the server in; adb signs the token
     before it looks at the rest of the connection.
 
+    The server is started before the listener exists: the start is a cost of the
+    machine, and the command that waits for the dial has to measure the server,
+    not the cold start of a daemon on a loaded runner.
+
     Args:
         token (bytes): The 20 bytes the device asks to sign
 
@@ -281,7 +307,12 @@ def capture_server_signature(token):
         return struct.pack('<I', number), arg0, arg1, data
 
     def serve(listener):
-        conn, _address = listener.accept()
+        try:
+            conn, _address = listener.accept()
+        except OSError:
+            # the test stopped waiting and closed the listener under this thread,
+            # which is how a server that never dialed is reported, not a defect
+            return
         try:
             command, _arg0, _arg1, _data = recv_message(conn)
             assert command == b'CNXN'
@@ -298,6 +329,7 @@ def capture_server_signature(token):
             conn.close()
             done.set()
 
+    start_server()
     listener = socket.socket()
     listener.bind(('127.0.0.1', 0))
     listener.listen(1)
@@ -305,8 +337,13 @@ def capture_server_signature(token):
     Thread(target=serve, args=(listener,), daemon=True).start()
     address = f'127.0.0.1:{port}'
     try:
-        run_adb('connect', address)
-        assert done.wait(30), 'the adb server did not offer to sign the token'
+        result = run_adb('connect', address)
+        # the signature of the fake device is the judge, the output of the command
+        # only explains a server that never offered one: adb reports a device it
+        # gave up on as an exit code of 0 with the reason on stdout
+        if not done.wait(SIGNATURE_TIMEOUT):
+            raise AssertionError(
+                f'the adb server did not offer to sign the token: {result.stdout or result.stderr}')
     finally:
         run_adb('disconnect', address)
         listener.close()
