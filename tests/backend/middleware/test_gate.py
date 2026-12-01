@@ -261,6 +261,17 @@ class TestRuleA:
         assert ws_closed(sent) is None
         assert app.called
 
+    @pytest.mark.trio
+    async def test_logout_still_refused_without_password(self, gate):
+        # rule A runs before the login layer, so the login-layer exemption of
+        # the logout endpoint does not turn it into an opening: without a
+        # password only the electron client may reach it
+        mw, app = gate()
+        sent = await call_gate(mw, make_http_scope(path='/api/auth/logout'))
+        assert status_of(sent) == 403
+        assert json.loads(body_of(sent)) == {'err': 'DEPLOY_PASSWORD_NOT_SET'}
+        assert not app.called
+
 
 class TestRuleAWeakPassword:
     """A configured password failing the strength rule is treated as
@@ -397,6 +408,15 @@ class TestLoginLayer:
         mw, app = gate()
         # no JWT cookie, but /api/auth/login performs the auth itself
         await call_gate(mw, make_http_scope(path='/api/auth/login'))
+        assert app.called
+
+    @pytest.mark.trio
+    async def test_logout_skips_login(self, gate, monkeypatch):
+        # a stale or expired cookie must still be clearable: the endpoint ends
+        # a session instead of using one, and deleting a cookie grants nothing
+        set_password(monkeypatch)
+        mw, app = gate()
+        await call_gate(mw, make_http_scope(path='/api/auth/logout'))
         assert app.called
 
     @pytest.mark.trio

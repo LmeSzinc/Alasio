@@ -181,16 +181,18 @@ class DeploymentGateMiddleware:
     3. Login layer (JWT cookie): /api http routes require a valid JWT
        in the alasio_token cookie → 401, except the endpoints that
        perform the authentication themselves (/api/auth/login,
-       /api/auth/renew) and the requests carrying a valid electron
-       token. The token exemption is the same one the ws handshake
-       makes (ws_server._check_login): the desktop client embeds the
-       page in an iframe of app://bundle, a third-party context where
-       the browser never stores the SameSite=strict login cookie, so
-       that client could never satisfy the cookie layer. Websocket
-       scopes are NOT login-gated here: the handshake validates the JWT
-       inside serve() so it can close(4001) after accept (a refused
-       handshake only surfaces as 1006 to the browser, the frontend
-       cannot read the close code).
+       /api/auth/renew), the endpoint that ends the session without
+       needing one (/api/auth/logout: a stale or expired cookie must
+       still be clearable, and clearing it grants nothing) and the
+       requests carrying a valid electron token. The token exemption is
+       the same one the ws handshake makes (ws_server._check_login): the
+       desktop client embeds the page in an iframe of app://bundle, a
+       third-party context where the browser never stores the
+       SameSite=strict login cookie, so that client could never satisfy
+       the cookie layer. Websocket scopes are NOT login-gated here: the
+       handshake validates the JWT inside serve() so it can close(4001)
+       after accept (a refused handshake only surfaces as 1006 to the
+       browser, the frontend cannot read the close code).
 
     The order matters: rule C runs first, then rule A before the login
     layer, so without a password the rejection is a 403 from rule A
@@ -217,8 +219,11 @@ class DeploymentGateMiddleware:
     configure SSL for real remote access.
     """
 
-    # endpoints that perform the authentication themselves
-    EXEMPT = {'/api/auth/login', '/api/auth/renew'}
+    # endpoints that authenticate or de-authenticate the caller themselves:
+    # login issues the cookie, renew re-issues it from a valid one, logout
+    # must clear it even when it is already invalid (a stale cookie the user
+    # can never get rid of would keep the page on the login form forever)
+    EXEMPT = {'/api/auth/login', '/api/auth/renew', '/api/auth/logout'}
 
     def __init__(self, app):
         """

@@ -7,6 +7,7 @@ import msgspec
 import trio
 from starlette import status
 from starlette.requests import Request
+from starlette.responses import Response
 from typing_extensions import Annotated
 
 from alasio.backend.auth.fail2ban import Fail2Ban
@@ -192,6 +193,30 @@ async def auth_login(
         key='alasio_token', value=new, max_age=JWT_MANAGER.expire_hours * 3600,
         httponly=True, samesite="strict", secure=_secure_cookie(req),
     )
+
+
+@router.post('/logout')
+async def auth_logout(cookie: SetCookie):
+    """
+    End the session of the calling client: the login cookie is cleared, so
+    every later request of that browser is refused by the login layer and
+    the page falls back to the login page.
+
+    The JWT itself is stateless and is NOT revoked: a copy of the cookie
+    taken before the logout stays valid until it expires. Deleting the
+    cookie is the whole of this endpoint, which keeps the session model of
+    the backend free of server-side state.
+
+    Args:
+        cookie (SetCookie):
+
+    Returns:
+        Response: 204, the cookie is cleared by the response injector
+    """
+    # the exact path of the cookie set by auth_login (starlette defaults to
+    # '/'), a deletion must carry the same path to match the stored cookie
+    cookie.delete_cookie('alasio_token')
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @router.get('/renew')
