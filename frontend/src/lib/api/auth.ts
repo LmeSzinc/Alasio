@@ -24,6 +24,11 @@ interface authResponseMap {
   429: jwtError;
 }
 
+interface logoutResponseMap {
+  204: null;
+  403: jwtError;
+}
+
 export const authApi = {
   login: withQuery
     .post(`/auth/login`)
@@ -35,4 +40,8 @@ export const authApi = {
     .build(),
 
   renew: withQuery.get("/auth/renew").withOptions({ credentials: "same-origin" }).response<authResponseMap>().build(),
+
+  // Ends the session of this browser: the backend clears the login cookie,
+  // the login page is the only page left for it afterwards
+  logout: withQuery.post("/auth/logout").response<logoutResponseMap>().build(),
 };
