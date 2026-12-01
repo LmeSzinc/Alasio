@@ -12,6 +12,11 @@
   let showTip = $state(false);
   let error = $state<jwtError | null>(null);
   let password = $state("");
+  // An in-flight login blocks a second submission: one click used to reach
+  // the endpoint twice (the button's own click handler plus the form submit),
+  // and the backend counts every failed call against fail2ban, so one mistake
+  // could spend two of the five attempts
+  let loading = $state(false);
   // Plaintext warning for remote http sessions (lan mode): the password
   // and the JWT cookie travel in clear text on the network. Loopback is
   // trustworthy, remote http is only suggested on trusted networks.
@@ -23,14 +28,29 @@
   }
 
   async function login() {
+    // The form is the single entry point (the submit button and the Enter key
+    // both land here), so this guard is what keeps a double press from
+    // consuming two login attempts
+    if (loading) return;
+    loading = true;
     // close tip
     showTip = false;
     try {
       let response = await authApi.login.call(password);
 
-      // Success cases: 200 or 204 redirect to home
+      // Success cases: 200 or 204 redirect to home. The busy state stays on:
+      // a resubmitted form would mint a second token while the navigation is
+      // still in flight
       if (response.is(200) || response.is(204)) {
-        goto("/");
+        try {
+          await goto("/");
+        } catch (err) {
+          // A failed or superseded navigation leaves the form usable again: the
+          // cookie is already set, so a retry logs in at once instead of
+          // leaving a button that can never be pressed again
+          console.error("Navigation after login failed:", err);
+          loading = false;
+        }
         return;
       }
 
@@ -42,6 +62,7 @@
       // Handle network errors or other exceptions
       error = { err: "NETWORK_ERROR" };
     }
+    loading = false;
   }
 
   // Handle form submission
@@ -84,6 +105,6 @@
     </form>
   </CardContent>
   <CardFooter class="flex-col gap-2">
-    <Button type="submit" class="w-full" onclick={login}>{t.Auth.Login()}</Button>
+    <Button type="submit" class="w-full" disabled={loading}>{t.Auth.Login()}</Button>
   </CardFooter>
 </Card>

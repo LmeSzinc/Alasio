@@ -1,0 +1,148 @@
+/**
+ * Submission behavior of the login page.
+ *
+ * The form is the single entry point: the submit button and the Enter key both
+ * reach login() through the form event, and an in-flight login drops further
+ * submissions. The backend counts every failed login against fail2ban (five
+ * attempts, then the IP is banned for ten minutes), so a click that reached the
+ * endpoint twice — the button's own click handler plus the form submit — spent
+ * two attempts for one mistake.
+ *
+ * An empty password is a legitimate submission and the button is never
+ * disabled on it: the backend is the authority on what an empty password
+ * means. A deployment without a password answers 403 DEPLOY_PASSWORD_NOT_SET
+ * (which is the only hint a remote visitor can get), the desktop client is
+ * admitted by its electron token and an empty password matching the empty
+ * configured one logs it back in, and a configured password simply rejects the
+ * attempt like any wrong one.
+ */
+import { mount, unmount } from "svelte";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { goto } from "$app/navigation";
+import { t } from "$lib/i18n";
+import Page from "./+page.svelte";
+
+// Hoisted: the component module is imported before this file's body runs, and
+// the mock factory needs the fn before that import is evaluated
+const mocks = vi.hoisted(() => ({ login: vi.fn() }));
+
+vi.mock("$lib/api/auth", () => ({
+  authApi: {
+    login: { call: mocks.login },
+    renew: { call: vi.fn() },
+  },
+}));
+
+/** The subset of the api response the page reads */
+function response(status: number, data: unknown = null) {
+  return { status, data, is: (code: number) => code === status };
+}
+
+let mounted: Record<string, any> | undefined;
+let target: HTMLElement;
+let button: HTMLButtonElement;
+let form: HTMLFormElement;
+
+function render() {
+  target = document.createElement("div");
+  document.body.appendChild(target);
+  mounted = mount(Page, { target });
+  button = target.querySelector("button[type=submit]") as HTMLButtonElement;
+  form = target.querySelector("form") as HTMLFormElement;
+}
+
+/**
+ * One press of the submit button, as a browser runs it: the button's own click
+ * handling first, then the form's submit event its activation behavior
+ * dispatches. jsdom does not implement form submission, so the submit event is
+ * dispatched here instead of being triggered by the click.
+ */
+function pressButton() {
+  button.click();
+  form.dispatchEvent(new Event("submit", { cancelable: true, bubbles: true }));
+}
+
+/** One press of the Enter key in the form */
+function pressEnter() {
+  form.dispatchEvent(new Event("submit", { cancelable: true, bubbles: true }));
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  render();
+});
+
+afterEach(() => {
+  if (mounted) unmount(mounted);
+  mounted = undefined;
+  target.remove();
+});
+
+describe("TestLoginSubmission", () => {
+  it("button stays enabled with an empty password", () => {
+    expect(button.disabled).toBe(false);
+  });
+
+  it("sends one request per press", async () => {
+    mocks.login.mockResolvedValue(response(401, { err: "FAIL2BAN_LOGIN_FAILED", data: { remain: 4 } }));
+
+    // the click fires the submit event on top of the click itself: both must
+    // end up in a single attempt
+    pressButton();
+    await vi.waitFor(() => expect(mocks.login).toHaveBeenCalledTimes(1));
+    expect(mocks.login).toHaveBeenCalledWith("");
+
+    // the Enter key is the same entry point, and a settled attempt frees the
+    // form again for the next one
+    pressEnter();
+    await vi.waitFor(() => expect(mocks.login).toHaveBeenCalledTimes(2));
+  });
+
+  it("drops the submissions of an in-flight login", () => {
+    mocks.login.mockReturnValue(new Promise(() => {}));
+
+    pressButton();
+    pressButton();
+    pressEnter();
+
+    expect(mocks.login).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows the reason of a deployment without a password", async () => {
+    mocks.login.mockResolvedValue(response(403, { err: "DEPLOY_PASSWORD_NOT_SET" }));
+
+    pressButton();
+
+    await vi.waitFor(() => expect(target.textContent).toContain(t.Auth.ErrDeployPasswordNotSet()));
+  });
+
+  it("enters the app on a successful login and stays busy meanwhile", async () => {
+    mocks.login.mockResolvedValue(response(200));
+
+    pressButton();
+
+    await vi.waitFor(() => expect(goto).toHaveBeenCalledWith("/"));
+    // a resubmission would mint a second token while the navigation is in
+    // flight, so the form stays busy
+    pressButton();
+    expect(mocks.login).toHaveBeenCalledTimes(1);
+    expect(button.disabled).toBe(true);
+  });
+
+  it("frees the form again when the navigation fails", async () => {
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    mocks.login.mockResolvedValue(response(200));
+    vi.mocked(goto).mockRejectedValueOnce(new Error("navigation superseded"));
+
+    pressButton();
+
+    // the cookie is already set, so the page must not stay on a button that
+    // can never be pressed again
+    await vi.waitFor(() => expect(errorSpy).toHaveBeenCalled());
+    await vi.waitFor(() => expect(button.disabled).toBe(false));
+
+    pressButton();
+    await vi.waitFor(() => expect(mocks.login).toHaveBeenCalledTimes(2));
+    errorSpy.mockRestore();
+  });
+});
