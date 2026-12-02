@@ -225,36 +225,63 @@ async def auth_renew(
         token: Annotated[str, Cookie('alasio_token', '')],
         cookie: SetCookie,
 ):
-    # Electron exemption: only the local Electron network layer can supply
-    # a token present in the backend token table (X-Alasio-Token is
-    # injected by webRequest and never enters the page JS). A matching
-    # token means the request necessarily comes from this machine, so the
-    # password check is skipped entirely (login exists to defend remote
-    # access, not to gate the local client). A stale/damaged JWT cookie
-    # is simply overwritten by the freshly issued one.
+    """
+    Confirm the login session of the calling client, refreshing the cookie
+    of a remote browser.
+
+    Electron exemption: only the local Electron network layer can supply a
+    token present in the backend token table (X-Alasio-Token is injected by
+    webRequest and never enters the page JS). A matching token means the
+    request necessarily comes from this machine, so the password check is
+    skipped entirely (login exists to defend remote access, not to gate the
+    local client).
+
+    That client is answered without a cookie, and no JWT is issued for it:
+    the desktop page is embedded in an iframe of app://bundle, a third-party
+    context where the browser never stores the SameSite=strict login
+    cookie, so it neither sends nor needs one. Its credential is the header
+    token, which the gate and the ws handshake accept in place of the login
+    layer. Issuing a JWT there would mint a credential that bypasses the
+    password, lives for expire_hours and cannot be revoked, for a client
+    that does not even carry it. A stale JWT cookie sent along is ignored.
+
+    Args:
+        request (Request):
+        token (str): The alasio_token cookie, '' when absent
+        cookie (SetCookie):
+
+    Returns:
+        Response | None: 200 without a cookie for the electron exemption, or
+            the refreshed cookie for a remote browser
+
+    Raises:
+        HTTPExceptionJson: 401 without a configured password, or when the
+            cookie of a remote browser is missing / invalid
+    """
+    # Electron exemption: the header token is the credential of that client,
+    # no JWT is issued (see the docstring)
     if token_table.verify_header(request):
-        new = JWT_MANAGER.create()
-    else:
-        # Without a configured password a JWT is only ever issued through
-        # the electron exemption above (v4.16: no password -> only the
-        # local Electron network layer may authenticate). The
-        # no-password auto-issue inside validate_token serves the login
-        # layer (ws handshake / gate middleware) and must not mint
-        # tokens on this endpoint.
-        if not JWT_MANAGER.pwd:
-            raise HTTPExceptionJson(
-                status.HTTP_401_UNAUTHORIZED,
-                err='AUTH_TOKEN_INVALID',
-                headers={'WWW-Authenticate': 'Bearer'},
-            ) from None
-        try:
-            new = JWT_MANAGER.validate_token(token)
-        except jwt.PyJWTError:
-            raise HTTPExceptionJson(
-                status.HTTP_401_UNAUTHORIZED,
-                err='AUTH_TOKEN_INVALID',
-                headers={'WWW-Authenticate': 'Bearer'},
-            ) from None
+        return None
+
+    # Without a configured password a JWT is only ever issued through the
+    # electron exemption above (v4.16: no password -> only the local
+    # Electron network layer may authenticate). The no-password auto-issue
+    # inside validate_token serves the login layer (ws handshake / gate
+    # middleware) and must not mint tokens on this endpoint.
+    if not JWT_MANAGER.pwd:
+        raise HTTPExceptionJson(
+            status.HTTP_401_UNAUTHORIZED,
+            err='AUTH_TOKEN_INVALID',
+            headers={'WWW-Authenticate': 'Bearer'},
+        ) from None
+    try:
+        new = JWT_MANAGER.validate_token(token)
+    except jwt.PyJWTError:
+        raise HTTPExceptionJson(
+            status.HTTP_401_UNAUTHORIZED,
+            err='AUTH_TOKEN_INVALID',
+            headers={'WWW-Authenticate': 'Bearer'},
+        ) from None
 
     # success
     if new:

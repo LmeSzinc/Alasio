@@ -6,13 +6,19 @@ injectable, so the 20s ttl is tested with a fake clock instead of real
 waiting; gc() returns the number of removed codes for assertions.
 """
 
+import json
 import re
 import threading
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
+import trio
+from starlette import status
 
+from alasio.backend.mpipe.token_backend import token_table
+from alasio.backend.ws import renew as renew_module
 from alasio.backend.ws.renew import RenewalCodeManager, RenewalLimitExceeded
+from alasio.ext.starapi.param import HTTPExceptionJson
 
 
 class FakeClock:
@@ -140,6 +146,105 @@ class TestGc:
         clock.advance(30)
         manager.gc()
         assert manager.issue() is not None
+
+
+class TestEndpoint:
+    """
+    Tests for POST /api/ws/renew.
+
+    The route is driven through its starapi ASGI layer, so the electron
+    dependency runs exactly as a request of the backend runs it.
+    """
+
+    TOKEN = 'electron-token'
+
+    @pytest.fixture(autouse=True)
+    def seeded_token_table(self):
+        """The dependency reads the backend token table, a process singleton."""
+        token_table.seed_from_supervisor((self.TOKEN,))
+        yield
+        token_table._tokens.clear()
+
+    @staticmethod
+    def _asgi():
+        """
+        Returns:
+            RequestASGI: The ASGI layer of the /ws/renew route
+        """
+        route, = [route for route in renew_module.router.routes if route.path == '/ws/renew']
+        return route.endpoint
+
+    @staticmethod
+    def _scope(headers):
+        """
+        Args:
+            headers (list[tuple[bytes, bytes]]): Raw request headers
+
+        Returns:
+            dict: The http scope of POST /ws/renew
+        """
+        return {
+            'type': 'http',
+            'method': 'POST',
+            'path': '/ws/renew',
+            'query_string': b'',
+            'headers': headers,
+            'scheme': 'http',
+            'server': ('127.0.0.1', 22267),
+            'client': ('127.0.0.1', 12345),
+            'root_path': '',
+        }
+
+    async def _request(self, headers):
+        """
+        Args:
+            headers (list[tuple[bytes, bytes]]): Raw request headers
+
+        Returns:
+            tuple[int, bytes]: Status code and body
+        """
+        messages = []
+
+        async def receive():
+            # a real server blocks here until the client disconnects
+            await trio.sleep_forever()
+
+        async def send(message):
+            messages.append(message)
+
+        await self._asgi()(self._scope(headers), receive, send)
+        start = next(message for message in messages if message['type'] == 'http.response.start')
+        body = b''.join(message['body'] for message in messages if message['type'] == 'http.response.body')
+        return start['status'], body
+
+    @pytest.mark.trio
+    async def test_electron_token_alone_issues_a_code(self):
+        """
+        The desktop client holds no JWT: its header token alone authorizes
+        the call, and the returned code is redeemable.
+        """
+        status_code, body = await self._request([(b'x-alasio-token', self.TOKEN.encode())])
+
+        assert status_code == 200
+        code = json.loads(body)['code']
+        assert re.fullmatch(r'[0-9a-f]{64}', code)
+        assert renew_module.renewal_manager.redeem(code) is True
+
+    @pytest.mark.trio
+    async def test_without_electron_token_is_refused(self):
+        """A remote browser has no electron token and never obtains R'."""
+        with pytest.raises(HTTPExceptionJson) as excinfo:
+            await self._request([])
+
+        assert excinfo.value.status_code == status.HTTP_403_FORBIDDEN
+
+    @pytest.mark.trio
+    async def test_unknown_electron_token_is_refused(self):
+        """A token outside the backend window is not the desktop client."""
+        with pytest.raises(HTTPExceptionJson) as excinfo:
+            await self._request([(b'x-alasio-token', b'not-in-the-window')])
+
+        assert excinfo.value.status_code == status.HTTP_403_FORBIDDEN
 
 
 class TestConcurrency:

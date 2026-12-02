@@ -5,7 +5,7 @@ import time
 from starlette import status
 from typing_extensions import Annotated
 
-from alasio.backend.auth.deps import require_electron, require_login
+from alasio.backend.auth.deps import require_electron
 from alasio.ext.starapi.param import Depends, HTTPExceptionJson
 from alasio.ext.starapi.router import APIRouter
 
@@ -131,24 +131,25 @@ router = APIRouter('/ws')
 
 @router.post('/renew')
 async def ws_renew(
-    _login: Annotated[None, Depends(require_login)],
     _electron: Annotated[None, Depends(require_electron)],
 ):
     """
     Issue a one-time renewal code R' for the ws 'auth' message.
 
-    Both dependencies are required: require_login proves the user
-    is logged in, require_electron proves the request comes from the
-    local Electron network layer. A remote logged-in user holds a JWT but
-    no electron token, so they can never obtain R' (otherwise they could
-    upgrade their ws connection to electron level).
+    require_electron alone is the whole check: only the local Electron
+    network layer can supply a token present in the backend token table,
+    while a remote browser holds no token at all and is refused with 403.
+    The login layer is not consulted on purpose: the desktop client holds
+    no JWT (POST /api/auth/renew issues none for it), and its credential is
+    the header token, which is the stronger proof anyway. A remote user with
+    a JWT still holds no token and cannot obtain R', so it can never upgrade
+    a ws connection to electron level.
 
     Returns:
         dict: {'code': R'}
 
     Raises:
-        HTTPExceptionJson: 401 without a valid JWT (require_login),
-            403 without a valid electron token (require_electron),
+        HTTPExceptionJson: 403 without a valid electron token,
             429 when the code table is at capacity
     """
     try:

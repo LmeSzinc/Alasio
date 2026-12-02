@@ -1,4 +1,5 @@
 import hashlib
+import json
 import time
 from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
@@ -8,6 +9,7 @@ import pytest
 import trio
 
 from alasio.backend.auth.auth import JwtManager, router
+from alasio.backend.mpipe.token_backend import token_table
 from alasio.ext.starapi.router import StarAPI
 
 # An HS256 key is at least 32 bytes, RFC 7518 Section 3.2: pyjwt warns about a
@@ -293,6 +295,178 @@ class TestLogout:
         # a GET must not end the session: a link or an image could trigger it
         status, _, _ = await _drive(app, self._make_scope(method='GET', path='/api/auth/logout'))
         assert status == 405
+
+
+class TestRenew:
+    """
+    Tests for GET /api/auth/renew: the desktop client is answered without a
+    JWT, a remote browser gets its cookie refreshed.
+
+    The endpoint runs through a starapi app mounted like the backend mounts
+    it, so the cookie injector, the response injector and the exception
+    middleware are exercised exactly as a request of the backend exercises
+    them.
+    """
+
+    ELECTRON_TOKEN = 'electron-token'
+
+    @pytest.fixture(autouse=True)
+    def context(self, monkeypatch):
+        """
+        A fresh manager and a seeded token table per test: the endpoint must
+        never read the user's deploy.yaml / gui.db.
+
+        Yields:
+            JwtManager: The manager the endpoint sees
+        """
+        manager = JwtManager()
+        # instance attributes shadow the cached_property descriptors
+        manager.pwd = PASSWORD
+        manager.secret = SECRET
+        monkeypatch.setattr('alasio.backend.auth.auth.JWT_MANAGER', manager)
+        token_table.seed_from_supervisor((self.ELECTRON_TOKEN,))
+        yield manager
+        token_table._tokens.clear()
+
+    @staticmethod
+    def _app():
+        """
+        Returns:
+            StarAPI: The auth router mounted at /api, as the backend mounts it
+        """
+        app = StarAPI()
+        app.add_router('/api', router)
+        return app
+
+    @staticmethod
+    def _scope(headers):
+        """
+        Args:
+            headers (list[tuple[bytes, bytes]]): Raw request headers
+
+        Returns:
+            dict: The http scope of GET /api/auth/renew
+        """
+        return {
+            'type': 'http',
+            'method': 'GET',
+            'path': '/api/auth/renew',
+            'query_string': b'',
+            'headers': headers,
+            'scheme': 'http',
+            'server': ('127.0.0.1', 22267),
+            'client': ('127.0.0.1', 12345),
+            'root_path': '',
+        }
+
+    async def _call(self, headers=None):
+        """
+        Args:
+            headers (list[tuple[bytes, bytes]] | None): Raw request headers
+
+        Returns:
+            tuple[int, list[tuple[str, str]], bytes]: Status code, headers
+                and body
+        """
+        return await _drive(self._app(), self._scope(headers or []))
+
+    @staticmethod
+    def _cookie(iat):
+        """
+        Build the request headers of a remote browser holding a token
+
+        Args:
+            iat (int): Issued-at timestamp of the token
+
+        Returns:
+            list[tuple[bytes, bytes]]: The request headers
+        """
+        token = jwt.encode(
+            {'sub': SUB, 'iat': iat, 'exp': int(time.time()) + 3600}, SECRET, algorithm='HS256')
+        return [(b'cookie', f'alasio_token={token}'.encode())]
+
+    @staticmethod
+    def _set_cookies(headers):
+        """
+        Args:
+            headers (list[tuple[str, str]]): Response headers
+
+        Returns:
+            list[str]: The Set-Cookie values
+        """
+        return [value for key, value in headers if key == 'set-cookie']
+
+    @pytest.mark.trio
+    async def test_electron_is_answered_without_a_cookie(self):
+        """
+        The desktop client's credential is the header token: the endpoint
+        answers 200 and issues no JWT at all.
+        """
+        status, headers, body = await self._call(
+            [(b'x-alasio-token', self.ELECTRON_TOKEN.encode())])
+
+        assert status == 200
+        assert body == b'null'
+        assert self._set_cookies(headers) == []
+
+    @pytest.mark.trio
+    async def test_electron_ignores_a_stale_cookie(self):
+        """
+        A leftover JWT cookie of an older version is neither validated nor
+        refreshed for the electron client: the header token decides, and its
+        presence must not turn into a 401 either.
+        """
+        status, headers, _ = await self._call([
+            (b'x-alasio-token', self.ELECTRON_TOKEN.encode()),
+            (b'cookie', b'alasio_token=not-a-jwt'),
+        ])
+
+        assert status == 200
+        assert self._set_cookies(headers) == []
+
+    @pytest.mark.trio
+    async def test_remote_without_cookie_is_refused(self):
+        """A remote browser holds no header token and no cookie."""
+        status, _, body = await self._call()
+
+        assert status == 401
+        assert json.loads(body) == {'err': 'AUTH_TOKEN_INVALID'}
+
+    @pytest.mark.trio
+    async def test_remote_fresh_cookie_keeps_the_current_token(self):
+        """A token issued within the renew window is not re-issued."""
+        status, headers, _ = await self._call(self._cookie(int(time.time())))
+
+        assert status == 200
+        assert self._set_cookies(headers) == []
+
+    @pytest.mark.trio
+    async def test_remote_old_cookie_is_refreshed(self):
+        """A token older than the renew window gets a fresh cookie."""
+        old_iat = int(time.time()) - 2 * 3600
+        status, headers, _ = await self._call(self._cookie(old_iat))
+
+        assert status == 200
+        cookies = self._set_cookies(headers)
+        assert len(cookies) == 1
+        name, _, value = cookies[0].partition('=')
+        assert name == 'alasio_token'
+        data = jwt.decode(value.partition(';')[0], SECRET, algorithms=['HS256'])
+        assert data['sub'] == SUB
+        assert data['iat'] > old_iat
+
+    @pytest.mark.trio
+    async def test_no_password_without_electron_is_refused(self, context, monkeypatch):
+        """
+        Without a configured password the endpoint must not mint a token for
+        a caller that is not the local Electron client.
+        """
+        monkeypatch.setitem(context.__dict__, 'pwd', '')
+
+        status, _, body = await self._call()
+
+        assert status == 401
+        assert json.loads(body) == {'err': 'AUTH_TOKEN_INVALID'}
 
 
 async def _drive(asgi, scope):

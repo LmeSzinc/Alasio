@@ -299,8 +299,8 @@ def create_app():
     # Builtin APIs
     app.add_router('/api', auth.router)
 
-    # Renewal code endpoint: POST /api/ws/renew (require_login +
-    # require_electron), mounted after the auth router
+    # Renewal code endpoint: POST /api/ws/renew (require_electron),
+    # mounted after the auth router
     app.add_router('/api', ws_renew.router)
 
     # Global websocket

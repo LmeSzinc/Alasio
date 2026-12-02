@@ -1,4 +1,3 @@
-import jwt
 from starlette import status
 from starlette.requests import Request
 
@@ -10,8 +9,12 @@ async def require_electron(request: Request):
     """
     Electron-layer dependency: the request must carry a valid
     X-Alasio-Token (injected by the Electron main process webRequest;
-    verified against the backend token table). Orthogonal to
-    require_login: this checks the electron token only, not the JWT.
+    verified against the backend token table).
+
+    This is the desktop client's whole credential: it holds no JWT (the
+    login layer would only ever be needed for the cookie a third-party
+    iframe cannot store). Remote browsers hold no such token at all, so
+    this dependency alone refuses them.
 
     Args:
         request (Request):
@@ -24,28 +27,3 @@ async def require_electron(request: Request):
             status_code=status.HTTP_403_FORBIDDEN,
             err='AUTH_ELECTRON_ONLY',
         )
-
-
-async def require_login(request: Request):
-    """
-    Login-layer dependency: the request must carry a valid JWT in the
-    alasio_token cookie. Orthogonal to require_electron: this checks the
-    JWT only, not the electron token.
-
-    Args:
-        request (Request):
-
-    Raises:
-        HTTPExceptionJson: 401 when the JWT cookie is missing or invalid
-    """
-    from alasio.backend.auth.auth import JWT_MANAGER
-
-    token = request.cookies.get('alasio_token', '')
-    try:
-        JWT_MANAGER.validate_token(token)
-    except jwt.PyJWTError:
-        raise HTTPExceptionJson(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            err='AUTH_TOKEN_INVALID',
-            headers={'WWW-Authenticate': 'Bearer'},
-        ) from None
