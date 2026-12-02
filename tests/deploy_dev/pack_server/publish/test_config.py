@@ -9,6 +9,7 @@ YamlConfig of the project.
 
 import msgspec
 import pytest
+from msgspecerror import ErrorType
 
 from alasio.deploy_dev.pack_server.model import (
     ConfigError, CosRemote, PackRepoConfig, PackRepoModel, RepoConfig, WebDavRemote, require_valid
@@ -168,18 +169,28 @@ class TestPublishConfig:
         with pytest.raises(ConfigError, match='Concurrency'):
             require_valid(config)
 
-    def test_an_unknown_field_drops_the_remote_and_names_itself(self, fs, run_dir):
-        """A typo that drops the whole map is reported by its own name.
+    def test_an_unknown_field_is_refused_and_names_itself(self, fs, run_dir):
+        """A typo that breaks the repair is reported by its own name.
 
-        A struct fails as a whole, so the remote with the unknown field is
-        dropped: a run that trusted the result would publish nowhere and report
-        success, which is what require_valid() refuses.
+        msgspecerror repairs the file by deleting the key the model does not
+        declare: a newer version keeps the remote without that key, an earlier
+        one drops the whole remote with it. Neither result is a value a run can
+        trust -- the operator may have meant a setting that is now gone -- so
+        require_valid() refuses the file, and the error names the typo.
         """
         write_text(run_dir, REPO_TEXT + '    Typo: 1\n')
         config = PackRepoConfig(CONFIG_FILE)
-        assert config.data.Publish == {}
         with pytest.raises(ConfigError, match='Typo'):
             require_valid(config)
+        # the repair deleted the key, or the remote the key belongs to
+        assert set(config.data.Publish) in ({REMOTE}, set())
+        publish = msgspec.to_builtins(config.data.Publish)
+        assert all('Typo' not in remote for remote in publish.values())
+        # the error names the remote and the key, whatever repair was done
+        assert len(config.errors) == 1
+        error = config.errors[0]
+        assert error.type is ErrorType.UNKNOWN_FIELD
+        assert error.loc == ('Publish', REMOTE, 'Typo')
 
     def test_an_unknown_driver_is_refused(self, fs, run_dir):
         """A remote of a driver that does not exist is not dropped silently."""

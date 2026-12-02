@@ -9,6 +9,7 @@ the reader refuses an empty one and the users do not check them again.
 """
 import msgspec
 import pytest
+from msgspecerror import ErrorType
 
 from alasio.deploy_dev.pack_server import model
 from alasio.deploy_dev.pack_server.gate import RunDirError, check_run_dir
@@ -286,11 +287,18 @@ Lookback:
 """)
         with logger.mock_capture_writer() as capture:
             config = PackRepoConfig(FILE)
+        assert len(config.errors) == 1
+        # the line carries the error as the installed msgspecerror reports it: a
+        # newer version adds the located value and the resolution flags to it
+        error, = config.errors
         assert capture.concat() == f"""\
-WARNING | Invalid pack config value: ErrorInfo(msg="Invalid enum value 'parent-1' - at `$.Lookback.Parent`", type=<ErrorType.INVALID_ENUM_VALUE>, loc=('Lookback', 'Parent'), ctx=ErrorCtx()), file={run_dir}/config/LmeSzinc_AzurLaneAutoScript.yaml
+WARNING | Invalid pack config value: {error}, file={run_dir}/config/LmeSzinc_AzurLaneAutoScript.yaml
 INFO | Write config {run_dir}/config/LmeSzinc_AzurLaneAutoScript.yaml
 """
-        assert len(config.errors) == 1
+        # the fields every version of the library reports
+        assert error.msg == "Invalid enum value 'parent-1' - at `$.Lookback.Parent`"
+        assert error.type is ErrorType.INVALID_ENUM_VALUE
+        assert error.loc == ('Lookback', 'Parent')
         assert config.data.Lookback.Parent == 'parent-all'
 
     def test_read_valid_file_keeps_content(self, fs, run_dir):
@@ -442,12 +450,19 @@ Lookback:
 """)
         with logger.mock_capture_writer() as capture:
             config = PackRepoConfig(FILE)
+        assert len(config.errors) == 1
         # the error is logged with the file name, the file is named by the caller
+        error, = config.errors
         assert capture.concat() == f"""\
-WARNING | Invalid pack config value: ErrorInfo(msg='Expected `int`, got `str` - at `$.Lookback.MaxCommitDay`', type=<ErrorType.TYPE_MISMATCH>, loc=('Lookback', 'MaxCommitDay'), ctx=ErrorCtx(expected='int', got='str')), file={run_dir}/config/LmeSzinc_AzurLaneAutoScript.yaml
+WARNING | Invalid pack config value: {error}, file={run_dir}/config/LmeSzinc_AzurLaneAutoScript.yaml
 INFO | Write config {run_dir}/config/LmeSzinc_AzurLaneAutoScript.yaml
 """
-        assert len(config.errors) == 1
+        # the fields every version of the library reports
+        assert error.msg == 'Expected `int`, got `str` - at `$.Lookback.MaxCommitDay`'
+        assert error.type is ErrorType.TYPE_MISMATCH
+        assert error.loc == ('Lookback', 'MaxCommitDay')
+        assert error.ctx.expected == 'int'
+        assert error.ctx.got == 'str'
         assert config.data.Lookback.MaxCommitDay == 90
         # the file is written back with the default value
         expected = PackRepoModel(Repo=RepoConfig(
