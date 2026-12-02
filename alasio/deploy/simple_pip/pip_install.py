@@ -19,6 +19,11 @@ platform tags of its filename, its WHEEL metadata). The caller decides what
 is installed where, the installer reproduces the result of the installation
 only, see the known limitations of SimplePip.
 
+The .py files are compiled by the interpreter of the target environment, not
+by the interpreter running the installer: the .pyc files of one python
+version are invisible to another one. An installation needs the target
+interpreter, SimplePip.from_python() probes it, see install().
+
 Usage:
     python -m alasio.deploy.simple_pip.pip_install demo-1.0-py3-none-any.whl
     python -m alasio.deploy.simple_pip.pip_install --python D:/toolkit/python.exe demo-1.0-py3-none-any.whl
@@ -28,17 +33,19 @@ Usage:
     pip.install(wheel)
 """
 import argparse
+import json
 import os
-import py_compile
 import stat
 import sys
 import zipfile
 
 from alasio.backport import removeprefix, removesuffix
+from alasio.deploy.simple_pip import compile_batch
 from alasio.deploy.simple_pip.pyc import pyc_path
 from alasio.deploy.simple_pip.python_probe import PythonProbe, Scheme, prefix_of
 from alasio.deploy.simple_pip.whl_record import RecordEntry, RecordManager
 from alasio.ext.cache import cached_property
+from alasio.ext.concurrent.cmd import CmdlineError, run_cmd
 from alasio.ext.concurrent.threadpool import THREAD_POOL
 from alasio.ext.path import PathStr
 from alasio.ext.path.calc import is_abspath, subpath_to, to_posix
@@ -47,6 +54,75 @@ from alasio.logger import logger
 # Categories of the .data directory of a wheel, PEP 427 maps the files of a
 # wheel to the keys of the install scheme of the environment. Same keys as pip.
 DATA_CATEGORIES = ('purelib', 'platlib', 'scripts', 'data', 'headers')
+
+
+def run_compile_batch(python_executable, jobs):
+    """
+    Compile the sources of an installation with the target interpreter.
+
+    The whole list of files is compiled by one process of the target
+    interpreter (compile_batch.py): the .pyc files of a python version are
+    invisible to another one, and a process per file would pay the start of
+    an interpreter per file. The job list is handed over as one json
+    document on stdin, the result is read from the json line of stdout.
+    The result names the files themselves, it is never paired with the job
+    list by position: a result that misses an entry can not make the caller
+    index a shorter list.
+
+    Args:
+        python_executable (str): Python executable of the environment the
+            installation is made for, see SimplePip.from_python()
+        jobs (list[list[str]]): [source, cfile, dfile, pyc] of every file to
+            compile, the paths are resolved by the caller, pyc is the path
+            of the .pyc file relative to site-packages
+
+    Returns:
+        dict: "compiled" (list[str]) pyc paths of the files written,
+            "failures" (list[list]) pairs of the dfile and the reason of
+            the failure
+
+    Raises:
+        ValueError: If the interpreter can not be run, or its output can not
+            be read
+    """
+    payload = json.dumps({'optimize': sys.flags.optimize, 'files': jobs})
+    # The whole batch of a large distribution is compiled by one process
+    timeout = 600
+    try:
+        output = run_cmd(
+            [python_executable, '-I', compile_batch.__file__],
+            input=payload, timeout=timeout).stdout
+    except CmdlineError as e:
+        raise ValueError(f'Failed to compile with {python_executable}: {e}')
+
+    # The command line environment of the target may print output of its own,
+    # only the line tagged with the tag of the compile script is read
+    tag = compile_batch.TAG
+    for row in (output or '').splitlines():
+        if not row.startswith(tag):
+            continue
+        row = removeprefix(row, tag).strip()
+        try:
+            result = json.loads(row)
+        except json.JSONDecodeError:
+            raise ValueError(f'Invalid compile output: "{row}"')
+        if not isinstance(result, dict):
+            raise ValueError(f'Invalid compile output: "{row}"')
+        compiled = result.get('compiled')
+        failures = result.get('failures')
+        if not isinstance(compiled, list) or not isinstance(failures, list):
+            raise ValueError(f'Invalid compile output: "{row}"')
+        if not all(isinstance(path, str) and path for path in compiled):
+            raise ValueError(f'Invalid compile output: "{row}"')
+        if not all(
+            isinstance(item, list) and len(item) == 2
+            and isinstance(item[0], str) and isinstance(item[1], str)
+            for item in failures
+        ):
+            raise ValueError(f'Invalid compile output: "{row}"')
+        return result
+
+    raise ValueError(f'No compile output of {python_executable}')
 
 
 def assert_inside(root, path):
@@ -309,8 +385,13 @@ class SimplePip:
     installed file with the checksum of its content, so pip can uninstall
     the installation ("pip uninstall", "pip show -f").
 
-    The environment is a directory of a python environment, the site-packages
-    of an environment running this process or of another one, see from_python().
+    The environment is the environment of a python interpreter, the one
+    running this process or another one: from_python() and from_current()
+    probe an interpreter and are the entry points of this class. The prefix
+    of the environment and its install scheme are derived from the layout of
+    site-packages, see prefix_of and Scheme.from_layout. An installation
+    needs the interpreter of that environment: it compiles the .pyc files of
+    the distribution, see install() and run_compile_batch().
 
     Known limitations:
         - the console scripts declared in entry_points.txt are not generated,
@@ -319,32 +400,43 @@ class SimplePip:
           .egg-info installations of setuptools are not
 
     Attributes:
+        python_executable (str): Python executable of the environment, it
+            compiles the .pyc files of an installation
         site_packages (PathStr): Path of the site-packages directory, posix style
         prefix (PathStr): Path of the environment root, the bound of the
-            directories an uninstallation may remove, posix style
+            directories an uninstallation may remove, posix style, derived
+            from the layout of site-packages (see prefix_of)
         scheme (Scheme): Install scheme of the environment, where the
-            categories of the .data directory of a wheel are installed to
+            categories of the .data directory of a wheel are installed to,
+            derived from the layout of site-packages (see Scheme.from_layout)
+        cache_tag (str | None): Cache tag of the .pyc files of the
+            environment, e.g. "cpython-311", None when the interpreter did
+            not report one
     """
 
-    def __init__(self, site_packages, prefix=None, scheme=None):
+    def __init__(self, python_executable, site_packages, cache_tag=None):
         """
+        Use from_python() or from_current() instead of calling the
+        constructor: an environment is read from its interpreter.
+
         Args:
+            python_executable (str): Python executable of the environment, it
+                compiles the .pyc files of an installation
             site_packages (str | PathStr): Path of the site-packages directory,
                 a native path is accepted, it is normalized to the posix style,
                 a posix path without a drive is a path of the current drive on
                 Windows
-            prefix (str | PathStr): Root of the python environment. Defaults to
-                None, derived from the layout of site-packages (see prefix_of),
-                from_python() passes the sys.prefix of the interpreter it probed,
-                the posix style of site_packages applies to it as well
-            scheme (Scheme): Install scheme of the environment. Defaults to
-                None, derived from the layout of site-packages (see
-                Scheme.from_layout), from_python() passes the scheme of the
+            cache_tag (str): Cache tag of the .pyc files of the environment.
+                Defaults to None, from_python() passes the tag of the
                 interpreter it probed
 
         Raises:
-            ValueError: If site_packages or prefix is not an absolute path
+            ValueError: If python_executable is empty, or site_packages is
+                not an absolute path
         """
+        if not python_executable:
+            raise ValueError('python_executable is required')
+        self.python_executable = python_executable
         site_packages = PathStr.new(site_packages)
         # The paths of this module are posix style: an environment of Windows
         # keeps its drive (E:/envs/alasio/Lib/site-packages), an environment of
@@ -355,28 +447,19 @@ class SimplePip:
         if not is_abspath(site_packages):
             raise ValueError(f'site-packages is not an absolute path: "{site_packages}"')
         self.site_packages = site_packages
-
-        if prefix is None:
-            self.prefix = prefix_of(site_packages)
-        else:
-            prefix = PathStr.new(prefix)
-            if not is_abspath(prefix):
-                raise ValueError(f'prefix is not an absolute path: "{prefix}"')
-            self.prefix = prefix
-
-        if scheme is None:
-            self.scheme = Scheme.from_layout(site_packages, prefix=self.prefix)
-        else:
-            self.scheme = scheme
+        self.prefix = prefix_of(site_packages)
+        self.scheme = Scheme.from_layout(site_packages, prefix=self.prefix)
+        self.cache_tag = cache_tag
 
     @classmethod
     def from_python(cls, python_executable):
         """
         Create a SimplePip of the environment of a python executable.
 
-        The interpreter is probed once for the paths of its own environment
-        (PythonProbe): the site-packages directory to install to, the prefix
-        of the environment and its install scheme.
+        The interpreter is probed once for the environment of its packages
+        (PythonProbe): the site-packages directory to install to and the
+        cache tag of its bytecode, the prefix and the install scheme are
+        derived from the layout of that directory.
 
         Args:
             python_executable (str): Path of the python executable of the
@@ -386,11 +469,50 @@ class SimplePip:
             SimplePip:
 
         Raises:
-            ValueError: If the interpreter can not be probed, or its output
-                holds no site-packages directory
+            ValueError: If the interpreter can not be probed, its output
+                holds no site-packages directory, or no cache tag
         """
-        probe = PythonProbe.from_python(python_executable)
-        return cls(probe.site_packages, prefix=probe.prefix, scheme=probe.scheme)
+        return cls._from_probe(PythonProbe.from_python(python_executable))
+
+    @classmethod
+    def from_current(cls):
+        """
+        Create a SimplePip of the environment of the interpreter running this
+        process.
+
+        The environment is read in process, the interpreter is not started as
+        a subprocess (see PythonProbe.from_current).
+
+        Returns:
+            SimplePip:
+
+        Raises:
+            ValueError: If the interpreter reports no site-packages directory
+                or no cache tag
+        """
+        return cls._from_probe(PythonProbe.from_current())
+
+    @classmethod
+    def _from_probe(cls, probe):
+        """
+        Create a SimplePip from the probe of the target interpreter.
+
+        Args:
+            probe (PythonProbe): Probe of the environment to install to
+
+        Returns:
+            SimplePip:
+
+        Raises:
+            ValueError: If the probe holds no cache tag
+        """
+        if not probe.cache_tag:
+            raise ValueError(
+                f'Failed to get cache tag from {probe.python_executable}, '
+                f'the pyc files of the environment can not be compiled')
+        return cls(
+            probe.python_executable, probe.site_packages,
+            cache_tag=probe.cache_tag)
 
     @property
     def dist_info(self) -> "dict[str, PathStr]":
@@ -479,16 +601,29 @@ class SimplePip:
         refused while the previous installation of the distribution is still
         in place.
 
+        The .py files are compiled by the interpreter of the environment, the
+        installer runs it on the whole batch of the wheel (see
+        run_compile_batch). An environment whose interpreter reported no
+        cache tag can not compile the installation, it is refused before the
+        environment is touched: a distribution without its bytecode would be
+        a different installation.
+
         Args:
             wheel (str | PathStr): Path of the .whl file
 
         Raises:
             ValueError: If the wheel is invalid, e.g. it holds no or several
                 .dist-info directories, an unknown .data category, or a file
-                outside of the install directory
+                outside of the install directory; or the environment holds
+                no cache tag (see SimplePip.from_python)
             FileNotFoundError: If the wheel does not exist
             zipfile.BadZipFile: If the wheel is not a zip file
         """
+        if not self.cache_tag:
+            raise ValueError(
+                'No cache tag of the target interpreter, the pyc files of an '
+                'installation are named after it: create the installer with '
+                'SimplePip.from_python() or SimplePip.from_current()')
         wheel = PathStr.new(wheel)
         with THREAD_POOL.wait_jobs() as pool:
             with zipfile.ZipFile(wheel, 'r') as zf:
@@ -524,12 +659,11 @@ class SimplePip:
                     record_rel_path = to_posix(os.path.relpath(target, self.site_packages))
                     record.add_content(record_rel_path, data)
 
-        # 7. Compile .py files
+        # 7. Compile .py files with the interpreter of the target environment
         files = list(record.iter_py_files())
         logger.info(f'Compiling {len(files)} py files')
-        with THREAD_POOL.wait_jobs() as pool:
-            for entry in files:
-                pool.start_thread_soon(self._create_pyc, record, entry.path)
+        if files:
+            self._compile_pyc(record, files)
 
         # 8. Write INSTALLER
         installer_rel_path = f'{dist_info_folder}/INSTALLER'
@@ -686,33 +820,44 @@ class SimplePip:
         if executable:
             os.chmod(target, os.stat(target).st_mode | 0o111)
 
-    def _create_pyc(self, record, path):
+    def _compile_pyc(self, record, files):
         """
-        Compile a .py file of the installation and record the .pyc file.
+        Compile the .py files of an installation and record the .pyc files.
 
-        The .pyc file is recorded without checksum and size, pip does the
-        same, the file is regenerated by python when the source changes.
-        Like pip, the .py files are compiled at install time, so that the
-        first import does not need to write to site-packages.
+        The whole list of files is prepared first and compiled by one process
+        of the target interpreter, not a process per file. The .pyc file of a
+        source is named after the cache tag of the target, the interpreter
+        reading the installation finds it without recompiling the source.
+        The .pyc files are recorded without checksum and size, pip does the
+        same, python regenerates a .pyc file whose source changed.
+
+        A failure is not an error of the installation, pip compiles best
+        effort as well: a file that does not compile (e.g. the source of
+        another python version) stays without bytecode and python compiles it
+        at the first import, which reports the real error then.
 
         Args:
             record (RecordManager): RECORD of the installation
-            path (str): Path of the .py file, relative to site-packages
+            files (list[RecordEntry]): .py files to compile
         """
-        py_file = str(self.site_packages / path)
+        jobs = []
+        for entry in files:
+            path = entry.path
+            py_file = str(self.site_packages / path)
+            pyc_file = pyc_path(py_file, cache_tag=self.cache_tag)
+            pyc_rel = to_posix(os.path.relpath(pyc_file, self.site_packages))
+            jobs.append([py_file, pyc_file, path, pyc_rel])
+
         try:
-            # The in-tree name of the installation, see pyc_path() for why it is
-            # not importlib.util.cache_from_source()
-            pyc_file = pyc_path(py_file)
-            py_compile.compile(py_file, cfile=pyc_file, dfile=path)
-        except Exception as e:
-            # Some .py files might not be compilable (e.g. templates, incomplete scripts)
-            logger.warning(f'Failed to compile {path}: {e}')
+            result = run_compile_batch(self.python_executable, jobs)
+        except ValueError as e:
+            logger.warning(f'Failed to compile {len(jobs)} py files: {e}')
             return
 
-        # Add .pyc to record
-        rel_pyc = to_posix(os.path.relpath(pyc_file, self.site_packages))
-        record.add_content(rel_pyc, None)
+        for path, reason in result['failures']:
+            logger.warning(f'Failed to compile {path}: {reason}')
+        for pyc_rel in result['compiled']:
+            record.add_content(pyc_rel, None)
 
 
 def main():
@@ -721,10 +866,12 @@ def main():
     interpreter.
 
     The environment is the one of the running interpreter unless another one
-    is named: --python probes the environment of that interpreter (see
-    PythonProbe.from_python), --site-packages installs into the given
-    site-packages directory without probing an interpreter, e.g. for a tree
-    of an other device whose python can not be run.
+    is named: from_current() reads the environment of this process, no probe
+    process is started; --python probes the environment of that interpreter
+    instead (see PythonProbe.from_python), and the probed interpreter compiles
+    the .pyc files of the installation. There is no installation without an
+    interpreter: an environment whose python can not be run can not compile
+    the bytecode its packages need.
 
     Raises:
         SystemExit: If the arguments are invalid, the target environment can
@@ -737,31 +884,19 @@ def main():
         'wheel', nargs='+',
         help='path of the .whl file to install, one or more',
     )
-    target = parser.add_mutually_exclusive_group()
-    target.add_argument(
+    parser.add_argument(
         '--python',
         help='python executable of the environment to install to, default to the running interpreter',
     )
-    target.add_argument(
-        '--site-packages',
-        help='site-packages directory of the environment to install to, no interpreter is probed',
-    )
-    parser.add_argument(
-        '--prefix',
-        help='root of the environment to install to, only with --site-packages, '
-             'derived from the layout of site-packages by default',
-    )
     args = parser.parse_args()
-    if args.prefix and not args.site_packages:
-        parser.error('--prefix requires --site-packages')
 
     try:
-        if args.site_packages:
-            pip = SimplePip(args.site_packages, prefix=args.prefix)
-        else:
-            pip = SimplePip.from_python(args.python or sys.executable)
+        pip = SimplePip.from_python(args.python) if args.python else SimplePip.from_current()
     except ValueError as e:
+        # parser.error() exits the process, the return is for the reader: no
+        # installer exists when the environment can not be read
         parser.error(str(e))
+        return
 
     for wheel in args.wheel:
         try:

@@ -5,6 +5,10 @@ import pytest
 from alasio.deploy.simple_pip import cleanup_folder
 from alasio.deploy.simple_pip.cleanup_folder import CleanupByPreserved, CleanupFolder
 
+pytestmark = [
+    pytest.mark.parallel,
+]
+
 
 def folder_chain(depth):
     """

@@ -11,6 +11,10 @@ from alasio.ext.path.atomic import IS_WINDOWS
 from alasio.logger import logger
 from alasio.testing.filesystem import fs  # noqa: F401
 
+pytestmark = [
+    pytest.mark.parallel,
+]
+
 # Root of the tests, a site-packages look-alike
 SITE = '/env/Lib/site-packages'
 

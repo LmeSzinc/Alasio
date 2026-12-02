@@ -15,6 +15,10 @@ from alasio.deploy.simple_pip.pip_list import PipList
 from alasio.logger import logger
 from alasio.testing.filesystem import fs  # noqa: F401
 
+pytestmark = [
+    pytest.mark.parallel,
+]
+
 # Root of the tests, a site-packages look-alike
 SITE = '/env/Lib/site-packages'
 

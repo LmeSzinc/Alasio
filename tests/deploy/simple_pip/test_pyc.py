@@ -6,6 +6,10 @@ import pytest
 from alasio.deploy.simple_pip.pyc import pyc_path
 from alasio.ext.path import PathStr
 
+pytestmark = [
+    pytest.mark.parallel,
+]
+
 
 class TestPycPath:
     """The bytecode of a source is cached in the __pycache__ folder of the source, PEP 3147."""

@@ -18,7 +18,7 @@ pack, and the index pack, which no older ledger can patch, is read from the
 front of the full pack.
 """
 import os
-import py_compile
+import sys
 
 import pytest
 import trio
@@ -29,6 +29,7 @@ from alasio.deploy.pack.decode_base import PackDecodeBase
 from alasio.deploy.pack.job import DeployJob
 from alasio.deploy.pack.packdep import decode_packdep
 from alasio.deploy.pack.server_file import LatestInfo
+from alasio.deploy.simple_pip import pip_install
 from alasio.deploy.simple_pip.pip_install import SimplePip
 from alasio.deploy_dev.pack_server.model import LookbackConfig, PackRepoModel, RepoConfig
 from alasio.deploy_dev.pack_server.repo import Repo
@@ -208,10 +209,13 @@ async def test_the_update_takes_the_delta_and_the_index_section(fs, run_dir, mon
     The version of the installation is the version the update pack is asked
     for, and the flow reads the packs of the channel and nothing else.
     """
-    # the pyc of a pip install is written into the fake filesystem, which the
-    # real compiler cannot do; SQLite opens its file in the C library, which
-    # cannot see it either
-    monkeypatch.setattr(py_compile, 'compile', lambda *a, **k: None)
+    # the pyc files of an install are compiled by the target interpreter, a
+    # real process can not read the fake filesystem: the batch runner writes
+    # nothing and reports no file compiled; SQLite opens its file in the C
+    # library, which cannot see the fake filesystem either
+    monkeypatch.setattr(
+        pip_install, 'run_compile_batch',
+        lambda python_executable, jobs, **kwargs: {'compiled': [], 'failures': []})
     monkeypatch.setattr(job_module, 'SQLiteFileLock', MemoryLock)
 
     mirror = MockMirror()
@@ -230,7 +234,9 @@ async def test_the_update_takes_the_delta_and_the_index_section(fs, run_dir, mon
     assert wheels, 'the run did not publish the wheel of the dependency'
     site = PathStr.new('/site')
     fs.create_dir(site)
-    SimplePip(site).install(wheels[0])
+    SimplePip(
+        sys.executable, site,
+        cache_tag=sys.implementation.cache_tag).install(wheels[0])
     assert not os.path.exists(PathStr.new(join_path(site, '.pack', DEP, 'index.pack')))
 
     # the next run of the pack server publishes the version that declares the

@@ -22,7 +22,7 @@ PYCACHE = '__pycache__'
 PYC_SUFFIX = '.pyc'
 
 
-def pyc_path(py_file, optimization=None):
+def pyc_path(py_file, optimization=None, cache_tag=None):
     """
     Path of the bytecode file python caches for a source file, PEP 3147.
 
@@ -41,6 +41,10 @@ def pyc_path(py_file, optimization=None):
             optimization names, e.g. 1 gives "core.cpython-38.opt-1.pyc".
             Defaults to None, use the level of the running interpreter
             (sys.flags.optimize), like cache_from_source()
+        cache_tag (str): Cache tag of the interpreter the .pyc file belongs
+            to, e.g. "cpython-311". Defaults to None, use the tag of the
+            running interpreter: an installation of another environment
+            passes the tag of its target (see PythonProbe.cache_tag)
 
     Returns:
         str: Posix path of the .pyc file, e.g. "demo/__pycache__/core.cpython-38.pyc"
@@ -57,9 +61,11 @@ def pyc_path(py_file, optimization=None):
 
     if optimization is None:
         optimization = sys.flags.optimize
+    if cache_tag is None:
+        cache_tag = sys.implementation.cache_tag
     # 0 and "" are the level without any optimization
     optimize = f'.opt-{optimization}' if optimization not in ('', 0) else ''
-    cache = f'{stem}.{sys.implementation.cache_tag}{optimize}{PYC_SUFFIX}'
+    cache = f'{stem}.{cache_tag}{optimize}{PYC_SUFFIX}'
     if sep:
         return f'{folder}/{PYCACHE}/{cache}'
     return f'{PYCACHE}/{cache}'

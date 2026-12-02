@@ -14,12 +14,12 @@ here are imported by the tests the way tests/deploy_dev/pack does it:
 import base64
 import hashlib
 import os
-import py_compile
+import sys
 import zipfile
 
 import pytest
 
-from alasio.deploy.simple_pip.pip_install import DistInfo
+from alasio.deploy.simple_pip.pip_install import DistInfo, SimplePip
 from alasio.ext.path.calc import joinpath
 from alasio.ext.path.iter import iter_files, iter_folders
 from alasio.logger.writer import LogWriter
@@ -34,6 +34,11 @@ ENV_ROOT_REL = '/env'
 SITE_BRANCH_REL = 'Lib/site-packages' if IS_WINDOWS else 'lib/python3.8/site-packages'
 SITE_PACKAGES_REL = f'{ENV_ROOT_REL}/{SITE_BRANCH_REL}'
 SCRIPTS_DIR = 'Scripts' if IS_WINDOWS else 'bin'
+# Target interpreter of the tests. The installers compile with the interpreter
+# of the environment they install into, the fake filesystem can not be read by
+# a real process: the tests name a target and pyc_compile fakes the compile.
+TARGET_PYTHON = 'python.exe'
+TARGET_CACHE_TAG = sys.implementation.cache_tag
 
 
 def sha256_record(content):
@@ -278,21 +283,36 @@ def mute_log_file():
 @pytest.fixture
 def pyc_compile(monkeypatch):
     """
-    Patch py_compile.compile() into a stub writing a dummy .pyc file.
+    Give the installer a target interpreter and fake its compile.
 
-    py_compile reads the source of a file with the builtin open() captured
-    by the tokenize module, so a source of the fake filesystem can not be
-    read by it. The stub keeps the path computation of the installation
-    under test, only the bytes of the .pyc are not real ones.
+    SimplePip is built for the environment of an interpreter, the tests of
+    the fake filesystem have no real interpreter to probe: this fixture
+    supplies TARGET_PYTHON and TARGET_CACHE_TAG to the constructor, so the
+    tests keep building the installer from their fake site-packages, and
+    replaces the batch runner with a stub writing a dummy .pyc file per job,
+    the path computation of the installation stays under test.
     """
-    def compile_stub(py_file, cfile=None, dfile=None, **kwargs):
-        # py_compile creates the directory of the .pyc file, e.g. the
-        # __pycache__ of the source, the stub does the same
-        directory = os.path.dirname(cfile)
-        if directory:
-            os.makedirs(directory, exist_ok=True)
-        with open(cfile, 'wb') as f:
-            f.write(b'\x00' * 16)
-        return cfile
+    original_init = SimplePip.__init__
 
-    monkeypatch.setattr(py_compile, 'compile', compile_stub)
+    def init(self, site_packages, cache_tag=None):
+        original_init(
+            self, TARGET_PYTHON, site_packages,
+            cache_tag=cache_tag or TARGET_CACHE_TAG)
+
+    monkeypatch.setattr(SimplePip, '__init__', init)
+
+    def run_compile_batch(python_executable, jobs, **kwargs):
+        compiled = []
+        for source, cfile, dfile, pyc in jobs:
+            # py_compile creates the directory of the .pyc file, e.g. the
+            # __pycache__ of the source, the stub does the same
+            directory = os.path.dirname(cfile)
+            if directory:
+                os.makedirs(directory, exist_ok=True)
+            with open(cfile, 'wb') as f:
+                f.write(b'\x00' * 16)
+            compiled.append(pyc)
+        return {'compiled': compiled, 'failures': []}
+
+    monkeypatch.setattr(
+        'alasio.deploy.simple_pip.pip_install.run_compile_batch', run_compile_batch)

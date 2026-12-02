@@ -617,7 +617,7 @@ class TestPipConformance:
         assert [row for row in installed_rows if row not in pyc_rows] == \
             pack.tree[record].content.decode('utf-8').splitlines()
 
-    def test_record_matches_simple_pip(self, fs):
+    def test_record_matches_simple_pip(self, fs, pyc_compile):
         """The RECORD of the pack is the RECORD of an installation, byte for byte.
 
         The wheel carries no .py file: an installation compiles nothing, so

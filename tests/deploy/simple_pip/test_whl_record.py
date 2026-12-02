@@ -5,6 +5,10 @@ import pytest
 from alasio.deploy.simple_pip.whl_record import RecordEntry, RecordManager, sha256_checksum
 from alasio.testing.filesystem import fs  # noqa: F401
 
+pytestmark = [
+    pytest.mark.parallel,
+]
+
 
 class TestSha256Checksum:
     @pytest.mark.parametrize("content, expected", [

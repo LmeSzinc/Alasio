@@ -10,6 +10,10 @@ from tests.deploy.simple_pip.conftest import (
     site_branch, site_packages
 )
 
+pytestmark = [
+    pytest.mark.parallel,
+]
+
 # RECORD path of the script installed outside of site-packages
 TOOL = outside(f'{SCRIPTS_DIR}/demo-tool')
 
