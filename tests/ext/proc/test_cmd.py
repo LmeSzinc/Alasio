@@ -15,6 +15,7 @@ import os
 import subprocess
 import sys
 import time
+from types import SimpleNamespace
 
 import psutil
 import pytest
@@ -189,3 +190,59 @@ class TestLinuxCmdline:
         fake = opener(data)
         assert cmd_module.cmdline(1234) == expected
         assert fake.paths == ['/proc/1234/cmdline']
+
+
+@pytest.mark.skipif(not psutil.WINDOWS, reason='the windows cmdline reads the PEB of the target process')
+class TestWindowsCmdline:
+    """
+    Tests for the windows cmdline() that walks the PEB of the target process.
+
+    Reading the PEB needs the memory of the target, so a process of another user
+    -- a SYSTEM service in particular -- answers AccessDenied. psutil falls back
+    to use_peb=False for those, this fork deliberately does not, which leaves
+    such a process invisible to process_iter(). The tests pin the deliberate
+    absence of that second call, so adding it or dropping the first one shows up
+    here instead of in a silent 20% blind spot of the process scan.
+    """
+
+    @pytest.fixture
+    def recording(self, monkeypatch):
+        """
+        Replace the C extension the windows cmdline() calls
+
+        Args:
+            monkeypatch (pytest.MonkeyPatch): Fixture of pytest
+
+        Returns:
+            callable: Installs an answer and returns the list of recorded calls
+        """
+        def install(answer):
+            calls = []
+
+            def proc_cmdline(pid, use_peb):
+                calls.append((pid, use_peb))
+                if isinstance(answer, Exception):
+                    raise answer
+                return answer
+
+            monkeypatch.setattr(cmd_module, 'cext', SimpleNamespace(proc_cmdline=proc_cmdline))
+            return calls
+
+        return install
+
+    def test_reads_the_peb(self, recording):
+        calls = recording(['C:/Windows/System32/notepad.exe'])
+        assert get_cmdline(1234) == ['C:/Windows/System32/notepad.exe']
+        assert calls == [(1234, True)]
+
+    @pytest.mark.parametrize('error', [
+        # What the C extension raises for a process of another user
+        OSError(13, 'Access is denied'),
+        # What a psutil style wrapper around it raises
+        psutil.AccessDenied(1234),
+    ])
+    def test_a_process_of_another_user_is_dropped_without_a_retry(self, recording, error):
+        """The missing use_peb=False call is the documented gap, not a bug"""
+        calls = recording(error)
+        assert get_cmdline(1234) == []
+        assert calls == [(1234, True)]

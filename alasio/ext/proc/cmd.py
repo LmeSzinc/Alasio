@@ -37,7 +37,19 @@ elif psutil.WINDOWS:
     import psutil._psutil_windows as cext
 
     def cmdline(pid):
-        # [MODIFIED] No permission fallback on > WINDOWS_8_1 because we don't need that precise
+        # [MODIFIED] No permission fallback on windows 8.1+.
+        # Reading the PEB needs the memory of the target process, so a process
+        # of another user -- a SYSTEM service in particular -- answers
+        # AccessDenied and stays invisible to process_iter(). psutil retries
+        # such a process with use_peb=False, which asks
+        # NtQueryInformationProcess(ProcessCommandLineInformation) instead and
+        # needs fewer access rights. This fork does not: the only caller looks
+        # for a process of its own user, and the retry costs a second call for
+        # every protected process.
+        # [MODIFIED] No WINVER check. The one in psutil guards that retry and
+        # nothing else: both of its branches read the PEB first, and
+        # use_peb=False raises "requires Windows 8.1+" below 8.1 on its own.
+        # Without the retry the version has nothing left to decide.
         # [MODIFIED] No PY2 support
         return cext.proc_cmdline(pid, use_peb=True)
 
