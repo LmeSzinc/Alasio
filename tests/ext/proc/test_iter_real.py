@@ -28,11 +28,28 @@ pytestmark = pytest.mark.parallel
 # cmdline it inherited from this process. Every read waits for this argument.
 MARKER = 'alasio-ext-proc-iter-marker'
 
+# The child announces itself once its interpreter runs, so the cmdline a test
+# reads is the final one. A framework build of python on macOS re-execs itself
+# out of its app bundle while it starts, which rewrites argv[0] from the
+# launcher the caller spawned to the interpreter inside the bundle: a read
+# taken before that names a command line the process no longer has, and psutil
+# taken after it names another one.
+READY_CHILD = """
+import time
+
+print('ready', flush=True)
+time.sleep(30)
+"""
+
 
 @pytest.fixture
 def spawn():
     """
     Spawn a sleeping child and reap it after the test
+
+    The child announces itself once its interpreter runs, and the spawn waits
+    for that: every cmdline a test reads afterwards is the one of a settled
+    process.
 
     Returns:
         callable: Spawns a child that runs `python -c sleep(30)` with the given
@@ -42,8 +59,13 @@ def spawn():
 
     def install(*arguments):
         process = subprocess.Popen(
-            [sys.executable, '-c', 'import time; time.sleep(30)'] + list(arguments))
+            [sys.executable, '-c', READY_CHILD] + list(arguments),
+            stdout=subprocess.PIPE,
+            universal_newlines=True,
+        )
         processes.append(process)
+        line = process.stdout.readline().strip()
+        assert line == 'ready', 'the child did not announce itself: %r' % line
         return process
 
     yield install
@@ -52,6 +74,7 @@ def spawn():
         if process.poll() is None:
             process.kill()
         process.wait()
+        process.stdout.close()
 
 
 def wait_for_marker(pid, timeout=10):

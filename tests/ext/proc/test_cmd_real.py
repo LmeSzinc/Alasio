@@ -30,11 +30,26 @@ MISSING_PIDS = [0x7FFFFFFF, 2 ** 31 + 5, 10 ** 20]
 # cmdline it inherited from this process. Every read waits for this argument.
 MARKER = 'alasio-ext-proc-cmdline-marker'
 
+# The child announces itself once its interpreter runs, so a read taken by a
+# test is the one of a settled process. A framework build of python on macOS
+# re-execs itself out of its app bundle while it starts, which rewrites argv[0]
+# from the launcher the caller spawned to the interpreter inside the bundle.
+SLEEPING_CHILD = """
+import time
+
+print('ready', flush=True)
+time.sleep(30)
+"""
+
 
 @pytest.fixture
 def spawn():
     """
     Spawn sleeping children and reap them after the test
+
+    The child announces itself once its interpreter runs, and the spawn waits
+    for that: every cmdline a test reads afterwards is the one of a settled
+    process.
 
     Returns:
         callable: Spawns a child that runs `python -c sleep(30)` with the given
@@ -44,8 +59,13 @@ def spawn():
 
     def install(*arguments):
         process = subprocess.Popen(
-            [sys.executable, '-c', 'import time; time.sleep(30)'] + list(arguments))
+            [sys.executable, '-c', SLEEPING_CHILD] + list(arguments),
+            stdout=subprocess.PIPE,
+            universal_newlines=True,
+        )
         processes.append(process)
+        line = process.stdout.readline().strip()
+        assert line == 'ready', 'the child did not announce itself: %r' % line
         return process
 
     yield install
@@ -54,6 +74,7 @@ def spawn():
         if process.poll() is None:
             process.kill()
         process.wait()
+        process.stdout.close()
 
 
 def wait_for_marker(pid, timeout=10):
