@@ -28,6 +28,7 @@ from alasio.backend.pyc_warm.manager import PYC_WARM_MANAGER, WARMUP_NAME
 from alasio.backend.topic.scan import ConfigScanSource
 from alasio.config.entry.preload import MOD_PRELOAD
 from alasio.config.repair.model import ConfigRepairResult
+from alasio.ext import env
 from alasio.logger import logger
 
 
@@ -154,6 +155,11 @@ class ConfigRepairService:
         """
         Start the one repair process, wait for it, and take its results.
 
+        The child is spawned with the project root of this process: it is a
+        fresh interpreter, so without the root it would resolve the config
+        folder against the cwd it inherited, which is only the install by
+        accident of how the backend was started.
+
         Args:
             jobs (tuple[str, ...]): Config names to repair.
 
@@ -161,7 +167,8 @@ class ConfigRepairService:
             list[ConfigRepairResult] | None: None when the run never started.
         """
         try:
-            started, reason = await trio.to_thread.run_sync(self.manager.repair_start, jobs)
+            started, reason = await trio.to_thread.run_sync(
+                self.manager.repair_start, jobs, str(env.PROJECT_ROOT))
         except Exception as e:
             logger.warning(f'[ConfigRepair] Failed to start: {e}')
             return None

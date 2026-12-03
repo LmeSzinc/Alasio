@@ -14,6 +14,7 @@ from alasio.backend.config_repair import service as service_module
 from alasio.backend.config_repair.manager import CONFIG_REPAIR_MANAGER
 from alasio.backend.config_repair.service import CONFIG_REPAIR, ConfigRepairService
 from alasio.config.repair.model import ConfigRepairResult
+from alasio.ext.path import PathStr
 from alasio.logger import logger
 
 pytestmark = [
@@ -41,6 +42,7 @@ class FakeManager:
         self.results = list(results)
         self.raises = raises
         self.jobs = None
+        self.project_root = None
         self.force_killed = False
         self.close_calls = 0
 
@@ -48,9 +50,10 @@ class FakeManager:
         """
         Args:
             jobs (tuple[str, ...]): Config names of the run
-            project_root (str): Unused
+            project_root (str): Root of the install handed to the child
         """
         self.jobs = tuple(jobs)
+        self.project_root = project_root
         if self.raises is not None:
             raise self.raises
         return self.started
@@ -142,6 +145,16 @@ class TestRunOnce:
         assert capture.concat() == """\
 INFO | [ConfigRepair] Finished: configs=2 rows=3 repaired=1 compacted=0 removed=0 skipped=0 failed=0 0.00s
 """
+
+    @pytest.mark.trio
+    async def test_the_install_root_is_handed_to_the_child(self, configs, monkeypatch):
+        """The child resolves the config folder against the install, not its cwd."""
+        root = PathStr.new('/the/install')
+        monkeypatch.setattr(service_module.env, 'PROJECT_ROOT', root)
+        configs(['a'])
+        manager = FakeManager()
+        await ConfigRepairService(manager).run_once()
+        assert manager.project_root == str(root)
 
     @pytest.mark.trio
     async def test_nothing_to_repair(self, configs):

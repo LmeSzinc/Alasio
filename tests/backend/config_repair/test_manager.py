@@ -8,8 +8,11 @@ meets in production.
 """
 import multiprocessing
 import os
+import shutil
+import sqlite3
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 
@@ -20,7 +23,10 @@ from alasio.backend.app.restart.restart_manager import RESTART_MANAGER
 from alasio.backend.config_repair.entry import config_repair_entry
 from alasio.backend.config_repair.manager import REPAIR_NAME, ConfigRepairManager
 from alasio.backend.worker.manager import WorkerManager
+from alasio.config.table.config import AlasioConfigTable
+from alasio.config.table.key import AlasioKeyTable
 from alasio.ext.env import ALASIO_ROOT
+from alasio.ext.path import PathStr
 from alasio.logger import logger
 from tests.backend.config_repair import targets as spawn_targets
 
@@ -147,6 +153,112 @@ def use_target(monkeypatch, target):
         )
 
     monkeypatch.setattr(ConfigRepairManager, '_spawn_process', spawn_process)
+
+
+# A mod of one task and one group, the smallest install a repair can run on
+E2E_MOD_ENTRY = """\
+Mod:
+  name: repair_e2e
+"""
+E2E_TASK_INDEX = """\
+{
+  "Main": {
+    "group": {
+      "Group": {"file": "main/main_model.py", "cls": "Group", "task": "Main"}
+    },
+    "config": {"task": ["Main"], "group": []}
+  }
+}
+"""
+E2E_MODEL_INDEX = """\
+{
+  "main/main_model.py": {}
+}
+"""
+E2E_MODEL_PY = """\
+from msgspec import Struct
+
+
+class Group(Struct, omit_defaults=True, dict=True):
+    Enable: bool = False
+"""
+# A value no msgpack decoder accepts, and what the pass writes back for it
+E2E_GARBAGE = b'not_msgpack_data'
+E2E_EMPTY_ROW = b'\x80'
+
+
+def make_install(root):
+    """
+    Write a mod that declares one group, and the config folder next to it.
+
+    Args:
+        root (PathStr): Root of the install, empty before the call
+    """
+    config = root.joinpath('module/config')
+    for folder in (config.joinpath('_index'), config.joinpath('main'), root.joinpath('config')):
+        os.makedirs(str(folder), exist_ok=True)
+    files = {
+        config.joinpath('_index/mod_entry.yaml'): E2E_MOD_ENTRY,
+        config.joinpath('_index/task.index.json'): E2E_TASK_INDEX,
+        config.joinpath('_index/model.index.json'): E2E_MODEL_INDEX,
+        config.joinpath('main/main_model.py'): E2E_MODEL_PY,
+    }
+    for file, text in files.items():
+        with open(str(file), 'w', encoding='utf-8', newline='\n') as f:
+            f.write(text)
+
+
+def make_config(root, config_name, value=E2E_GARBAGE):
+    """
+    Create the database of a config, recording the mod and one broken row.
+
+    The tables are the ones the runtime creates, so a change of their schema is
+    a change of this test too.
+
+    Args:
+        root (PathStr): Root of the install
+        config_name (str): Name of the config, also the name of its file
+        value (bytes): Stored value of the row
+
+    Returns:
+        PathStr: The database file
+    """
+    file = root.joinpath(f'config/{config_name}.db')
+    conn = sqlite3.connect(str(file))
+    try:
+        for table in (AlasioKeyTable, AlasioConfigTable):
+            conn.executescript(table.CREATE_TABLE.format(TABLE_NAME=table.TABLE_NAME))
+        conn.execute(
+            f'INSERT INTO "{AlasioKeyTable.TABLE_NAME}" ("key", "value") VALUES (?, ?)',
+            ('Mod', b'repair_e2e'))
+        conn.execute(
+            f'INSERT INTO "{AlasioConfigTable.TABLE_NAME}" ("task", "group", "value") '
+            'VALUES (?, ?, ?)',
+            ('Main', 'Group', value))
+        conn.commit()
+    finally:
+        conn.close()
+    return file
+
+
+def read_row(file):
+    """
+    The stored value of the row of the install.
+
+    Args:
+        file (PathStr): The database file
+
+    Returns:
+        tuple | None: The row, None when it is gone
+    """
+    conn = sqlite3.connect(str(file))
+    try:
+        return conn.execute(
+            f'SELECT "value" FROM "{AlasioConfigTable.TABLE_NAME}" '
+            'WHERE "task"=? AND "group"=?',
+            ('Main', 'Group')).fetchone()
+    finally:
+        conn.close()
 
 
 class TestStart:
@@ -277,6 +389,48 @@ class TestStart:
             + STOPPED.format(0)
         )
         assert manager.take_results() == []
+
+
+class TestOnDisk:
+    """
+    The real child, a real install and a real config file.
+
+    Every other test of this module stands in for the spawn target or for the
+    loader, so the path contract of the child -- the root the manager hands it,
+    the config folder it opens under that root -- is only stated here. The
+    install is built on the real disk because a spawn child is a second
+    interpreter: the in-memory filesystem of the suite does not cross it.
+    """
+
+    def test_a_config_is_repaired_under_the_install_root(self, manager, capture):
+        """The child repairs the config of the root it was handed, not the cwd."""
+        root = PathStr.new(tempfile.mkdtemp(prefix='alasio_repair_e2e_'))
+        # Unique in the cwd of the test process: a leftover of an earlier run
+        # must not decide whether the child of this one used the right root
+        config_name = f'e2e_demo_{os.getpid()}'
+        try:
+            make_install(root)
+            db_file = make_config(root, config_name)
+            # A child that ignores project_root resolves this relative path
+            # against the cwd it inherited and finds no such config file
+            cwd_file = PathStr.new(os.getcwd()).joinpath(f'config/{config_name}.db')
+            assert cwd_file.exists() is False
+
+            started, reason = manager.repair_start((config_name,), project_root=str(root))
+            assert (started, reason) == (True, 'Success')
+            assert wait_for_end(manager) == '', capture.concat()
+
+            result, = manager.take_results()
+            assert (result.config, result.mod, result.error) == (config_name, 'repair_e2e', '')
+            assert (result.scanned, result.checked, result.repaired) == (1, 1, 1)
+            assert [event.group for event in result.events] == ['Group']
+            # The row of the user is the repaired one, in the file of the root
+            assert read_row(db_file) == (E2E_EMPTY_ROW,)
+            assert cwd_file.exists() is False
+            assert f'INFO | [ConfigRepair] "{config_name}" (mod="repair_e2e"): ' \
+                   'rows=1 checked=1 repaired=1' in capture.concat()
+        finally:
+            shutil.rmtree(str(root), ignore_errors=True)
 
 
 class TestSpawnProcess:
