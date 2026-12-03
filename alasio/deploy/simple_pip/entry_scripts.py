@@ -552,7 +552,7 @@ class EntryScripts:
 
         The interpreter is encoded as utf-8, distlib does the same. The line
         ends with "\\n": the launcher of Windows appends the line separator of
-        the platform after it (see make_launcher_exe), a POSIX script is run
+        its platform after it (see make_launcher_exe), a POSIX script is run
         with this line as it is.
 
         Args:
@@ -594,11 +594,15 @@ class EntryScripts:
         """
         Build the executable of a script of Windows.
 
-        The file is the launcher of distlib, the shebang line, and a zip
-        holding the script as its __main__.py, the layout distlib writes
-        (ScriptMaker._write_script): the launcher reads the shebang after its
-        own image, starts that interpreter on the file, and python runs the
-        zip appended to it.
+        The file is the launcher of distlib, the shebang line terminated by the
+        line separator of Windows, and a zip holding the script as its
+        __main__.py, the layout distlib writes (ScriptMaker._write_script): the
+        launcher reads the shebang after its own image, starts that interpreter
+        on the file, and python runs the zip appended to it.
+
+        The separator is the one of the target environment, "\r\n", never the
+        one of the machine that runs the installation: the bytes pip writes in
+        a Windows environment are the same whatever the host is.
 
         Args:
             launcher (bytes): Content of the launcher of distlib
@@ -608,9 +612,8 @@ class EntryScripts:
         Returns:
             bytes: Content of the executable
         """
-        linesep = os.linesep.encode('ascii')
-        if not shebang.endswith(linesep):
-            shebang += linesep
+        if not shebang.endswith(b'\r\n'):
+            shebang += b'\r\n'
         stream = io.BytesIO()
         with zipfile.ZipFile(stream, 'w') as zf:
             zf.writestr('__main__.py', text.encode('utf-8'))

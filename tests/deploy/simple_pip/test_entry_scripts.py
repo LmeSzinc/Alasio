@@ -239,7 +239,9 @@ class TestMakeLauncherExe:
         shebang = b'#!D:/env/python.exe\n'
         text = 'print(1)\n'
         data = EntryScripts.make_launcher_exe(b'MZ', shebang, text)
-        head = b'MZ' + shebang + os.linesep.encode('ascii')
+        # The shebang is terminated by the separator of the target platform,
+        # which is the one of Windows whatever the host running the test is
+        head = b'MZ' + shebang + b'\r\n'
         assert data.startswith(head)
         with zipfile.ZipFile(io.BytesIO(data[len(head):])) as zf:
             assert zf.namelist() == ['__main__.py']
@@ -247,10 +249,10 @@ class TestMakeLauncherExe:
 
     def test_shebang_with_line_separator(self):
         """A shebang that already ends with the line separator is not doubled."""
-        shebang = b'#!D:/env/python.exe\n' + os.linesep.encode('ascii')
+        shebang = b'#!D:/env/python.exe\n\r\n'
         data = EntryScripts.make_launcher_exe(b'MZ', shebang, 'print(1)\n')
         assert data.startswith(b'MZ' + shebang)
-        assert not data.startswith(b'MZ' + shebang + os.linesep.encode('ascii'))
+        assert not data.startswith(b'MZ' + shebang + b'\r\n')
 
 
 class TestLauncherName:
@@ -337,7 +339,7 @@ class TestIterFiles:
         files = list(scripts.iter_files(planned))
         assert [name for name, _ in files] == ['demo-tool.exe']
         data = files[0][1]
-        head = b'launcher' + b'#!D:/env/python.exe\n' + os.linesep.encode('ascii')
+        head = b'launcher' + b'#!D:/env/python.exe\n' + b'\r\n'
         assert data.startswith(head)
         with zipfile.ZipFile(io.BytesIO(data[len(head):])) as zf:
             assert zf.read('__main__.py') == TEMPLATE.encode('utf-8')
@@ -358,7 +360,7 @@ class TestIterFiles:
         # Both groups are read once per environment, the gui script uses w64
         assert calls == ['t64.exe', 'w64.exe']
         head = b'w64.exe' + b'#!' + os.path.join('D:/env', 'pythonw.exe').encode() + b'\n'
-        assert data.startswith(head + os.linesep.encode('ascii'))
+        assert data.startswith(head + b'\r\n')
 
     def test_launcher_read_once(self, monkeypatch):
         """A wheel with ten commands reads the launcher of the environment once."""

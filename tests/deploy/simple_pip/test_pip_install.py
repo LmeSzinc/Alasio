@@ -627,7 +627,9 @@ demo-1.0.dist-info/top_level.txt,sha256=65wmuu5H8Z5Jk6d7ypNtD_CeNVqC09t5vxVOv_Go
             target = abs_path(fs, f'/env/Scripts/{name}.exe')
             with open(target, 'rb') as f:
                 data = f.read()
-            head = f'MZ-launcher'.encode() + f'#!{executable}\n'.encode() + os.linesep.encode('ascii')
+            # The shebang is terminated by the separator of the environment,
+            # the one of Windows, whatever the host running the test is
+            head = b'MZ-launcher' + f'#!{executable}\n'.encode() + b'\r\n'
             assert data.startswith(head)
             with zipfile.ZipFile(io.BytesIO(data[len(head):])) as zf:
                 assert zf.namelist() == ['__main__.py']
