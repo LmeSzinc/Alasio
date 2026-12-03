@@ -209,6 +209,11 @@ def _iter_process_pids(kind, ip, port):
     skipped, so an empty answer may mean that nothing is listening rather than
     that nothing was visible.
 
+    The idle processes of windows (0 and 4) are not skipped here, unlike in
+    process_iter(): reading their sockets does not fail -- windows answers the
+    sockets they really own -- and pid 4 listens on some ports (445, 5357) that
+    a caller diagnosing a bind failure wants named instead of missing.
+
     Args:
         kind (str): See psutil.net_connections()
         ip ("ipaddress.IPv4Address | ipaddress.IPv6Address"): Address asked for
