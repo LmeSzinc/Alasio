@@ -67,11 +67,15 @@ class Singleton(type):
         instance that replaced it at the slot.
 
         Args:
-            instance: The instance to remove
+            instance: The instance to remove, None removes nothing
 
         Returns:
             bool: If removed
         """
+        if instance is None:
+            # A vacant slot is no instance, and the slot is not a mapping:
+            # without this a None remover would report a removal it did not do
+            return False
         with cls._singleton_lock:
             if cls._singleton_instance is instance:
                 cls._singleton_instance = None
@@ -172,16 +176,43 @@ class SingletonNamed(type):
 
         Args:
             name: Instance name (key)
-            instance: The instance to remove
+            instance: The instance to remove, None removes nothing
 
         Returns:
             bool: If removed
         """
+        if instance is None:
+            # A vacant slot reads as None from the mapping, so without this a
+            # None remover would delete a name that is not there and raise
+            # KeyError, or report a removal of an instance it never saw
+            return False
         with cls._singleton_lock:
             if cls._singleton_instances.get(name) is instance:
                 del cls._singleton_instances[name]
                 return True
         return False
+
+    def singleton_remove_unless(cls, name, instance) -> bool:
+        """
+        Remove the instance at name unless it is the given instance.
+        The mirror of singleton_remove_if for a caller that holds a snapshot:
+        whatever took the slot after the snapshot is removed, the instance the
+        caller already knows stays cached. A vacant slot is left as it is.
+
+        Args:
+            name: Instance name (key)
+            instance: The instance to keep, None keeps nothing, so whatever
+                holds the slot is removed
+
+        Returns:
+            bool: If removed
+        """
+        with cls._singleton_lock:
+            current = cls._singleton_instances.get(name)
+            if current is None or current is instance:
+                return False
+            del cls._singleton_instances[name]
+            return True
 
     def singleton_reinsert(cls, name, instance) -> bool:
         """

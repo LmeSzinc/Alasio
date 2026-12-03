@@ -576,6 +576,30 @@ class TestRegistryApis:
         finally:
             KeyedService.singleton_clear()
 
+    def test_singleton_remove_unless_identity(self):
+        """Only what replaced the snapshot is removed, the snapshot stays."""
+        try:
+            a = KeyedService('alas', 'zh-CN')
+            # the instance of the snapshot is kept
+            assert KeyedService.singleton_remove_unless(('alas', 'zh-CN'), a) is False
+            assert KeyedService.singleton_instances()[('alas', 'zh-CN')] is a
+            # a vacant slot is left as it is
+            assert KeyedService.singleton_remove_unless(('alas', 'en-US'), a) is False
+            assert KeyedService.singleton_instances() == {('alas', 'zh-CN'): a}
+            # a newer instance took the slot after the snapshot: removed
+            KeyedService.singleton_remove_if(('alas', 'zh-CN'), a)
+            b = KeyedService('alas', 'zh-CN')
+            assert KeyedService.singleton_instances()[('alas', 'zh-CN')] is b
+            assert KeyedService.singleton_remove_unless(('alas', 'zh-CN'), a) is True
+            assert KeyedService.singleton_instances() == {}
+            # a name the snapshot does not hold keeps nothing, it is removed
+            c = KeyedService('alas', 'en-US')
+            assert KeyedService.singleton_instances()[('alas', 'en-US')] is c
+            assert KeyedService.singleton_remove_unless(('alas', 'en-US'), None) is True
+            assert KeyedService.singleton_instances() == {}
+        finally:
+            KeyedService.singleton_clear()
+
     def test_singleton_reinsert_vacant_only(self):
         try:
             a = KeyedService('alas', 'zh-CN')
@@ -598,6 +622,19 @@ class TestRegistryApis:
         finally:
             KeyedService.singleton_clear()
 
+    def test_singleton_remove_if_none(self):
+        """A None remover removes nothing, whatever holds the slot."""
+        try:
+            # a vacant slot reads as None from the mapping, not an instance
+            assert KeyedService.singleton_remove_if(('alas', 'zh-CN'), None) is False
+            assert KeyedService.singleton_instances() == {}
+            # an occupied slot is not touched either
+            a = KeyedService('alas', 'zh-CN')
+            assert KeyedService.singleton_remove_if(('alas', 'zh-CN'), None) is False
+            assert KeyedService.singleton_instances()[('alas', 'zh-CN')] is a
+        finally:
+            KeyedService.singleton_clear()
+
     def test_global_remove_if_and_reinsert(self):
         try:
             class GlobalService(metaclass=Singleton):
@@ -610,5 +647,20 @@ class TestRegistryApis:
             assert GlobalService.singleton_reinsert(g) is True
             assert GlobalService.singleton_instance() is g
             assert GlobalService.singleton_reinsert(g) is False  # occupied
+        finally:
+            GlobalService.singleton_clear()
+
+    def test_global_remove_if_none(self):
+        """A None remover reports no removal, and keeps the instance."""
+        try:
+            class GlobalService(metaclass=Singleton):
+                def __init__(self, value=0):
+                    self.value = value
+
+            # a vacant slot is not a removal
+            assert GlobalService.singleton_remove_if(None) is False
+            g = GlobalService()
+            assert GlobalService.singleton_remove_if(None) is False
+            assert GlobalService.singleton_instance() is g
         finally:
             GlobalService.singleton_clear()
