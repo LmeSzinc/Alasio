@@ -10,30 +10,32 @@
 
 # Warmup process entry point.
 #
-# The target lives in its own module so the backend keeps a light reference
-# to it: alasio.deploy.pyc_warm is the warmup runtime, which the backend has
-# no use for until it spawns one.
+# The warmup compiles the pyc files that the first import after an update would
+# otherwise compile, see alasio.deploy.pyc_warm. It runs in a process of its own,
+# spawned the way a worker is, and a failure of the run is a report rather than
+# an error of the backend: an environment that can not be warmed runs exactly
+# like an environment that was never warmed.
+#
+# This file only prepares the process -- its root, its bytecode writing, its
+# logger -- and hands over to the warmup runtime: what a run does and what the
+# pipe carries is the business of alasio.backend.pyc_warm.runner.
 
 import sys
 
 
 def pyc_warm_entry(mod_name, config_name, child_conn, project_root='', mod_root='', path_main=''):
     """
-    Warm the bytecode cache of a release and report it to the backend.
+    Prepare this process and warm the release it is given.
 
     The arguments are the ones of every child the manager spawns, see
-    WorkerManager._worker_start_process: a warmup is not a mod of a config,
-    so it takes the two names of the run and the project root, and leaves
-    the mod folder and the entry file empty.
+    WorkerManager._spawn_process: a warmup is not a mod of a config, so it takes
+    the two names of the run and the project root, and leaves the mod folder and
+    the entry file empty.
 
     The interpreter is the one of the backend, and a spawn child keeps the
-    optimization level of its parent, see multiprocessing.spawn: the pyc
-    files written here are named for the interpreter the workers run, which
-    is the whole point of running the warmup inside this chain.
-
-    A failure is reported, never raised: the warmup is an optimization, an
-    environment that can not be warmed runs exactly like an environment that
-    was never warmed.
+    optimization level of its parent, see multiprocessing.spawn: the pyc files
+    written here are named for the interpreter the workers run, which is the
+    whole point of running the warmup inside this chain.
 
     Args:
         mod_name (str): Name of the entry, the name of the warmup run
@@ -62,23 +64,9 @@ def pyc_warm_entry(mod_name, config_name, child_conn, project_root='', mod_root=
     # the one gui.py is writing at this very moment
     logger.mute(all=True)
 
-    import msgspec
+    # Imported here, not at module level: only this child needs the runtime,
+    # and only once the root above is set (the scope reads the mods from
+    # env.PROJECT_ROOT, so the root must be in force before any of it loads)
+    from alasio.backend.pyc_warm.runner import main
 
-    from alasio.deploy.pyc_warm.runner import warm
-    from alasio.deploy.pyc_warm.scope import Scope
-    from alasio.logger.utils import stringify_event
-
-    try:
-        report = warm(Scope()).to_dict()
-    except Exception as e:
-        # Reported rather than raised: the parent logs it and moves on, the
-        # release runs the way it ran before the warmup existed
-        report = {'error': stringify_event(e)}
-
-    try:
-        child_conn.send_bytes(msgspec.msgpack.encode(report))
-    except (EOFError, OSError):
-        # The backend died while the warmup ran: the compilation it did still
-        # serves the next start, there is only nobody left to read the report
-        pass
-    child_conn.close()
+    main(child_conn)
