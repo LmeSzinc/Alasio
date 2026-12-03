@@ -1,3 +1,13 @@
+"""
+Process priority, read and written through the psutil C extensions.
+
+`nice_get(pid)` and `nice_set(pid, value)` are the functions behind
+`psutil.Process.nice()`. A posix platform carries a nice value, Windows carries
+a priority class. On Windows `nice_get()` answers the class as a bare int,
+where `psutil.Process.nice()` wraps it in the `Priority` enum of
+`psutil._pswindows`: the two compare equal, an `is` comparison and the repr do
+not.
+"""
 import os
 import sys
 
@@ -33,6 +43,8 @@ def load_priority_functions(cext):
 if psutil.WINDOWS:
     import psutil._psutil_windows as cext
 
+    # [MODIFIED] nice_get() answers a bare int instead of the Priority enum
+    # that psutil.Process.nice() answers, see the module docstring.
     nice_get, nice_set = cext.proc_priority_get, cext.proc_priority_set
 
 elif psutil.LINUX:

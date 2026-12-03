@@ -145,3 +145,13 @@ class TestPriorityOfARealProcess:
         finally:
             child.kill()
             child.wait()
+
+    @pytest.mark.skipif(not psutil.WINDOWS, reason='a priority class is a windows concept')
+    def test_nice_get_answers_the_bare_priority_class(self):
+        """psutil wraps the class in the Priority enum, this binding does not"""
+        value = nice.nice_get(os.getpid())
+        priority = psutil.Process().nice()
+        assert type(value) is int
+        assert value == priority
+        # The documented deviation: equal by value, not the same object
+        assert value is not priority
