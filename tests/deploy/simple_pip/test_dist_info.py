@@ -1,3 +1,4 @@
+import csv
 import os
 
 import pytest
@@ -58,6 +59,22 @@ class TestRecordList:
     def test_record_list_empty(self, fs):
         dist = create_dist(fs, {'demo/__init__.py': b''}, record=[])
         assert dist.record_list == {}
+
+    def test_record_list_not_utf8(self, fs):
+        """PEP 376 requires the RECORD to be UTF-8, the reader does not guess a code page."""
+        site = site_packages(fs)
+        dist = create_dist(fs, {'demo/__init__.py': b'a = 1\n'}, record=False)
+        fs.create_file(f'{site}/demo-1.0.dist-info/RECORD', contents=b'demo/\xff.py,sha256=abc,1\n')
+        with pytest.raises(UnicodeDecodeError):
+            dist.record_list
+
+    def test_record_list_nul_byte(self, fs):
+        """A RECORD holding a NUL byte is not a csv file of paths."""
+        site = site_packages(fs)
+        dist = create_dist(fs, {'demo/__init__.py': b'a = 1\n'}, record=False)
+        fs.create_file(f'{site}/demo-1.0.dist-info/RECORD', contents=b'demo/a\x00b.py,sha256=abc,1\n')
+        with pytest.raises(csv.Error):
+            dist.record_list
 
 
 class TestResolvePath:
@@ -452,6 +469,35 @@ class TestUninstall:
             ('WARNING', 'Cannot uninstall demo: the RECORD lists no file')]
         assert list_files(site) == [
             'demo-1.0.dist-info/METADATA', 'demo-1.0.dist-info/RECORD', 'demo/__init__.py']
+
+    @pytest.mark.parametrize("content, reason", [
+        # A RECORD saved in another encoding
+        (b'demo/\xff.py,sha256=abc,1\n', "'utf-8' codec can't decode byte 0xff in position 5: invalid start byte"),
+        # A RECORD holding a NUL byte, no path of an installation has one
+        (b'demo/a\x00b.py,sha256=abc,1\n', 'line contains NUL'),
+    ])
+    def test_uninstall_unreadable_record(self, fs, content, reason):
+        """A RECORD that can not be read leaves every file of the distribution in place.
+
+        The records of other tools, and damaged ones, are not trusted: a
+        RECORD that does not parse is no file list, the removal is refused
+        like a distribution without a RECORD instead of removing a guess.
+        """
+        site = site_packages(fs)
+        dist = create_dist(fs, {'demo/__init__.py': b'a = 1\n'}, record=False)
+        fs.create_file(f'{site}/demo-1.0.dist-info/RECORD', contents=content)
+        installed = list_files(abs_path(fs, '/env'))
+        with logger.mock_capture_writer() as capture:
+            assert dist.uninstall() is None
+        assert [(log['l'], log['m']) for log in capture.backend.logs] == [
+            ('WARNING', f'Cannot uninstall demo: the RECORD can not be read, {reason}')]
+        assert capture.fd.any_contains('the RECORD can not be read')
+        assert list_files(abs_path(fs, '/env')) == installed
+        assert list_files(site) == [
+            'demo-1.0.dist-info/METADATA',
+            'demo-1.0.dist-info/RECORD',
+            'demo/__init__.py',
+        ]
 
     def test_uninstall_refuses_path_outside_environment(self, fs):
         """A RECORD row escaping the environment is left, the rest is removed."""

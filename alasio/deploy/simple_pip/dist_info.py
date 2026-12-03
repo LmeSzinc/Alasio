@@ -12,7 +12,12 @@ path outside of it is refused, the RECORD is not trusted. The installation
 uses the same boundary check for the members of a wheel, a member named
 "../../evil.py" would be installed outside of the install scheme
 (assert_inside).
+
+A RECORD that can not be read, not UTF-8 or not a csv file, is no file list
+either: the uninstallation is refused and the distribution is left in place
+(see DistInfo.uninstall).
 """
+import csv
 import os
 
 from alasio.backport import removesuffix
@@ -131,9 +136,19 @@ class DistInfo:
     @cached_property
     def record_list(self) -> "dict[str, RecordEntry]":
         """
+        The recorded files of the distribution, PEP 376.
+
+        A RECORD that can not be read is not swallowed here: the caller
+        decides whether an unreadable file list is an error (see uninstall).
+
         Returns:
             dict[str, RecordEntry]: key is the path of the RECORD entry,
                 relative to site-packages
+
+        Raises:
+            UnicodeDecodeError: If the RECORD is not UTF-8
+            csv.Error: If the RECORD is not a csv file, e.g. it holds a NUL
+                byte, which no path of an installation can hold
         """
         file = self.dist_info / 'RECORD'
         try:
@@ -325,13 +340,25 @@ class DistInfo:
         distribution. pip bounds the removal the same way (the _permitted()
         check of UninstallPathSet).
 
+        A RECORD that can not be read, not UTF-8 or not a csv file, is no
+        file list: the distribution can not name its files, so it is left in
+        place and the removal is refused, like a distribution without a
+        RECORD. Removing the files of a list that failed to parse would be
+        guessing.
+
         Returns:
             tuple[int, int] | None: Number of files and directories removed,
-                None if the distribution has no RECORD of its files, pip
-                refuses to uninstall such a distribution as well ("no RECORD
-                file was found")
+                None if the distribution has no RECORD of its files or the
+                RECORD can not be read, pip refuses to uninstall such a
+                distribution as well ("no RECORD file was found")
         """
-        if not self.record_list:
+        try:
+            record_list = self.record_list
+        except (UnicodeDecodeError, csv.Error) as e:
+            logger.warning(f'Cannot uninstall {self.name}: the RECORD can not be read, {e}')
+            return None
+
+        if not record_list:
             if (self.dist_info / 'RECORD').exists():
                 logger.warning(f'Cannot uninstall {self.name}: the RECORD lists no file')
             else:
