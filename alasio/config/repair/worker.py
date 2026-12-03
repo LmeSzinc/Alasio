@@ -74,9 +74,12 @@ class WorkerRepair:
 
         Args:
             rows (dict[tuple[str, str], bytes]): The rows of the config table,
-                as the caller read them. The dict is handed to the pass as it
-                is: the caller keeps its snapshot and drops it on release(),
-                and the thread drops its reference when the pass ends.
+                as the caller read them. The pass gets a shallow copy, taken
+                here on the caller's thread: the caller keeps its snapshot and
+                drops it on release(), which clears the very dict it passed
+                in, and the thread drops its copy when the pass ends. The
+                values are bytes, so the copy only duplicates the keys and
+                the pointers, not the rows themselves.
 
         Returns:
             bool: True when a pass was started.
@@ -92,8 +95,14 @@ class WorkerRepair:
             if self._started:
                 return False
             self._started = True
+            # A caller releases the config right after the task start, which
+            # clears the snapshot it handed over: the pass reads its own copy,
+            # so a release can never leave it with an empty or half table.
+            # init_task() calls this under the config lock and release() takes
+            # the same lock, so the copy cannot interleave with a clear
+            snapshot = dict(rows)
             self._thread = Thread(
-                target=self._run, args=(rows,),
+                target=self._run, args=(snapshot,),
                 name=f'ConfigRepair-{self.config_name}', daemon=True)
             self._thread.start()
             return True

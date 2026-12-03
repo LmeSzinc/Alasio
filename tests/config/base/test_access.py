@@ -831,6 +831,53 @@ class TestRepairAtTaskStart:
         self.wait(config)
         assert self.get('Main', 'Scheduler') == b'\x80'
 
+    def test_a_release_does_not_empty_the_snapshot_of_a_running_pass(self, config, monkeypatch):
+        """The scheduler releases the config right after the task start"""
+        self.put('Main', 'Scheduler', b'not_msgpack_data')
+
+        entered = threading.Event()
+        leave = threading.Event()
+        seen = []
+        real_run = ConfigRepair.run
+
+        def run(self, rows=None):
+            entered.set()
+            assert leave.wait(timeout=10)
+            # Read the snapshot only now, after the release below
+            seen.append(dict(rows))
+            return real_run(self, rows)
+
+        monkeypatch.setattr(ConfigRepair, 'run', run)
+
+        config.init_task('Main')
+        assert entered.wait(timeout=10)
+        # What _wait_future() does when the task is not due yet
+        config.release()
+        leave.set()
+        self.wait(config)
+
+        assert seen == [{('Main', 'Scheduler'): b'not_msgpack_data'}]
+        assert self.get('Main', 'Scheduler') == b'\x80'
+
+    def test_a_release_during_the_scan_does_not_truncate_the_pass(self, config, monkeypatch):
+        """A release between counting the rows and reading them keeps every row"""
+        self.put('Main', 'Scheduler', b'not_msgpack_data')
+
+        real_list = config.mod.list_repair_refs
+
+        def list_repair_refs():
+            # prepare() has already counted the rows and is about to read them:
+            # this is the second half of the window a release can hit
+            config.release()
+            return real_list()
+
+        monkeypatch.setattr(config.mod, 'list_repair_refs', list_repair_refs)
+
+        config.init_task('Main')
+        self.wait(config)
+
+        assert self.get('Main', 'Scheduler') == b'\x80'
+
     def test_a_failed_pass_does_not_block_the_task(self, config, monkeypatch):
         """A repair that raises is a warning: the task starts anyway"""
         self.put('Main', 'Scheduler', b'not_msgpack_data')
