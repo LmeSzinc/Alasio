@@ -5,9 +5,12 @@ The files of a wheel are placed by PEP 427: the members below the root of
 the wheel (the modules and the .dist-info directory) go to the site-packages
 directory of the environment, the members of the .data directory go to the
 locations of its install scheme (Scripts, Include, the root of the
-environment). The installation is then written the way pip writes it: the
-.py files are compiled to .pyc, an INSTALLER file and a RECORD listing every
-installed file are written. The distribution is a PEP 376 installation, pip
+environment). A script of .data/scripts names the interpreter that runs it:
+its "#!python" first line is replaced by the interpreter of the environment,
+the placeholder PEP 427 gives it (see fix_script). The installation is then
+written the way pip writes it: the .py files are compiled to .pyc, an
+INSTALLER file and a RECORD listing every installed file are written.
+The distribution is a PEP 376 installation, pip
 can uninstall it ("pip uninstall", "pip show -f"), importlib.metadata and
 "pip list" read it, and an uninstallation removes exactly the files of the
 RECORD.
@@ -203,6 +206,33 @@ def zip_item_is_executable(member):
     """
     mode = member.external_attr >> 16
     return bool(mode and stat.S_ISREG(mode) and mode & 0o111)
+
+
+def fix_script(data, python_executable):
+    """
+    Replace the "#!python" first line of a script with the target interpreter.
+
+    A script of .data/scripts carries the placeholder "#!python", PEP 427: the
+    installer replaces it with the path of the interpreter that runs the
+    script. The whole first line is replaced and the rest of the file is kept
+    as it is, the same way pip does (fix_script in pip's install/wheel.py):
+    "#!python -u" loses its arguments, and the line is terminated the way the
+    platform terminates a line, whatever the wheel was built with.
+
+    Args:
+        data (bytes): Content of the script
+        python_executable (str): Python executable of the target environment,
+            the interpreter written after "#!"
+
+    Returns:
+        bytes: Content of the script, unchanged when its first line does not
+            start with "#!python"
+    """
+    firstline, _, rest = data.partition(b'\n')
+    if not firstline.startswith(b'#!python'):
+        return data
+    exename = python_executable.encode(sys.getfilesystemencoding())
+    return b'#!' + exename + os.linesep.encode('ascii') + rest
 
 
 class DistInfo:
@@ -720,6 +750,10 @@ class SimplePip:
         refused while the previous installation of the distribution is still
         in place.
 
+        The scripts of .data/scripts are installed the way pip installs them:
+        a "#!python" first line names the interpreter of the environment (see
+        fix_script), and the RECORD holds the checksum of the rewritten file.
+
         The .py files are compiled by the interpreter of the environment, the
         installer runs it on the whole batch of the wheel (see
         run_compile_batch). An environment whose interpreter reported no
@@ -769,8 +803,11 @@ class SimplePip:
                 # 6. Extract files
                 logger.info(f'Installing {package_name} to {self.site_packages}')
                 record = RecordManager()
-                for member, target in members:
+                for member, target, category in members:
                     data = zf.read(member)
+                    # A script names the interpreter that runs it, PEP 427
+                    if category == 'scripts':
+                        data = fix_script(data, self.python_executable)
                     pool.start_thread_soon(self._write_file, target, data, zip_item_is_executable(member))
 
                     # Add to record
@@ -844,8 +881,10 @@ class SimplePip:
             wheel (str): Path of the wheel, for error messages
 
         Returns:
-            list[tuple[zipfile.ZipInfo, PathStr]]: The members to install and
-                their target, in the order of the wheel
+            list[tuple[zipfile.ZipInfo, PathStr, str | None]]: The members to
+                install, their target and the category of the .data directory
+                they come from, in the order of the wheel. The category is
+                None for the members installed to site-packages.
 
         Raises:
             ValueError: If a member holds an unknown .data category, or
@@ -862,10 +901,10 @@ class SimplePip:
             if rel_path == f'{dist_info_folder}/RECORD':
                 continue
 
-            target = self._member_target(rel_path, data_folder, package_name, wheel)
+            target, category = self._member_target(rel_path, data_folder, package_name, wheel)
             if target is None:
                 continue
-            out.append((member, target))
+            out.append((member, target, category))
         return out
 
     @staticmethod
@@ -902,8 +941,10 @@ class SimplePip:
             wheel (str): Path of the wheel, for error messages
 
         Returns:
-            PathStr | None: Path of the target, None if the member is a
-                directory entry of .data, its files are handled one by one
+            tuple[PathStr | None, str | None]: Path of the target and the
+                category of the .data directory, None as the target for a
+                directory entry of .data (its files are handled one by one),
+                None as the category for a member installed to site-packages
 
         Raises:
             ValueError: If the member holds an unknown .data category, or
@@ -911,18 +952,18 @@ class SimplePip:
         """
         if not rel_path.startswith(f'{data_folder}/'):
             # Normal files and .dist-info files, installed to site-packages
-            return join_target(self.site_packages, rel_path)
+            return join_target(self.site_packages, rel_path), None
 
         content_path = removeprefix(rel_path, f'{data_folder}/')
         category, sep, subpath = content_path.partition('/')
         if not sep:
             # A directory entry of .data, the files of it are handled one by one
-            return None
+            return None, None
         if category not in DATA_CATEGORIES:
             raise ValueError(
                 f'Invalid wheel, unsupported .data directory "{category}", '
                 f'expected one of {", ".join(DATA_CATEGORIES)}: {wheel}')
-        return join_target(self.scheme.dir_of(category, package_name), subpath)
+        return join_target(self.scheme.dir_of(category, package_name), subpath), category
 
     @staticmethod
     def _write_file(target, data, executable=False):

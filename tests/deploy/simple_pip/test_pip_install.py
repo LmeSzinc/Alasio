@@ -10,7 +10,7 @@ import zipfile
 import pytest
 
 from alasio.deploy.simple_pip import compile_batch, pip_install as pip_install_module, probe_env
-from alasio.deploy.simple_pip.pip_install import DistInfo, SimplePip, is_inside, main, run_compile_batch
+from alasio.deploy.simple_pip.pip_install import DistInfo, SimplePip, fix_script, is_inside, main, run_compile_batch
 from alasio.deploy.simple_pip.pyc import pyc_path
 from alasio.deploy.simple_pip.python_probe import PythonProbe, Scheme, probe_python
 from alasio.ext.concurrent.cmd import CmdlineError, CmdlineResultStr
@@ -19,8 +19,8 @@ from alasio.ext.path.calc import to_posix
 from alasio.logger import logger
 from alasio.testing.filesystem import fs  # noqa: F401
 from tests.deploy.simple_pip.conftest import (  # noqa: F401
-    SCRIPTS_DIR, SITE_BRANCH_REL, TARGET_CACHE_TAG, abs_path, build_wheel, create_dist, list_files, list_folders,
-    outside, pyc_compile, sha256_record, site_branch, site_packages
+    SCRIPTS_DIR, SITE_BRANCH_REL, TARGET_CACHE_TAG, TARGET_PYTHON, abs_path, build_wheel, create_dist, list_files,
+    list_folders, outside, pyc_compile, sha256_record, site_branch, site_packages
 )
 
 pytestmark = [
@@ -73,6 +73,19 @@ def read_record(site, name='demo-1.0.dist-info'):
         return [tuple(row) for row in csv.reader(f.read().splitlines())]
 
 
+def script_shebang(python_executable):
+    """
+    First line of a script rewritten for a target interpreter.
+
+    Args:
+        python_executable (str): Python executable of the target environment
+
+    Returns:
+        bytes: "#!", the executable and the line ending of the platform
+    """
+    return b'#!' + python_executable.encode(sys.getfilesystemencoding()) + os.linesep.encode('ascii')
+
+
 class TestIsInside:
     @pytest.mark.parametrize("root, path, expected", [
         # A path below the root, and the root itself
@@ -95,6 +108,32 @@ class TestIsInside:
     ])
     def test_is_inside(self, root, path, expected):
         assert is_inside(root, path) is expected
+
+
+class TestFixScript:
+    EXE = 'D:/env/python.exe'
+
+    @pytest.mark.parametrize('data, expected', [
+        # The placeholder of PEP 427 is replaced by the interpreter, the rest of the file is kept
+        (b'#!python\nprint(1)\n', script_shebang(EXE) + b'print(1)\n'),
+        # The whole first line is replaced, whatever line ending it had
+        (b'#!python\r\nprint(1)\r\n', script_shebang(EXE) + b'print(1)\r\n'),
+        # A file of one line only, the line ending is written by the installer
+        (b'#!python', script_shebang(EXE)),
+        # pip replaces the whole line, the arguments of the placeholder are dropped
+        (b'#!python -u\nprint(1)\n', script_shebang(EXE) + b'print(1)\n'),
+        # pip matches the prefix, "#!python3" is a placeholder for it as well
+        (b'#!python3\nprint(1)\n', script_shebang(EXE) + b'print(1)\n'),
+        # The scripts of another shell are not the placeholder of PEP 427
+        (b'#!/bin/sh\nexec python "$@"\n', b'#!/bin/sh\nexec python "$@"\n'),
+        # A python of the system is not the placeholder either
+        (b'#!/usr/bin/env python\n', b'#!/usr/bin/env python\n'),
+        (b'print(1)\n', b'print(1)\n'),
+        (b'', b''),
+    ])
+    def test_fix_script(self, data, expected):
+        """Only the "#!python" first line of a script is rewritten, the way pip does."""
+        assert fix_script(data, self.EXE) == expected
 
 
 class TestInit:
@@ -531,6 +570,52 @@ demo-1.0.dist-info/top_level.txt,sha256=65wmuu5H8Z5Jk6d7ypNtD_CeNVqC09t5vxVOv_Go
         SimplePip(site).install(wheel)
         assert os.stat(abs_path(fs, f'/env/{SCRIPTS_DIR}/demo-tool')).st_mode & 0o111 == 0o111
         assert os.stat(abs_path(fs, f'/env/{SCRIPTS_DIR}/demo.conf')).st_mode & 0o111 == 0
+
+    def test_install_script_shebang(self, fs, pyc_compile):
+        """The "#!python" of a script of .data/scripts names the target interpreter."""
+        site = site_packages(fs)
+        wheel = build_wheel('/w/demo-1.0-py3-none-any.whl', {
+            'demo-1.0.data/scripts/demo-tool': b'#!python\nprint(1)\n',
+        })
+        SimplePip(site).install(wheel)
+        content = script_shebang(TARGET_PYTHON) + b'print(1)\n'
+        with open(abs_path(fs, f'/env/{SCRIPTS_DIR}/demo-tool'), 'rb') as f:
+            assert f.read() == content
+        # The RECORD holds the checksum of the rewritten file, not of the member
+        assert (
+            outside(f'{SCRIPTS_DIR}/demo-tool'),
+            sha256_record(content),
+            str(len(content)),
+        ) in read_record(site)
+
+    def test_install_script_shebang_only_scripts(self, fs, pyc_compile):
+        """Only the files of .data/scripts are rewritten, the other categories are kept."""
+        site = site_packages(fs)
+        content = b'#!python\nprint(1)\n'
+        wheel = build_wheel('/w/demo-1.0-py3-none-any.whl', {
+            'demo/tool': content,
+            'demo-1.0.data/data/share/demo/tool': content,
+        })
+        SimplePip(site).install(wheel)
+        for path in [f'{site}/demo/tool', abs_path(fs, '/env/share/demo/tool')]:
+            with open(path, 'rb') as f:
+                assert f.read() == content
+
+    def test_install_script_shebang_other(self, fs, pyc_compile):
+        """A script that does not carry the placeholder is installed as it is."""
+        site = site_packages(fs)
+        content = b'#!/bin/sh\nexec python "$@"\n'
+        wheel = build_wheel('/w/demo-1.0-py3-none-any.whl', {
+            'demo-1.0.data/scripts/demo-tool': content,
+        })
+        SimplePip(site).install(wheel)
+        with open(abs_path(fs, f'/env/{SCRIPTS_DIR}/demo-tool'), 'rb') as f:
+            assert f.read() == content
+        assert (
+            outside(f'{SCRIPTS_DIR}/demo-tool'),
+            sha256_record(content),
+            str(len(content)),
+        ) in read_record(site)
 
     @pytest.mark.parametrize("layout, site_rel, category, member, target_rel, record_rel", [
         # Windows layout: <prefix>/Lib/site-packages
