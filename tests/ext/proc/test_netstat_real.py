@@ -21,17 +21,18 @@ from alasio.ext.proc.netstat import _is_listening, iter_listening_pid, process_c
 
 pytestmark = pytest.mark.parallel
 
-# A child process that takes a tcp port from the os, announces it and holds it
+# A child process that takes a tcp port from the os, announces the pid of the
+# interpreter and the port, and holds the port until its stdin is closed
 LISTENING_CHILD = """
+import os
 import socket
 import sys
-import time
 
 sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
 sock.bind(('127.0.0.1', 0))
 sock.listen(5)
-print(sock.getsockname()[1], flush=True)
-time.sleep(30)
+print(os.getpid(), sock.getsockname()[1], flush=True)
+sys.stdin.read()
 """
 
 
@@ -154,6 +155,20 @@ class TestProcessConnectionsOfThisProcess:
         assert all(not hasattr(conn, 'pid') for conn in connections)
 
 
+def end_of(child):
+    """
+    End a child that waits on its stdin and collect it
+
+    Closing the pipe ends the interpreter that runs the script, and with it the
+    launcher that a virtual environment may have put in front of it.
+
+    Args:
+        child (subprocess.Popen): Child spawned by the listener fixture
+    """
+    child.stdin.close()
+    child.wait(timeout=10)
+
+
 class TestIterListeningPidOfAnotherProcess:
     """The socket of a child process, which is the shape of the real use."""
 
@@ -162,34 +177,39 @@ class TestIterListeningPidOfAnotherProcess:
         """
         A child process that listens on a tcp port of its own
 
+        The child announces the pid of the interpreter together with the port,
+        because a virtual environment on windows runs the interpreter as a
+        child of the python.exe that Popen started: the socket belongs to the
+        announced pid, not to the one that was returned.
+
         Yields:
-            "tuple[subprocess.Popen, int]": The child and the port it holds
+            "tuple[subprocess.Popen, int, int]": The child, the pid that owns
+                the port, and the port
         """
         child = subprocess.Popen(
             [sys.executable, '-c', LISTENING_CHILD],
+            stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             universal_newlines=True,
         )
         try:
-            line = child.stdout.readline().strip()
-            assert line, 'the child did not announce its port'
-            yield child, int(line)
+            line = child.stdout.readline().split()
+            assert len(line) == 2, 'the child did not announce its pid and port'
+            yield child, int(line[0]), int(line[1])
         finally:
-            if child.poll() is None:
-                child.kill()
-            child.wait()
+            end_of(child)
             child.stdout.close()
 
     def test_reports_the_pid_of_the_owner(self, listener_child):
         """The owner is the child, not the process that asks the question"""
-        child, port = listener_child
+        _, pid, port = listener_child
         pids = list(iter_listening_pid('127.0.0.1:%s' % port))
-        assert pids == [child.pid]
+        assert pids == [pid]
         assert os.getpid() not in pids
 
     def test_the_child_stops_owning_the_port_when_it_ends(self, listener_child):
-        child, port = listener_child
-        assert list(iter_listening_pid('127.0.0.1:%s' % port)) == [child.pid]
-        child.kill()
-        child.wait()
-        assert list(iter_listening_pid('127.0.0.1:%s' % port)) == []
+        child, pid, port = listener_child
+        address = '127.0.0.1:%s' % port
+        assert list(iter_listening_pid(address)) == [pid]
+        end_of(child)
+        assert list(iter_listening_pid(address)) == []
