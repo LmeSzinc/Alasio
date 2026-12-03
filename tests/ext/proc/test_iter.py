@@ -119,6 +119,27 @@ def fake_clock(monkeypatch):
     return install
 
 
+class TestIsAcceptableCmdline:
+    """The filter process_iter() applies to every cmdline it reads."""
+
+    @pytest.mark.parametrize("cmd, expected", [
+        # Nothing was read
+        ([], False),
+        # The command line holds a single empty argument
+        ([''], False),
+        # An empty exe is not a path, whatever follows it
+        (['', '--flag'], False),
+        # The session host of a console, its exe is prefixed with \??\
+        ([r'\??\C:\Windows\system32\conhost.exe'], False),
+        # A normal process
+        (['C:/Program Files/Alasio/python.exe'], True),
+        (['C:/Program Files/Alasio/python.exe', '-m', 'alasio.backend'], True),
+        (['/sbin/init'], True),
+    ])
+    def test_is_acceptable_cmdline(self, cmd, expected):
+        assert iter_module._is_acceptable_cmdline(cmd) is expected
+
+
 class TestPids:
     """Tests for pids()."""
 
@@ -169,6 +190,8 @@ class TestProcessIterOnWindows:
             4: ['System'],
             # A protected process, get_cmdline() answered []
             388: [],
+            # A process whose command line holds a single empty argument
+            396: [''],
             # The session host of a console, its exe is prefixed with \??\
             412: [r'\??\C:\Windows\system32\conhost.exe'],
             # A normal process
@@ -272,6 +295,8 @@ class TestProcessIterOnPosix:
             2: ['kthreadd'],
             # A process owned by another user, get_cmdline() answered []
             388: [],
+            # A process whose command line holds a single empty argument
+            396: [''],
             # The windows filters do not apply here, pid 4 has a cmdline
             4: ['/sbin/init'],
         })

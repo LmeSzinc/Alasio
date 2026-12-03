@@ -29,13 +29,13 @@ def _is_acceptable_cmdline(cmd):
         cmd (list[str]): cmdline read from a process
 
     Returns:
-        bool: True if the cmdline is not empty and is not an NT path
+        bool: True if the exe is not empty and is not an NT path
     """
     if not cmd:
         return False
-    try:
-        exe = cmd[0]
-    except IndexError:
+    exe = cmd[0]
+    # A command line may hold a single empty argument, which is not a path
+    if not exe:
         return False
     # \??\C:\Windows\system32\conhost.exe
     if exe.startswith(r'\??'):
@@ -60,8 +60,9 @@ def process_iter():
 
     Yields:
         "tuple[int, list[str]]": (pid, cmdline)
-            cmdline is guaranteed to have at least one element
-            Don't forget to normpath if you need to check cmdline
+            cmdline is guaranteed to have at least one element, and the first
+            element is not empty. Don't forget to normpath if you need to
+            check cmdline
     """
     if psutil.WINDOWS:
         # Since this is a one-time-usage, we access psutil._psplatform.Process directly
@@ -97,10 +98,6 @@ def process_iter():
         for pid in pids():
             cmd = get_cmdline(pid)
             # Validate cmdline
-            if not cmd:
-                continue
-            try:
-                cmd[0]
-            except IndexError:
+            if not cmd or not cmd[0]:
                 continue
             yield pid, cmd
