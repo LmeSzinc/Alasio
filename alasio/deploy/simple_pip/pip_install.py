@@ -41,7 +41,7 @@ import zipfile
 
 from alasio.backport import removeprefix, removesuffix
 from alasio.deploy.simple_pip import compile_batch
-from alasio.deploy.simple_pip.pyc import pyc_path
+from alasio.deploy.simple_pip.pyc import PYC_SUFFIX, PYCACHE, pyc_path
 from alasio.deploy.simple_pip.python_probe import PythonProbe, Scheme, prefix_of
 from alasio.deploy.simple_pip.whl_record import RecordEntry, RecordManager
 from alasio.ext.cache import cached_property
@@ -54,6 +54,10 @@ from alasio.logger import logger
 # Categories of the .data directory of a wheel, PEP 427 maps the files of a
 # wheel to the keys of the install scheme of the environment. Same keys as pip.
 DATA_CATEGORIES = ('purelib', 'platlib', 'scripts', 'data', 'headers')
+
+# Bytecode of a source file: next to it (the layout of python 2) or below
+# __pycache__ (PEP 3147)
+PYC_SUFFIXES = (PYC_SUFFIX, '.pyo')
 
 
 def run_compile_batch(python_executable, jobs):
@@ -205,10 +209,11 @@ class DistInfo:
     """
     The .dist-info directory of an installed distribution, PEP 376.
 
-    Files are deleted the way pip deletes them: only the files recorded in
-    the RECORD are removed, a directory is removed only when it becomes
-    empty, so the files of an other distribution sharing a directory are
-    never removed. The removal is best effort, a file that can not be
+    Files are deleted the way pip deletes them: the files recorded in the
+    RECORD are removed, together with the bytecode python may have written
+    for them (see uninstall_paths), and a directory is removed only when it
+    becomes empty, so the files of an other distribution sharing a directory
+    are never removed. The removal is best effort, a file that can not be
     removed is left.
 
     Attributes:
@@ -307,16 +312,98 @@ class DistInfo:
         return {path: self.resolve_path(path) for path in self.record_list}
 
     @cached_property
+    def uninstall_paths(self) -> "list[PathStr]":
+        """
+        The files an uninstallation removes: the recorded files and the
+        bytecode python wrote for their sources.
+
+        The RECORD lists the files of the installation (PEP 376), the .pyc
+        of a source is not always among them: a source left uncompiled by
+        the installation is compiled by the interpreter reading it, and a
+        RECORD written by an other tool may not list bytecode at all.
+        Removing the sources leaves the bytecode stale, it is removed too:
+
+            demo/core.py -> demo/core.pyc, demo/core.pyo (next to the source)
+            demo/core.py -> demo/__pycache__/core.<anything>.pyc (PEP 3147)
+
+        The __pycache__ files are matched by the name of the source, not by
+        the cache tag of an interpreter: the whole distribution goes away,
+        the bytecode of every interpreter it was imported by is stale. A
+        file of an other source sharing the folder is not matched and is
+        kept, e.g. "other.cpython-311.pyc" stays for a "demo/other.py".
+
+        A file next to the source is listed only when it exists: the
+        directories to remove are derived from this list too (see
+        folder_to_delete), a directory holding no file to remove would be
+        probed for nothing. Each folder is listed once, through the folder
+        itself (see PathStr.iter_files): the sources of a distribution share
+        their folders, and a folder of a large package holds many of them,
+        so the listing answers the bytecode next to every source and the
+        bytecode cached below its __pycache__ without a stat() per
+        candidate.
+
+        Returns:
+            list[PathStr]: Absolute paths of the files to remove, the
+                recorded files first
+        """
+        out = list(self.record_paths.values())
+        known = set(out)
+        sources = [path for path in out if path.suffix == '.py']
+
+        # One listing per folder: the files of a folder of sources answer
+        # the bytecode next to each of them, the files of its __pycache__
+        # answer the bytecode cached below. A symlink is followed like
+        # os.path.exists() does, the removal unlinks the link itself and
+        # keeps its target. The listings are sorted, the removal order and
+        # the RECORD derived from it do not depend on the order of the disk.
+        folders = {path.uppath() for path in sources}
+        siblings = {
+            folder: sorted(folder.iter_files(follow_symlinks=True))
+            for folder in folders
+        }
+        caches = {
+            folder: sorted((folder / PYCACHE).iter_files(follow_symlinks=True))
+            for folder in folders
+        }
+
+        for path in sources:
+            stem = path.stem
+            # A file named ".py" of the wheel has no module name, it has no bytecode
+            if not stem:
+                continue
+            folder = path.uppath()
+            # Bytecode next to the source, the layout before PEP 3147
+            candidates = [
+                sibling
+                for sibling in siblings[folder]
+                if sibling.stem == stem and sibling.suffix in PYC_SUFFIXES
+            ]
+            # Bytecode cached below __pycache__, of any interpreter and of
+            # any optimization level, the source it was compiled from goes
+            # away
+            candidates += [
+                cached
+                for cached in caches[folder]
+                if cached.name.startswith(f'{stem}.') and cached.suffix in PYC_SUFFIXES
+            ]
+            for candidate in candidates:
+                if candidate in known:
+                    continue
+                known.add(candidate)
+                out.append(candidate)
+        return out
+
+    @cached_property
     def folder_to_delete(self) -> "list[PathStr]":
         """
         The directories of the distribution, the deepest first.
 
-        Every directory holding a recorded file is listed, the removal of
-        the files empties the deepest directories first, os.rmdir() then
-        removes them from the deepest to the shallowest. A directory that
-        is not empty, e.g. one holding a file of an other distribution or
-        a file created after the installation, is left as is, the removal
-        is best effort.
+        Every directory holding a file to remove is listed (see
+        uninstall_paths), the removal of the files empties the deepest
+        directories first, os.rmdir() then removes them from the deepest to
+        the shallowest. A directory that is not empty, e.g. one holding a
+        file of an other distribution or a file created after the
+        installation, is left as is, the removal is best effort.
 
         The directories outside of site-packages holding the files
         installed outside of it, e.g. Scripts, are listed too. site-packages
@@ -328,7 +415,7 @@ class DistInfo:
         site_packages = self.site_packages
         prefix = self.prefix
         out = set()
-        for path in self.record_paths.values():
+        for path in self.uninstall_paths:
             folder = path.uppath()
             # The prefix is a directory of the environment, the root "/" of a
             # POSIX environment included: subpath_to() checks the boundary at
@@ -359,12 +446,14 @@ class DistInfo:
 
     def uninstall(self):
         """
-        Remove the files of the distribution recorded in the RECORD.
+        Remove the files of the distribution.
 
-        The removal is best effort: a file that can not be removed, e.g. a
-        file held by a running process, is left, and a directory is only
-        removed when it is empty, so the files of an other distribution
-        sharing a directory are never removed.
+        The files to remove are the recorded ones and the bytecode python
+        wrote for their sources, see uninstall_paths. The removal is best
+        effort: a file that can not be removed, e.g. a file held by a
+        running process, is left, and a directory is only removed when it
+        is empty, so the files of an other distribution sharing a directory
+        are never removed.
 
         A recorded path outside of the environment is refused: the RECORD is
         not trusted, a damaged or modified one may hold "../../../x" and
@@ -386,7 +475,7 @@ class DistInfo:
             return None
 
         files = 0
-        for path in self.record_paths.values():
+        for path in self.uninstall_paths:
             if not is_inside(self.prefix, path):
                 logger.warning(
                     f'Not removing {path} of {self.name}: '

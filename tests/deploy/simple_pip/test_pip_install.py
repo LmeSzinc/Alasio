@@ -19,8 +19,8 @@ from alasio.ext.path.calc import to_posix
 from alasio.logger import logger
 from alasio.testing.filesystem import fs  # noqa: F401
 from tests.deploy.simple_pip.conftest import (  # noqa: F401
-    SCRIPTS_DIR, SITE_BRANCH_REL, abs_path, build_wheel, create_dist, list_files, list_folders, outside, pyc_compile,
-    sha256_record, site_branch, site_packages
+    SCRIPTS_DIR, SITE_BRANCH_REL, TARGET_CACHE_TAG, abs_path, build_wheel, create_dist, list_files, list_folders,
+    outside, pyc_compile, sha256_record, site_branch, site_packages
 )
 
 pytestmark = [
@@ -686,6 +686,32 @@ demo-1.0.dist-info/top_level.txt,sha256=65wmuu5H8Z5Jk6d7ypNtD_CeNVqC09t5vxVOv_Go
         # The files are removed, the directories emptied under the prefix as well
         assert list_files(abs_path(fs, '/env')) == []
         assert list_folders(abs_path(fs, '/env')) == site_branch()
+
+    def test_uninstall_removes_bytecode_not_in_record(self, fs, pyc_compile):
+        """A .pyc the RECORD does not list is removed with its source, like pip does."""
+        site = site_packages(fs)
+        wheel = build_wheel('/w/demo-1.0-py3-none-any.whl', {'demo/__init__.py': b'a = 1\n'})
+        SimplePip(site).install(wheel)
+        pyc = f'{site}/demo/__pycache__/__init__.{TARGET_CACHE_TAG}.pyc'
+        assert os.path.isfile(pyc)
+        # The bytecode a target interpreter compiles at the first import of a
+        # source the installation left uncompiled is not part of the RECORD
+        rows = [row for row in read_record(site) if not row[0].endswith('.pyc')]
+        PathStr.new(f'{site}/demo-1.0.dist-info/RECORD').file_write(
+            ''.join(','.join(row) + '\n' for row in rows).encode('utf-8'))
+        assert SimplePip(site).uninstall('demo') is True
+        assert list_files(site) == []
+        assert list_folders(site) == []
+
+    def test_uninstall_removes_bytecode_of_other_interpreter(self, fs, pyc_compile):
+        """The bytecode of another cache tag is stale once its source is gone, it is removed."""
+        site = site_packages(fs)
+        wheel = build_wheel('/w/demo-1.0-py3-none-any.whl', {'demo/__init__.py': b'a = 1\n'})
+        SimplePip(site).install(wheel)
+        fs.create_file(f'{site}/demo/__pycache__/__init__.cpython-27.pyc', contents=b'')
+        assert SimplePip(site).uninstall('demo') is True
+        assert list_files(site) == []
+        assert list_folders(site) == []
 
 
 class TestInstallInvalidWheel:
