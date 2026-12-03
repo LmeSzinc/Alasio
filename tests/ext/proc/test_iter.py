@@ -129,8 +129,19 @@ class TestIsAcceptableCmdline:
         ([''], False),
         # An empty exe is not a path, whatever follows it
         (['', '--flag'], False),
-        # The session host of a console, its exe is prefixed with \??\
+        # The session host of a console, started with an NT path
         ([r'\??\C:\Windows\system32\conhost.exe'], False),
+        # The file name of windows is case insensitive
+        ([r'\??\C:\Windows\system32\CONHOST.EXE'], False),
+        # The same process, started with a DOS path
+        ([r'C:\Windows\system32\conhost.exe'], False),
+        # Only the name conhost.exe is the console host, not a name ending with it
+        ([r'\??\C:\Tools\notconhost.exe'], True),
+        # An emulator launched with an NT path must not be hidden, the win32
+        # file api resolves it to the same DOS path
+        ([r'\??\E:\ProgramFiles\MuMuPlayer-12.0\shell\MuMuPlayer.exe'], True),
+        # A device path is reported as it is, get_cmdline() can produce one
+        ([r'\Device\HarddiskVolume1\tools\a.exe'], True),
         # A normal process
         (['C:/Program Files/Alasio/python.exe'], True),
         (['C:/Program Files/Alasio/python.exe', '-m', 'alasio.backend'], True),
@@ -192,12 +203,15 @@ class TestProcessIterOnWindows:
             388: [],
             # A process whose command line holds a single empty argument
             396: [''],
-            # The session host of a console, its exe is prefixed with \??\
+            # The session host of a console, it is never an emulator
             412: [r'\??\C:\Windows\system32\conhost.exe'],
+            # An emulator launched with an NT path is a process to report
+            416: [r'\??\E:\ProgramFiles\MuMuPlayer-12.0\shell\MuMuPlayer.exe'],
             # A normal process
             424: ['C:/Program Files/Alasio/python.exe', '-m', 'alasio.backend'],
         })
         assert list(process_iter()) == [
+            (416, [r'\??\E:\ProgramFiles\MuMuPlayer-12.0\shell\MuMuPlayer.exe']),
             (424, ['C:/Program Files/Alasio/python.exe', '-m', 'alasio.backend']),
         ]
 

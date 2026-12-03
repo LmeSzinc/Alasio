@@ -23,13 +23,13 @@ def pids() -> "list[int]":
 
 def _is_acceptable_cmdline(cmd):
     """
-    Check if a cmdline belongs to a process that process_iter() reports
+    Check if a cmdline belongs to a process that process_iter() reports on windows
 
     Args:
         cmd (list[str]): cmdline read from a process
 
     Returns:
-        bool: True if the exe is not empty and is not an NT path
+        bool: True if the exe is not empty and is not the console host
     """
     if not cmd:
         return False
@@ -37,8 +37,13 @@ def _is_acceptable_cmdline(cmd):
     # A command line may hold a single empty argument, which is not a path
     if not exe:
         return False
-    # \??\C:\Windows\system32\conhost.exe
-    if exe.startswith(r'\??'):
+    # A console host is started as \??\C:\Windows\system32\conhost.exe, one per
+    # console window, and a machine with many consoles open has hundreds of
+    # them. It is never an emulator, so it is skipped by its file name.
+    # Every other exe is reported even when it comes with an NT path: the win32
+    # file api reads \??\C:\... as C:\..., so dropping every \??\ prefixed exe
+    # would hide a process that the caller is still able to use.
+    if exe.rpartition('\\')[2].rpartition('/')[2].lower() == 'conhost.exe':
         return False
     return True
 
@@ -46,6 +51,9 @@ def _is_acceptable_cmdline(cmd):
 def process_iter():
     """
     Iter all running processes, equivalent to `psutil.process_iter()`
+
+    Processes without a readable cmdline, the idle processes (0 and 4) and the
+    console host (conhost.exe) are skipped.
 
     A process that is being created or terminated can answer
     ERROR_PARTIAL_COPY. Such a process is read again after the first pass, so
