@@ -15,6 +15,7 @@ import time
 
 import pytest
 
+from alasio.backend.app.restart.restart_flow import FlowStartup
 from alasio.backend.app.restart.restart_manager import RESTART_MANAGER
 from alasio.backend.config_repair.entry import config_repair_entry
 from alasio.backend.config_repair.manager import REPAIR_NAME, ConfigRepairManager
@@ -225,6 +226,15 @@ class TestStart:
         """A repair started now would be killed by the restart and never resume."""
         use_target(monkeypatch, spawn_targets.report_target)
         monkeypatch.setattr(RESTART_MANAGER, 'frozen', True)
+        started, reason = manager.repair_start(('a',))
+        assert (started, reason) == (False, 'backend is restarting')
+        assert capture.concat() == ''
+        assert manager.state == {}
+
+    def test_a_start_while_a_flow_owns_the_backend_is_refused(self, manager, monkeypatch, capture):
+        """The startup flow owns the backend while it runs the update check."""
+        use_target(monkeypatch, spawn_targets.report_target)
+        monkeypatch.setattr(RESTART_MANAGER, 'current', FlowStartup())
         started, reason = manager.repair_start(('a',))
         assert (started, reason) == (False, 'backend is restarting')
         assert capture.concat() == ''

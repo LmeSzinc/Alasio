@@ -4,8 +4,9 @@ The startup repair of the backend: wait for the startup work, then one child.
 The repair is maintenance and it is CPU work, so it has to yield to everything
 the user is waiting for: the bytecode compilation of the release and the warmup
 of the models of every mod. The service therefore waits for those two background
-jobs to end -- events, not a guessed delay -- and only then spawns the repair
-process.
+jobs to end -- events, not a guessed delay -- and then for the startup flow,
+which runs the update check (and may apply mod updates) before the process
+serves its configs. Only then does it spawn the repair process.
 
 The configs to repair are the ones the backend already knows about: the scan of
 the config folder is what `ConfigScanSource` holds, and the lifespan runs it
@@ -21,6 +22,7 @@ import time
 
 import trio
 
+from alasio.backend.app.restart.restart_manager import RESTART_MANAGER
 from alasio.backend.config_repair.manager import CONFIG_REPAIR_MANAGER, REPAIR_NAME
 from alasio.backend.pyc_warm.manager import PYC_WARM_MANAGER, WARMUP_NAME
 from alasio.backend.topic.scan import ConfigScanSource
@@ -55,6 +57,7 @@ class ConfigRepairService:
         """
         try:
             await self._wait_idle()
+            await self._wait_startup()
             await self.run_once()
         except Exception as e:
             # Maintenance: a failed run must never reach the lifespan
@@ -95,6 +98,23 @@ class ConfigRepairService:
         # needs by itself.
         with trio.move_on_after(30):
             await MOD_PRELOAD.wait_all()
+
+    async def _wait_startup(self):
+        """
+        [trio] Wait for the startup flow, the update check included, to end.
+
+        The startup flow owns the backend while it runs the full update, and a
+        full update may replace the mod files whose models the repair reads. It
+        also makes repair_start() refuse the child, so waiting here is what lets
+        the one repair of this process happen instead of being skipped.
+
+        `RESTART_MANAGER.startup_completed` is set when the startup ended and
+        the process keeps running; there is no timeout, the repair simply runs
+        once the backend is ready for it. A startup that applied an update hands
+        the process over instead and never sets the event: this task ends with
+        the process, and the new one runs its own repair.
+        """
+        await RESTART_MANAGER.startup_completed.wait()
 
     async def run_once(self):
         """

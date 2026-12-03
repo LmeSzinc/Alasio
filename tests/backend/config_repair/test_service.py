@@ -6,7 +6,10 @@ the child, and what it does when the child never arrives. The repair itself is n
 here, so a stand-in manager and a stand-in scan are enough to state that policy.
 """
 import pytest
+import trio
 
+from alasio.backend.app.restart.restart_flow import FlowStartup
+from alasio.backend.app.restart.restart_manager import RESTART_MANAGER
 from alasio.backend.config_repair import service as service_module
 from alasio.backend.config_repair.manager import CONFIG_REPAIR_MANAGER
 from alasio.backend.config_repair.service import CONFIG_REPAIR, ConfigRepairService
@@ -238,13 +241,17 @@ class TestRun:
         async def wait_idle(self):
             order.append('idle')
 
+        async def wait_startup(self):
+            order.append('startup')
+
         async def run_once(self):
             order.append('run')
 
         monkeypatch.setattr(ConfigRepairService, '_wait_idle', wait_idle)
+        monkeypatch.setattr(ConfigRepairService, '_wait_startup', wait_startup)
         monkeypatch.setattr(ConfigRepairService, 'run_once', run_once)
         await ConfigRepairService(FakeManager()).run()
-        assert order == ['idle', 'run']
+        assert order == ['idle', 'startup', 'run']
 
     @pytest.mark.trio
     async def test_a_failed_run_never_reaches_the_lifespan(self, monkeypatch):
@@ -260,6 +267,41 @@ class TestRun:
         # The traceback follows, and a repair that failed leaves the configs as
         # they were
         assert len(lines) > 1
+
+
+class TestWaitStartup:
+    """The repair follows the startup flow, the update check included"""
+
+    @pytest.mark.trio
+    async def test_the_startup_event_wakes_the_repair(self, autojump_clock):
+        """The wait ends on the event of the startup, not on a timer."""
+        async def finish():
+            await trio.sleep(5)
+            RESTART_MANAGER.startup_completed.set()
+
+        async with trio.open_nursery() as nursery:
+            nursery.start_soon(finish)
+            started = trio.current_time()
+            assert await ConfigRepairService(FakeManager())._wait_startup() is None
+            assert trio.current_time() - started == 5
+
+    @pytest.mark.trio
+    async def test_an_already_finished_startup_starts_the_repair(self):
+        """A startup that ended before the repair asked does not hold it."""
+        RESTART_MANAGER.startup_completed.set()
+        assert await ConfigRepairService(FakeManager())._wait_startup() is None
+
+    @pytest.mark.trio
+    async def test_a_startup_that_restarts_never_wakes_it(self, autojump_clock):
+        """The event stays unset: this process is replaced, the wait has no end."""
+        RESTART_MANAGER.claim(FlowStartup())
+        started = trio.current_time()
+        with trio.move_on_after(3600) as scope:
+            await ConfigRepairService(FakeManager())._wait_startup()
+        # No timeout of its own: only the end of the process (the cancellation
+        # of the task) ends the wait
+        assert scope.cancelled_caught is True
+        assert trio.current_time() - started == 3600
 
 
 class TestClose:
