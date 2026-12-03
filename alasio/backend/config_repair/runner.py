@@ -167,14 +167,53 @@ def set_lowest_priority():
     and the CI matrix, not for this process: a platform that refuses still
     repairs correctly, only at the priority it inherited, and there is nothing
     useful this process could do about it at runtime.
+
+    Returns:
+        "Optional[int]": The priority this process had before the call, to hand
+            back to restore_priority(). None when it was not lowered, so there
+            is nothing to restore.
     """
     try:
-        from alasio.ext.proc.nice import set_lowest_process_priority
+        from alasio.ext.proc.nice import nice_get, set_lowest_process_priority
     except Exception:
         # Importing the abstraction is what breaks on some platforms / psutil
         # versions, and that is not a reason not to repair
+        return None
+    try:
+        saved = nice_get(os.getpid())
+    except Exception:
+        # A platform that cannot answer the priority cannot give it back either
+        saved = None
+    lowered, _ = set_lowest_process_priority()
+    return saved if lowered else None
+
+
+def restore_priority(saved):
+    """
+    Give this process back the priority it had before the run, best effort.
+
+    The lowest priority belongs to the repair itself, not to its end. The parent
+    reads the end of the pipe as the end of the run and stops a child that is
+    still there after a short grace, recording that stop as a failure (see
+    WorkerManager._handle_disconnect), and a process of the idle priority class
+    is not scheduled at all while the machine is busy: measured at 2.0s between
+    the close of the pipe and the exit status of a child whose work had already
+    ended, against 0.06s once the priority is handed back.
+
+    Nothing here is an error. A posix system refuses to raise its own nice value
+    without privilege, and the process keeps the value it was given: share based
+    scheduling still runs it, unlike the idle class of windows.
+
+    Args:
+        saved ("Optional[int]"): Priority answered by set_lowest_priority()
+    """
+    if saved is None:
         return
-    set_lowest_process_priority()
+    try:
+        from alasio.ext.proc.nice import nice_set
+        nice_set(os.getpid(), saved)
+    except Exception:
+        pass
 
 
 def main(jobs, child_conn):
@@ -194,7 +233,7 @@ def main(jobs, child_conn):
     """
     # The repair is maintenance: it asks for the lowest priority the platform
     # allows, so a game script or the GUI never waits for a core it wants
-    set_lowest_priority()
+    saved_priority = set_lowest_priority()
 
     for config_name in jobs:
         try:
@@ -208,4 +247,8 @@ def main(jobs, child_conn):
             # there is only nobody left to read the result
             break
 
+    # The parent gives a child that closed its pipe a moment to be reaped, and
+    # stops one that is still there afterwards as a failure: the priority goes
+    # back before the pipe does, see restore_priority()
+    restore_priority(saved_priority)
     child_conn.close()

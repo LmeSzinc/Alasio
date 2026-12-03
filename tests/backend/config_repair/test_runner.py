@@ -7,6 +7,7 @@ index that cannot be read) is a result of that job instead of an exception that
 would end the run. `main()` is the whole child: lower the process, walk the jobs,
 send each result through the pipe.
 """
+import os
 import sys
 from types import SimpleNamespace
 
@@ -399,6 +400,33 @@ class TestMain:
         runner_module.main(('a',), FakeConn())
         assert seen == ['lowered', 'run']
 
+    def test_the_priority_is_restored_before_the_pipe_closes(self, monkeypatch):
+        """
+        The exit of the child runs at the priority it had
+
+        The parent reads the end of the pipe as the end of the run and stops a
+        child that is still there after a short grace, while a process of the
+        idle priority class is not scheduled at all on a busy machine.
+        """
+        order = []
+
+        class RecordingConn(FakeConn):
+            """A pipe that records when it was closed"""
+
+            def close(self):
+                """Close the pipe, after the restore that preceded it"""
+                order.append('close')
+                super().close()
+
+        monkeypatch.setattr(runner_module, 'set_lowest_priority', lambda: 5)
+        monkeypatch.setattr(
+            runner_module, 'restore_priority', lambda saved: order.append(('restore', saved)))
+        monkeypatch.setattr(runner_module, 'repair_config', make_result)
+
+        runner_module.main(('a',), RecordingConn())
+
+        assert order == [('restore', 5), 'close']
+
     def test_a_job_that_raises_becomes_a_result(self, monkeypatch):
         """A broken config does not take the ones after it down"""
         def repair_config(config_name):
@@ -432,8 +460,52 @@ class TestSetLowestPriority:
         runner_module.set_lowest_priority()
         assert calls == [True]
 
+    def test_it_answers_the_priority_to_restore(self, monkeypatch):
+        """The value the process had comes back, and the restore writes it"""
+        calls = []
+        from alasio.ext.proc import nice
+
+        monkeypatch.setattr(nice, 'nice_get', lambda pid: 32)
+        monkeypatch.setattr(nice, 'nice_set', lambda pid, value: calls.append((pid, value)))
+        monkeypatch.setattr(nice, 'set_lowest_process_priority', lambda: (True, None))
+
+        saved = runner_module.set_lowest_priority()
+        runner_module.restore_priority(saved)
+
+        assert saved == 32
+        assert calls == [(os.getpid(), 32)]
+
+    def test_a_refused_lowering_has_nothing_to_restore(self, monkeypatch):
+        """A platform that keeps the priority it had is not written back"""
+        calls = []
+        from alasio.ext.proc import nice
+
+        monkeypatch.setattr(nice, 'nice_get', lambda pid: 32)
+        monkeypatch.setattr(nice, 'nice_set', lambda pid, value: calls.append((pid, value)))
+        monkeypatch.setattr(
+            nice, 'set_lowest_process_priority', lambda: (False, PermissionError('admin process')))
+
+        saved = runner_module.set_lowest_priority()
+        runner_module.restore_priority(saved)
+
+        assert saved is None
+        assert calls == []
+
+    def test_a_restore_the_platform_refuses_is_ignored(self, monkeypatch):
+        """A posix process cannot raise its own nice value without privilege"""
+        from alasio.ext.proc import nice
+
+        def refuse(pid, value):
+            raise PermissionError('nice requires privilege')
+
+        monkeypatch.setattr(nice, 'nice_set', refuse)
+        # The run already holds what it did, the priority is not the run
+        runner_module.restore_priority(32)
+
     def test_a_platform_without_the_abstraction(self, monkeypatch):
         """Importing the abstraction is what breaks on some platforms"""
         monkeypatch.setitem(sys.modules, 'alasio.ext.proc.nice', None)
         # A run that cannot be lowered is still a run
-        runner_module.set_lowest_priority()
+        assert runner_module.set_lowest_priority() is None
+        # ...and a priority nobody lowered needs no restore
+        runner_module.restore_priority(None)
