@@ -423,6 +423,10 @@ class FakeAdbd:
         self._lock = threading.RLock()
         self._send_lock = threading.Lock()
         self._threads = []
+        # sockets whose reader has to end: the device dropped them, or it stopped
+        # altogether. Neither a shutdown nor a close of a connection ends the
+        # read of this process on every platform, see _recv_exact()
+        self._stopped = set()
         self._sockets = []
         self._closed = False
         self._remote_id = 1000
@@ -499,12 +503,37 @@ class FakeAdbd:
 
         This is what a device that restarts does to the host: the socket is
         gone, the address still accepts a new one.
+
+        The call returns once the readers of the dropped connections recorded
+        their end. A reader records on its way out, and the platforms end the
+        read of a closed socket at very different speeds, so a drop that
+        returned earlier would let the record of an old connection land after
+        the record of the connection that follows it, and the ends of the
+        device would stop reading in the order of its connections.
         """
         with self._lock:
             sockets = list(self._sockets)
             self._sockets = []
+            self._stopped.update(sockets)
+            expected = len(self.connection_ends) + len(sockets)
         for sock in sockets:
             close_socket(sock)
+        self._wait_ends(expected)
+
+    def _wait_ends(self, expected):
+        """
+        Wait until the ends of at least `expected` connections are recorded.
+
+        The wait is bounded: a reader that never ends must not hold a caller of
+        the device, and the record is only needed before the next connection is
+        taken, not for the device to be correct.
+
+        Args:
+            expected (int): Number of ends to wait for
+        """
+        deadline = time.monotonic() + JOIN_TIMEOUT
+        while len(self.connection_ends) < expected and time.monotonic() < deadline:
+            time.sleep(0.001)
 
     def snapshot(self):
         """
@@ -611,7 +640,7 @@ class FakeAdbd:
                 return
 
             if self.cnxn_reply is not None:
-                _sendall(sock, self.cnxn_reply, self._stopping)
+                _sendall(sock, self.cnxn_reply, lambda: self._stopping(sock))
             else:
                 self._send(sock, CNXN, self.version, self.max_payload, self.banner)
 
@@ -901,13 +930,13 @@ class FakeAdbd:
         with self._send_lock:
             message = encode_message(command, arg0, arg1, data, magic, checksum, length)
             if not self.drip:
-                _sendall(sock, message, self._stopping)
+                _sendall(sock, message, lambda: self._stopping(sock))
                 return
             # a slow link delivers the message a byte at a time. The loop stops
             # at the first byte the peer no longer takes, a device does not keep
             # writing into a connection that is gone
             for index in range(len(message)):
-                if not _sendall(sock, message[index:index + 1], self._stopping):
+                if not _sendall(sock, message[index:index + 1], lambda: self._stopping(sock)):
                     return
                 time.sleep(self.drip)
 
@@ -922,7 +951,7 @@ class FakeAdbd:
             tuple | None: (command, arg0, arg1, data), None when the connection
                 is closed or the host broke the protocol
         """
-        header = _recv_exact(sock, HEADER_SIZE, self._stopping)
+        header = _recv_exact(sock, HEADER_SIZE, lambda: self._stopping(sock))
         if header is None:
             return None
         value, arg0, arg1, length, checksum, magic = HEADER.unpack(header)
@@ -941,7 +970,7 @@ class FakeAdbd:
             return None
         data = b''
         if length:
-            data = _recv_exact(sock, length, self._stopping)
+            data = _recv_exact(sock, length, lambda: self._stopping(sock))
             if data is None:
                 return None
         message = (command, arg0, arg1, data)
@@ -957,14 +986,22 @@ class FakeAdbd:
             self.messages.append(message)
         return message
 
-    def _stopping(self):
+    def _stopping(self, sock):
         """
-        Whether the device was closed, which ends the reads of its threads.
+        Whether the reads of a connection have to end.
+
+        A connection ends when its own reader sees the closed device, and when
+        the device drops that one connection: a dropped socket is not woken on
+        every platform, so its reader would only ever see its timeouts and hold
+        the thread, and the end of the connection would be recorded late.
+
+        Args:
+            sock (socket.socket): Connection the reader waits on
 
         Returns:
-            bool: True once the device stopped
+            bool: True once the device stopped or dropped this connection
         """
-        return self._closed
+        return self._closed or sock in self._stopped
 
     def _violation(self, reason, message):
         with self._lock:
