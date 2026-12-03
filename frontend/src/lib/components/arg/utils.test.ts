@@ -6,6 +6,7 @@ import {
   getDashboardPairText,
   i18nTextToLines,
   i18nTextToOneLine,
+  isArgModified,
 } from "./utils.svelte";
 
 function pairArg(value: any): ArgData {
@@ -75,6 +76,44 @@ describe("TestGetArgName", () => {
   it("falls back to {group}.{arg} without a name", () => {
     expect(getArgName(namedArg(undefined))).toBe("Group.Mode");
     expect(getArgName({ group: "", arg: "_info", card: "card" } as InfoData)).toBe("<UnknownGroup>._info");
+  });
+});
+
+function defaultedArg(value: any, defaultValue: any, hasDefault = true): ArgData {
+  const arg: ArgData = { task: "Task", group: "Group", arg: "Mode", dt: "input", value };
+  if (hasDefault) arg.default = defaultValue;
+  return arg;
+}
+
+describe("TestIsArgModified", () => {
+  it("treats a row without a default as unchanged", () => {
+    expect(isArgModified(defaultedArg("changed", undefined, false))).toBe(false);
+    expect(isArgModified({ task: "Task", group: "Group", arg: "Mode", dt: "input", value: 1 })).toBe(false);
+  });
+
+  it("compares scalar values by value", () => {
+    expect(isArgModified(defaultedArg(1, 1))).toBe(false);
+    expect(isArgModified(defaultedArg(1, 2))).toBe(true);
+    expect(isArgModified(defaultedArg(0, 0))).toBe(false);
+    expect(isArgModified(defaultedArg("cn", "cn"))).toBe(false);
+    expect(isArgModified(defaultedArg("cn", "en"))).toBe(true);
+    expect(isArgModified(defaultedArg("", ""))).toBe(false);
+    expect(isArgModified(defaultedArg(false, false))).toBe(false);
+    expect(isArgModified(defaultedArg(false, true))).toBe(true);
+    expect(isArgModified(defaultedArg(null, null))).toBe(false);
+    expect(isArgModified(defaultedArg(null, false))).toBe(true);
+  });
+
+  it("compares the arrays of a filter value in order", () => {
+    expect(isArgModified(defaultedArg(["a", "b"], ["a", "b"]))).toBe(false);
+    expect(isArgModified(defaultedArg(["a", "b"], ["b", "a"]))).toBe(true);
+    expect(isArgModified(defaultedArg(["a"], ["a", "b"]))).toBe(true);
+    expect(isArgModified(defaultedArg([], []))).toBe(false);
+  });
+
+  it("compares nested objects regardless of their key order", () => {
+    expect(isArgModified(defaultedArg({ a: 1, b: [2, 3] }, { b: [2, 3], a: 1 }))).toBe(false);
+    expect(isArgModified(defaultedArg({ a: 1, b: [2, 3] }, { a: 1, b: [3, 2] }))).toBe(true);
   });
 });
 

@@ -248,6 +248,11 @@ class ModLoader:
                     logger.warning(f'DataInconsistent: Missing config of "{task_name}.{group_name}.{arg_name}" '
                                    f'when getting mod="{mod_name}", nav="{nav_name}"')
                     continue
+                # An advanced row keeps the default the generated config declares,
+                # so the frontend can keep a row the user changed visible while the
+                # advanced settings are closed, instead of hiding the change.
+                if arg_data.get('advanced'):
+                    arg_data['default'] = arg_data.get('value')
                 arg_data['value'] = value
 
         return out

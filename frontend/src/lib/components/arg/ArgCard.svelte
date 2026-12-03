@@ -7,7 +7,14 @@
   import ArgGroupCard from "./ArgGroupCard.svelte";
   import CardEnable from "./CardEnable.svelte";
   import LayoutHorizontalLike from "./LayoutHorizontalLike.svelte";
-  import { type ArgData, type CardData, type InfoData, type InputProps, getDashboardPairText } from "./utils.svelte";
+  import {
+    type ArgData,
+    type CardData,
+    type InfoData,
+    type InputProps,
+    getDashboardPairText,
+    isArgModified,
+  } from "./utils.svelte";
 
   type Props = {
     cardData: CardData;
@@ -57,10 +64,11 @@
 
   /**
    * Entries of a group as displayed: an advanced arg stays hidden until the
-   * user opens the advanced settings of the card.
+   * user opens the advanced settings of the card, unless its value differs from
+   * the default: a setting the user changed must not hide behind the toggle.
    */
   function visibleEntries(groupData: Record<string, ArgData>) {
-    return Object.entries(groupData).filter(([, arg]) => isAdvanced || !arg.advanced);
+    return Object.entries(groupData).filter(([, arg]) => isAdvanced || !arg.advanced || isArgModified(arg));
   }
 
   const SchedulerRows = $derived(visibleEntries(SchedulerRest));

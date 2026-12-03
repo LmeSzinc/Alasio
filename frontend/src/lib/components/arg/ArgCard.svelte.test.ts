@@ -9,6 +9,8 @@
  *
  * A normal group keeps showing its rows in the card, where an arg marked as an
  * advanced setting stays hidden until the toggle of the card header is opened.
+ * An advanced arg whose value differs from the default stays visible even with
+ * the toggle closed, so a change the user made does not hide behind it.
  */
 import { mount, unmount } from "svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -119,6 +121,18 @@ function makeAdvancedCard(): CardData {
   } as unknown as CardData;
 }
 
+/**
+ * The advanced card with the defaults the backend sends: every advanced row
+ * starts at its default, so only the toggle decides what is on screen.
+ */
+function makeAdvancedCardWithDefaults(): CardData {
+  const card = makeAdvancedCard();
+  card.Scheduler.Server.default = "cn";
+  card.Settings.AmbushEvade.default = true;
+  card.Tuning.Threshold.default = 3;
+  return card;
+}
+
 let mounted: any[] = [];
 
 async function settle() {
@@ -129,7 +143,7 @@ async function settle() {
   await flushEffects();
 }
 
-async function mountCard(
+async function mountCardState(
   card: CardData,
   handleMultiEdit?: (events: any[]) => void,
   parent: HTMLElement = document.body,
@@ -144,6 +158,15 @@ async function mountCard(
     }),
   );
   await settle();
+  return { target, data };
+}
+
+async function mountCard(
+  card: CardData,
+  handleMultiEdit?: (events: any[]) => void,
+  parent: HTMLElement = document.body,
+) {
+  const { target } = await mountCardState(card, handleMultiEdit, parent);
   return target;
 }
 
@@ -396,6 +419,61 @@ describe("TestArgCardAdvanced", () => {
     expect(target.textContent).toContain("Enable Task");
     expect(target.textContent).not.toContain("Ambush Evade");
     expect(target.querySelector('[data-slot="badge"]')).toBeNull();
+  });
+
+  it("keeps a changed advanced row on screen while the toggle is closed", async () => {
+    const card = makeAdvancedCardWithDefaults();
+    card.Settings.AmbushEvade.value = false;
+
+    const target = await mountCard(card);
+
+    expect(target.textContent).toContain("Ambush Evade");
+    // the unchanged advanced rows stay behind the toggle
+    expect(target.textContent).not.toContain("Threshold");
+    expect(target.textContent).not.toContain("Server");
+    const badges = [...target.querySelectorAll('[data-slot="badge"]')];
+    expect(badges.map((badge) => badge.textContent?.trim())).toEqual([t.Input.Advanced()]);
+  });
+
+  it("reveals a changed advanced row at once and hides it again at the default", async () => {
+    const { target, data } = await mountCardState(makeAdvancedCardWithDefaults());
+    expect(target.textContent).not.toContain("Ambush Evade");
+
+    data.Settings.AmbushEvade.value = false;
+    await settle();
+    expect(target.textContent).toContain("Ambush Evade");
+
+    data.Settings.AmbushEvade.value = true;
+    await settle();
+    expect(target.textContent).not.toContain("Ambush Evade");
+  });
+
+  it("keeps a changed row after the toggle is closed again", async () => {
+    const card = makeAdvancedCardWithDefaults();
+    card.Settings.AmbushEvade.value = false;
+    const target = await mountCard(card);
+
+    advancedToggle(target)!.click();
+    await settle();
+    advancedToggle(target)!.click();
+    await settle();
+
+    expect(target.textContent).toContain("Ambush Evade");
+    expect(target.textContent).not.toContain("Threshold");
+  });
+
+  it("reveals a changed scheduler arg and the group of a changed advanced row", async () => {
+    const { target, data } = await mountCardState(makeAdvancedCardWithDefaults());
+    expect(target.querySelectorAll("hr")).toHaveLength(1);
+
+    data.Scheduler.Server.value = "en";
+    data.Tuning.Threshold.value = 4;
+    await settle();
+
+    expect(target.textContent).toContain("Server");
+    expect(target.textContent).toContain("Threshold");
+    // the group of the only changed row brings its separator back
+    expect(target.querySelectorAll("hr")).toHaveLength(2);
   });
 
   it("marks the toggle as open with primary text and an underline under the icon", async () => {

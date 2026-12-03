@@ -47,6 +47,12 @@ export type ArgData = {
    */
   advanced?: boolean;
   /**
+   * Default value the generated config declares, sent for an advanced arg only.
+   * A row whose value differs from it stays visible while the advanced settings
+   * of the card are closed, so a change the user made never hides in the toggle.
+   */
+  default?: any;
+  /**
    * Layout style, layout is determined according to `dt` by frontend (see $lib/component/arg/Arg.svelte)
    * Most `dt` are show as horizontal, some are special e.g. dt=textarea is vertical
    * If you need custom layout, set this value
@@ -176,6 +182,43 @@ export function getArgName(arg: ArgData | InfoData): I18nTextData {
   }
   // Othersize show as {group_name}.{arg_name}
   return `${arg.group || "<UnknownGroup>"}.${arg.arg || "<UnknownArg>"}`;
+}
+
+/**
+ * Compare two values of an arg, nested arrays and objects included.
+ *
+ * The backend sends a value and its default in the same JSON form, so a
+ * structural comparison is enough: a tuple default arrives as an array.
+ *
+ * @param a First value
+ * @param b Second value
+ * @returns True when both values are structurally equal
+ */
+function isDeepEqual(a: any, b: any): boolean {
+  if (a === b) return true;
+  if (a === null || b === null || typeof a !== "object" || typeof b !== "object") return false;
+  if (Array.isArray(a) || Array.isArray(b)) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+    return a.every((item, index) => isDeepEqual(item, b[index]));
+  }
+  const keysA = Object.keys(a);
+  const keysB = Object.keys(b);
+  if (keysA.length !== keysB.length) return false;
+  return keysA.every((key) => Object.prototype.hasOwnProperty.call(b, key) && isDeepEqual(a[key], b[key]));
+}
+
+/**
+ * Whether a row holds a value the user changed away from its default.
+ *
+ * Only an advanced arg carries a default; a row without one has nothing to
+ * compare against and is never treated as changed.
+ *
+ * @param arg Arg data of the row
+ * @returns True when the row carries a default and its value differs from it
+ */
+export function isArgModified(arg: ArgData): boolean {
+  if (!("default" in arg)) return false;
+  return !isDeepEqual(arg.value, arg.default);
 }
 
 /**
