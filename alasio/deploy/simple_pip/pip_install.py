@@ -10,6 +10,14 @@ its "#!python" first line is replaced by the interpreter of the environment,
 the placeholder PEP 427 gives it (see fix_script). The installation is then
 written the way pip writes it: the .py files are compiled to .pyc, an
 INSTALLER file and a RECORD listing every installed file are written.
+
+The console scripts and the gui scripts declared by entry_points.txt are
+generated the way pip generates them: a script that names the interpreter of
+the environment on POSIX, an executable built on the launcher of distlib on
+Windows, read from the environment itself (see entry_scripts.py). The files
+of .data/scripts that wrap a declared entry point are not installed, pip
+drops them as well.
+
 The distribution is a PEP 376 installation, pip can uninstall it
 ("pip uninstall", "pip show -f"), importlib.metadata and "pip list" read
 it, and an uninstallation removes exactly the files of the RECORD (see
@@ -38,15 +46,19 @@ Usage:
 import argparse
 import os
 import stat
+import struct
 import sys
+import sysconfig
 import zipfile
 
 from alasio.backport import removeprefix, removesuffix
 from alasio.deploy.simple_pip.compile.runner import run_compile_batch
 from alasio.deploy.simple_pip.dist_info import DistInfo, assert_inside
+from alasio.deploy.simple_pip.entry_scripts import EntryScripts
 from alasio.deploy.simple_pip.pyc import pyc_path
 from alasio.deploy.simple_pip.python_probe import PythonProbe, Scheme, prefix_of
 from alasio.deploy.simple_pip.whl_record import RecordManager
+from alasio.ext.cache import cached_property
 from alasio.ext.concurrent.threadpool import THREAD_POOL
 from alasio.ext.path import PathStr
 from alasio.ext.path.calc import is_abspath, to_posix
@@ -139,8 +151,6 @@ class SimplePip:
     the distribution, see install() and run_compile_batch().
 
     Known limitations:
-        - the console scripts declared in entry_points.txt are not generated,
-          a warning is printed, only the .data/scripts files are installed
         - only the .dist-info installations are supported, PEP 376, the legacy
           .egg-info installations of setuptools are not
 
@@ -157,9 +167,17 @@ class SimplePip:
         cache_tag (str | None): Cache tag of the .pyc files of the
             environment, e.g. "cpython-311", None when the interpreter did
             not report one
+        platform (str): Platform of the environment, e.g. "win-amd64", the
+            kind of the entry point scripts and the launcher of Windows are
+            picked by it
+        pointer_size (int): Pointer size of the interpreter, 8 for a 64 bit
+            one, the launcher of a Windows script is picked by it
+        version_info (tuple[int, int]): Version of the interpreter, the
+            versioned wrappers pip adds to its own wheel are named after it
     """
 
-    def __init__(self, python_executable, site_packages, cache_tag=None):
+    def __init__(self, python_executable, site_packages, cache_tag=None,
+                 platform=None, pointer_size=None, version_info=None):
         """
         Use from_python() or from_current() instead of calling the
         constructor: an environment is read from its interpreter.
@@ -174,6 +192,14 @@ class SimplePip:
             cache_tag (str): Cache tag of the .pyc files of the environment.
                 Defaults to None, from_python() passes the tag of the
                 interpreter it probed
+            platform (str): Platform of the environment, sysconfig.get_platform()
+                of its interpreter, e.g. "win-amd64". Defaults to None, the
+                platform of the running interpreter
+            pointer_size (int): Pointer size of the interpreter,
+                struct.calcsize("P"). Defaults to None, the pointer size of
+                the running interpreter
+            version_info (tuple[int, int]): Version of the interpreter.
+                Defaults to None, the version of the running interpreter
 
         Raises:
             ValueError: If python_executable is empty, or site_packages is
@@ -195,6 +221,13 @@ class SimplePip:
         self.prefix = prefix_of(site_packages)
         self.scheme = Scheme.from_layout(site_packages, prefix=self.prefix)
         self.cache_tag = cache_tag
+        # The environment is the one of a python executable, the values of
+        # the running interpreter are the default of a hand built installer,
+        # from_python() and from_current() pass the values they probed
+        self.platform = platform or sysconfig.get_platform()
+        self.pointer_size = pointer_size or struct.calcsize('P')
+        version_info = version_info or sys.version_info
+        self.version_info = (int(version_info[0]), int(version_info[1]))
 
     @classmethod
     def from_python(cls, python_executable):
@@ -257,7 +290,36 @@ class SimplePip:
                 f'the pyc files of the environment can not be compiled')
         return cls(
             probe.python_executable, probe.site_packages,
-            cache_tag=probe.cache_tag)
+            cache_tag=probe.cache_tag,
+            platform=probe.platform,
+            pointer_size=probe.pointer_size,
+            version_info=probe.version_info,
+        )
+
+    @cached_property
+    def entry_scripts(self):
+        """
+        The entry point scripts of the environment.
+
+        The single instance an installation of this environment uses: it
+        holds the interpreter, the scripts directory and the platform of the
+        environment, and caches the launcher of Windows and the shebang of
+        each group it reads (see EntryScripts). The site-packages of the
+        running interpreter is the fallback source of the launcher, for a
+        target environment built without pip.
+
+        Returns:
+            EntryScripts: The generator of the scripts of every installation
+                of this environment
+        """
+        return EntryScripts(
+            python_executable=self.python_executable,
+            scripts_dir=self.scheme.scripts,
+            site_packages=self.site_packages,
+            platform=self.platform,
+            pointer_size=self.pointer_size,
+            version_info=self.version_info,
+        )
 
     @property
     def dist_info(self) -> "dict[str, PathStr]":
@@ -349,6 +411,16 @@ class SimplePip:
         The scripts of .data/scripts are installed the way pip installs them:
         a "#!python" first line names the interpreter of the environment (see
         fix_script), and the RECORD holds the checksum of the rewritten file.
+        The files of .data/scripts that wrap a declared entry point are not
+        installed, pip drops them and generates the script instead.
+
+        The console scripts and the gui scripts declared by entry_points.txt
+        are generated the way pip generates them: a script that names the
+        interpreter of the environment on POSIX, an executable built on the
+        launcher of distlib on Windows, read from the environment (see
+        scripts.py). An environment without a launcher is reported and the
+        scripts of the wheel are not generated, the files of the wheel are
+        installed all the same.
 
         The .py files are compiled by the interpreter of the environment, the
         installer runs it on the whole batch of the wheel (see
@@ -362,11 +434,14 @@ class SimplePip:
 
         Raises:
             ValueError: If the wheel is invalid, e.g. it holds no or several
-                .dist-info directories, an unknown .data category, or a file
-                outside of the install directory; or the environment holds
-                no cache tag (see SimplePip.from_python)
+                .dist-info directories, an unknown .data category, a file
+                outside of the install directory, an entry point name that
+                can not be a file name, or an entry point without a callable;
+                or the environment holds no cache tag (see
+                SimplePip.from_python)
             FileNotFoundError: If the wheel does not exist
             zipfile.BadZipFile: If the wheel is not a zip file
+            UnicodeDecodeError: If entry_points.txt is not UTF-8
         """
         if not self.cache_tag:
             raise ValueError(
@@ -387,16 +462,14 @@ class SimplePip:
 
                 # 3. Plan the installation before the environment is touched,
                 #    a wheel that is refused leaves the installed version in place
-                members = self._plan_members(zf, dist_info_folder, data_folder, package_name, wheel)
+                planned_scripts, wrapper_names = self._plan_scripts(zf, dist_info_folder)
+                members = self._plan_members(
+                    zf, dist_info_folder, data_folder, package_name, wheel, wrapper_names)
 
-                # 4. Warn about the files that are not installed, before the
-                #    installation can no longer be undone
-                self._warn_entry_points(zf, dist_info_folder)
-
-                # 5. Uninstall the previous installation of the package
+                # 4. Uninstall the previous installation of the package
                 self.uninstall(package_name)
 
-                # 6. Extract files
+                # 5. Extract files
                 logger.info(f'Installing {package_name} to {self.site_packages}')
                 record = RecordManager()
                 for member, target, category in members:
@@ -410,6 +483,9 @@ class SimplePip:
                     # Path in RECORD should be relative to site-packages
                     record_rel_path = to_posix(os.path.relpath(target, self.site_packages))
                     record.add_content(record_rel_path, data)
+
+                # 6. Generate the scripts of the entry points
+                self._install_scripts(planned_scripts, pool, record)
 
         # 7. Compile .py files with the interpreter of the target environment
         files = list(record.iter_py_files())
@@ -457,7 +533,7 @@ class SimplePip:
             raise ValueError(f'Invalid wheel, missing .dist-info/METADATA: {wheel}')
         return dist_info_folder
 
-    def _plan_members(self, zf, dist_info_folder, data_folder, package_name, wheel):
+    def _plan_members(self, zf, dist_info_folder, data_folder, package_name, wheel, wrapper_names):
         """
         Resolve the install path of every file of a wheel before installing it.
 
@@ -475,6 +551,9 @@ class SimplePip:
             data_folder (str): Name of the .data directory, "<name>-<version>.data"
             package_name (str): Name of the distribution
             wheel (str): Path of the wheel, for error messages
+            wrapper_names (Collection[str]): Names the wheel declares as entry
+                points, the .data/scripts files that wrap them are not
+                installed (see _plan_scripts)
 
         Returns:
             list[tuple[zipfile.ZipInfo, PathStr, str | None]]: The members to
@@ -500,31 +579,66 @@ class SimplePip:
             target, category = self._member_target(rel_path, data_folder, package_name, wheel)
             if target is None:
                 continue
+            # A wrapper of an entry point is dropped, the script of the entry
+            # point is generated by the installation instead, pip does the same
+            if category == 'scripts' and EntryScripts.is_wrapper(target.name, wrapper_names):
+                continue
             out.append((member, target, category))
         return out
 
-    @staticmethod
-    def _warn_entry_points(zf, dist_info_folder):
+    def _plan_scripts(self, zf, dist_info_folder):
         """
-        Warn about the console scripts declared by a wheel.
+        Read the entry point scripts a wheel declares, and check them.
 
-        The entry_points.txt of a wheel declares the scripts to generate,
-        pip generates them with the launcher of the platform. SimplePip
-        installs the files of the wheel only, the declared but not generated
-        scripts are reported, so a missing script is not a surprise.
+        The scripts are planned before the environment is touched: a name
+        that can not be a file name of the platform, or a value that does not
+        name a callable, aborts the installation while the previous version
+        of the distribution is still installed. pip refuses such a wheel as
+        well.
 
         Args:
             zf (zipfile.ZipFile): Opened wheel
             dist_info_folder (str): Name of the .dist-info directory
+
+        Returns:
+            tuple[list[EntryScript], set[str]]: The scripts to generate (see
+                EntryScripts.plan) and the names the wheel declares, the
+                files of .data/scripts that wrap them are not installed
+
+        Raises:
+            ValueError: If a script name can not be a file name of the
+                platform, or a value does not name a callable
+            UnicodeDecodeError: If entry_points.txt is not UTF-8
         """
         try:
             content = zf.read(f'{dist_info_folder}/entry_points.txt')
         except KeyError:
-            return
+            return [], set()
         text = content.decode('utf-8')
-        groups = [group for group in ('console_scripts', 'gui_scripts') if f'[{group}]' in text]
-        if groups:
-            logger.warning(f'{"/".join(groups)} of the wheel are not generated by SimplePip')
+        groups = self.entry_scripts.parse(text)
+        return self.entry_scripts.plan(groups), self.entry_scripts.names(groups)
+
+    def _install_scripts(self, planned, pool, record):
+        """
+        Generate the scripts of the entry points of an installation.
+
+        The files to write come from the entry scripts of the environment
+        (EntryScripts.iter_files): the script of POSIX and the executable of
+        Windows are decided there, the installer writes them like any other
+        file of the wheel and records them in the RECORD. An environment
+        without the launcher of distlib generates no script, the warning is
+        logged there and the files of the wheel are installed all the same.
+
+        Args:
+            planned (list[EntryScript]): Scripts to generate, see
+                _plan_scripts
+            pool (WaitJobsWrapper): Thread pool of the installation
+            record (RecordManager): RECORD of the installation
+        """
+        for filename, data in self.entry_scripts.iter_files(planned):
+            target = self.entry_scripts.scripts_dir / filename
+            pool.start_thread_soon(self._write_file, target, data, True)
+            record.add_content(to_posix(os.path.relpath(target, self.site_packages)), data)
 
     def _member_target(self, rel_path, data_folder, package_name, wheel):
         """

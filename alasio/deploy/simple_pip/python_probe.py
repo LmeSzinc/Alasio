@@ -52,7 +52,10 @@ def parse_probe_output(output, python_executable):
     Returns:
         dict: "site_packages" (str) and "cache_tag" (str | None), the
             directory the interpreter imports packages from and the tag of
-            its .pyc files
+            its .pyc files; "platform" (str), "pointer_size" (int) and
+            "version_info" (list[int]) of the interpreter, the launcher of
+            the entry point scripts of Windows and the versioned wrappers
+            pip adds to its own wheel are derived from them
 
     Raises:
         ValueError: If the output holds no line of the probe, or the line is
@@ -91,7 +94,8 @@ def probe_python(python_executable):
     Returns:
         dict: "site_packages" (str) and "cache_tag" (str | None), the
             directory the interpreter imports packages from and the tag of
-            its .pyc files
+            its .pyc files; "platform" (str), "pointer_size" (int) and
+            "version_info" (list[int]) of the interpreter
 
     Raises:
         ValueError: If the interpreter can not be run, or its output can not
@@ -115,7 +119,8 @@ def probe_current():
     Returns:
         dict: "site_packages" (str) and "cache_tag" (str | None), the
             directory this interpreter imports packages from and the tag of
-            its .pyc files
+            its .pyc files; "platform" (str), "pointer_size" (int) and
+            "version_info" (list[int]) of this interpreter
     """
     return probe_env.read_env()
 
@@ -325,9 +330,19 @@ class PythonProbe:
         cache_tag (str | None): Cache tag of the .pyc files of the
             environment, e.g. "cpython-311", the interpreter compiles the
             bytecode of its own installation with it (compile/entry.py)
+        platform (str | None): sysconfig.get_platform() of the interpreter,
+            e.g. "win-amd64", the launcher of a Windows script is picked by
+            it (entry_scripts.EntryScripts.launcher_name)
+        pointer_size (int | None): struct.calcsize("P") of the interpreter,
+            8 for a 64 bit one, the launcher of a Windows script is picked
+            by it
+        version_info (tuple[int, int] | None): Version of the interpreter,
+            the versioned wrappers pip adds to its own wheel are named after
+            it (entry_scripts.EntryScripts.plan)
     """
 
-    def __init__(self, python_executable, site_packages, cache_tag=None):
+    def __init__(self, python_executable, site_packages, cache_tag=None,
+                 platform=None, pointer_size=None, version_info=None):
         """
         Use from_python() or from_current() instead of calling the
         constructor: an environment is read from its interpreter.
@@ -338,6 +353,12 @@ class PythonProbe:
             site_packages (str | PathStr): Path of the site-packages directory,
                 a native path is accepted, it is normalized to the posix style
             cache_tag (str): Cache tag of the .pyc files of the environment.
+                Defaults to None, the interpreter did not report one
+            platform (str): Platform of the interpreter. Defaults to None, the
+                interpreter did not report one
+            pointer_size (int): Pointer size of the interpreter. Defaults to
+                None, the interpreter did not report one
+            version_info (tuple[int, int]): Version of the interpreter.
                 Defaults to None, the interpreter did not report one
 
         Raises:
@@ -352,6 +373,9 @@ class PythonProbe:
         self.prefix = prefix_of(self.site_packages)
         self.scheme = Scheme.from_layout(self.site_packages, prefix=self.prefix)
         self.cache_tag = cache_tag
+        self.platform = platform
+        self.pointer_size = pointer_size
+        self.version_info = (int(version_info[0]), int(version_info[1])) if version_info else None
 
     @classmethod
     def from_python(cls, python_executable):
@@ -375,7 +399,13 @@ class PythonProbe:
                 holds no site-packages directory
         """
         info = probe_python(python_executable)
-        return cls(python_executable, info.get('site_packages'), cache_tag=info.get('cache_tag'))
+        return cls(
+            python_executable, info.get('site_packages'),
+            cache_tag=info.get('cache_tag'),
+            platform=info.get('platform'),
+            pointer_size=info.get('pointer_size'),
+            version_info=info.get('version_info'),
+        )
 
     @classmethod
     def from_current(cls):
@@ -393,4 +423,10 @@ class PythonProbe:
             ValueError: If the interpreter reports no site-packages directory
         """
         info = probe_current()
-        return cls(sys.executable, info.get('site_packages'), cache_tag=info.get('cache_tag'))
+        return cls(
+            sys.executable, info.get('site_packages'),
+            cache_tag=info.get('cache_tag'),
+            platform=info.get('platform'),
+            pointer_size=info.get('pointer_size'),
+            version_info=info.get('version_info'),
+        )

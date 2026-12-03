@@ -7,7 +7,9 @@ interpreter in process, from_python() starts probe_env.py in it, and the two
 entry points have to answer the same.
 """
 import os
+import struct
 import sys
+import sysconfig
 
 import pytest
 
@@ -26,12 +28,15 @@ class TestProbeCurrent:
         assert probe_current() == probe_python(sys.executable)
 
     def test_probe_current_reads_this_interpreter(self):
-        """The answer names the site-packages directory and the cache tag of this interpreter."""
+        """The answer names the environment and the interpreter of this process."""
         info = probe_current()
-        assert sorted(info) == ['cache_tag', 'site_packages']
+        assert sorted(info) == ['cache_tag', 'platform', 'pointer_size', 'site_packages', 'version_info']
         assert info['cache_tag'] == sys.implementation.cache_tag
         assert info['site_packages'].endswith(('site-packages', 'dist-packages'))
         assert os.path.isabs(info['site_packages'])
+        assert info['platform'] == sysconfig.get_platform()
+        assert info['pointer_size'] == struct.calcsize('P')
+        assert info['version_info'] == list(sys.version_info[:2])
 
     def test_probe_script_is_a_file(self):
         """The probe program is a file of the package, not a string on the command line."""
@@ -54,4 +59,7 @@ class TestFromPythonMatchesFromCurrent:
         assert from_python.site_packages == from_current.site_packages
         assert from_python.prefix == from_current.prefix
         assert from_python.cache_tag == from_current.cache_tag
+        assert from_python.platform == from_current.platform
+        assert from_python.pointer_size == from_current.pointer_size
+        assert from_python.version_info == from_current.version_info
         assert repr(from_python.scheme) == repr(from_current.scheme)

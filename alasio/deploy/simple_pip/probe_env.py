@@ -8,17 +8,23 @@ apart. Only the standard library is imported: the file runs in a target
 environment that holds no alasio.
 
     python -I probe_env.py
-    xxxsitepackage {"site_packages": "...", "cache_tag": "cpython-38"}
+    xxxsitepackage {"site_packages": "...", "cache_tag": "cpython-38",
+                    "platform": "win-amd64", "pointer_size": 8,
+                    "version_info": [3, 8]}
 
 The site-packages directory reported is the one the interpreter imports
 packages from: of the directories site.getsitepackages() returns, the one
 named site-packages or dist-packages (Debian based distributions name it
 dist-packages). The prefix of the environment and the install scheme are not
 reported: the installer derives them from the layout of that directory
-(Scheme.from_layout).
+(Scheme.from_layout). The platform and the pointer size pick the launcher of
+the entry point scripts of Windows (see scripts.launcher_name), the version
+names the versioned wrappers pip adds to its own wheel.
 """
 import json
+import struct
 import sys
+import sysconfig
 
 # Tag of the result line, the caller of the probe reads only the tagged line:
 # the command line environment of the target may print output of its own.
@@ -33,7 +39,11 @@ def read_env():
     Returns:
         dict: "site_packages" (str) and "cache_tag" (str | None), the
             directory the interpreter imports packages from and the tag of
-            its .pyc files
+            its .pyc files; "platform" (str) and "pointer_size" (int) of
+            the interpreter, the launcher of the entry point scripts of
+            Windows is picked by them; "version_info" (list[int]) of the
+            interpreter, the versioned wrappers pip adds to its own wheel
+            are named after it
     """
     import site
 
@@ -46,6 +56,9 @@ def read_env():
     return dict(
         site_packages=site_packages,
         cache_tag=getattr(sys.implementation, 'cache_tag', None),
+        platform=sysconfig.get_platform(),
+        pointer_size=struct.calcsize('P'),
+        version_info=list(sys.version_info[:2]),
     )
 
 

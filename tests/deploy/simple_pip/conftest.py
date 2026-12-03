@@ -295,10 +295,10 @@ def pyc_compile(monkeypatch):
     """
     original_init = SimplePip.__init__
 
-    def init(self, site_packages, cache_tag=None):
+    def init(self, site_packages, cache_tag=None, **kwargs):
         original_init(
             self, TARGET_PYTHON, site_packages,
-            cache_tag=cache_tag or TARGET_CACHE_TAG)
+            cache_tag=cache_tag or TARGET_CACHE_TAG, **kwargs)
 
     monkeypatch.setattr(SimplePip, '__init__', init)
 

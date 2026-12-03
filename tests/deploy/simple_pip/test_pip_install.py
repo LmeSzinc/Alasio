@@ -13,6 +13,7 @@ from alasio.deploy.simple_pip import pip_install as pip_install_module, probe_en
 from alasio.deploy.simple_pip.compile import entry, runner
 from alasio.deploy.simple_pip.compile.runner import parse_compile_output, run_compile_batch
 from alasio.deploy.simple_pip.dist_info import DistInfo, is_inside
+from alasio.deploy.simple_pip.entry_scripts import EntryScripts
 from alasio.deploy.simple_pip.pip_install import SimplePip, fix_script, main
 from alasio.deploy.simple_pip.pyc import pyc_path
 from alasio.deploy.simple_pip.python_probe import PythonProbe, Scheme, probe_python
@@ -87,6 +88,20 @@ def script_shebang(python_executable):
         bytes: "#!", the executable and the line ending of the platform
     """
     return b'#!' + python_executable.encode(sys.getfilesystemencoding()) + os.linesep.encode('ascii')
+
+
+def record_rel(site, target):
+    """
+    Path of an installed file in the RECORD of the installation.
+
+    Args:
+        site (str): Path of site-packages
+        target (str): Path of the installed file
+
+    Returns:
+        str: Posix path relative to site-packages
+    """
+    return to_posix(os.path.relpath(target, site))
 
 
 class TestIsInside:
@@ -175,6 +190,20 @@ class TestInit:
         assert pip.prefix == '/env'
         assert pip.scheme.data == '/env'
         assert pip.scheme.scripts == f'/env/{SCRIPTS_DIR}'
+
+    def test_entry_scripts_singleton(self):
+        """The installer holds one EntryScripts of its environment, built once."""
+        site = '/env/Lib/site-packages' if os.name == 'nt' else '/env/lib/python3.8/site-packages'
+        pip = SimplePip('python.exe', site, platform='win-amd64', pointer_size=8,
+                        version_info=(3, 8))
+        scripts = pip.entry_scripts
+        assert scripts is pip.entry_scripts
+        assert scripts.python_executable == 'python.exe'
+        assert scripts.scripts_dir == f'/env/{SCRIPTS_DIR}'
+        assert scripts.site_packages == site
+        assert scripts.platform == 'win-amd64'
+        assert scripts.pointer_size == 8
+        assert scripts.version_info == (3, 8)
 
     def test_init_prefix_default(self):
         """Without a prefix, it is derived from the layout of site-packages."""
@@ -545,22 +574,104 @@ demo-1.0.dist-info/top_level.txt,sha256=65wmuu5H8Z5Jk6d7ypNtD_CeNVqC09t5vxVOv_Go
         assert 'shared/nsa.py' in list_files(site)
         assert 'nsb-1.0.dist-info/RECORD' in list_files(site)
 
-    def test_install_entry_points_warning(self, fs, pyc_compile):
-        """The scripts declared by entry_points.txt are not generated."""
-        site = site_packages(fs)
+    def test_install_entry_points(self, fs, pyc_compile, monkeypatch):
+        """The console and gui scripts declared by entry_points.txt are generated."""
+        monkeypatch.setattr('alasio.deploy.simple_pip.python_probe.WINDOWS', False)
+        site = abs_path(fs, '/env/lib/python3.8/site-packages')
+        wheel = build_wheel('/w/demo-1.0-py3-none-any.whl', {
+            'demo/__init__.py': b'def main():\n    return 0\n',
+            'demo-1.0.dist-info/entry_points.txt': (
+                b'[console_scripts]\ndemo-tool = demo:main\n\n'
+                b'[gui_scripts]\ndemo-gui = demo:main\n'
+            ),
+        })
+        SimplePip(site, platform='linux-x86_64').install(wheel)
+
+        shebang = b'#!python.exe\n'
+        text = EntryScripts.script_text('demo:main').encode('utf-8')
+        rows = dict(
+            (path, (sha256, size)) for path, sha256, size in read_record(site))
+        for name in ('demo-tool', 'demo-gui'):
+            target = abs_path(fs, f'/env/bin/{name}')
+            with open(target, 'rb') as f:
+                assert f.read() == shebang + text
+            assert os.stat(target).st_mode & 0o111 == 0o111
+            assert rows[record_rel(site, target)] == (
+                sha256_record(shebang + text), str(len(shebang + text)))
+
+    def test_install_entry_points_windows(self, fs, pyc_compile, monkeypatch):
+        """A script of Windows is the launcher of distlib, the shebang and a zip."""
+        monkeypatch.setattr('alasio.deploy.simple_pip.python_probe.WINDOWS', True)
+        calls = []
+
+        def read_launcher(folders, name):
+            calls.append(name)
+            return b'MZ-launcher'
+
+        monkeypatch.setattr('alasio.deploy.simple_pip.entry_scripts.read_launcher', read_launcher)
+        site = abs_path(fs, '/env/Lib/site-packages')
+        wheel = build_wheel('/w/demo-1.0-py3-none-any.whl', {
+            'demo/__init__.py': b'def main():\n    return 0\n',
+            'demo-1.0.dist-info/entry_points.txt': (
+                b'[console_scripts]\ndemo-tool = demo:main\n\n'
+                b'[gui_scripts]\ndemo-gui = demo:main\n'
+            ),
+        })
+        SimplePip(site, platform='win-amd64', pointer_size=8).install(wheel)
+
+        # The console launcher is read for the console script, the windowed one
+        # for the gui script
+        assert calls == ['t64.exe', 'w64.exe']
+        text = EntryScripts.script_text('demo:main').encode('utf-8')
+        for name, executable in (('demo-tool', 'python.exe'), ('demo-gui', 'pythonw.exe')):
+            target = abs_path(fs, f'/env/Scripts/{name}.exe')
+            with open(target, 'rb') as f:
+                data = f.read()
+            head = f'MZ-launcher'.encode() + f'#!{executable}\n'.encode() + os.linesep.encode('ascii')
+            assert data.startswith(head)
+            with zipfile.ZipFile(io.BytesIO(data[len(head):])) as zf:
+                assert zf.namelist() == ['__main__.py']
+                assert zf.read('__main__.py') == text
+            assert (record_rel(site, target), sha256_record(data), str(len(data))) in read_record(site)
+
+    def test_install_entry_points_wrapper_dropped(self, fs, pyc_compile, monkeypatch):
+        """The .data/scripts file of a declared entry point is replaced by the script."""
+        monkeypatch.setattr('alasio.deploy.simple_pip.python_probe.WINDOWS', False)
+        site = abs_path(fs, '/env/lib/python3.8/site-packages')
+        wheel = build_wheel('/w/demo-1.0-py3-none-any.whl', {
+            'demo/__init__.py': b'def main():\n    return 0\n',
+            'demo-1.0.data/scripts/demo-tool': b'#!python\nprint("wrapper")\n',
+            'demo-1.0.data/scripts/other-tool': b'#!python\nprint("other")\n',
+            'demo-1.0.dist-info/entry_points.txt': (
+                b'[console_scripts]\ndemo-tool = demo:main\n'
+            ),
+        })
+        SimplePip(site, platform='linux-x86_64').install(wheel)
+
+        with open(abs_path(fs, '/env/bin/demo-tool'), 'rb') as f:
+            assert f.read() == b'#!python.exe\n' + EntryScripts.script_text('demo:main').encode('utf-8')
+        # The script that wraps no entry point is installed as it is, only its
+        # shebang is rewritten for the target interpreter
+        with open(abs_path(fs, '/env/bin/other-tool'), 'rb') as f:
+            assert f.read() == script_shebang(TARGET_PYTHON) + b'print("other")\n'
+
+    def test_install_entry_points_no_launcher(self, fs, pyc_compile, monkeypatch):
+        """An environment without the launcher of distlib installs the files, without a script."""
+        monkeypatch.setattr('alasio.deploy.simple_pip.python_probe.WINDOWS', True)
+        monkeypatch.setattr(
+            'alasio.deploy.simple_pip.entry_scripts.read_launcher', lambda *args, **kwargs: None)
+        site = abs_path(fs, '/env/Lib/site-packages')
         wheel = build_wheel('/w/demo-1.0-py3-none-any.whl', {
             'demo/__init__.py': b'a = 1\n',
-            'demo-1.0.dist-info/entry_points.txt': b'[console_scripts]\ndemo = demo:main\n',
+            'demo-1.0.dist-info/entry_points.txt': b'[console_scripts]\ndemo-tool = demo:main\n',
         })
         with logger.mock_capture_writer() as capture:
-            SimplePip(site).install(wheel)
-        assert [(log['l'], log['m']) for log in capture.backend.logs] == [
-            ('WARNING', 'console_scripts of the wheel are not generated by SimplePip'),
-            ('INFO', f'Installing demo to {site}'),
-            ('INFO', 'Compiling 1 py files'),
-            ('INFO', 'Successfully installed demo'),
-        ]
-        assert capture.fd.any_contains('console_scripts of the wheel are not generated by SimplePip')
+            SimplePip(site, platform='win-amd64', pointer_size=8).install(wheel)
+        assert capture.fd.any_contains(
+            f'Failed to generate 1 entry point scripts: the launcher of distlib "t64.exe" '
+            f'is not in {site}')
+        assert not os.path.exists(abs_path(fs, '/env/Scripts/demo-tool.exe'))
+        assert 'demo/__init__.py' in list_files(site)
 
     def test_install_executable(self, fs, pyc_compile):
         """The executable permission of a member is kept, pip does the same."""
@@ -775,6 +886,26 @@ demo-1.0.dist-info/top_level.txt,sha256=65wmuu5H8Z5Jk6d7ypNtD_CeNVqC09t5vxVOv_Go
         assert list_files(abs_path(fs, '/env')) == []
         assert list_folders(abs_path(fs, '/env')) == site_branch()
 
+    def test_uninstall_removes_generated_scripts(self, fs, pyc_compile, monkeypatch):
+        """The scripts generated for the entry points are recorded, an uninstall removes them."""
+        monkeypatch.setattr('alasio.deploy.simple_pip.python_probe.WINDOWS', False)
+        site = abs_path(fs, '/env/lib/python3.8/site-packages')
+        wheel = build_wheel('/w/demo-1.0-py3-none-any.whl', {
+            'demo/__init__.py': b'def main():\n    return 0\n',
+            'demo-1.0.dist-info/entry_points.txt': b'[console_scripts]\ndemo-tool = demo:main\n',
+        })
+        SimplePip(site, platform='linux-x86_64').install(wheel)
+        assert os.path.isfile(abs_path(fs, '/env/bin/demo-tool'))
+        assert SimplePip(site, platform='linux-x86_64').uninstall('demo') is True
+        assert list_files(abs_path(fs, '/env')) == []
+        # The scripts directory is emptied and removed, only the branch of
+        # site-packages stays
+        assert list_folders(abs_path(fs, '/env')) == [
+            'lib',
+            'lib/python3.8',
+            'lib/python3.8/site-packages',
+        ]
+
     def test_uninstall_removes_bytecode_not_in_record(self, fs, pyc_compile):
         """A .pyc the RECORD does not list is removed with its source, like pip does."""
         site = site_packages(fs)
@@ -867,6 +998,27 @@ class TestInstallInvalidWheel:
             'demo-2.0.dist-info/entry_points.txt': b'[console_scripts]\ndemo = demo:main\n\xff\n',
         }, version='2.0')
         with pytest.raises(UnicodeDecodeError):
+            SimplePip(site).install(wheel)
+        assert list_files(abs_path(fs, '/env')) == installed
+
+    def test_entry_point_invalid_name(self, fs, pyc_compile):
+        """An entry point name that is not a file name changes nothing."""
+        site, installed = self.install_current(fs)
+        wheel = build_wheel('/w/demo-2.0-py3-none-any.whl', {
+            'demo-2.0.dist-info/entry_points.txt': b'[console_scripts]\n../evil = demo:main\n',
+        }, version='2.0')
+        with pytest.raises(ValueError, match='Filename should not contain character: "/"'):
+            SimplePip(site).install(wheel)
+        assert list_files(abs_path(fs, '/env')) == installed
+        assert SimplePip(site).get_dist_info('demo') == f'{site}/demo-1.0.dist-info'
+
+    def test_entry_point_without_callable(self, fs, pyc_compile):
+        """An entry point without a callable changes nothing."""
+        site, installed = self.install_current(fs)
+        wheel = build_wheel('/w/demo-2.0-py3-none-any.whl', {
+            'demo-2.0.dist-info/entry_points.txt': b'[console_scripts]\ndemo-tool = demo.cli\n',
+        }, version='2.0')
+        with pytest.raises(ValueError, match='expected "module:callable"'):
             SimplePip(site).install(wheel)
         assert list_files(abs_path(fs, '/env')) == installed
 
