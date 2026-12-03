@@ -2,7 +2,7 @@
 @import "tw-animate-css";
 @import "shadcn-svelte/tailwind.css";
 
-/* 
+/*
   If your project still needs a traditional config file, don't worry.
   Tailwind hasn't removed support for it entirely. You can manually create tailwind.config.js and link it in your CSS file like this:
 
@@ -142,12 +142,36 @@
       inset 8px 8px 32px rgb(174 174 192 / 12%),
       inset -8px -8px 32px #ffffff;
   }
+  /*
+    Dark neumorphism keeps the four parts of the light relief the card is built
+    from, all lit from the same top-left corner:
+      - the outer glow outside the top-left edge,
+      - the outer shadow outside the bottom-right edge,
+      - the weak inner shadow under the top-left edge,
+      - the weak inner light under the bottom-right edge.
+
+    The inner pair is the reason the blur stays moderate (16px, not 32px). A
+    very wide and faint inner shadow covers a handful of 8-bit levels over
+    dozens of pixels, and the browser draws that as visible flat bands across a
+    large empty card face (seen on the overview page, where some cards show
+    nothing but the shadow). Halving the blur roughly halves the width of every
+    step, so the same shading reads as a soft gradient instead of banding, and
+    the light stays an edge band rather than pooling into one bright corner.
+    The bottom-right inner light is back at the strength of the light relief, and
+    the top-left inner shadow is weakened instead: that pair is what makes two
+    neighbouring cards read as one card stacked on the other, because the shadow
+    of one card faces the light of the next across the gap. So the shadow, not
+    the light, gives way.
+
+    The outer pair keeps a longer blur: outside the card it fades into the page
+    background, where the same step is far less noticeable.
+  */
   .dark .neushadow {
     box-shadow:
-      6px 6px 12px rgb(0 0 0 / 40%),
-      -6px -6px 12px rgb(174 174 192 / 8%),
-      inset 6px 6px 32px rgb(0 0 0 / 40%),
-      inset -6px -6px 32px rgb(174 174 192 / 8%);
+      inset 8px 8px 16px rgb(0 0 0 / 10%),
+      inset -5px -5px 16px rgb(174 174 192 / 4%),
+      -6px -6px 14px rgb(174 174 192 / 6%),
+      8px 8px 16px rgb(0 0 0 / 25%);
   }
   .dotbg {
     background-image: radial-gradient(rgba(0, 0, 0, 0.1) 1px, transparent 0);
