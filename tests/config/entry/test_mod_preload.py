@@ -385,3 +385,32 @@ class TestModPreload:
         load_mods([BrokenMod()])
         await preload.run()
         await preload.wait('broken')
+
+    async def test_wait_all_waits_for_every_mod(self, load_mods):
+        """A caller that serves every mod waits until the last one is warm."""
+        class First(FakeMod):
+            name = 'first'
+
+        class Second(FakeMod):
+            name = 'second'
+
+        preload = ModPreload()
+        first, second = First(), Second()
+        load_mods([first, second])
+        async with trio.open_nursery() as nursery:
+            nursery.start_soon(preload.run)
+            await trio.to_thread.run_sync(first.started.wait)
+            first.gate.set()
+            await trio.to_thread.run_sync(second.started.wait)
+            # the first mod is warm, the second one is still in its models
+            with trio.move_on_after(0.05) as scope:
+                await preload.wait_all()
+            assert scope.cancelled_caught, 'the second mod is still warming'
+            second.gate.set()
+            await preload.wait_all()
+            nursery.cancel_scope.cancel()
+
+    async def test_wait_all_without_a_mod(self, load_mods):
+        """No mod to warm up: nothing to wait for."""
+        load_mods([])
+        await ModPreload().wait_all()

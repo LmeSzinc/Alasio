@@ -134,5 +134,17 @@ class ModPreload:
             return
         await job.done.wait()
 
+    async def wait_all(self):
+        """
+        [trio] Wait until the models and the json of every mod are ready
+
+        A caller that serves every mod (the config repair validates the configs
+        of all of them) waits on this instead of walking the jobs itself. The
+        events are set whatever the outcome of a warmup, so a mod that failed to
+        warm up does not hold the caller: it loads what it needs by itself.
+        """
+        for job in self.jobs.values():
+            await job.done.wait()
+
 
 MOD_PRELOAD = ModPreload()
