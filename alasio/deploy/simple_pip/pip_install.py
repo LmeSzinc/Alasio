@@ -458,12 +458,12 @@ class SimplePip:
             ValueError: If the wheel is invalid, e.g. it holds no or several
                 .dist-info directories, a malformed member of a .data
                 directory, an unknown .data category, a file outside of the
-                install directory, an entry point name that can not be a file
-                name, or an entry point without a callable; or the environment
-                holds no cache tag (see SimplePip.from_python)
+                install directory, a non UTF-8 entry_points.txt, an entry
+                point name that can not be a file name, or an entry point
+                without a callable; or the environment holds no cache tag (see
+                SimplePip.from_python)
             FileNotFoundError: If the wheel does not exist
             zipfile.BadZipFile: If the wheel is not a zip file
-            UnicodeDecodeError: If entry_points.txt is not UTF-8
         """
         if not self.cache_tag:
             raise ValueError(
@@ -487,7 +487,7 @@ class SimplePip:
 
                 # 3. Plan the installation before the environment is touched,
                 #    a wheel that is refused leaves the installed version in place
-                planned_scripts, wrapper_names = self._plan_scripts(zf, dist_info_folder)
+                planned_scripts, wrapper_names = self._plan_scripts(zf, dist_info_folder, wheel)
                 members = self._plan_members(
                     zf, dist_info_folder, package_name, wheel, wrapper_names)
 
@@ -612,19 +612,20 @@ class SimplePip:
             out.append((member, target, category))
         return out
 
-    def _plan_scripts(self, zf, dist_info_folder):
+    def _plan_scripts(self, zf, dist_info_folder, wheel):
         """
         Read the entry point scripts a wheel declares, and check them.
 
         The scripts are planned before the environment is touched: a name
-        that can not be a file name of the platform, or a value that does not
-        name a callable, aborts the installation while the previous version
-        of the distribution is still installed. pip refuses such a wheel as
-        well.
+        that can not be a file name of the platform, a value that does not
+        name a callable, or a file that can not be decoded aborts the
+        installation while the previous version of the distribution is still
+        installed. pip refuses such a wheel as well.
 
         Args:
             zf (zipfile.ZipFile): Opened wheel
             dist_info_folder (str): Name of the .dist-info directory
+            wheel (str): Path of the wheel, for error messages
 
         Returns:
             tuple[list[EntryScript], set[str]]: The scripts to generate (see
@@ -632,15 +633,24 @@ class SimplePip:
                 files of .data/scripts that wrap them are not installed
 
         Raises:
-            ValueError: If a script name can not be a file name of the
-                platform, or a value does not name a callable
-            UnicodeDecodeError: If entry_points.txt is not UTF-8
+            ValueError: If entry_points.txt is not UTF-8, a script name can
+                not be a file name of the platform, or a value does not name
+                a callable
         """
         try:
             content = zf.read(f'{dist_info_folder}/entry_points.txt')
         except KeyError:
             return [], set()
-        text = content.decode('utf-8')
+        try:
+            text = content.decode('utf-8')
+        except UnicodeDecodeError as e:
+            # An entry_points.txt that can not be decoded makes the wheel
+            # invalid: pip refuses it as well (read_text of its
+            # WheelDistribution raises UnsupportedWheel), and an installation
+            # that silently drops the declared commands is worse than a
+            # refusal
+            raise ValueError(
+                f'Invalid wheel, entry_points.txt is not UTF-8, {e}: {wheel}') from e
         groups = self.entry_scripts.parse(text)
         return self.entry_scripts.plan(groups), self.entry_scripts.names(groups)
 

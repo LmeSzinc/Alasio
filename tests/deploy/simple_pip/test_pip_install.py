@@ -673,6 +673,22 @@ demo-1.0.dist-info/top_level.txt,sha256=65wmuu5H8Z5Jk6d7ypNtD_CeNVqC09t5vxVOv_Go
         assert not os.path.exists(abs_path(fs, '/env/Scripts/demo-tool.exe'))
         assert 'demo/__init__.py' in list_files(site)
 
+    def test_install_entry_points_not_utf8(self, fs, pyc_compile):
+        """An entry_points.txt that can not be decoded refuses the wheel, like pip.
+
+        pip refuses the whole wheel (read_text of its WheelDistribution raises
+        UnsupportedWheel): the commands of the distribution can not be read,
+        and an installation that silently drops them is worse than a refusal.
+        """
+        site = site_packages(fs)
+        wheel = build_wheel('/w/demo-1.0-py3-none-any.whl', {
+            'demo/__init__.py': b'a = 1\n',
+            'demo-1.0.dist-info/entry_points.txt': b'[console_scripts]\ndemo-tool = demo:main\n\xff\n',
+        })
+        with pytest.raises(ValueError, match='entry_points.txt is not UTF-8'):
+            SimplePip(site).install(wheel)
+        assert list_files(abs_path(fs, '/env')) == []
+
     def test_install_executable(self, fs, pyc_compile):
         """The executable permission of a member is kept, pip does the same."""
         site = site_packages(fs)
@@ -1109,14 +1125,15 @@ class TestInstallInvalidWheel:
             assert not os.path.exists(abs_path(fs, path)), path
 
     def test_entry_points_not_utf8(self, fs, pyc_compile):
-        """The entry points are read before the uninstallation, an unreadable wheel changes nothing."""
+        """A non UTF-8 entry_points.txt is refused before the old version is removed."""
         site, installed = self.install_current(fs)
         wheel = build_wheel('/w/demo-2.0-py3-none-any.whl', {
             'demo-2.0.dist-info/entry_points.txt': b'[console_scripts]\ndemo = demo:main\n\xff\n',
         }, version='2.0')
-        with pytest.raises(UnicodeDecodeError):
+        with pytest.raises(ValueError, match='entry_points.txt is not UTF-8'):
             SimplePip(site).install(wheel)
         assert list_files(abs_path(fs, '/env')) == installed
+        assert SimplePip(site).get_dist_info('demo') == f'{site}/demo-1.0.dist-info'
 
     def test_entry_point_invalid_name(self, fs, pyc_compile):
         """An entry point name that is not a file name changes nothing."""
