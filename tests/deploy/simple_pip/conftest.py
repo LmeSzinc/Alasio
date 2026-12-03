@@ -19,7 +19,8 @@ import zipfile
 
 import pytest
 
-from alasio.deploy.simple_pip.pip_install import DistInfo, SimplePip
+from alasio.deploy.simple_pip.dist_info import DistInfo
+from alasio.deploy.simple_pip.pip_install import SimplePip
 from alasio.ext.path.calc import joinpath
 from alasio.ext.path.iter import iter_files, iter_folders
 from alasio.logger.writer import LogWriter

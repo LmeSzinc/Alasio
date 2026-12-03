@@ -10,7 +10,8 @@ import zipfile
 import pytest
 
 from alasio.deploy.simple_pip import compile_batch, pip_install as pip_install_module, probe_env
-from alasio.deploy.simple_pip.pip_install import DistInfo, SimplePip, fix_script, is_inside, main, run_compile_batch
+from alasio.deploy.simple_pip.dist_info import DistInfo, is_inside
+from alasio.deploy.simple_pip.pip_install import SimplePip, fix_script, main, run_compile_batch
 from alasio.deploy.simple_pip.pyc import pyc_path
 from alasio.deploy.simple_pip.python_probe import PythonProbe, Scheme, probe_python
 from alasio.ext.concurrent.cmd import CmdlineError, CmdlineResultStr

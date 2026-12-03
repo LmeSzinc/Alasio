@@ -2,7 +2,7 @@ import os
 
 import pytest
 
-from alasio.deploy.simple_pip.pip_install import DistInfo
+from alasio.deploy.simple_pip.dist_info import DistInfo
 from alasio.ext.path import PathStr
 from alasio.logger import logger
 from alasio.testing.filesystem import fs  # noqa: F401
