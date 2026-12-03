@@ -2,14 +2,17 @@
 Fixtures of the git fetch tests.
 
 The repository under test is one of the machine, served by `git daemon` on a
-loopback port (alasio.testing.git_server), so no test of this folder leaves the
-network and the same tests run on a developer machine and on a runner of the CI.
+loopback port for the git:// transport and by `git http-backend` on another port
+for the smart http one (alasio.testing.git_server), so no test of this folder
+leaves the network and the same tests run on a developer machine and on a
+runner of the CI.
 
 The content of the repository is chosen by the size assertions of the
 negotiation tests: the first commit holds one large file, the second one keeps
 it and adds a small file, so a full pack is much larger than an incremental
 one, whatever the compression does.
 """
+import contextlib
 import secrets
 
 import pytest
@@ -46,10 +49,14 @@ class ServedRepository:
         self.new_content = new_content
 
 
-@pytest.fixture
-def served_repo():
+@contextlib.contextmanager
+def served_repository(serve):
     """
-    A git:// server of a repository with two tagged commits.
+    Build the repository of a test and serve it with the given server.
+
+    Args:
+        serve (callable): Context manager that serves the folder of a
+            repository and yields the GitServer of it
 
     Yields:
         ServedRepository: The server, and the commits it serves
@@ -73,7 +80,7 @@ def served_repo():
 
         work = root.joinpath('work')
         work.makedirs(exist_ok=True)
-        with git_server.serve_repository(repo.path) as server:
+        with serve(repo.path) as server:
             yield ServedRepository(
                 url=server.url,
                 work=work,
@@ -84,3 +91,27 @@ def served_repo():
             )
     finally:
         git_server.remove_folder(root)
+
+
+@pytest.fixture
+def served_repo():
+    """
+    A git:// server of a repository with two tagged commits.
+
+    Yields:
+        ServedRepository: The server, and the commits it serves
+    """
+    with served_repository(git_server.serve_repository) as served:
+        yield served
+
+
+@pytest.fixture
+def served_http_repo():
+    """
+    A smart http server of a repository with two tagged commits.
+
+    Yields:
+        ServedRepository: The server, and the commits it serves
+    """
+    with served_repository(git_server.serve_http_repository) as served:
+        yield served

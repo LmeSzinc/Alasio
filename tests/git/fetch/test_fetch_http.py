@@ -1,258 +1,244 @@
 """
-Pytest suite for HTTP/HTTPS Protocol fetch functionality.
+Pytest suite for the fetch over smart http.
+
+The server is a repository of the machine, served by `git http-backend` on a
+loopback port (alasio.testing.git_server), so these tests need no external
+server and run on every platform of the matrix, offline included.
 
 Tests cover:
 - fetch_refs: Getting remote references via HTTP
 - fetch_pack_v1: Initial and incremental fetch using Protocol v1
-- fetch_pack_v2: Fetch using Protocol v2 (Modern GitHub/GitLab)
-
-The packs are written into the in-memory filesystem of the tests
-(alasio.testing.filesystem), so nothing reaches the disk of the machine.
+- fetch_pack_v2: Fetch using Protocol v2
+- negotiation: a `have` line makes the server send a smaller pack
 """
 import os
 
-# httpx2 resolves the version of its transport with importlib.metadata at import
-# time, and a fake filesystem of another test cannot answer that call: the
-# transport is imported at collection, before any test patches the disk
-import httpcore2  # noqa: F401
 import pytest
+import trio
 
-from alasio.ext.path import PathStr
 from alasio.git.fetch.argument import Arguments
 from alasio.git.fetch.pkt import FetchPayload
 from alasio.git.fetch.transport_http import HttpTransport
-from alasio.testing.filesystem import fs  # noqa: F401
+from alasio.testing import git_server
 
-# The tests only read from a public server and write into an in-memory folder of
-# their own, so this file is safe to run beside the other marked files
+# A fetch of a few hundreds of kilobytes over the loopback interface is a
+# matter of seconds: anything slower is a hang, not a slow machine
+TIMEOUT = 60
+
+# The tests only read from their own server and write under a folder of their
+# own, so this file is safe to run beside the other marked files
 pytestmark = pytest.mark.parallel
 
-# Test configuration - using GitHub as it's reliable and supports v2
-TEST_REPO_URL = "https://github.com/LmeSzinc/AzurLaneAutoScript"
-TEST_TAG_V051 = "50f49a6350aa584d96dc4efe162cec8ce09a212b"
-TEST_TAG_V052 = "8b955975df6f7af8b8411f9b753ff84c26adf110"
-
 
 @pytest.fixture
-def work(fs):
+def transport(served_http_repo):
     """
-    The folder the packs of one test are written into.
+    A transport that talks to the smart http server of the test.
 
     Args:
-        fs (FakeFilesystem): The in-memory filesystem of the test
+        served_http_repo (ServedRepository): The server of the test
 
     Returns:
-        PathStr: An empty folder of the fake filesystem
+        HttpTransport: The transport
     """
-    path = PathStr.new(fs.root_dir.path).joinpath('work')
-    fs.create_dir(path)
-    return path
+    return HttpTransport(Arguments(repo_path=served_http_repo.work, repo_url=served_http_repo.url))
 
 
-@pytest.fixture
-def http_transport(work):
-    """Create an HttpTransport instance for testing."""
-    args = Arguments(repo_path=work, repo_url=TEST_REPO_URL)
-    return HttpTransport(args)
+def build_payload(transport, sha, have=None):
+    """
+    Build the request of one fetch.
+
+    Args:
+        transport (HttpTransport): The transport, for the capabilities it advertises
+        sha (str): Sha1 of the wanted commit
+        have (str): Sha1 of a commit the client already has
+
+    Returns:
+        FetchPayload: The request
+    """
+    payload = FetchPayload()
+    payload.add_line(f'want {sha} {transport.capabilities.as_string()}')
+    payload.add_delimiter()
+    if have is not None:
+        payload.add_have(have)
+    payload.add_done()
+    return payload
 
 
-@pytest.mark.network
+def check_pack(pack_file, thin=False):
+    """
+    Check a downloaded pack, the way a reader of it sees the file.
+
+    The trailing sha1 of the pack is verified by the transport while the bytes
+    stream, so a pack that arrived damaged never reaches this function.
+
+    Args:
+        pack_file (str): Path of the pack file
+        thin (bool): The pack of an incremental fetch is thin, it references
+            the objects the client already has, so git cannot index it without
+            them: its header and size are checked all the same. Defaults to
+            False
+
+    Returns:
+        int: Size of the pack in bytes
+    """
+    assert os.path.exists(pack_file), 'Pack file should be created'
+    pack_size = os.path.getsize(pack_file)
+    assert pack_size > 0, 'Pack file should have content'
+
+    with open(pack_file, 'rb') as f:
+        assert f.read(4) == b'PACK', 'Pack file should start with PACK signature'
+
+    if not thin:
+        # git itself has to accept the pack: it checks the header, the object
+        # count, every object and the checksum
+        git_server.git('index-pack', '--strict', pack_file)
+    return pack_size
+
+
 @pytest.mark.trio
-async def test_fetch_refs_http(http_transport):
-    """Test fetching remote references via HTTPS."""
-    refs = await http_transport.fetch_refs()
+async def test_fetch_refs_http(transport, served_http_repo):
+    """The server advertises the tags and the branch of the repository."""
+    with trio.fail_after(TIMEOUT):
+        refs = await transport.fetch_refs()
 
-    # Verify we got many refs (GitHub repos typically have lots)
-    assert len(refs) > 10, f"Should receive multiple references (got {len(refs)})"
+    assert b'refs/tags/v0.5.1' in refs.values(), 'Should contain v0.5.1 tag'
+    assert b'refs/tags/v0.5.2' in refs.values(), 'Should contain v0.5.2 tag'
+    assert b'refs/heads/master' in refs.values(), 'Should contain master branch'
+    # The sha the server advertises is the one the repository was built with
+    assert served_http_repo.sha_v051.encode() in refs.keys()
+    assert served_http_repo.sha_v052.encode() in refs.keys()
 
-    # Check for expected tags
-    assert b'refs/tags/v0.5.1' in refs.values(), "Should contain v0.5.1 tag"
-    assert b'refs/tags/v0.5.2' in refs.values(), "Should contain v0.5.2 tag"
-    assert b'refs/heads/master' in refs.values(), "Should contain master branch"
-
-    # Verify SHA format
+    # Every sha of an advertisement is a full object id
     for sha in refs.keys():
-        assert len(sha) == 40, f"SHA should be 40 chars: {sha}"
-        assert sha.isalnum(), f"SHA should be alphanumeric: {sha}"
+        assert len(sha) == 40, f'SHA should be 40 chars: {sha}'
+        assert all(c in b'0123456789abcdef' for c in sha), f'SHA should be hex: {sha}'
 
 
-@pytest.mark.network
 @pytest.mark.trio
-async def test_fetch_pack_v1_initial_http(http_transport, work):
-    """Test initial fetch via HTTP using Protocol v1."""
-    # Build payload for v0.5.1
-    payload = FetchPayload()
-    payload.add_line(f"want {TEST_TAG_V051} {http_transport.capabilities.as_string()}")
-    payload.add_delimiter()
-    payload.add_done()
+async def test_fetch_pack_v1_initial_http(transport, served_http_repo):
+    """A fetch of a commit without any `have` transfers the whole history."""
+    pack_file = str(served_http_repo.work.joinpath('http_initial.pack'))
+    with trio.fail_after(TIMEOUT):
+        await transport.fetch_pack_v1(
+            build_payload(transport, served_http_repo.sha_v052), output_file=pack_file)
 
-    # Fetch pack file
-    pack_file = work.joinpath('http_initial.pack')
-    await http_transport.fetch_pack_v1(payload, output_file=pack_file)
-
-    # Verify pack file
-    assert os.path.exists(pack_file), "Pack file should be created"
-    pack_size = os.path.getsize(pack_file)
-    assert pack_size > 1000, f"Pack file should be substantial (got {pack_size} bytes)"
-
-    # Verify PACK signature
-    with open(pack_file, 'rb') as f:
-        signature = f.read(4)
-        assert signature == b'PACK', "Pack file should start with PACK signature"
+    pack_size = check_pack(pack_file)
+    assert pack_size > 1000, f'Pack file should be substantial (got {pack_size} bytes)'
 
 
-@pytest.mark.network
 @pytest.mark.trio
-async def test_fetch_pack_v1_incremental_http(http_transport, work):
-    """Test incremental fetch via HTTP using negotiation."""
-    # Request v0.5.2 while declaring we have v0.5.1
-    payload = FetchPayload()
-    payload.add_line(f"want {TEST_TAG_V052} {http_transport.capabilities.as_string()}")
-    payload.add_delimiter()
-    payload.add_have(TEST_TAG_V051)
-    payload.add_done()
+async def test_fetch_pack_v1_incremental_http(transport, served_http_repo):
+    """A fetch of a commit whose parent the client has transfers only the change."""
+    pack_file = str(served_http_repo.work.joinpath('http_incremental.pack'))
+    payload = build_payload(transport, served_http_repo.sha_v052, have=served_http_repo.sha_v051)
+    with trio.fail_after(TIMEOUT):
+        await transport.fetch_pack_v1(payload, output_file=pack_file)
 
-    # Fetch incremental pack
-    pack_file = work.joinpath('http_incremental.pack')
-    await http_transport.fetch_pack_v1(payload, output_file=pack_file)
-
-    # Verify pack file
-    assert os.path.exists(pack_file), "Incremental pack should be created"
-    pack_size = os.path.getsize(pack_file)
-    assert pack_size > 0, "Incremental pack should have content"
-
-    # Should be relatively small for v0.5.1 -> v0.5.2
-    assert pack_size < 10 * 1024 * 1024, "Incremental pack should be reasonable size"
+    assert check_pack(pack_file, thin=True) > 0, 'Incremental pack should have content'
 
 
-@pytest.mark.network
 @pytest.mark.trio
-async def test_fetch_pack_v2_http(http_transport, work):
-    """Test fetch using HTTP Protocol v2 (modern Git servers like GitHub)."""
-    # Build v1 payload (will be converted to v2)
-    payload = FetchPayload()
-    payload.add_line(f"want {TEST_TAG_V051} {http_transport.capabilities.as_string()}")
-    payload.add_delimiter()
-    payload.add_done()
+async def test_http_negotiation_bandwidth_savings(transport, served_http_repo):
+    """The `have` line of the request makes the pack smaller than a full fetch."""
+    full_pack = str(served_http_repo.work.joinpath('full_v052.pack'))
+    incremental_pack = str(served_http_repo.work.joinpath('inc_v052.pack'))
 
-    # Fetch using v2
-    pack_file = work.joinpath('http_v2.pack')
-    await http_transport.fetch_pack_v2(payload, output_file=pack_file)
+    with trio.fail_after(TIMEOUT):
+        await transport.fetch_pack_v1(
+            build_payload(transport, served_http_repo.sha_v052), output_file=full_pack)
+        await transport.fetch_pack_v1(
+            build_payload(transport, served_http_repo.sha_v052, have=served_http_repo.sha_v051),
+            output_file=incremental_pack,
+        )
 
-    # Verify pack file
-    assert os.path.exists(pack_file), "Pack file should be created via Protocol v2"
-    pack_size = os.path.getsize(pack_file)
-    assert pack_size > 1000, f"Pack should have content (got {pack_size} bytes)"
+    size_full = check_pack(full_pack)
+    size_incremental = check_pack(incremental_pack, thin=True)
 
-    # Verify PACK signature
-    with open(pack_file, 'rb') as f:
-        signature = f.read(4)
-        assert signature == b'PACK', "Pack file should have valid signature"
-
-
-@pytest.mark.network
-@pytest.mark.trio
-async def test_fetch_pack_v2_incremental_http(http_transport, work):
-    """Test incremental fetch using HTTP Protocol v2 with negotiation."""
-    # Request v0.5.2 with have v0.5.1
-    payload = FetchPayload()
-    payload.add_line(f"want {TEST_TAG_V052} {http_transport.capabilities.as_string()}")
-    payload.add_delimiter()
-    payload.add_have(TEST_TAG_V051)
-    payload.add_done()
-
-    # Fetch using v2
-    pack_file = work.joinpath('http_v2_inc.pack')
-    await http_transport.fetch_pack_v2(payload, output_file=pack_file)
-
-    # Verify pack file
-    assert os.path.exists(pack_file), "Incremental v2 pack should be created"
-    pack_size = os.path.getsize(pack_file)
-    assert pack_size > 0, "Pack should have content"
-
-
-@pytest.mark.network
-@pytest.mark.trio
-async def test_http_negotiation_bandwidth_savings(http_transport, work):
-    """Verify that HTTP negotiation saves bandwidth."""
-    # Full fetch of v0.5.2
-    payload_full = FetchPayload()
-    payload_full.add_line(f"want {TEST_TAG_V052} {http_transport.capabilities.as_string()}")
-    payload_full.add_delimiter()
-    payload_full.add_done()
-
-    pack_full = work.joinpath('full_v052.pack')
-    await http_transport.fetch_pack_v1(payload_full, output_file=pack_full)
-    size_full = os.path.getsize(pack_full)
-
-    # Incremental fetch v0.5.2 with have v0.5.1
-    payload_inc = FetchPayload()
-    payload_inc.add_line(f"want {TEST_TAG_V052} {http_transport.capabilities.as_string()}")
-    payload_inc.add_delimiter()
-    payload_inc.add_have(TEST_TAG_V051)
-    payload_inc.add_done()
-
-    pack_inc = work.joinpath('inc_v052.pack')
-    await http_transport.fetch_pack_v1(payload_inc, output_file=pack_inc)
-    size_inc = os.path.getsize(pack_inc)
-
-    # Verify savings
-    assert size_inc < size_full, (
-        f"Incremental pack ({size_inc} bytes) should be smaller than "
-        f"full pack ({size_full} bytes)"
+    # The second commit adds a file of SECOND_FILE_SIZE to a history that holds
+    # FIRST_FILE_SIZE, so the incremental pack is a small fraction of the full one
+    assert size_incremental < size_full, (
+        f'Incremental pack ({size_incremental} bytes) should be smaller than '
+        f'full pack ({size_full} bytes) due to negotiation'
     )
-
-    savings_pct = (1 - size_inc / size_full) * 100
-    print(f"Bandwidth savings: {savings_pct:.1f}%")
-    assert savings_pct > 50, f"Should save >50% bandwidth (saved {savings_pct:.1f}%)"
+    savings_ratio = (size_full - size_incremental) / size_full
+    assert savings_ratio > 0.5, f'Should save >50% bandwidth (saved {savings_ratio * 100:.1f}%)'
 
 
-@pytest.mark.network
 @pytest.mark.trio
-async def test_http_v1_vs_v2_compatibility(http_transport, work):
-    """Verify that v1 and v2 fetch produce similar results."""
-    # Fetch same tag using v1
-    payload_v1 = FetchPayload()
-    payload_v1.add_line(f"want {TEST_TAG_V051} {http_transport.capabilities.as_string()}")
-    payload_v1.add_delimiter()
-    payload_v1.add_done()
+async def test_fetch_pack_v2_http(transport, served_http_repo):
+    """A fetch of a commit over Protocol v2 transfers the whole history."""
+    pack_file = str(served_http_repo.work.joinpath('http_v2.pack'))
+    with trio.fail_after(TIMEOUT):
+        await transport.fetch_pack_v2(
+            build_payload(transport, served_http_repo.sha_v051), output_file=pack_file)
 
-    pack_v1 = work.joinpath('compat_v1.pack')
-    await http_transport.fetch_pack_v1(payload_v1, output_file=pack_v1)
-    size_v1 = os.path.getsize(pack_v1)
+    pack_size = check_pack(pack_file)
+    assert pack_size > 1000, f'Pack should have content (got {pack_size} bytes)'
 
-    # Fetch same tag using v2
-    payload_v2 = FetchPayload()
-    payload_v2.add_line(f"want {TEST_TAG_V051} {http_transport.capabilities.as_string()}")
-    payload_v2.add_delimiter()
-    payload_v2.add_done()
 
-    pack_v2 = work.joinpath('compat_v2.pack')
-    await http_transport.fetch_pack_v2(payload_v2, output_file=pack_v2)
-    size_v2 = os.path.getsize(pack_v2)
+@pytest.mark.trio
+async def test_fetch_pack_v2_incremental_http(transport, served_http_repo):
+    """The `have` line of Protocol v2 transfers only the change as well."""
+    pack_file = str(served_http_repo.work.joinpath('http_v2_inc.pack'))
+    payload = build_payload(transport, served_http_repo.sha_v052, have=served_http_repo.sha_v051)
+    with trio.fail_after(TIMEOUT):
+        await transport.fetch_pack_v2(payload, output_file=pack_file)
 
-    # Sizes should be similar (within 10%)
+    assert check_pack(pack_file, thin=True) > 0, 'Incremental v2 pack should have content'
+
+
+@pytest.mark.trio
+async def test_http_v1_vs_v2_compatibility(transport, served_http_repo):
+    """Both protocols transfer the same history, so the packs have one size."""
+    pack_v1 = str(served_http_repo.work.joinpath('compat_v1.pack'))
+    pack_v2 = str(served_http_repo.work.joinpath('compat_v2.pack'))
+
+    with trio.fail_after(TIMEOUT):
+        await transport.fetch_pack_v1(
+            build_payload(transport, served_http_repo.sha_v051), output_file=pack_v1)
+        await transport.fetch_pack_v2(
+            build_payload(transport, served_http_repo.sha_v051), output_file=pack_v2)
+
+    size_v1 = check_pack(pack_v1)
+    size_v2 = check_pack(pack_v2)
+
+    # The server compresses the same objects, so the sizes are the same unless
+    # the two protocols changed what is transferred
     ratio = size_v2 / size_v1
     assert 0.9 <= ratio <= 1.1, (
-        f"v1 ({size_v1} bytes) and v2 ({size_v2} bytes) should produce "
-        f"similar pack sizes (ratio: {ratio:.2f})"
+        f'v1 ({size_v1} bytes) and v2 ({size_v2} bytes) should produce '
+        f'similar pack sizes (ratio: {ratio:.2f})'
     )
 
 
-@pytest.mark.network
 @pytest.mark.trio
-async def test_refs_structure_http(http_transport):
-    """Verify HTTP refs have expected structure."""
-    refs = await http_transport.fetch_refs()
+async def test_refs_structure_http(transport):
+    """The advertisement holds the branches and the tags of the repository."""
+    with trio.fail_after(TIMEOUT):
+        refs = await transport.fetch_refs()
 
-    # Should have various ref types
-    has_heads = any(ref.startswith(b'refs/heads/') for ref in refs.values())
-    has_tags = any(ref.startswith(b'refs/tags/') for ref in refs.values())
-
-    assert has_heads, "Should have branch references"
-    assert has_tags, "Should have tag references"
+    assert any(ref.startswith(b'refs/heads/') for ref in refs.values()), 'Should have branch references'
+    assert any(ref.startswith(b'refs/tags/') for ref in refs.values()), 'Should have tag references'
 
     # All refs should be well-formed
     for sha, ref in refs.items():
-        assert ref.startswith(b'refs/'), f"Ref should start with 'refs/': {ref}"
-        assert len(sha) == 40, f"SHA should be 40 chars: {sha}"
+        assert ref.startswith(b'refs/'), f'Ref should start with refs/: {ref}'
+        assert len(sha) == 40, f'SHA should be 40 chars: {sha}'
+
+
+class TestHttpUrl:
+    """Tests for the url the requests of a transport are sent to."""
+
+    @pytest.mark.parametrize('repo_url, expected', [
+        # The scheme the repository was named with decides
+        ('http://127.0.0.1:8080/server.git', 'http://127.0.0.1:8080/server.git'),
+        ('https://github.com/LmeSzinc/AzurLaneAutoScript',
+         'https://github.com/LmeSzinc/AzurLaneAutoScript.git'),
+        # A git:// repository is fetched over https, the ports differ
+        ('git://git.lyoko.io/AzurLaneAutoScript', 'https://git.lyoko.io/AzurLaneAutoScript.git'),
+    ])
+    def test_the_scheme_of_the_repository(self, repo_url, expected):
+        """A plain http:// repository is fetched over http, every other one over https."""
+        transport = HttpTransport(Arguments(repo_path='.', repo_url=repo_url))
+        assert transport._http_url() == expected

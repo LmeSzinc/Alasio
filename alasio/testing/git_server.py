@@ -1,16 +1,17 @@
 """
-A git:// server of the test suite, built on the git executable of the machine.
+A git server of the test suite, built on the git executable of the machine.
 
-The git transport of the project is a client of the git protocol over a plain
-tcp connection, so a test of it needs something that answers that connection
-with a repository the test controls. `git daemon` is that server: the real
-implementation of the protocol, shipped with git itself, so the advertisement,
-the negotiation and the pack are the ones a real server sends, and no second
-server has to be written and trusted here.
+The transports of the project are clients of the git protocol, over a plain tcp
+connection (transport_git) and over http (transport_http), so a test of them
+needs something that answers with a repository the test controls. `git daemon`
+answers the git:// protocol and `git http-backend` answers the smart http one:
+the real implementations, shipped with git itself, so the advertisement, the
+negotiation and the pack are the ones a real server sends, and no second server
+has to be written and trusted here.
 
-The daemon is started on a free port of the loopback interface and stopped with
-the context manager, so the servers of two workers of the parallel test suite
-never meet, and a test never talks to anything but its own machine.
+The servers are started on a free port of the loopback interface and stopped
+with their context manager, so the servers of two workers of the parallel test
+suite never meet, and a test never talks to anything but its own machine.
 
 One behaviour of the daemon matters to the client and is covered by the tests
 of the transport: it may end the answer with a reset instead of a clean close
@@ -23,11 +24,13 @@ without a user identity of the machine.
 """
 import contextlib
 import dataclasses
+import http.server
 import os
 import signal
 import socket
 import stat
 import subprocess
+import threading
 import time
 
 from alasio.ext import env
@@ -43,6 +46,9 @@ START_TIMEOUT = 10
 START_ATTEMPTS = 5
 # Seconds between two probes of the listening socket
 PROBE_INTERVAL = 0.02
+# The header block of the output of a CGI program is terminated by this, and
+# `git http-backend` writes the lines of the block with it
+CGI_HEADER_SEPARATOR = b'\r\n\r\n'
 
 
 def git(*args, input=b''):
@@ -154,6 +160,8 @@ class GitServer:
 
     Attributes:
         url (str): Url of the repository, e.g. git://127.0.0.1:51235/server.git
+            of a `git daemon`, or http://127.0.0.1:51235/server.git of a `git
+            http-backend`
         port (int): Port the server listens on
         repo (PathStr): Folder of the served repository
     """
@@ -217,6 +225,165 @@ def serve_repository(repo):
             reason = 'the daemon did not listen'
         stop(process)
     raise RuntimeError(f'cannot serve {repo}: {reason}')
+
+
+class _SmartHttpHandler(http.server.BaseHTTPRequestHandler):
+    """
+    Answer one smart http request of a served repository.
+
+    The request is handed to `git http-backend`, the CGI program of git that
+    serves a repository over http, so the advertisement, the negotiation and
+    the pack of the answer are the ones of git itself.
+
+    Attributes:
+        server (http.server.ThreadingHTTPServer): The server, its folder is the
+            root the requests are served from
+    """
+    # The answer is complete in memory before it is written, so its length
+    # ends it and the connection is kept for the next request
+    protocol_version = 'HTTP/1.1'
+
+    def do_GET(self):
+        """Serve the advertisement of a repository."""
+        self._serve_cgi()
+
+    def do_POST(self):
+        """Serve the negotiation and the pack of a fetch."""
+        self._serve_cgi()
+
+    def log_message(self, format, *args):
+        """Keep the access log of the server out of the output of the run."""
+
+    def _serve_cgi(self):
+        """Run `git http-backend` for the request and write its answer."""
+        path, _, query = self.path.partition('?')
+        body = b''
+        if self.command == 'POST':
+            body = self.rfile.read(int(self.headers.get('Content-Length') or 0))
+
+        cgi = {
+            'GIT_PROJECT_ROOT': str(self.server.folder),
+            # Every repository of the folder of the test is served
+            'GIT_HTTP_EXPORT_ALL': '1',
+            'REQUEST_METHOD': self.command,
+            'PATH_INFO': path,
+            'QUERY_STRING': query,
+            'CONTENT_TYPE': self.headers.get('Content-Type', ''),
+            'CONTENT_LENGTH': str(len(body)),
+            'REMOTE_ADDR': LOOPBACK,
+        }
+        # The version of the protocol the client asks for, on the variable git
+        # reads it from: a web server passes the Git-Protocol header of the
+        # request on as GIT_PROTOCOL
+        protocol = self.headers.get('Git-Protocol')
+        if protocol:
+            cgi['GIT_PROTOCOL'] = protocol
+
+        result = subprocess.run(
+            ('git', 'http-backend'),
+            input=body,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            env={**os.environ, **cgi},
+        )
+        if result.returncode:
+            self._write_answer(
+                500, [('Content-Type', 'text/plain; charset=utf-8')],
+                result.stderr or b'git http-backend failed')
+            return
+
+        head, sep, answer = result.stdout.partition(CGI_HEADER_SEPARATOR)
+        if not sep:
+            # No header block, the whole output is the answer
+            head, answer = b'', result.stdout
+        status, headers = parse_cgi_headers(head)
+        self._write_answer(status, headers, answer)
+
+    def _write_answer(self, status, headers, body):
+        """
+        Answer the request with the output of the CGI program.
+
+        Args:
+            status (int): Status of the answer
+            headers (list[tuple[str, str]]): Headers of the answer, the length
+                of the body and the connection are decided here
+            body (bytes): Content of the answer
+        """
+        self.send_response(status)
+        for name, value in headers:
+            if name.lower() in ('status', 'content-length', 'connection'):
+                continue
+            self.send_header(name, value)
+        # The answer is complete in memory: its length ends it, whatever the
+        # CGI program wrote (a smart http answer may carry no length at all, a
+        # CGI ends where its process ends)
+        self.send_header('Content-Length', str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+        self.wfile.flush()
+
+
+def parse_cgi_headers(head):
+    """
+    Read the header block of the output of a CGI program.
+
+    Args:
+        head (bytes): Lines of the block, without the blank line that ends it
+
+    Returns:
+        tuple[int, list[tuple[str, str]]]: Status of the answer, and the
+            headers to answer with, without the Status line that is not a
+            header of http
+    """
+    status = 200
+    headers = []
+    for line in head.splitlines():
+        name, sep, value = line.partition(b':')
+        if not sep:
+            continue
+        name = name.strip().decode('latin-1')
+        value = value.strip().decode('latin-1')
+        if name.lower() == 'status':
+            status = int(value.partition(' ')[0])
+        else:
+            headers.append((name, value))
+    return status, headers
+
+
+@contextlib.contextmanager
+def serve_http_repository(repo):
+    """
+    Serve one repository over smart http until the context exits.
+
+    `git http-backend` answers every request, run by a thread of a local http
+    server that listens on a free port of the loopback interface, so the
+    advertisement, the negotiation and the pack are the ones git itself sends.
+
+    Args:
+        repo (str): Folder of the bare repository to serve
+
+    Yields:
+        GitServer: The address of the repository, an http url
+
+    Raises:
+        RuntimeError: When the server cannot be started, with the reason
+    """
+    repo = PathStr.new(repo)
+    try:
+        server = http.server.ThreadingHTTPServer((LOOPBACK, 0), _SmartHttpHandler)
+    except OSError as e:
+        raise RuntimeError(f'cannot serve {repo}: the server did not bind: {e}') from None
+    # The folder the requests are served from, the root of every repository
+    server.folder = repo.uppath(1)
+    thread = threading.Thread(target=server.serve_forever, name='git-http-server', daemon=True)
+    thread.start()
+    try:
+        port = server.server_address[1]
+        yield GitServer(url=f'http://{LOOPBACK}:{port}/{repo.name}', port=port, repo=repo)
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join()
 
 
 def free_port():

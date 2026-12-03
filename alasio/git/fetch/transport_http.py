@@ -80,6 +80,19 @@ class HttpTransport(BaseTransport):
         """
         return GitHttpClient(self.arguments.proxy)
 
+    def _http_url(self):
+        """
+        The url the smart http requests of the repository are sent to.
+
+        The scheme of the arguments decides: a repository named with plain
+        http:// is fetched over http, the way it was named, every other scheme
+        over https.
+
+        Returns:
+            str: Url of the repository, e.g. https://github.com/LmeSzinc/AzurLaneAutoScript.git
+        """
+        return self.arguments.repo_url.to_http(https=self.arguments.repo_url.scheme != 'http')
+
     async def fetch_refs(self):
         """
         Returns:
@@ -87,7 +100,7 @@ class HttpTransport(BaseTransport):
                 key: sha1
                 value: ref like refs/heads/bug_fix, refs/heads/v2021.10.24, refs/pull/1007/head
         """
-        repo = self.arguments.repo_url.to_http()
+        repo = self._http_url()
         url = f'{repo}/info/refs?service=git-upload-pack'
         logger.info(f'fetch_refs: {url}')
 
@@ -108,8 +121,13 @@ class HttpTransport(BaseTransport):
             # 8b63ab79e956b90805dff2167448a72262fe50eb refs/heads/v2021.10.24\n
             # b9f14832259b2b093a03fdfd5c611baceea7c926 refs/pull/1007/head\n
             # b408a075f13681edd44fcbb17d452bdd8aaf67aa refs/tags/v2020.04.08\n
-            sha1, sep, ref = line.strip().partition(b' ')
-            if not sep or not ref.startswith(b'refs/'):
+            sha1, sep, rest = line.strip().partition(b' ')
+            if not sep:
+                continue
+            # The first line of an advertisement carries the capabilities of
+            # the server after a NUL, the ref ends at it
+            ref = rest.partition(b'\0')[0]
+            if not ref.startswith(b'refs/'):
                 continue
             # validate
             if len(sha1) != 40:
@@ -130,7 +148,7 @@ class HttpTransport(BaseTransport):
         Returns:
             bytes | None:
         """
-        repo = self.arguments.repo_url.to_http()
+        repo = self._http_url()
         url = f'{repo}/git-upload-pack'
         logger.info(f'fetch_refs: {url}')
 
@@ -174,7 +192,7 @@ class HttpTransport(BaseTransport):
         Returns:
             bytes | None:
         """
-        repo = self.arguments.repo_url.to_http()
+        repo = self._http_url()
         url = f'{repo}/git-upload-pack'
         logger.info(f'fetch_pack_v2: {url}')
 

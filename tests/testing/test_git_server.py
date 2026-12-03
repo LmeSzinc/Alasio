@@ -14,6 +14,7 @@ from alasio.ext import env
 from alasio.ext.path import PathStr
 from alasio.git.fetch.argument import Arguments
 from alasio.git.fetch.transport_git import GitTransport
+from alasio.git.fetch.transport_http import HttpTransport
 from alasio.testing import git_server
 
 pytestmark = pytest.mark.parallel
@@ -146,6 +147,103 @@ class TestServeRepository:
                 break
             assert time.monotonic() < deadline, f'port {port} is still open'
             time.sleep(0.02)
+
+
+class TestServeHttpRepository:
+    """Tests for serving a repository with git http-backend."""
+
+    def build(self, root, name='server.git'):
+        """
+        Build a repository with one tagged commit.
+
+        Args:
+            root (PathStr): Folder of the repository
+            name (str): Name of the repository folder. Defaults to 'server.git'.
+
+        Returns:
+            tuple: The repository and the sha1 of its commit
+        """
+        repo = git_server.GitRepository.build(root, name=name)
+        sha = repo.commit({'old.bin': b'old'}, message='first')
+        repo.update_ref('refs/tags/v0.5.1', sha)
+        return repo, sha
+
+    def test_the_real_git_client_reads_the_refs(self, root):
+        """The server answers the real client, so a fetch is not a fetch of ours."""
+        repo, sha = self.build(root)
+        with git_server.serve_http_repository(repo.path) as server:
+            result = subprocess.run(
+                ('git', 'ls-remote', server.url), capture_output=True, timeout=TIMEOUT,
+            )
+        assert result.returncode == 0, result.stderr.decode(errors='replace')
+        assert result.stdout.decode().split() == [sha, 'refs/tags/v0.5.1']
+
+    @pytest.mark.trio
+    async def test_the_transport_reads_the_refs(self, root):
+        """The transport gets the advertisement of the served repository."""
+        repo, sha = self.build(root)
+        with git_server.serve_http_repository(repo.path) as server:
+            transport = HttpTransport(Arguments(repo_path=root, repo_url=server.url))
+            with trio.fail_after(TIMEOUT):
+                refs = await transport.fetch_refs()
+        assert refs == {sha.encode(): b'refs/tags/v0.5.1'}
+
+    def test_another_repository_is_not_served(self, root):
+        """The server does not serve a repository of the folder it was not asked for."""
+        repo, _ = self.build(root)
+        with git_server.serve_http_repository(repo.path) as server:
+            url = f'http://127.0.0.1:{server.port}/other.git'
+            result = subprocess.run(
+                ('git', 'ls-remote', url), capture_output=True, timeout=TIMEOUT,
+            )
+        assert result.returncode != 0
+
+    def test_two_servers_share_no_port(self, root):
+        """Every server owns its port, the workers of a parallel run never meet."""
+        first, _ = self.build(root, name='first.git')
+        second, _ = self.build(root, name='second.git')
+        with git_server.serve_http_repository(first.path) as server_a:
+            with git_server.serve_http_repository(second.path) as server_b:
+                assert server_a.port != server_b.port
+                assert server_a.url != server_b.url
+
+    def test_the_port_is_released(self, root):
+        """The listening socket is closed when the context exits."""
+        repo, _ = self.build(root)
+        with git_server.serve_http_repository(repo.path) as server:
+            port = server.port
+        with pytest.raises(OSError):
+            socket.create_connection(('127.0.0.1', port), timeout=0.5).close()
+
+
+class TestParseCgiHeaders:
+    """Tests for reading the header block of a CGI program."""
+
+    def test_status_and_headers(self):
+        """The Status line is the status of the answer, the other lines are headers."""
+        status, headers = git_server.parse_cgi_headers(
+            b'Status: 404 Not Found\r\n'
+            b'Content-Type: text/plain\r\n'
+            b'Content-Length: 12\r\n'
+        )
+        assert status == 404
+        assert headers == [('Content-Type', 'text/plain'), ('Content-Length', '12')]
+
+    def test_no_status_line(self):
+        """A block without Status is a success."""
+        status, headers = git_server.parse_cgi_headers(b'Content-Type: text/plain\r\n')
+        assert status == 200
+        assert headers == [('Content-Type', 'text/plain')]
+
+    def test_a_line_without_a_colon(self):
+        """A line that is not a header is skipped instead of raising."""
+        status, headers = git_server.parse_cgi_headers(b'not a header\r\nX: 1\r\n')
+        assert status == 200
+        assert headers == [('X', '1')]
+
+    def test_empty(self):
+        """An empty block is a success without headers."""
+        assert git_server.parse_cgi_headers(b'') == (200, [])
 
 
 class TestRemoveFolder:
