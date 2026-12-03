@@ -9,9 +9,11 @@ import zipfile
 
 import pytest
 
-from alasio.deploy.simple_pip import compile_batch, pip_install as pip_install_module, probe_env
+from alasio.deploy.simple_pip import pip_install as pip_install_module, probe_env
+from alasio.deploy.simple_pip.compile import entry, runner
+from alasio.deploy.simple_pip.compile.runner import parse_compile_output, run_compile_batch
 from alasio.deploy.simple_pip.dist_info import DistInfo, is_inside
-from alasio.deploy.simple_pip.pip_install import SimplePip, fix_script, main, run_compile_batch
+from alasio.deploy.simple_pip.pip_install import SimplePip, fix_script, main
 from alasio.deploy.simple_pip.pyc import pyc_path
 from alasio.deploy.simple_pip.python_probe import PythonProbe, Scheme, probe_python
 from alasio.ext.concurrent.cmd import CmdlineError, CmdlineResultStr
@@ -44,15 +46,15 @@ def probe_line(**fields):
 
 def compile_line(**fields):
     """
-    A compile result, as the compile script prints it.
+    A compile result, as the compile program prints it.
 
-    The tag is the one compile_batch.py defines, the reader of pip_install.py
-    imports it: the test does not carry a copy of the tag.
+    The tag is the one entry.py defines, the reader of runner.py imports it:
+    the test does not carry a copy of the tag.
 
     Returns:
         str: The tagged json line
     """
-    return f'{compile_batch.TAG} {json.dumps(fields)}\n'
+    return f'{entry.TAG} {json.dumps(fields)}\n'
 
 
 def read_record(site, name='demo-1.0.dist-info'):
@@ -1079,10 +1081,57 @@ class TestInstallCompile:
         assert not [path for path, _, _ in read_record(site) if path.endswith('.pyc')]
 
 
+class TestParseCompileOutput:
+    def test_answer(self):
+        """The tagged json line is the answer of the compile program."""
+        assert parse_compile_output(
+            compile_line(
+                compiled=['__pycache__/a.cpython-311.pyc'],
+                failures=[['b.py', 'PyCompileError: bad']]),
+            'python.exe',
+        ) == {
+            'compiled': ['__pycache__/a.cpython-311.pyc'],
+            'failures': [['b.py', 'PyCompileError: bad']],
+        }
+
+    def test_output_noise_is_ignored(self):
+        """The command line environment of the target may print output of its own."""
+        output = (
+            'sitecustomize loaded\r\n'
+            + compile_line(
+                compiled=['__pycache__/a.cpython-311.pyc'],
+                failures=[]).replace('\n', '\r\n')
+        )
+        assert parse_compile_output(output, 'python.exe') == {
+            'compiled': ['__pycache__/a.cpython-311.pyc'],
+            'failures': [],
+        }
+
+    @pytest.mark.parametrize('output, match', [
+        # No line of the compile program at all
+        ('', 'No compile output'),
+        ('sitecustomize loaded\n', 'No compile output'),
+        # The tag, but not the json object of the program
+        (f'{entry.TAG}\n', 'Invalid compile output'),
+        (f'{entry.TAG} {{"compiled": "\n', 'Invalid compile output'),
+        (f'{entry.TAG} []\n', 'Invalid compile output'),
+        # The object of another shape
+        (compile_line(compiled=[2], failures=[]), 'Invalid compile output'),
+        (compile_line(compiled=[''], failures=[]), 'Invalid compile output'),
+        (compile_line(compiled=[], failures=[[0]]), 'Invalid compile output'),
+        (compile_line(compiled=[], failures=[[0, 'x']]), 'Invalid compile output'),
+        (f'{entry.TAG} {{"compiled": ["a.pyc"]}}\n', 'Invalid compile output'),
+    ])
+    def test_invalid_output(self, output, match):
+        """An output that is not the tagged result of the compile is refused."""
+        with pytest.raises(ValueError, match=match):
+            parse_compile_output(output, 'python.exe')
+
+
 class TestRunCompileBatch:
     @staticmethod
     def patch_run_cmd(monkeypatch, stdout='', error=None):
-        """Patch the command runner of run_compile_batch, capture the calls."""
+        """Patch the command runner of the runner module, capture the calls."""
         calls = []
 
         def run_cmd(cmd, **kwargs):
@@ -1091,7 +1140,7 @@ class TestRunCompileBatch:
                 raise error
             return CmdlineResultStr(cmd=list(cmd), returncode=0, stdout=stdout)
 
-        monkeypatch.setattr('alasio.deploy.simple_pip.pip_install.run_cmd', run_cmd)
+        monkeypatch.setattr('alasio.deploy.simple_pip.compile.runner.run_cmd', run_cmd)
         return calls
 
     JOBS = [
@@ -1114,40 +1163,11 @@ class TestRunCompileBatch:
             'failures': [],
         }
         cmd, kwargs = calls[0]
-        assert cmd == ['D:/target/python.exe', '-I', compile_batch.__file__]
-        assert kwargs['timeout'] == 600
+        assert cmd == ['D:/target/python.exe', '-I', entry.__file__]
+        assert kwargs['timeout'] == runner.COMPILE_TIMEOUT
         assert json.loads(kwargs['input']) == {
             'optimize': sys.flags.optimize, 'files': self.JOBS,
         }
-
-    def test_output_noise_is_ignored(self, monkeypatch):
-        """The command line environment of the target may print output of its own."""
-        self.patch_run_cmd(monkeypatch, (
-            'sitecustomize loaded\r\n'
-            + compile_line(
-                compiled=['__pycache__/a.cpython-311.pyc'],
-                failures=[['b.py', 'PyCompileError: bad']]).replace('\n', '\r\n')
-        ))
-        assert run_compile_batch('python.exe', self.JOBS) == {
-            'compiled': ['__pycache__/a.cpython-311.pyc'],
-            'failures': [['b.py', 'PyCompileError: bad']],
-        }
-
-    @pytest.mark.parametrize('stdout, match', [
-        ('', 'No compile output'),
-        ('sitecustomize loaded\n', 'No compile output'),
-        (f'{compile_batch.TAG}\n', 'Invalid compile output'),
-        (f'{compile_batch.TAG} []\n', 'Invalid compile output'),
-        (compile_line(compiled=[2], failures=[]), 'Invalid compile output'),
-        (compile_line(compiled=[''], failures=[]), 'Invalid compile output'),
-        (compile_line(compiled=[], failures=[[0]]), 'Invalid compile output'),
-        (compile_line(compiled=[], failures=[[0, 'x']]), 'Invalid compile output'),
-    ])
-    def test_invalid_output(self, monkeypatch, stdout, match):
-        """An output that is not the tagged result of the compile is refused."""
-        self.patch_run_cmd(monkeypatch, stdout)
-        with pytest.raises(ValueError, match=match):
-            run_compile_batch('python.exe', self.JOBS)
 
     def test_unrunnable_target(self, monkeypatch):
         """A target interpreter that can not be run."""
@@ -1157,7 +1177,7 @@ class TestRunCompileBatch:
             run_compile_batch('not_exists.exe', self.JOBS)
 
 
-class TestCompileScript:
+class TestCompileEntry:
     @staticmethod
     def patch_compile(monkeypatch, fail=()):
         """Patch py_compile, the module compile_files imports, capture the calls."""
@@ -1173,24 +1193,25 @@ class TestCompileScript:
         monkeypatch.setattr(py_compile, 'compile', compile_stub)
         return calls
 
-    def test_script_is_a_file(self):
+    def test_entry_is_a_file(self):
         """The compile program is a file of the package, not a string on the command line."""
-        assert PathStr.new(compile_batch.__file__).isfile()
+        assert PathStr.new(entry.__file__).isfile()
 
     def test_py_compile_is_imported_locally(self):
-        """py_compile is imported by compile_files, not when the script is imported."""
-        assert not hasattr(compile_batch, 'py_compile')
+        """py_compile is imported by compile_files, not when the program is imported."""
+        assert not hasattr(entry, 'py_compile')
 
-    def test_tag_defined_once(self):
-        """The tag, the script and the timeout live in the compile script, not here."""
-        assert not hasattr(pip_install_module, 'COMPILE_TAG')
-        assert not hasattr(pip_install_module, 'COMPILE_SCRIPT')
+    def test_the_reader_owns_the_call(self):
+        """The timeout and the tag of the call live in the compile package, not in pip_install."""
+        assert runner.COMPILE_TIMEOUT == 600
+        assert not hasattr(runner, 'TAG')
+        assert not hasattr(pip_install_module, 'TAG')
         assert not hasattr(pip_install_module, 'COMPILE_TIMEOUT')
 
     def test_compile_files(self, monkeypatch):
         """A file that does not compile is a failure of that file only."""
         calls = self.patch_compile(monkeypatch, fail=('/py/bad.py',))
-        result = compile_batch.compile_files({'optimize': 1, 'files': [
+        result = entry.compile_files({'optimize': 1, 'files': [
             ['/py/a.py', '/py/__pycache__/a.cpython-38.opt-1.pyc', 'a.py',
              '__pycache__/a.cpython-38.opt-1.pyc'],
             ['/py/bad.py', '/py/__pycache__/bad.cpython-38.opt-1.pyc', 'bad.py',
@@ -1209,7 +1230,7 @@ class TestCompileScript:
         """A job that does not hold the four paths of a file is refused."""
         self.patch_compile(monkeypatch)
         with pytest.raises(ValueError, match='Invalid job'):
-            compile_batch.compile_files({'optimize': 0, 'files': [
+            entry.compile_files({'optimize': 0, 'files': [
                 ['/py/a.py', '/py/__pycache__/a.pyc', 'a.py'],
             ]})
 
@@ -1224,11 +1245,11 @@ class TestCompileScript:
             buffer = io.BytesIO(json.dumps(payload).encode('utf-8'))
 
         out = io.StringIO()
-        monkeypatch.setattr(compile_batch.sys, 'stdin', Stdin())
-        monkeypatch.setattr(compile_batch.sys, 'stdout', out)
-        assert compile_batch.main() == 0
+        monkeypatch.setattr(entry.sys, 'stdin', Stdin())
+        monkeypatch.setattr(entry.sys, 'stdout', out)
+        assert entry.main() == 0
         assert out.getvalue() == (
-            f'{compile_batch.TAG} {{"compiled": ["__pycache__/a.pyc"], "failures": []}}\n')
+            f'{entry.TAG} {{"compiled": ["__pycache__/a.pyc"], "failures": []}}\n')
 
 
 class TestCommandLine:

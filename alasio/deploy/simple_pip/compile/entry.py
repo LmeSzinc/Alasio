@@ -6,14 +6,14 @@ installs into (SimplePip.from_python), so the magic number and the cache tag
 of the .pyc files are the ones of the interpreter that reads them afterwards.
 A .pyc file compiled by the interpreter of the installer is invisible to an
 environment of another python version, python recompiles the source at the
-first import then.
+first import then. The installer side of the call is runner.py.
 
 The script is a file on purpose: the installer runs it as it is, no code is
 passed on the command line. The whole batch of an installation is compiled by
 one process, the job list is read as one JSON document from stdin, the result
 is written as one tagged JSON line to stdout:
 
-    python -I compile_batch.py < jobs.json
+    python -I entry.py < jobs.json
     xxxcompile {"compiled": ["demo/__pycache__/core.cpython-311.pyc"],
                 "failures": [["demo/bad.py", "PyCompileError: ..."]]}
 

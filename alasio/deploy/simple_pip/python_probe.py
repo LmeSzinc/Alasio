@@ -324,7 +324,7 @@ class PythonProbe:
             layout of site_packages (see Scheme.from_layout)
         cache_tag (str | None): Cache tag of the .pyc files of the
             environment, e.g. "cpython-311", the interpreter compiles the
-            bytecode of its own installation with it (compile_batch.py)
+            bytecode of its own installation with it (compile/entry.py)
     """
 
     def __init__(self, python_executable, site_packages, cache_tag=None):
