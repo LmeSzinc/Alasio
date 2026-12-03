@@ -14,6 +14,7 @@ from alasio.config.const import DataInconsistent
 from alasio.config.entry.mod import Mod
 from alasio.config.entry.mod_entry import ModEntry
 from alasio.config.entry.model import ConfigSetEvent
+from alasio.config.repair.worker import WorkerRepair
 from alasio.config.table.config import AlasioConfigTable, ConfigRow
 from alasio.config.table.key import AlasioKeyTable
 from alasio.db.conn import SQLITE_POOL
@@ -89,6 +90,7 @@ class AlasioConfigBaseAccess(AlasioConfigGenerated):
             '_dict_row',
             '_dict_group',
             '_modified',
+            '_repair',
             '_override_config',
             '_override_const',
             '_override_prev_config',
@@ -116,6 +118,10 @@ class AlasioConfigBaseAccess(AlasioConfigGenerated):
         except AttributeError:
             raise DataInconsistent(f'{self.__class__.__name__} has no "entry" defined') from None
         self.mod = Mod(entry)
+        # Repair of the stored rows, run in a thread of this process: the values
+        # a task reads are the ones a pass would write, so the write-back does
+        # not have to finish before the task starts
+        self._repair = WorkerRepair(self.mod, config_name)
         # Task to run and bind.
         # Task means the name of the function to run in AzurLaneAutoScript class.
         self.task = task
@@ -230,6 +236,9 @@ class AlasioConfigBaseAccess(AlasioConfigGenerated):
                     self.__dict__.pop(key, None)
             self._dict_row.clear()
             self._dict_group.clear()
+            # The next init_task() reads the table again: what a pass saw
+            # before says nothing about the rows of that snapshot
+            self._repair.release()
             self._config_cached = False
 
             if self._modified:
@@ -315,6 +324,13 @@ class AlasioConfigBaseAccess(AlasioConfigGenerated):
                 self._apply_override_const(key, value)
             for group, arg, value in deep_iter_depth2(self._override_config):
                 self._apply_override_config(group, arg, value)
+
+            # Repair beside the binding, not before it: the objects bound above
+            # are the ones a pass would write, so the task does not wait for
+            # the database. The constructor pass has no task yet and must not
+            # write, it only binds the global groups.
+            if self.task:
+                self._repair.request(dict_row)
 
             # reset class specific cache
             cached_property.pop(self, 'bound')
