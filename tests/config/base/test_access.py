@@ -774,6 +774,28 @@ class TestRepairAtTaskStart:
         monkeypatch.setattr(
             config.mod, 'get_group_model',
             lambda file, cls: Required if cls == 'SchedulerUedit' else real(file, cls))
+        self.put('Main', 'Scheduler', b'not_msgpack_data')
+
+        with logger.mock_capture_writer() as capture:
+            config.init_task('Main')
+            self.wait(config)
+
+        assert self.get('Main', 'Scheduler') == b'not_msgpack_data'
+        assert capture.fd.any_contains('cannot be default constructed')
+        assert capture.fd.any_contains(
+            'Config data repair failed at ":memory:" Main.Scheduler')
+
+    def test_an_empty_row_without_defaults_is_not_checked(self, config, monkeypatch):
+        """A reset row is the same setting as no row, and no row is not checked"""
+        import msgspec
+
+        class Required(msgspec.Struct):
+            Must: str
+
+        real = config.mod.get_group_model
+        monkeypatch.setattr(
+            config.mod, 'get_group_model',
+            lambda file, cls: Required if cls == 'SchedulerUedit' else real(file, cls))
         self.put('Main', 'Scheduler', b'\x80')
 
         with logger.mock_capture_writer() as capture:
@@ -781,9 +803,9 @@ class TestRepairAtTaskStart:
             self.wait(config)
 
         assert self.get('Main', 'Scheduler') == b'\x80'
+        # The read path still says the group cannot be built; the pass is silent
         assert capture.fd.any_contains('cannot be default constructed')
-        assert capture.fd.any_contains(
-            'Config data repair failed at ":memory:" Main.Scheduler')
+        assert not capture.fd.any_contains('Config data repair failed')
 
     def test_the_pass_runs_off_the_task_start(self, config, monkeypatch):
         """init_task() returns while the pass is still running"""

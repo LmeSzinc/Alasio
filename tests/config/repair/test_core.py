@@ -131,6 +131,14 @@ class TestPlanGroupRepair:
         """A reset writes the empty map, and it reads as the default row"""
         assert plan_group_repair('Main', 'Group', model, EMPTY_ROW) is None
 
+    def test_the_empty_row_is_answered_without_the_library(self, monkeypatch):
+        """An empty row is the terminal form: nothing to validate, nothing to write"""
+        def fail(*args, **kwargs):
+            raise AssertionError('the empty row must not be validated')
+
+        monkeypatch.setattr(repair_core, 'load_msgpack_with_default', fail)
+        assert plan_group_repair('Main', 'Group', Sample, EMPTY_ROW) is None
+
     def test_stored_value_equal_to_the_default_is_dropped(self):
         """The entry restates the default, which no writer stores"""
         plan = plan_group_repair('Main', 'Group', CompactCount5, msgpack_encode({'Count': 5}))
@@ -206,7 +214,7 @@ class TestPlanGroupRepair:
 
     @pytest.mark.parametrize('stored, reason', [
         # The model needs a field the row cannot give
-        (EMPTY_ROW, 'MISSING_FIELD'),
+        (msgpack_encode({'Other': 1}), 'MISSING_FIELD'),
         # The payload is not a row at all
         (GARBAGE, 'MSGPACK_MALFORMED'),
     ])
@@ -216,6 +224,10 @@ class TestPlanGroupRepair:
         assert plan.new is None
         # The reason is the library's: the row cannot satisfy the model
         assert reason in [error.type.name for error in plan.errors]
+
+    def test_the_empty_row_of_a_required_model_is_not_validated(self):
+        """An empty row is the same setting as no row, and no row is not validated"""
+        assert plan_group_repair('Main', 'Group', Required, EMPTY_ROW) is None
 
 
 class TestWhatTheLibraryAnsweredIsStored:

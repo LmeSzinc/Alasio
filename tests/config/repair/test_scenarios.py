@@ -167,6 +167,26 @@ class TestNoChange(ScenarioBase):
         assert (result.compacted, result.repaired, result.events) == (0, 0, ())
         assert self.get('Main', 'Group') == EMPTY_ROW
 
+    def test_an_empty_row_never_resolves_its_model(self):
+        """A reset row is the same setting as no row, so it is not even checked"""
+        self.put('Main', 'Group', EMPTY_ROW)
+        index = {'Main': StubTaskRef({'Group': StubGroupRef('Main')})}
+        mod = CountingMod(index, models={('model.py', 'Group'): Group})
+
+        passed = ConfigRepair(mod, CONFIG_NAME).run()
+
+        result = ConfigRepairResult.from_pass(CONFIG_NAME, passed)
+        assert (result.scanned, result.checked) == (1, 0)
+        assert mod.resolved == []
+        assert self.get('Main', 'Group') == EMPTY_ROW
+
+    def test_an_empty_row_of_a_required_model_is_not_validated(self):
+        """An empty row is the same setting as no row, and no row is not checked"""
+        passed = self.run_pass(RequiredGroup, EMPTY_ROW)
+        result = ConfigRepairResult.from_pass(CONFIG_NAME, passed)
+        assert (result.failed, result.repaired, result.events) == (0, 0, ())
+        assert self.get('Main', 'Group') == EMPTY_ROW
+
     def test_a_second_pass_writes_nothing(self):
         """Repair is a fixed point: a row it wrote needs no second write"""
         self.run_pass(Group, msgpack_encode({'Enable': 'yes', 'Count': 7}))

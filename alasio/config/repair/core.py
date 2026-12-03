@@ -100,6 +100,11 @@ def plan_group_repair(task, group, model, old, compact=True):
     an entry that is dropped was either unreadable or equal to the default the
     reader falls back to, so such a plan carries no set event at all.
 
+    A row that holds the empty map is answered before the library is called: it
+    is what a group reset writes and what a reader uses for a row that does not
+    exist, so it already means "every arg at its default", and there is no
+    entry to repair and none a writer would add.
+
     Args:
         task (str):
         group (str):
@@ -110,13 +115,20 @@ def plan_group_repair(task, group, model, old, compact=True):
 
     Returns:
         ConfigRepairEvent | None:
-            None when the row needs no write: it is valid and already holds the
-            bytes this model writes, or compaction is off and it has no error.
+            None when the row needs no write: it is the empty map, or it is valid
+            and already holds the bytes this model writes, or compaction is off
+            and it has no error.
             An event with `new=None` when the row must not be written; its
             `errors` say why.
             An event with the bytes to write otherwise, and the set events that
             write would produce.
     """
+    if old == b'\x80':
+        # An empty map is how a group is reset, and it is also what a reader uses
+        # for a row that does not exist: both mean "every arg at its default".
+        # It is the terminal form of a row, so it is answered without the
+        # library: there is nothing to validate and nothing a writer would add.
+        return None
     obj, errors = load_msgpack_with_default(old, model)
     if not errors and not compact:
         # Nothing is wrong with the row and the caller does not want the bytes
@@ -140,12 +152,6 @@ def plan_group_repair(task, group, model, old, compact=True):
             errors=tuple(errors) + (_reason(f'the repaired row cannot be encoded: {e}'),))
     if new == old:
         # The stored row already is the row this model writes
-        return None
-    if not errors and old == b'\x80':
-        # An empty map is how a group is reset, and decoding one yields exactly
-        # the object the model builds without arguments, so both forms hold the
-        # same value: rewriting one into the other is churn, and the empty map
-        # is the smaller of the two
         return None
     # What the write changes, read off the two payloads: the stored entries
     # against the entries the encoder wrote, both as plain maps. No field table
@@ -299,11 +305,12 @@ class ConfigRepair:
         for group, ref in refs:
             task = ref.task
             value = rows.get((task, group))
-            if value is None:
-                # No row means every field is at its default already. There is
+            if value is None or value == b'\x80':
+                # No row means every field is at its default already, and the
+                # empty map a group reset writes means exactly the same. There is
                 # nothing to validate, so the model of the group is not even
-                # resolved, and writing a row would create a setting nobody
-                # ever made.
+                # resolved, and writing a row would create a setting nobody ever
+                # made.
                 continue
             self.checked += 1
             model = self.mod.get_group_model(file=ref.file, cls=ref.cls)
