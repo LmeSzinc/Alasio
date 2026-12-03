@@ -68,6 +68,7 @@ elif psutil.BSD:
 
 elif psutil.SUNOS:
     import psutil._psutil_sunos as cext
+    from psutil._common import get_procfs_path
 
     def cmdline(pid):
         # [MODIFIED] Flatten _proc_name_and_args
@@ -120,4 +121,4 @@ def get_executable(pid):
     if cmd:
         return cmd[0]
     else:
-        ''
+        return ''

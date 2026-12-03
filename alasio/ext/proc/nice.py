@@ -3,68 +3,74 @@ import sys
 
 import psutil
 
-if psutil.LINUX:
-    import psutil._psutil_posix as cetx
 
-    def nice_get(pid):
-        return cetx.getpriority(pid)
+def load_priority_functions(cext):
+    """
+    Pick the getpriority() / setpriority() out of the psutil extensions.
 
-    def nice_set(pid, value):
-        return cetx.setpriority(pid, value)
+    psutil <= 7.1.1 keeps both functions in the shared `psutil._psutil_posix`
+    extension, which is the api those releases were tested with, so it is used
+    whenever it is there. psutil >= 7.1.2 removed that extension and moved both
+    functions into the C extension of each platform, where they are named
+    proc_priority_get() / proc_priority_set().
 
-elif psutil.WINDOWS:
+    Args:
+        cext (module): C extension of the current platform, such as
+            `psutil._psutil_linux`
+
+    Returns:
+        "tuple[callable, callable]": getpriority(pid) and setpriority(pid, value)
+    """
+    try:
+        import psutil._psutil_posix as cext_posix
+    except ImportError:
+        return cext.proc_priority_get, cext.proc_priority_set
+    return cext_posix.getpriority, cext_posix.setpriority
+
+
+if psutil.WINDOWS:
     import psutil._psutil_windows as cext
 
-    def nice_get(pid):
-        return cext.proc_priority_get(pid)
+    nice_get, nice_set = load_priority_functions(cext)
 
-    def nice_set(pid, value):
-        return cext.proc_priority_set(pid, value)
+elif psutil.LINUX:
+    import psutil._psutil_linux as cext
+
+    nice_get, nice_set = load_priority_functions(cext)
 
 elif psutil.MACOS:
-    # MACOS uses cext_posix
-    import psutil._psutil_posix as cext_posix
+    import psutil._psutil_osx as cext
 
-    def nice_get(pid):
-        return cext_posix.getpriority(pid)
-
-    def nice_set(pid, value):
-        return cext_posix.setpriority(pid, value)
+    nice_get, nice_set = load_priority_functions(cext)
 
 elif psutil.BSD:
-    # BSD uses cext_posix
-    import psutil._psutil_posix as cext_posix
+    import psutil._psutil_bsd as cext
 
-    def nice_get(pid):
-        return cext_posix.getpriority(pid)
-
-    def nice_set(pid, value):
-        return cext_posix.setpriority(pid, value)
+    nice_get, nice_set = load_priority_functions(cext)
 
 elif psutil.SUNOS:
-    import psutil._psutil_posix as cext_posix
-    from psutil._common import AccessDenied
-    from psutil._pssunos import cext, get_procfs_path, proc_info_map
+    import psutil._psutil_sunos as cext
+    from psutil._common import get_procfs_path
+    from psutil._pssunos import proc_info_map
+
+    _priority_get, _priority_set = load_priority_functions(cext)
 
     def nice_get(pid):
+        # getpriority(3) does not work for realtime processes, psinfo is what ps uses
         if pid in (2, 3):
             return cext.proc_basic_info(pid, get_procfs_path())[proc_info_map['nice']]
-        return cext_posix.getpriority(pid)
+        return _priority_get(pid)
 
     def nice_set(pid, value):
+        # setpriority(3) answers ESRCH for these pids, no matter what
         if pid in (2, 3):
-            raise AccessDenied(pid)
-        return cext_posix.setpriority(pid, value)
+            raise psutil.AccessDenied(pid)
+        return _priority_set(pid, value)
 
 elif psutil.AIX:
-    # AIX uses cext_posix
-    import psutil._psutil_posix as cext_posix
+    import psutil._psutil_aix as cext
 
-    def nice_get(pid):
-        return cext_posix.getpriority(pid)
-
-    def nice_set(pid, value):
-        return cext_posix.setpriority(pid, value)
+    nice_get, nice_set = load_priority_functions(cext)
 
 else:  # pragma: no cover
     raise NotImplementedError('platform %s is not supported' % sys.platform)

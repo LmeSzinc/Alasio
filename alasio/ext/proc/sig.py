@@ -48,7 +48,7 @@ def process_terminate(pid):
         Tuple[bool, Exception]: Whether success and any exception that occur
     """
     try:
-        process_terminate(pid)
+        terminate(pid)
         return True, None
     except Exception as e:
         return False, e
@@ -65,7 +65,7 @@ def process_kill(pid):
         Tuple[bool, Exception]: Whether success and any exception that occur
     """
     try:
-        process_terminate(pid)
+        kill(pid)
         return True, None
     except Exception as e:
         return False, e
