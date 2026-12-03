@@ -88,10 +88,11 @@ def process_iter():
             check cmdline. The pid is only valid at the instant of the scan
     """
     if psutil.WINDOWS:
-        # Since this is a one-time-usage, we access psutil._psplatform.Process directly
-        # to bypass the call of psutil.Process.is_running().
-        # This only costs about 0.017s.
-        # If you do psutil.process_iter(['pid', 'cmdline']) it will take over 1s
+        # The pids come from the platform module and every cmdline from the C
+        # extension: no Process object is built, so is_running(), create_time()
+        # and the process cache of psutil.process_iter() are all skipped.
+        # psutil retries ERROR_PARTIAL_COPY inside cmdline() for up to a second,
+        # this retries once for at most PARTIAL_COPY_RETRY_WAIT instead.
         partial_copy = []
         for pid in pids():
             # 0 and 4 are always represented in taskmgr and process-hacker
