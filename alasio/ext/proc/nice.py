@@ -67,13 +67,13 @@ elif psutil.SUNOS:
     from psutil._common import get_procfs_path
     from psutil._pssunos import proc_info_map
 
-    _priority_get, _priority_set = load_priority_functions(cext)
+    _, _priority_set = load_priority_functions(cext)
 
     def nice_get(pid):
-        # getpriority(3) does not work for realtime processes, psinfo is what ps uses
-        if pid in (2, 3):
-            return cext.proc_basic_info(pid, get_procfs_path())[proc_info_map['nice']]
-        return _priority_get(pid)
+        # getpriority(3) does not work for realtime processes, psinfo is what
+        # ps uses, so psinfo is read for every pid instead of only the
+        # realtime ones, like psutil does
+        return cext.proc_basic_info(pid, get_procfs_path())[proc_info_map['nice']]
 
     def nice_set(pid, value):
         # setpriority(3) answers ESRCH for these pids, no matter what
