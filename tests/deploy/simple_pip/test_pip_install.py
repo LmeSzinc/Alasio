@@ -2,6 +2,7 @@ import csv
 import io
 import json
 import os
+import py_compile
 import re
 import sys
 import zipfile
@@ -1023,7 +1024,7 @@ class TestRunCompileBatch:
 class TestCompileScript:
     @staticmethod
     def patch_compile(monkeypatch, fail=()):
-        """Patch py_compile of the script, capture the calls."""
+        """Patch py_compile, the module compile_files imports, capture the calls."""
         calls = []
 
         def compile_stub(source, cfile=None, dfile=None, doraise=False, quiet=0, optimize=0):
@@ -1031,12 +1032,18 @@ class TestCompileScript:
             if source in fail:
                 raise SyntaxError('invalid syntax')
 
-        monkeypatch.setattr(compile_batch.py_compile, 'compile', compile_stub)
+        # The script imports py_compile inside compile_files, so the patch is
+        # applied to the module itself, not to an attribute of the script.
+        monkeypatch.setattr(py_compile, 'compile', compile_stub)
         return calls
 
     def test_script_is_a_file(self):
         """The compile program is a file of the package, not a string on the command line."""
         assert PathStr.new(compile_batch.__file__).isfile()
+
+    def test_py_compile_is_imported_locally(self):
+        """py_compile is imported by compile_files, not when the script is imported."""
+        assert not hasattr(compile_batch, 'py_compile')
 
     def test_tag_defined_once(self):
         """The tag, the script and the timeout live in the compile script, not here."""
