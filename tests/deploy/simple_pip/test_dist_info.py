@@ -155,6 +155,18 @@ class TestFolderToDelete:
         fs.create_file(abs_path(fs, f'/env/{SCRIPTS_DIR}/other-tool'), contents=b'')
         assert abs_path(fs, f'/env/{SCRIPTS_DIR}') in [str(folder) for folder in dist.folder_to_delete]
 
+    def test_folder_outside_prefix(self, fs):
+        """A recorded path escaping the environment lists no directory to remove."""
+        site = site_packages(fs)
+        dist = create_dist(fs, {'demo/__init__.py': b'a = 1\n'}, record=[
+            ('demo/__init__.py', sha256_record(b'a = 1\n'), '6'),
+            (outside('../evil.txt'), sha256_record(b''), '0'),
+            ('demo-1.0.dist-info/METADATA', sha256_record(b''), '0'),
+            ('demo-1.0.dist-info/RECORD', '', ''),
+        ])
+        assert sorted(str(folder) for folder in dist.folder_to_delete) == sorted([
+            f'{site}/demo', f'{site}/demo-1.0.dist-info'])
+
 
 class TestPrefix:
     def test_prefix_derived(self, fs):
@@ -303,3 +315,41 @@ class TestUninstall:
             ('WARNING', 'Cannot uninstall demo: the RECORD lists no file')]
         assert list_files(site) == [
             'demo-1.0.dist-info/METADATA', 'demo-1.0.dist-info/RECORD', 'demo/__init__.py']
+
+    def test_uninstall_refuses_path_outside_environment(self, fs):
+        """A RECORD row escaping the environment is left, the rest is removed."""
+        site = site_packages(fs)
+        evil = abs_path(fs, '/evil.txt')
+        fs.create_file(evil, contents=b'evil\n')
+        dist = create_dist(fs, {'demo/__init__.py': b'a = 1\n'}, record=[
+            ('demo/__init__.py', sha256_record(b'a = 1\n'), '6'),
+            (outside('../evil.txt'), sha256_record(b'evil\n'), '5'),
+            ('demo-1.0.dist-info/METADATA', sha256_record(b''), '0'),
+            ('demo-1.0.dist-info/RECORD', '', ''),
+        ])
+        with logger.mock_capture_writer() as capture:
+            assert dist.uninstall() == (3, 2)
+        assert [(log['l'], log['m']) for log in capture.backend.logs] == [
+            ('WARNING', f'Not removing {evil} of demo: outside of the environment {abs_path(fs, "/env")}')]
+        assert list_files(abs_path(fs, '/env')) == []
+        with open(evil, 'rb') as f:
+            assert f.read() == b'evil\n'
+
+    def test_uninstall_refuses_absolute_record_path(self, fs):
+        """A RECORD row with an absolute path is left."""
+        site = site_packages(fs)
+        keep = abs_path(fs, '/keep.txt')
+        fs.create_file(keep, contents=b'keep\n')
+        dist = create_dist(fs, {'demo/__init__.py': b'a = 1\n'}, record=[
+            ('demo/__init__.py', sha256_record(b'a = 1\n'), '6'),
+            (keep, sha256_record(b'keep\n'), '5'),
+            ('demo-1.0.dist-info/METADATA', sha256_record(b''), '0'),
+            ('demo-1.0.dist-info/RECORD', '', ''),
+        ])
+        with logger.mock_capture_writer() as capture:
+            assert dist.uninstall() == (3, 2)
+        assert [(log['l'], log['m']) for log in capture.backend.logs] == [
+            ('WARNING', f'Not removing {keep} of demo: outside of the environment {abs_path(fs, "/env")}')]
+        assert list_files(abs_path(fs, '/env')) == []
+        with open(keep, 'rb') as f:
+            assert f.read() == b'keep\n'

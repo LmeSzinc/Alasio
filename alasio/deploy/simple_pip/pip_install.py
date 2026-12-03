@@ -125,6 +125,26 @@ def run_compile_batch(python_executable, jobs):
     raise ValueError(f'No compile output of {python_executable}')
 
 
+def is_inside(root, path):
+    """
+    Check that a path is inside a directory.
+
+    The paths are normalized and compared at a separator boundary, so
+    "/env/x2" is not inside "/env/x". The root "/" of POSIX holds every
+    absolute path.
+
+    Args:
+        root (str): Directory the path has to be in
+        path (str): Path to check
+
+    Returns:
+        bool: True if path is root or a path below it
+    """
+    root = to_posix(os.path.normpath(root))
+    path = to_posix(os.path.normpath(path))
+    return subpath_to(path, root) is not None
+
+
 def assert_inside(root, path):
     """
     Check that a path is inside a directory.
@@ -140,9 +160,8 @@ def assert_inside(root, path):
     Raises:
         ValueError: If path is not inside root
     """
-    root = to_posix(os.path.normpath(root)).rstrip('/')
-    path = to_posix(os.path.normpath(path))
-    if path != root and not path.startswith(f'{root}/'):
+    if not is_inside(root, path):
+        path = to_posix(os.path.normpath(path))
         raise ValueError(f'File of the wheel is outside of the install directory: {path}')
 
 
@@ -347,6 +366,12 @@ class DistInfo:
         removed when it is empty, so the files of an other distribution
         sharing a directory are never removed.
 
+        A recorded path outside of the environment is refused: the RECORD is
+        not trusted, a damaged or modified one may hold "../../../x" and
+        removing it would delete a file that does not belong to the
+        distribution. pip bounds the removal the same way (the _permitted()
+        check of UninstallPathSet).
+
         Returns:
             tuple[int, int] | None: Number of files and directories removed,
                 None if the distribution has no RECORD of its files, pip
@@ -362,6 +387,11 @@ class DistInfo:
 
         files = 0
         for path in self.record_paths.values():
+            if not is_inside(self.prefix, path):
+                logger.warning(
+                    f'Not removing {path} of {self.name}: '
+                    f'outside of the environment {self.prefix}')
+                continue
             try:
                 if path.file_remove():
                     files += 1

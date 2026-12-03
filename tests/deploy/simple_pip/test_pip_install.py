@@ -10,7 +10,7 @@ import zipfile
 import pytest
 
 from alasio.deploy.simple_pip import compile_batch, pip_install as pip_install_module, probe_env
-from alasio.deploy.simple_pip.pip_install import DistInfo, SimplePip, main, run_compile_batch
+from alasio.deploy.simple_pip.pip_install import DistInfo, SimplePip, is_inside, main, run_compile_batch
 from alasio.deploy.simple_pip.pyc import pyc_path
 from alasio.deploy.simple_pip.python_probe import PythonProbe, Scheme, probe_python
 from alasio.ext.concurrent.cmd import CmdlineError, CmdlineResultStr
@@ -71,6 +71,30 @@ def read_record(site, name='demo-1.0.dist-info'):
     """
     with open(f'{site}/{name}/RECORD', encoding='utf-8') as f:
         return [tuple(row) for row in csv.reader(f.read().splitlines())]
+
+
+class TestIsInside:
+    @pytest.mark.parametrize("root, path, expected", [
+        # A path below the root, and the root itself
+        ('/env', '/env/x', True),
+        ('/env', '/env', True),
+        ('/env/', '/env/x', True),
+        # The boundary is a separator, not a string prefix
+        ('/env', '/envx', False),
+        ('/env', '/envx/x', False),
+        # A path that leaves the root through ".."
+        ('/env', '/env/../other/x', False),
+        ('/env', '/other/x', False),
+        # The root of POSIX holds every absolute path
+        ('/', '/', True),
+        ('/', '/etc/passwd', True),
+        # A Windows path of an environment, with either separator
+        ('E:/env', 'E:/env/Lib/site-packages', True),
+        ('E:/env', 'E:\\env\\Lib\\site-packages', True),
+        ('E:/env', 'E:/envx/lib', False),
+    ])
+    def test_is_inside(self, root, path, expected):
+        assert is_inside(root, path) is expected
 
 
 class TestInit:
