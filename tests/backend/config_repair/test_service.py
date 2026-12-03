@@ -116,8 +116,15 @@ class TestRunOnce:
     """One pass of the service over the configs of the install"""
 
     @pytest.mark.trio
-    async def test_a_config_that_was_repaired(self, configs):
-        """The configs go to the child in one job each, and the run is summed."""
+    async def test_a_config_that_was_repaired(self, configs, frozen_clock):
+        """The configs go to the child in one job each, and the run is summed.
+
+        The summary line carries the elapsed of the run, which the service reads
+        off the wall clock, so the clock is frozen for it: the assertion is the
+        whole line, and a real clock would put the speed of the runner in it.
+        How `log_finished()` renders an elapsed is tested in
+        tests/config/repair/test_model.py.
+        """
         configs(['a', 'b'])
         manager = FakeManager(results=[
             ConfigRepairResult(config='a', scanned=2, checked=2, repaired=1),
@@ -171,7 +178,7 @@ WARNING | [ConfigRepair] Failed to start: cannot create process
 """
 
     @pytest.mark.trio
-    async def test_a_child_that_never_ended(self, configs):
+    async def test_a_child_that_never_ended(self, configs, frozen_clock):
         """The timeout is a budget for the run: the child is killed and what it
         answered before is still the outcome of the run"""
         configs(['a', 'b'])
