@@ -87,6 +87,17 @@ ANDROID_PUBKEY_ENCODED_SIZE = 3 * 4 + 2 * ANDROID_PUBKEY_MODULUS_SIZE
 # DigestInfo of SHA1 in PKCS#1 v1.5, the only digest adbd verifies
 SHA1_DIGEST_INFO = bytes.fromhex('3021300906052b0e03021a05000414')
 
+# Seconds a wait of the device looks at its own closed flag before it waits
+# again. A teardown can not end a call that this process already blocks in, on
+# every platform: linux wakes neither the accept() of a listener nor the recv()
+# of a connection when their descriptor is shut down or closed, the bsds and
+# windows wake the call on the close. Waiting with a bound and reading the flag
+# between two waits is the one mechanism that holds everywhere, so how fast a
+# device stops does not change with the platform
+ACCEPT_POLL_INTERVAL = 0.01
+# Seconds close() waits for a thread before it gives up on it
+JOIN_TIMEOUT = 5
+
 
 def encode_message(command, arg0, arg1, data=b'', magic=None, checksum=None, length=None):
     """
@@ -420,6 +431,10 @@ class FakeAdbd:
         self._server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         self._server.bind((host, 0))
         self._server.listen(16)
+        # the accept loop waits with a bound, so a close reaches it on its next look
+        # at the flag even where the platform does not deliver the close to the
+        # blocked call, see _accept_loop()
+        self._server.settimeout(ACCEPT_POLL_INTERVAL)
         self.port = self._server.getsockname()[1]
         self._accept_thread = threading.Thread(target=self._accept_loop, daemon=True)
         self._accept_thread.start()
@@ -439,24 +454,44 @@ class FakeAdbd:
 
     def close(self):
         """
-        Stop the device: close the listener, wake every blocked read and join
-        the threads.
+        Stop the device: half close every connection, let the threads of the
+        device end, then release the descriptors.
+
+        The order is the point. A descriptor is closed only after the thread
+        that reads it is gone: a close under a running reader frees the
+        descriptor the reader still uses, and it can drop the FIN of the half
+        close before the peer ever reads it, so the peer sees a reset instead
+        of the end of the stream.
         """
         with self._lock:
             if self._closed:
                 return
             self._closed = True
             sockets = list(self._sockets)
-            threads = list(self._threads) + [self._accept_thread]
+            threads = list(self._threads)
+        # the half close tells the peer that the stream ended, it does not end
+        # the read of the serve thread on every platform: that thread looks at
+        # the closed flag between two bounded waits, see _recv_exact()
+        for sock in sockets:
+            shutdown_socket(sock)
+        # the accept loop has no connection to be closed and no FIN to answer:
+        # it waits in accept(), which neither a shutdown nor a close interrupts
+        # on linux. The loop reads the closed flag on its next poll
+        accept_thread = self._accept_thread
+        if accept_thread is not threading.current_thread() and accept_thread.is_alive():
+            accept_thread.join(timeout=JOIN_TIMEOUT)
+        for thread in threads:
+            if thread is not threading.current_thread() and thread.is_alive():
+                thread.join(timeout=JOIN_TIMEOUT)
+        # every reader is gone, the descriptors can go with them. A serve
+        # thread closes the connection it read on its way out, so this is a
+        # no-op for those and the close of the ones that outlived a timeout
+        for sock in sockets:
+            close_socket(sock)
         try:
             self._server.close()
         except OSError:
             pass
-        for sock in sockets:
-            close_socket(sock)
-        for thread in threads:
-            if thread is not threading.current_thread() and thread.is_alive():
-                thread.join(timeout=5)
 
     def drop_connections(self):
         """
@@ -520,6 +555,13 @@ class FakeAdbd:
         while True:
             try:
                 sock, _ = self._server.accept()
+            except socket.timeout:
+                # no connection arrived before the poll interval: the loop is
+                # also how the device notices its own close, see close()
+                with self._lock:
+                    if self._closed:
+                        return
+                continue
             except OSError:
                 return
             with self._lock:
@@ -538,6 +580,9 @@ class FakeAdbd:
         """
         end = 'aborted'
         try:
+            # a read of this connection has to be able to end with the device,
+            # see _recv_exact(): the timeout is the interval of that look
+            sock.settimeout(ACCEPT_POLL_INTERVAL)
             message = self._recv_message(sock)
             if message is None:
                 return
@@ -566,7 +611,7 @@ class FakeAdbd:
                 return
 
             if self.cnxn_reply is not None:
-                _sendall(sock, self.cnxn_reply)
+                _sendall(sock, self.cnxn_reply, self._stopping)
             else:
                 self._send(sock, CNXN, self.version, self.max_payload, self.banner)
 
@@ -856,13 +901,13 @@ class FakeAdbd:
         with self._send_lock:
             message = encode_message(command, arg0, arg1, data, magic, checksum, length)
             if not self.drip:
-                _sendall(sock, message)
+                _sendall(sock, message, self._stopping)
                 return
             # a slow link delivers the message a byte at a time. The loop stops
             # at the first byte the peer no longer takes, a device does not keep
             # writing into a connection that is gone
             for index in range(len(message)):
-                if not _sendall(sock, message[index:index + 1]):
+                if not _sendall(sock, message[index:index + 1], self._stopping):
                     return
                 time.sleep(self.drip)
 
@@ -877,7 +922,7 @@ class FakeAdbd:
             tuple | None: (command, arg0, arg1, data), None when the connection
                 is closed or the host broke the protocol
         """
-        header = _recv_exact(sock, HEADER_SIZE)
+        header = _recv_exact(sock, HEADER_SIZE, self._stopping)
         if header is None:
             return None
         value, arg0, arg1, length, checksum, magic = HEADER.unpack(header)
@@ -896,7 +941,7 @@ class FakeAdbd:
             return None
         data = b''
         if length:
-            data = _recv_exact(sock, length)
+            data = _recv_exact(sock, length, self._stopping)
             if data is None:
                 return None
         message = (command, arg0, arg1, data)
@@ -912,26 +957,48 @@ class FakeAdbd:
             self.messages.append(message)
         return message
 
+    def _stopping(self):
+        """
+        Whether the device was closed, which ends the reads of its threads.
+
+        Returns:
+            bool: True once the device stopped
+        """
+        return self._closed
+
     def _violation(self, reason, message):
         with self._lock:
             self.violations.append((reason, message))
 
 
-def _recv_exact(sock, length):
+def _recv_exact(sock, length, stopped=None):
     """
     Read exactly length bytes.
 
     Args:
-        sock (socket.socket): Connection to read
+        sock (socket.socket): Connection to read, with the poll interval as its
+            timeout
         length (int): Bytes to read
+        stopped (callable): None-ary callable, True once the device was closed
+            and the read has to end. Defaults to None, a read that waits for
+            the peer however long it takes.
 
     Returns:
-        bytes | None: The data, None when the peer closed the connection
+        bytes | None: The data, None when the peer closed the connection or the
+            device was closed
     """
     chunks = []
     remain = length
     while remain:
-        chunk = sock.recv(remain)
+        try:
+            chunk = sock.recv(remain)
+        except socket.timeout:
+            # the peer sent nothing within the poll interval: the device looks
+            # at its own flag and waits again. A teardown can not end a read
+            # that this process already blocks in, on every platform
+            if stopped is not None and stopped():
+                return None
+            continue
         if not chunk:
             return None
         chunks.append(chunk)
@@ -939,35 +1006,70 @@ def _recv_exact(sock, length):
     return b''.join(chunks)
 
 
-def _sendall(sock, data):
+def _sendall(sock, data, stopped=None):
     """
     Send bytes, ignoring a connection the peer already closed.
+
+    The socket carries the poll interval as its timeout, so a send that the peer
+    is not taking at this instant raises instead of waiting: that is not a dead
+    connection, the rest of the bytes is offered again on the next try.
 
     Args:
         sock (socket.socket): Connection to write
         data (bytes): Bytes to send
+        stopped (callable): None-ary callable, True once the device was closed.
+            Defaults to None, a send that waits for the peer.
 
     Returns:
         bool: True when every byte was sent, False when the connection is gone
+            or the device stopped
+    """
+    view = memoryview(data)
+    while view:
+        if stopped is not None and stopped():
+            return False
+        try:
+            sent = sock.send(view)
+        except socket.timeout:
+            # the peer takes nothing at this instant, it is still there
+            continue
+        except OSError:
+            return False
+        if not sent:
+            return False
+        view = view[sent:]
+    return True
+
+
+def shutdown_socket(sock):
+    """
+    Half close a socket, waking a read that another thread blocks on.
+
+    The peer gets a FIN and the blocked read of this process returns, which is
+    what lets a thread of the socket end before the descriptor is closed.
+
+    Args:
+        sock (socket.socket): Socket to shut down
     """
     try:
-        sock.sendall(data)
-        return True
+        sock.shutdown(socket.SHUT_RDWR)
     except OSError:
-        return False
+        # not connected, or already closed: nothing waits on it
+        pass
 
 
 def close_socket(sock):
     """
     Close a socket, waking a read that another thread blocks on.
 
+    Only for a socket that no thread reads any more: the shutdown is here to
+    release a peer, the close follows it at once and the descriptor must not go
+    under a running reader.
+
     Args:
         sock (socket.socket): Socket to close
     """
-    try:
-        sock.shutdown(socket.SHUT_RDWR)
-    except OSError:
-        pass
+    shutdown_socket(sock)
     try:
         sock.close()
     except OSError:

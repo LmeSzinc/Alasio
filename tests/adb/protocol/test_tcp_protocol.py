@@ -2364,6 +2364,105 @@ class TestGracefulClose:
         assert sock.calls == [('shutdown', socket.SHUT_WR), ('close',)]
 
 
+class TestDisconnectOfAHealthyDevice:
+    """disconnect() ends on the FIN of the device, not on its join timeout
+
+    The call half closes and then joins the reader, and the join only bounds a
+    device that never answers. A device that answers ends the reader with its
+    own FIN in milliseconds, and that FIN is the *only* thing that can end it:
+    neither the shutdown() nor the close() of this side is delivered to a
+    recv() that already blocks in another thread. So a call that returns is not
+    the same as a call that ended well, and a suite that only measures the
+    total time of the run can not tell a fast platform from a patient one.
+
+    The bound itself is covered by `TestGracefulClose`, which uses a socket
+    stand-in; the tests here run it against a real connection and a device that
+    does answer, so a platform where the peer's FIN never arrives shows up as a
+    failure of these instead of as minutes in the matrix.
+    """
+
+    def test_the_reader_ends_on_the_fin_of_the_device(self):
+        """The call returns long before the bound, with the reader gone
+
+        A healthy device answers the half close with its own FIN, so the join
+        returns at once. Waiting for the bound would mean the peer never
+        answered, which is what this asserts against.
+        """
+        with FakeAdbd() as adbd:
+            client = AdbProtocolTCP(port=adbd.port)
+            client.connect()
+            reader = client._recv_thread
+
+            start = time.perf_counter()
+            client.disconnect()
+            elapsed = time.perf_counter() - start
+
+        bound = tcp_protocol.DISCONNECT_JOIN_TIMEOUT
+        assert elapsed < bound / 2, (
+            f'the disconnect waited {elapsed:.3f}s of a bound of {bound}s: '
+            'the device never answered the half close')
+        assert reader is not None and not reader.is_alive(), 'the reader outlived the call'
+        # the device read the FIN and ended its own side, which is an end of
+        # stream and not a reset. It records that before the client can see the
+        # last of it, so the wait is for the handshake to finish, not for time
+        adbd.wait_for(lambda: adbd.connection_ends == ['eof'],
+                      message=f'the device ended the connection with {adbd.connection_ends}')
+
+    def test_the_descriptor_is_closed_after_the_reader_ended(self, monkeypatch):
+        """A real connection: no close under a live reader, whatever the platform
+
+        A close of another thread does not end a reader every platform wakes,
+        and it frees the descriptor that reader still uses. The descriptor of a
+        graceful close may only go once the thread is out.
+        """
+        with FakeAdbd() as adbd:
+            client = AdbProtocolTCP(port=adbd.port)
+            client.connect()
+            reader = client._recv_thread
+            sock = client._sock
+            closed_alive = []
+            real_close = socket.socket.close
+
+            def close(self):
+                if self is sock and threading.current_thread() is not reader:
+                    closed_alive.append(reader.is_alive())
+                return real_close(self)
+
+            monkeypatch.setattr(socket.socket, 'close', close)
+            try:
+                client.disconnect()
+            finally:
+                monkeypatch.undo()
+
+        assert closed_alive == [False], 'the descriptor was closed under a live reader'
+
+    def test_a_stream_that_is_still_open_does_not_delay_the_call(self):
+        """A stream the device holds open is dropped, the teardown is unchanged
+
+        The long lived owner is the usual caller: it disconnects with streams
+        that a device never closed, and the streams must not turn the teardown
+        into a wait for them.
+        """
+        reply = ShellReply(stdout=b'x' * 2000, close=False)
+        with FakeAdbd(responder=lambda command, shell_v2: reply) as adbd:
+            client = AdbProtocolTCP(port=adbd.port)
+            client.connect()
+            reader = client._recv_thread
+            client.open_stream('shell:x')
+
+            start = time.perf_counter()
+            client.disconnect()
+            elapsed = time.perf_counter() - start
+
+        bound = tcp_protocol.DISCONNECT_JOIN_TIMEOUT
+        assert elapsed < bound / 2, (
+            f'the disconnect waited {elapsed:.3f}s of a bound of {bound}s: '
+            'the open stream held the teardown')
+        assert not reader.is_alive(), 'the reader outlived the call'
+        # the streams of a connection that is gone are released with it
+        assert client._stream_dict == {}
+
+
 class TestConnectionRelease:
     """A connection is released at a known point, not by the garbage collector
 
