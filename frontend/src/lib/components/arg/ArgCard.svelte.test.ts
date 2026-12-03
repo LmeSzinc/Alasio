@@ -88,7 +88,8 @@ function makeAmountCard(): CardData {
 
 /**
  * A card of the plain settings page: a scheduler, one group of ordinary rows
- * and one group whose only row is an advanced setting
+ * and one group whose only row is an advanced setting. The advanced rows carry
+ * a level: 2 waits for the toggle, 1 also shows a value changed from the default
  */
 function makeAdvancedCard(): CardData {
   return {
@@ -96,7 +97,8 @@ function makeAdvancedCard(): CardData {
     Scheduler: {
       Enable: arg("Main", "Enable", "enable", true, { name: "Scheduler" }),
       NextRun: arg("Main", "NextRun", "input", "2026-11-26 08:00:00", { name: "Next Run" }),
-      Server: arg("Main", "Server", "select", "cn", { name: "Server", option: ["cn", "en"], advanced: true }),
+      // Level 2: only the toggle reveals it, a changed value is not enough
+      Server: arg("Main", "Server", "select", "cn", { name: "Server", option: ["cn", "en"], advanced: 2 }),
     },
     Settings: {
       EnableTask: arg("Main", "EnableTask", "checkbox", true, { name: "Enable Task" }),
@@ -107,13 +109,14 @@ function makeAdvancedCard(): CardData {
         fold_help: true,
         help: "Folded help of a plain row",
       }),
-      AmbushEvade: arg("Main", "AmbushEvade", "checkbox", true, { name: "Ambush Evade", advanced: true }),
+      // Level 1: also on screen while its value differs from the default
+      AmbushEvade: arg("Main", "AmbushEvade", "checkbox", true, { name: "Ambush Evade", advanced: 1 }),
     },
     Tuning: {
-      // An advanced row with a folded help of its own: the toggle opens both
+      // A level 1 row with a folded help of its own: the toggle opens both
       Threshold: arg("Main", "Threshold", "input-int", 3, {
         name: "Threshold",
-        advanced: true,
+        advanced: 1,
         fold_help: true,
         help: "Folded help of an advanced row",
       }),
@@ -122,12 +125,12 @@ function makeAdvancedCard(): CardData {
 }
 
 /**
- * The advanced card with the defaults the backend sends: every advanced row
- * starts at its default, so only the toggle decides what is on screen.
+ * The advanced card with the defaults the backend sends: every level 1 row
+ * starts at its own default, so only the toggle decides what is on screen.
+ * A level 2 row carries no default, the backend does not send one.
  */
 function makeAdvancedCardWithDefaults(): CardData {
   const card = makeAdvancedCard();
-  card.Scheduler.Server.default = "cn";
   card.Settings.AmbushEvade.default = true;
   card.Tuning.Threshold.default = 3;
   return card;
@@ -466,14 +469,24 @@ describe("TestArgCardAdvanced", () => {
     const { target, data } = await mountCardState(makeAdvancedCardWithDefaults());
     expect(target.querySelectorAll("hr")).toHaveLength(1);
 
-    data.Scheduler.Server.value = "en";
     data.Tuning.Threshold.value = 4;
     await settle();
 
-    expect(target.textContent).toContain("Server");
-    expect(target.textContent).toContain("Threshold");
     // the group of the only changed row brings its separator back
+    expect(target.textContent).toContain("Threshold");
     expect(target.querySelectorAll("hr")).toHaveLength(2);
+  });
+
+  it("keeps a level 2 row behind the toggle even when its value is changed", async () => {
+    const { target, data } = await mountCardState(makeAdvancedCardWithDefaults());
+
+    data.Scheduler.Server.value = "en";
+    await settle();
+
+    expect(target.textContent).not.toContain("Server");
+    advancedToggle(target)!.click();
+    await settle();
+    expect(target.textContent).toContain("Server");
   });
 
   it("marks the toggle as open with primary text and an underline under the icon", async () => {

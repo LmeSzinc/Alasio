@@ -92,7 +92,7 @@
         "cls": "GemsCampaign",
         "dt": "checkbox",
         "value": true,
-        "advanced": true
+        "advanced": 1
       }
     },
     "GemsFarming": {

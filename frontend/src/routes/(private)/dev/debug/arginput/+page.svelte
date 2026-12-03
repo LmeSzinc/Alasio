@@ -50,7 +50,8 @@
   /**
    * A card of the advanced settings demo. `Tuning` holds nothing but advanced
    * args, so the whole group (with its separator) stays out of the card until
-   * the cog of the card header is opened, while `Basic` keeps a row of its own.
+   * the cog of the card header is opened, while `Basic` keeps a row of its own
+   * and an advanced row that a changed value brings on screen.
    *
    * `withScheduler` adds the Scheduler group of a real config, which puts the
    * Enable badge right of the card title: the cog sits beside it, and without a
@@ -70,7 +71,8 @@
             Delay: arg("Scheduler", "Delay", "input-int", 15, {
               name: "scheduler arg (advanced)",
               help: "The scheduler args other than Enable and NextRun are hidden and shown by the same toggle",
-              advanced: true,
+              advanced: 1,
+              default: 15,
             }),
           },
         }
@@ -90,20 +92,28 @@
             help: "Folded help: the question mark expands it, and so does opening the advanced settings",
           }),
           Threshold: arg("Basic", "Threshold", "input-int", 3, {
+            // The backend sends the default of an advanced row, the mock data
+            // spells it out: a value equal to it keeps the row behind the toggle
             name: "input-int (advanced)",
-            help: "An advanced row right below the plain ones, marked by the gray pill",
-            advanced: true,
+            help: "Edit the value and the row appears even while the advanced settings are closed, reset to hide it again",
+            advanced: 1,
+            default: 3,
           }),
         },
         Tuning: {
-          Retry: arg("Tuning", "Retry", "input-int", 3, { name: "input-int (advanced)", advanced: true }),
+          Retry: arg("Tuning", "Retry", "input-int", 3, {
+            name: "input-int (advanced)",
+            advanced: 1,
+            default: 3,
+          }),
           Timeout: arg("Tuning", "Timeout", "input-float", 0.85, {
             name: "input-float (advanced)",
             // The advanced settings reveal this row and its folded help in one
             // gesture; its own question mark stays to fold the help alone
             fold_help: true,
             help: "This group holds advanced args only, so it and its separator are gone while the toggle is closed",
-            advanced: true,
+            advanced: 1,
+            default: 0.85,
           }),
         },
       },
@@ -635,10 +645,12 @@
       made.
     </p>
     <p class="text-sm text-muted-foreground">
-      The last two cards demo the advanced settings: an arg marked
-      <code class="rounded bg-muted px-1">advanced</code> stays out of the card until the cog of the card header is opened,
-      a row it reveals carries a gray pill, and a card without an advanced arg has no cog at all. Opening the cog also expands
-      every folded help, and the question mark of a row stays on screen either way.
+      The last two cards demo the advanced settings: a row marked
+      <code class="rounded bg-muted px-1">advanced: 1</code> stays out of the card until the cog of the card header is
+      opened, and also comes on screen as soon as its value differs from the default (edit a row to see it, reset to put
+      it back). <code class="rounded bg-muted px-1">advanced: 2</code> names a row that only the cog ever reveals, whatever
+      its value is. A row revealed next to the plain ones carries a gray pill, and a card without an advanced arg has no cog
+      at all. Opening the cog also expands every folded help, and the question mark of a row stays on screen either way.
     </p>
   </div>
 

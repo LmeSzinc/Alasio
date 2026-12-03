@@ -17,7 +17,7 @@ Campaign:
     Use2xBook: false
     AmbushEvade:
       value: true
-      advanced: true
+      advanced: 1
 
 CampaignHard:
   parent: Campaign

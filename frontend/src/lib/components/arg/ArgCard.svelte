@@ -12,6 +12,7 @@
     type CardData,
     type InfoData,
     type InputProps,
+    getAdvancedLevel,
     getDashboardPairText,
     isArgModified,
   } from "./utils.svelte";
@@ -57,18 +58,24 @@
   const hasAdvanced = $derived.by(() => {
     for (const groupData of Object.values(Groups)) {
       if ((groupData._info as ArgData | undefined)?.dashboard) continue;
-      if (Object.values(groupData).some((arg) => arg.advanced)) return true;
+      if (Object.values(groupData).some((arg) => getAdvancedLevel(arg) > 0)) return true;
     }
-    return Object.values(SchedulerRest).some((arg) => arg.advanced);
+    return Object.values(SchedulerRest).some((arg) => getAdvancedLevel(arg) > 0);
   });
 
   /**
-   * Entries of a group as displayed: an advanced arg stays hidden until the
-   * user opens the advanced settings of the card, unless its value differs from
-   * the default: a setting the user changed must not hide behind the toggle.
+   * Entries of a group as displayed.
+   *
+   * A level 2 row waits for the toggle. A level 1 row is on screen as well while
+   * its value differs from the default: a change the user made must not hide
+   * behind the toggle.
    */
   function visibleEntries(groupData: Record<string, ArgData>) {
-    return Object.entries(groupData).filter(([, arg]) => isAdvanced || !arg.advanced || isArgModified(arg));
+    return Object.entries(groupData).filter(([, arg]) => {
+      const level = getAdvancedLevel(arg);
+      if (level === 0 || isAdvanced) return true;
+      return level === 1 && isArgModified(arg);
+    });
   }
 
   const SchedulerRows = $derived(visibleEntries(SchedulerRest));

@@ -9,6 +9,7 @@ payload. The dt-specific behavior has one test file per dt in this package.
 import pytest
 from msgspec import UNSET
 
+from alasio.config.const import ADVANCED_MODIFIED, ADVANCED_NONE, ADVANCED_TOGGLE
 from alasio.config_dev.parse.base import DefinitionError
 from alasio.config_dev.parse.parse_args import ArgData, preprocess_arg
 from tests.config_dev.parse.parse_args.helpers import parse_arg
@@ -214,6 +215,55 @@ layout: vert-rev
 dt: input
 value: some text
 layout: diagonal
+""")
+        assert 'Invalid enum value' in str(e.value)
+
+
+class TestAdvanced:
+    """The "advanced" field: the visibility level of a row, 0 by default."""
+
+    def test_a_plain_row_by_default(self):
+        arg = parse_arg("""\
+dt: checkbox
+value: true
+""")
+        assert arg.advanced == ADVANCED_NONE
+        assert 'advanced' not in arg.to_dict()
+
+    @pytest.mark.parametrize('level', [ADVANCED_MODIFIED, ADVANCED_TOGGLE])
+    def test_an_explicit_level_is_kept(self, level):
+        arg = parse_arg(f"""\
+dt: checkbox
+value: true
+advanced: {level}
+""")
+        assert arg.advanced == level
+        assert arg.to_dict()['advanced'] == level
+
+    def test_the_legacy_bool_true_is_the_modified_level(self):
+        """`advanced: true` put the row behind the advanced settings, which is level 1."""
+        arg = parse_arg("""\
+dt: checkbox
+value: true
+advanced: true
+""")
+        assert arg.advanced == ADVANCED_MODIFIED
+
+    def test_the_legacy_bool_false_is_a_plain_row(self):
+        arg = parse_arg("""\
+dt: checkbox
+value: true
+advanced: false
+""")
+        assert arg.advanced == ADVANCED_NONE
+        assert 'advanced' not in arg.to_dict()
+
+    def test_a_level_out_of_range_is_rejected(self):
+        with pytest.raises(DefinitionError) as e:
+            parse_arg("""\
+dt: checkbox
+value: true
+advanced: 3
 """)
         assert 'Invalid enum value' in str(e.value)
 

@@ -6,6 +6,7 @@ from msgspec import UNSET, Struct, UnsetType
 
 from alasio.backport import to_literal
 from alasio.codegen.python import ReprWrapper
+from alasio.config.const import ADVANCED_MODIFIED, ADVANCED_NONE
 from alasio.config_dev.parse.base import DefinitionError
 from alasio.config_dev.parse.parse_arg_utils import TYPE_ARG_LITERAL, validate_option, validate_range_default
 from alasio.config_dev.parse.parse_filter_utils import (
@@ -198,6 +199,15 @@ def preprocess_arg(arg: dict) -> dict:
     if dt == 'static-hide':
         arg['hide'] = True
         arg['dt'] = dt = 'static'
+
+    # "advanced" used to be a bool, where True put the row behind the advanced
+    # settings (level 1 now) and False was a plain row. Keep the old definitions
+    # working, so a config author does not have to rewrite every row.
+    advanced = arg.get('advanced', None)
+    if advanced is True:
+        arg['advanced'] = ADVANCED_MODIFIED
+    elif advanced is False:
+        arg['advanced'] = ADVANCED_NONE
 
     # check if dt valid
     if dt not in TYPE_DT_TO_PYTHON:
@@ -394,8 +404,11 @@ class ArgData(Struct, omit_defaults=True, forbid_unknown_fields=True):
     hide: bool = False
     # True to collapse help text by default, user need to click to expand
     fold_help: bool = False
-    # Advanced settings are hide by default, user need to toggle to show advanced settings
-    advanced: bool = False
+    # Level of the advanced settings, see ADVANCED_* in alasio/config/const.py
+    # 0: a plain setting, always shown (default)
+    # 1: an advanced setting, also shown while its value differs from the default
+    # 2: an advanced setting, shown only after the advanced settings are opened
+    advanced: Literal[0, 1, 2] = ADVANCED_NONE
     # Layout style, layout is determined according to `dt` by frontend (see $lib/component/arg/Arg.svelte)
     # Most `dt` are show as horizontal, some are special e.g. dt=textarea is vertical
     # If you need custom layout, set this value

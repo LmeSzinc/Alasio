@@ -107,7 +107,7 @@
         "arg": "AmbushEvade",
         "dt": "checkbox",
         "value": true,
-        "advanced": true
+        "advanced": 1
       }
     }
   },
@@ -567,7 +567,7 @@
         "i18ngroup": "Campaign",
         "dt": "checkbox",
         "value": true,
-        "advanced": true
+        "advanced": 1
       }
     }
   }

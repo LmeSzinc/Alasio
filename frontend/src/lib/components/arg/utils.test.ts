@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   type ArgData,
   type InfoData,
+  getAdvancedLevel,
   getArgName,
   getDashboardPairText,
   i18nTextToLines,
@@ -84,6 +85,29 @@ function defaultedArg(value: any, defaultValue: any, hasDefault = true): ArgData
   if (hasDefault) arg.default = defaultValue;
   return arg;
 }
+
+function advancedArg(advanced: ArgData["advanced"]): ArgData {
+  return { task: "Task", group: "Group", arg: "Mode", dt: "input", value: 1, advanced };
+}
+
+describe("TestGetAdvancedLevel", () => {
+  it("reads a row without the field as a plain setting", () => {
+    expect(getAdvancedLevel({ task: "Task", group: "Group", arg: "Mode", dt: "input", value: 1 })).toBe(0);
+    expect(getAdvancedLevel(advancedArg(0))).toBe(0);
+    expect(getAdvancedLevel(advancedArg(false))).toBe(0);
+  });
+
+  it("keeps the explicit levels", () => {
+    expect(getAdvancedLevel(advancedArg(1))).toBe(1);
+    expect(getAdvancedLevel(advancedArg(2))).toBe(2);
+  });
+
+  it("reads the legacy bool as the level it stood for", () => {
+    // a config generated before the levels existed wrote `advanced: true` for
+    // a row that waited for the advanced settings, which is level 1
+    expect(getAdvancedLevel(advancedArg(true))).toBe(1);
+  });
+});
 
 describe("TestIsArgModified", () => {
   it("treats a row without a default as unchanged", () => {

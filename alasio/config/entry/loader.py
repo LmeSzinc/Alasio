@@ -2,6 +2,7 @@ from collections import defaultdict
 
 from msgspec import ValidationError
 
+from alasio.config.const import ADVANCED_MODIFIED
 from alasio.config.entry.mod import Mod
 from alasio.config.entry.mod_entry import MOD_FOLDERS, ModEntry
 from alasio.config.entry.model import ConfigSetEvent
@@ -248,10 +249,11 @@ class ModLoader:
                     logger.warning(f'DataInconsistent: Missing config of "{task_name}.{group_name}.{arg_name}" '
                                    f'when getting mod="{mod_name}", nav="{nav_name}"')
                     continue
-                # An advanced row keeps the default the generated config declares,
-                # so the frontend can keep a row the user changed visible while the
-                # advanced settings are closed, instead of hiding the change.
-                if arg_data.get('advanced'):
+                # An advanced row that shows a changed value keeps the default the
+                # generated config declares, so the frontend can tell a change from
+                # the default while the advanced settings are closed. Level 2 rows
+                # never show a change early, so they need no default.
+                if arg_data.get('advanced') == ADVANCED_MODIFIED:
                     arg_data['default'] = arg_data.get('value')
                 arg_data['value'] = value
 

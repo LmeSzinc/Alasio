@@ -43,13 +43,21 @@ export type ArgData = {
    */
   fold_help?: boolean;
   /**
-   * Advanced settings are hide by default, user need to toggle to show advanced settings
+   * Level of the advanced settings the row belongs to, 0 when it is a plain row.
+   *
+   * - 0: a plain setting, always shown
+   * - 1: an advanced setting, also shown while its value differs from the default
+   * - 2: an advanced setting, shown only after the advanced settings are opened
+   *
+   * A config generated before the levels existed marks an advanced row with
+   * `true`, which then meant level 1, see getAdvancedLevel().
    */
-  advanced?: boolean;
+  advanced?: 0 | 1 | 2 | boolean;
   /**
-   * Default value the generated config declares, sent for an advanced arg only.
-   * A row whose value differs from it stays visible while the advanced settings
-   * of the card are closed, so a change the user made never hides in the toggle.
+   * Default value the generated config declares, sent for a level 1 advanced arg
+   * only. A row whose value differs from it stays visible while the advanced
+   * settings of the card are closed, so a change the user made never hides in
+   * the toggle.
    */
   default?: any;
   /**
@@ -208,10 +216,27 @@ function isDeepEqual(a: any, b: any): boolean {
 }
 
 /**
+ * The visibility level of a row behind the advanced settings of its card.
+ *
+ * The backend sends the level as is (see ArgData.advanced), except for a config
+ * generated before the levels existed: it marks an advanced row with `true`,
+ * which then meant the row waited for the toggle, i.e. level 1.
+ *
+ * @param arg Arg data of the row
+ * @returns 0 for a plain row, 1 for an advanced row that also shows a changed
+ *     value, 2 for an advanced row shown only after the toggle is opened
+ */
+export function getAdvancedLevel(arg: ArgData): 0 | 1 | 2 {
+  if (arg.advanced === 2) return 2;
+  if (arg.advanced === 1 || arg.advanced === true) return 1;
+  return 0;
+}
+
+/**
  * Whether a row holds a value the user changed away from its default.
  *
- * Only an advanced arg carries a default; a row without one has nothing to
- * compare against and is never treated as changed.
+ * Only a level 1 advanced arg carries a default; a row without one has nothing
+ * to compare against and is never treated as changed.
  *
  * @param arg Arg data of the row
  * @returns True when the row carries a default and its value differs from it
