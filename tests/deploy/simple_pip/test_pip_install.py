@@ -780,6 +780,51 @@ demo-1.0.dist-info/top_level.txt,sha256=65wmuu5H8Z5Jk6d7ypNtD_CeNVqC09t5vxVOv_Go
             SimplePip(site).install(wheel)
         assert list_files(site) == []
 
+    def test_install_data_folder_of_other_dist(self, fs, pyc_compile):
+        """A .data directory is recognized by its suffix, not by the name of the wheel.
+
+        pip maps every top-level directory whose name ends with ".data" to the
+        install scheme (is_data_scheme_path), a wheel may carry a directory
+        named after another distribution, e.g. built by an older setuptools.
+        """
+        site = site_packages(fs)
+        wheel = build_wheel('/w/demo-1.0-py3-none-any.whl', {
+            'other-1.0.data/scripts/demo-tool': b'print(1)\n',
+            'other-1.0.data/data/share/demo/data.txt': b'demo data\n',
+        })
+        SimplePip(site).install(wheel)
+        for path in [f'/env/{SCRIPTS_DIR}/demo-tool', '/env/share/demo/data.txt']:
+            assert os.path.isfile(abs_path(fs, path)), path
+        assert (
+            outside(f'{SCRIPTS_DIR}/demo-tool'),
+            sha256_record(b'print(1)\n'),
+            '9',
+        ) in read_record(site)
+        assert (
+            outside('share/demo/data.txt'),
+            sha256_record(b'demo data\n'),
+            '10',
+        ) in read_record(site)
+        # No member is left under the .data directory of the wheel
+        assert list_files(site) == [
+            'demo-1.0.dist-info/INSTALLER',
+            'demo-1.0.dist-info/METADATA',
+            'demo-1.0.dist-info/RECORD',
+            'demo-1.0.dist-info/WHEEL',
+            'demo-1.0.dist-info/top_level.txt',
+        ]
+        assert list_folders(abs_path(fs, '/env')) == sorted(site_branch() + [
+            f'{SITE_BRANCH_REL}/demo-1.0.dist-info', SCRIPTS_DIR, 'share', 'share/demo'])
+
+    @pytest.mark.parametrize("member", ['demo-1.0.data', 'demo-1.0.data/scripts'])
+    def test_install_data_member_without_subpath(self, fs, pyc_compile, member):
+        """A .data member without the scheme key or the path below it is rejected, like pip."""
+        site = site_packages(fs)
+        wheel = build_wheel('/w/demo-1.0-py3-none-any.whl', {member: b'a = 1\n'})
+        with pytest.raises(ValueError, match='unexpected .data member'):
+            SimplePip(site).install(wheel)
+        assert list_files(abs_path(fs, '/env')) == []
+
     @pytest.mark.parametrize("member", ['../evil.py', '/evil.py', 'demo/../../evil.py'])
     def test_install_rejects_traversal(self, fs, pyc_compile, member):
         """A wheel member outside of the install directory is rejected."""
@@ -1034,6 +1079,19 @@ class TestInstallInvalidWheel:
         assert SimplePip(site).get_dist_info('demo') == f'{site}/demo-1.0.dist-info'
         with open(f'{site}/demo/__init__.py', 'rb') as f:
             assert f.read() == b'a = 1\n'
+
+    @pytest.mark.parametrize("member", ['demo-2.0.data', 'demo-2.0.data/scripts'])
+    def test_data_member_without_subpath(self, fs, pyc_compile, member):
+        """A malformed .data member is refused before the old version is removed."""
+        site, installed = self.install_current(fs)
+        wheel = build_wheel('/w/demo-2.0-py3-none-any.whl', {
+            'demo/__init__.py': b'a = 3\n',
+            member: b'x\n',
+        }, version='2.0')
+        with pytest.raises(ValueError, match='unexpected .data member'):
+            SimplePip(site).install(wheel)
+        assert list_files(abs_path(fs, '/env')) == installed
+        assert SimplePip(site).get_dist_info('demo') == f'{site}/demo-1.0.dist-info'
 
     @pytest.mark.parametrize("member", ['../evil.py', '/evil.py', 'demo/../../evil.py'])
     def test_traversal_member(self, fs, pyc_compile, member):
