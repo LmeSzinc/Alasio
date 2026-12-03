@@ -171,6 +171,70 @@ class TestRepairConfig(RunnerTestBase):
         assert (result.mod, result.error) == (MOD_NAME, 'RuntimeError: the index cannot be read')
         assert (result.scanned, result.events) == (0, ())
 
+    def test_a_cleanup_that_was_skipped_is_carried(self):
+        """The child is muted: the warning must travel with the result"""
+        self.use_mod(StubMod({'_global_bind': StubTaskRef({})}))
+        stored = msgpack_encode(Group(Enable=True))
+        self.put('Main', 'Group', stored)
+
+        result = runner_module.repair_config(CONFIG_NAME)
+
+        assert result.log_messages == (
+            ('WARNING', 'Config data cleanup skipped at ":memory:": '
+                        'the mod "stub" declares no task'),)
+        # An index that cannot be trusted deletes nothing
+        assert self.get('Main', 'Group') == stored
+
+    def test_a_key_declared_with_two_models_is_carried(self):
+        """A row left out of the pass is visible to the backend too"""
+        index = {
+            'Main': StubTaskRef({'Group': StubGroupRef('Main', cls='Group')}),
+            'Alas': StubTaskRef({'Group': StubGroupRef('Main', cls='OtherGroup')}),
+        }
+        self.use_mod(StubMod(index))
+        stored = msgpack_encode(Group(Enable=True))
+        self.put('Main', 'Group', stored)
+
+        result = runner_module.repair_config(CONFIG_NAME)
+
+        assert result.log_messages == (
+            ('WARNING', 'DataInconsistent: "Group" of task "Main" is declared with '
+                        'different models "model.py:Group" and "model.py:OtherGroup"'),)
+        assert (result.checked, result.failed) == (0, 0)
+        assert self.get('Main', 'Group') == stored
+
+    def test_lines_logged_before_a_job_fails_still_travel(self):
+        """The capture covers the whole job, not only the pass"""
+        def gone(name):
+            runner_module.logger.warning('the config file is gone')
+            return False
+
+        self.monkeypatch.setattr(runner_module, 'config_exists', gone)
+
+        result = runner_module.repair_config('gone')
+
+        assert result.error == 'no such config file'
+        assert result.log_messages == (('WARNING', 'the config file is gone'),)
+
+    def test_an_error_keeps_its_traceback(self):
+        """An error logged with its exception carries the traceback across"""
+        def gone(name):
+            try:
+                raise RuntimeError('boom')
+            except RuntimeError:
+                runner_module.logger.exception('the config cannot be read')
+            return False
+
+        self.monkeypatch.setattr(runner_module, 'config_exists', gone)
+
+        result = runner_module.repair_config('gone')
+
+        level, message = result.log_messages[0]
+        assert level == 'ERROR'
+        assert message.startswith('the config cannot be read\n')
+        assert 'Traceback (most recent call last)' in message
+        assert message.endswith('RuntimeError: boom')
+
 
 class TestConfigExists:
     """A config is the file on disk, not the row of the scan"""

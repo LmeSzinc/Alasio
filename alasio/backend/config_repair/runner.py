@@ -16,13 +16,20 @@ import os
 import time
 
 import msgspec
+from msgspec.structs import replace
 
 from alasio.config.entry.loader import MOD_LOADER
 from alasio.config.repair.core import ConfigRepair
 from alasio.config.repair.model import ConfigRepairResult
 from alasio.config.table.base import AlasioConfigDB
 from alasio.config.table.key import AlasioKeyTable
+from alasio.logger import logger
 from alasio.logger.utils import stringify_event
+
+# Levels of a line that describes a problem rather than progress. The child mutes
+# its logger, so these are the lines that have to cross the pipe with the result;
+# progress is told by the events and the counts instead.
+LOG_LEVELS = ('WARNING', 'ERROR', 'CRITICAL')
 
 
 def config_exists(config_name):
@@ -45,9 +52,75 @@ def config_exists(config_name):
     return True
 
 
+def _log_line(event):
+    """
+    The text of one captured log event, its exception included.
+
+    Args:
+        event (dict): A backend event of the capture, see CaptureBackend.
+
+    Returns:
+        str: The message, followed by the plain traceback when there is one.
+    """
+    message = event['m']
+    exception = event.get('e')
+    if exception:
+        return f'{message}\n{exception.rstrip()}'
+    return message
+
+
+def _log_messages(capture):
+    """
+    The lines a job logged that describe a problem, with the level of each.
+
+    The child of the repair mutes its logger: every line the pass writes dies
+    with the process. The job runs under a capture writer instead, and the
+    lines worth reading are attached to its result, so the backend writes them
+    again at the level they were logged with.
+
+    Args:
+        capture (CaptureWriter): Writer the job ran under.
+
+    Returns:
+        tuple[tuple[str, str], ...]: (level, message) pairs, in the order they
+            were logged.
+    """
+    return tuple(
+        (event['l'], _log_line(event))
+        for event in capture.backend.logs
+        if event['l'] in LOG_LEVELS)
+
+
 def repair_config(config_name):
     """
     Repair one config and answer what the pass did.
+
+    The job runs under a capture writer: this process mutes its logger, so a
+    warning of the pass -- a cleanup skipped on a broken index, a key declared
+    with two models -- would otherwise be lost. Those lines travel with the
+    result, and the backend replays them.
+
+    Args:
+        config_name (str): Config database name.
+
+    Returns:
+        ConfigRepairResult: The result of the job. A config that cannot be
+            repaired (no file, no mod, unreadable index) answers a result that
+            says why instead of raising.
+    """
+    with logger.mock_capture_writer() as capture:
+        try:
+            result = _repair_config(config_name)
+        except Exception as e:
+            # The configs after this one still have to run, and the lines this
+            # one logged before raising belong to its result
+            result = ConfigRepairResult.failed_job(config_name, stringify_event(e))
+    return replace(result, log_messages=_log_messages(capture))
+
+
+def _repair_config(config_name):
+    """
+    Run the pass of one config, without the capture around it.
 
     Args:
         config_name (str): Config database name.

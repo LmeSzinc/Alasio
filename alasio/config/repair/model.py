@@ -150,6 +150,10 @@ class ConfigRepairResult(Struct, omit_defaults=True):
         dropped (int): Events left out of `events` because of MAX_EVENTS.
         events (Tuple[ConfigRepairEvent, ...]): One per row that was written,
             removed or failed, in the order the pass saw them.
+        log_messages (Tuple[Tuple[str, str], ...]): Lines the job logged while it
+            ran, as (level, message) pairs. The child of a repair runs with a
+            muted logger, so these lines travel with the result and the backend
+            writes them again at the level they were logged with.
     """
     config: str
     mod: str = ''
@@ -165,6 +169,7 @@ class ConfigRepairResult(Struct, omit_defaults=True):
     removed: int = 0
     dropped: int = 0
     events: Tuple[ConfigRepairEvent, ...] = ()
+    log_messages: Tuple[Tuple[str, str], ...] = ()
 
     @classmethod
     def from_pass(cls, config_name, repair, mod='', seconds=0.0):
@@ -248,12 +253,26 @@ class ConfigRepairResult(Struct, omit_defaults=True):
 
     def log(self):
         """
-        Write what this job did: its events, then the line of the config.
+        Write what this job did: what it logged, its events, then its line.
 
-        The events come first because they explain the counts: a user who sees
-        ``repaired=2`` right after the two rows it came from does not have to
-        search the log for them.
+        The lines the job itself logged come first: the repair subprocess runs
+        with a muted logger, so a cleanup that was skipped or a key declared
+        with two models would otherwise never reach the backend log. Each line
+        is written again at the level it was logged with, before the events
+        that explain the counts.
         """
+        # The level a captured line can carry, and the logger method that writes
+        # it again at that level. A level a result does not name is replayed as
+        # a warning: a line the backend is given is a line worth reading.
+        level_methods = {
+            'DEBUG': 'debug',
+            'INFO': 'info',
+            'WARNING': 'warning',
+            'ERROR': 'error',
+            'CRITICAL': 'critical',
+        }
+        for level, message in self.log_messages:
+            getattr(logger, level_methods.get(level, 'warning'))(message)
         for event in self.events:
             event.log(self.config)
         if self.error:

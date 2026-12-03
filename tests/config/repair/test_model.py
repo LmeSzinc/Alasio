@@ -191,16 +191,19 @@ class TestDecodeResult:
     """The bytes the child sent are the result the caller reads"""
 
     def test_roundtrip(self):
-        """Counts, events and their errors survive the pipe"""
+        """Counts, events, captured lines and their errors survive the pipe"""
         original = ConfigRepairResult(
             config=CONFIG_NAME, mod='m', seconds=0.5,
             scanned=3, checked=2, repaired=1, removed=1, replanned=1,
+            log_messages=(('WARNING', 'the cleanup was skipped'),
+                           ('ERROR', 'a model cannot be read')),
             events=(make_event(new=WRITTEN, errors=(make_error(('Enable',)),)),
                     make_event(group='Gone', removed=True)))
         decoded = ConfigRepairResult.decode(msgpack_encode(original))
         assert decoded == original
         assert [event.group for event in decoded.events] == ['Group', 'Gone']
         assert [error.loc for error in decoded.events[0].errors] == [('Enable',)]
+        assert decoded.log_messages == original.log_messages
 
     def test_bytes_that_are_not_a_result(self):
         with logger.mock_capture_writer() as capture:
@@ -237,6 +240,9 @@ class TestTransport:
         ConfigRepairResult(config=CONFIG_NAME, removed=1, failed=1, events=(
             make_event(group='Gone', removed=True),
             make_event(errors=(make_error((), msg='the model cannot be default constructed'),)),)),
+        # The lines the muted child captured and the backend replays
+        ConfigRepairResult(
+            config=CONFIG_NAME, log_messages=(('WARNING', 'w'),)),
     ])
     def test_the_result_is_msgpack_serializable(self, result):
         """What the repair subprocess sends is exactly this: msgpack bytes"""
@@ -277,7 +283,7 @@ INFO | [ConfigRepair] "example" (mod=""): rows=1 checked=1 repaired=1 compacted=
         assert ConfigRepairResult(config=CONFIG_NAME) == ConfigRepairResult(
             config=CONFIG_NAME, mod='', seconds=0.0, error='', scanned=0, checked=0,
             repaired=0, compacted=0, skipped=0, replanned=0, failed=0, removed=0,
-            dropped=0, events=())
+            dropped=0, events=(), log_messages=())
         assert msgpack_decode(msgpack_encode(ConfigRepairResult(config=CONFIG_NAME)),
                               type=ConfigRepairResult) == ConfigRepairResult(config=CONFIG_NAME)
 
@@ -336,6 +342,52 @@ INFO | [ConfigRepair] "example" (mod="m"): rows=63 checked=63 repaired=0 compact
             ConfigRepairResult.failed_job(CONFIG_NAME, 'config has no mod recorded').log()
         assert capture.concat() == """\
 WARNING | [ConfigRepair] "example" failed: config has no mod recorded
+"""
+
+    def test_lines_the_job_logged_come_before_its_events(self):
+        """The child is muted, so the backend replays what the job logged"""
+        result = ConfigRepairResult(
+            config=CONFIG_NAME, scanned=2, checked=1, repaired=1,
+            log_messages=(('WARNING', 'Config data cleanup skipped at "example": no task'),
+                          ('ERROR', 'a model cannot be read')),
+            events=(make_event(new=WRITTEN, errors=(make_error(('Enable',)),)),))
+        with logger.mock_capture_writer() as capture:
+            result.log()
+        assert capture.concat() == """\
+WARNING | Config data cleanup skipped at "example": no task
+ERROR | a model cannot be read
+WARNING | Config data repaired at "example" Main.Group: Expected `bool`, got `str` - at `$.Enable`
+INFO | [ConfigRepair] "example" (mod=""): rows=2 checked=1 repaired=1 compacted=0 removed=0 skipped=0 failed=0 0.00s
+"""
+
+    def test_a_line_is_replayed_at_the_level_it_carried(self):
+        """The captured level is the level the backend writes, and a line with a
+        level this module does not name is still written as a warning"""
+        result = ConfigRepairResult(
+            config=CONFIG_NAME, error='config has no mod recorded',
+            log_messages=(('INFO', 'i'), ('WARNING', 'w'), ('ERROR', 'e'),
+                          ('CRITICAL', 'c'), ('NOT_A_LEVEL', 'u')))
+        with logger.mock_capture_writer() as capture:
+            result.log()
+        assert capture.concat() == """\
+INFO | i
+WARNING | w
+ERROR | e
+CRITICAL | c
+WARNING | u
+WARNING | [ConfigRepair] "example" failed: config has no mod recorded
+"""
+
+    def test_a_failed_job_replays_the_lines_it_logged(self):
+        """A job that could not run still keeps what it logged before failing"""
+        result = ConfigRepairResult(
+            config=CONFIG_NAME, error='no such config file',
+            log_messages=(('WARNING', 'the config file is gone'),))
+        with logger.mock_capture_writer() as capture:
+            result.log()
+        assert capture.concat() == """\
+WARNING | the config file is gone
+WARNING | [ConfigRepair] "example" failed: no such config file
 """
 
     def test_dropped_events_are_counted(self):
