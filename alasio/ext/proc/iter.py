@@ -17,7 +17,19 @@ PARTIAL_COPY_RETRY_WAIT = 0.001
 
 # psutil.pids()
 def pids() -> "list[int]":
-    # [MODIFIED] No global variable _LOWEST_PID
+    """
+    List all running process ids, equivalent to `psutil.pids()`
+
+    The pids are a snapshot: the system reuses them, and no creation time is
+    read here, so a pid must not be held after the scan that produced it.
+
+    Returns:
+        "list[int]": Pids in ascending order
+    """
+    # [MODIFIED] No global variable _LOWEST_PID. psutil only reads it in
+    # Process.parent(), which falls back to a fresh pids() call when it was
+    # never set, so leaving it out costs at most one more pids() call there
+    # and never changes the result.
     return sorted(psplatform.pids())
 
 
@@ -62,15 +74,18 @@ def process_iter():
     PARTIAL_COPY_RETRY_WAIT first, a failure earlier in the pass has already
     waited long enough.
 
-    FYI, to terminate or kill the process, do:
-        psutil.Process(pid).terminate()
-        psutil.Process(pid).kill()
+    A process is identified by a pid alone: unlike `psutil.Process`, no
+    creation time is read, so pid reuse is not detected. A yielded pid is only
+    valid at the instant it is yielded. Do not keep it to terminate or kill
+    the process later, the system may have assigned the pid to another process
+    by then, and `psutil.Process(pid)` built at that point would target that
+    other process.
 
     Yields:
         "tuple[int, list[str]]": (pid, cmdline)
             cmdline is guaranteed to have at least one element, and the first
             element is not empty. Don't forget to normpath if you need to
-            check cmdline
+            check cmdline. The pid is only valid at the instant of the scan
     """
     if psutil.WINDOWS:
         # Since this is a one-time-usage, we access psutil._psplatform.Process directly
