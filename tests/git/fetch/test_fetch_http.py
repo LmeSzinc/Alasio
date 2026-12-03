@@ -5,17 +5,25 @@ Tests cover:
 - fetch_refs: Getting remote references via HTTP
 - fetch_pack_v1: Initial and incremental fetch using Protocol v1
 - fetch_pack_v2: Fetch using Protocol v2 (Modern GitHub/GitLab)
+
+The packs are written into the in-memory filesystem of the tests
+(alasio.testing.filesystem), so nothing reaches the disk of the machine.
 """
 import os
-import tempfile
 
+# httpx2 resolves the version of its transport with importlib.metadata at import
+# time, and a fake filesystem of another test cannot answer that call: the
+# transport is imported at collection, before any test patches the disk
+import httpcore2  # noqa: F401
 import pytest
 
+from alasio.ext.path import PathStr
 from alasio.git.fetch.argument import Arguments
 from alasio.git.fetch.pkt import FetchPayload
 from alasio.git.fetch.transport_http import HttpTransport
+from alasio.testing.filesystem import fs  # noqa: F401
 
-# The tests only read from a public server and write under a temporary folder of
+# The tests only read from a public server and write into an in-memory folder of
 # their own, so this file is safe to run beside the other marked files
 pytestmark = pytest.mark.parallel
 
@@ -26,16 +34,25 @@ TEST_TAG_V052 = "8b955975df6f7af8b8411f9b753ff84c26adf110"
 
 
 @pytest.fixture
-def temp_repo_path():
-    """Create a temporary directory for test artifacts."""
-    with tempfile.TemporaryDirectory() as tmpdir:
-        yield tmpdir
+def work(fs):
+    """
+    The folder the packs of one test are written into.
+
+    Args:
+        fs (FakeFilesystem): The in-memory filesystem of the test
+
+    Returns:
+        PathStr: An empty folder of the fake filesystem
+    """
+    path = PathStr.new(fs.root_dir.path).joinpath('work')
+    fs.create_dir(path)
+    return path
 
 
 @pytest.fixture
-def http_transport(temp_repo_path):
+def http_transport(work):
     """Create an HttpTransport instance for testing."""
-    args = Arguments(repo_path=temp_repo_path, repo_url=TEST_REPO_URL)
+    args = Arguments(repo_path=work, repo_url=TEST_REPO_URL)
     return HttpTransport(args)
 
 
@@ -61,7 +78,7 @@ async def test_fetch_refs_http(http_transport):
 
 @pytest.mark.network
 @pytest.mark.trio
-async def test_fetch_pack_v1_initial_http(http_transport, temp_repo_path):
+async def test_fetch_pack_v1_initial_http(http_transport, work):
     """Test initial fetch via HTTP using Protocol v1."""
     # Build payload for v0.5.1
     payload = FetchPayload()
@@ -70,7 +87,7 @@ async def test_fetch_pack_v1_initial_http(http_transport, temp_repo_path):
     payload.add_done()
 
     # Fetch pack file
-    pack_file = os.path.join(temp_repo_path, "http_initial.pack")
+    pack_file = work.joinpath('http_initial.pack')
     await http_transport.fetch_pack_v1(payload, output_file=pack_file)
 
     # Verify pack file
@@ -86,7 +103,7 @@ async def test_fetch_pack_v1_initial_http(http_transport, temp_repo_path):
 
 @pytest.mark.network
 @pytest.mark.trio
-async def test_fetch_pack_v1_incremental_http(http_transport, temp_repo_path):
+async def test_fetch_pack_v1_incremental_http(http_transport, work):
     """Test incremental fetch via HTTP using negotiation."""
     # Request v0.5.2 while declaring we have v0.5.1
     payload = FetchPayload()
@@ -96,7 +113,7 @@ async def test_fetch_pack_v1_incremental_http(http_transport, temp_repo_path):
     payload.add_done()
 
     # Fetch incremental pack
-    pack_file = os.path.join(temp_repo_path, "http_incremental.pack")
+    pack_file = work.joinpath('http_incremental.pack')
     await http_transport.fetch_pack_v1(payload, output_file=pack_file)
 
     # Verify pack file
@@ -110,7 +127,7 @@ async def test_fetch_pack_v1_incremental_http(http_transport, temp_repo_path):
 
 @pytest.mark.network
 @pytest.mark.trio
-async def test_fetch_pack_v2_http(http_transport, temp_repo_path):
+async def test_fetch_pack_v2_http(http_transport, work):
     """Test fetch using HTTP Protocol v2 (modern Git servers like GitHub)."""
     # Build v1 payload (will be converted to v2)
     payload = FetchPayload()
@@ -119,7 +136,7 @@ async def test_fetch_pack_v2_http(http_transport, temp_repo_path):
     payload.add_done()
 
     # Fetch using v2
-    pack_file = os.path.join(temp_repo_path, "http_v2.pack")
+    pack_file = work.joinpath('http_v2.pack')
     await http_transport.fetch_pack_v2(payload, output_file=pack_file)
 
     # Verify pack file
@@ -135,7 +152,7 @@ async def test_fetch_pack_v2_http(http_transport, temp_repo_path):
 
 @pytest.mark.network
 @pytest.mark.trio
-async def test_fetch_pack_v2_incremental_http(http_transport, temp_repo_path):
+async def test_fetch_pack_v2_incremental_http(http_transport, work):
     """Test incremental fetch using HTTP Protocol v2 with negotiation."""
     # Request v0.5.2 with have v0.5.1
     payload = FetchPayload()
@@ -145,7 +162,7 @@ async def test_fetch_pack_v2_incremental_http(http_transport, temp_repo_path):
     payload.add_done()
 
     # Fetch using v2
-    pack_file = os.path.join(temp_repo_path, "http_v2_inc.pack")
+    pack_file = work.joinpath('http_v2_inc.pack')
     await http_transport.fetch_pack_v2(payload, output_file=pack_file)
 
     # Verify pack file
@@ -156,7 +173,7 @@ async def test_fetch_pack_v2_incremental_http(http_transport, temp_repo_path):
 
 @pytest.mark.network
 @pytest.mark.trio
-async def test_http_negotiation_bandwidth_savings(http_transport, temp_repo_path):
+async def test_http_negotiation_bandwidth_savings(http_transport, work):
     """Verify that HTTP negotiation saves bandwidth."""
     # Full fetch of v0.5.2
     payload_full = FetchPayload()
@@ -164,7 +181,7 @@ async def test_http_negotiation_bandwidth_savings(http_transport, temp_repo_path
     payload_full.add_delimiter()
     payload_full.add_done()
 
-    pack_full = os.path.join(temp_repo_path, "full_v052.pack")
+    pack_full = work.joinpath('full_v052.pack')
     await http_transport.fetch_pack_v1(payload_full, output_file=pack_full)
     size_full = os.path.getsize(pack_full)
 
@@ -175,7 +192,7 @@ async def test_http_negotiation_bandwidth_savings(http_transport, temp_repo_path
     payload_inc.add_have(TEST_TAG_V051)
     payload_inc.add_done()
 
-    pack_inc = os.path.join(temp_repo_path, "inc_v052.pack")
+    pack_inc = work.joinpath('inc_v052.pack')
     await http_transport.fetch_pack_v1(payload_inc, output_file=pack_inc)
     size_inc = os.path.getsize(pack_inc)
 
@@ -192,7 +209,7 @@ async def test_http_negotiation_bandwidth_savings(http_transport, temp_repo_path
 
 @pytest.mark.network
 @pytest.mark.trio
-async def test_http_v1_vs_v2_compatibility(http_transport, temp_repo_path):
+async def test_http_v1_vs_v2_compatibility(http_transport, work):
     """Verify that v1 and v2 fetch produce similar results."""
     # Fetch same tag using v1
     payload_v1 = FetchPayload()
@@ -200,7 +217,7 @@ async def test_http_v1_vs_v2_compatibility(http_transport, temp_repo_path):
     payload_v1.add_delimiter()
     payload_v1.add_done()
 
-    pack_v1 = os.path.join(temp_repo_path, "compat_v1.pack")
+    pack_v1 = work.joinpath('compat_v1.pack')
     await http_transport.fetch_pack_v1(payload_v1, output_file=pack_v1)
     size_v1 = os.path.getsize(pack_v1)
 
@@ -210,7 +227,7 @@ async def test_http_v1_vs_v2_compatibility(http_transport, temp_repo_path):
     payload_v2.add_delimiter()
     payload_v2.add_done()
 
-    pack_v2 = os.path.join(temp_repo_path, "compat_v2.pack")
+    pack_v2 = work.joinpath('compat_v2.pack')
     await http_transport.fetch_pack_v2(payload_v2, output_file=pack_v2)
     size_v2 = os.path.getsize(pack_v2)
 
