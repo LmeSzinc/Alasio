@@ -50,11 +50,15 @@ def connect(adbd):
     Returns:
         socket.socket: The connection, held open by the caller
     """
+    # the count has to be read before the connect: a device on this machine
+    # takes the connection within microseconds, and a count read afterwards
+    # would already include it and wait for one that never comes
+    served = len(adbd._threads)
     sock = socket.create_connection(('127.0.0.1', adbd.port), timeout=CLOSE_TIMEOUT)
     try:
         # the device takes the connection, its serve thread now blocks on the
         # handshake this peer never sends
-        adbd.wait_for(lambda: len(adbd._threads) == 1, message='the device did not take the connection')
+        adbd.wait_for(lambda: len(adbd._threads) > served, message='the device did not take the connection')
     except BaseException:
         sock.close()
         raise
@@ -118,6 +122,36 @@ class TestClose:
             peer.close()
 
         assert was_alive == [False]
+
+    def test_the_drop_returns_after_its_reader_recorded(self):
+        """A drop is over when the end of its connection is recorded
+
+        The platforms end the read of a closed socket at very different speeds,
+        so a drop that returned before its reader was out would let the end of
+        the old connection be recorded after the end of the connection that
+        follows it. The device that dropped a connection and took the next one
+        right after it would then report its ends out of order, and a test that
+        reads the last of them reads the wrong connection.
+
+        The value recorded for a dropped connection is not asserted: a platform
+        reports the read of a socket its own process closed as an end or as an
+        error, and neither is the contract. That the record is in place when the
+        call returns is.
+        """
+        adbd = FakeAdbd()
+        try:
+            peer = connect(adbd)
+            try:
+                adbd.drop_connections()
+                recorded = list(adbd.connection_ends)
+                reader_alive = any(thread.is_alive() for thread in adbd._threads)
+            finally:
+                peer.close()
+        finally:
+            adbd.close()
+
+        assert len(recorded) == 1
+        assert reader_alive is False
 
     def test_a_connection_is_closed_after_its_reader_ended(self, monkeypatch):
         """shutdown, then join, then close: never a close under a live reader
