@@ -139,14 +139,38 @@ def fs(monkeypatch):
     left by the test doesn't point into the fake filesystem after
     deactivation.
 
+    The scanners of the environment (EnvLibraryScanner) cache the physical
+    directories of the interpreter, read through os.path.realpath(), and the
+    named singleton hands them to every later test of the same project root.
+    The scanner of the project root is therefore built before the filesystem
+    is replaced: it reads the real disk, and the test and every later test of
+    that root reuse it without a new read. Its classification cache is not
+    affected either way, the import system reads the real disk on its own.
+
+    A root that is only reached inside the test is not covered by that. The
+    instances of the process are snapshotted too, and the ones the test
+    created itself are dropped afterwards: those cached the fake view, and
+    dropping them lets the next test of that root read the disk again.
+
     Yields:
         FakeFilesystem: The active fake filesystem
     """
+    from alasio.codegen.python.libscan import EnvLibraryScanner
+    from alasio.ext import env
     from alasio.logger.writer import LogWriter
+
+    # While the disk is still the real one, so the cache of the process
+    # holds the real directories from here on
+    EnvLibraryScanner(env.PROJECT_ROOT)
+    scanners = dict(EnvLibraryScanner.singleton_items())
 
     fake = FakeFilesystem()
     fake.activate(monkeypatch)
     LogWriter().close_fd()
-    yield fake
-    LogWriter().close_fd()
-    fake.deactivate()
+    try:
+        yield fake
+    finally:
+        LogWriter().close_fd()
+        fake.deactivate()
+        for name in dict(EnvLibraryScanner.singleton_items()):
+            EnvLibraryScanner.singleton_remove_unless(name, scanners.get(name))
