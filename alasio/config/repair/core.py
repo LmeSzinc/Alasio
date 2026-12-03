@@ -1,0 +1,568 @@
+"""
+Validate stored config rows, write back what msgspecerror repaired, delete
+unused rows, and keep the bytes of a row in the form the writers produce.
+
+The repair itself is not implemented here: `load_msgpack_with_default()` walks
+the error path, deletes or replaces the failing entry and re-validates until the
+model accepts the row, which is far more than a patcher of this module could do.
+A plan stores what that call returned and nothing else: deciding what a broken
+row is worth is the business of the library, and a second opinion here would be
+a second repair algorithm to keep in sync with it.
+
+A row a reader accepts is not necessarily written the way a writer would write
+it. Every writer stores `msgpack_encode(model instance)`, which omits the args
+holding their default, and the reader silently ignores an entry the model no
+longer declares; so a row keeps a deleted arg, or an entry restating a default,
+with no error at all. The same plan answers that too, without a second opinion
+about values: encode the object the library returned and compare it with the
+stored bytes. What differs is bytes nobody would write today, and writing them
+back changes no value a reader sees.
+
+A pass is one object, `ConfigRepair`. It scans outside any transaction, then
+settles the whole config in a single ``BEGIN IMMEDIATE``: every planned row is
+re-read under the lock, a value that changed since the scan is validated again
+from the bytes that are actually stored, and the leftovers are deleted in the
+same transaction. No reader sees half of a pass, a failure leaves the config
+exactly as it was, and there is no window where the lock is dropped between a
+read and the write that depends on it.
+
+The plan of a row and the report of what happened to it are one object,
+`ConfigRepairEvent`: the scan fills in what to write and what that write changes,
+the lock settles it in place, and the caller reads the outcome off the same
+instance. A row therefore never has two records that can disagree. A row that
+turns out to need nothing produces no event at all: it is a count, not a fact
+worth reporting.
+
+The class takes the mod instead of being a method of it: a repair is not part of
+the runtime API of a mod, and a process that only spawns the repair never
+imports this module.
+"""
+from msgspec import NODEFAULT, DecodeError, EncodeError, ValidationError
+from msgspec.msgpack import decode as msgpack_decode, encode as msgpack_encode
+from msgspec.structs import replace
+from msgspecerror import ErrorCtx, ErrorInfo, ErrorType, load_msgpack_with_default
+
+from alasio.config.entry.model import ConfigSetEvent
+from alasio.config.repair.model import ConfigRepairEvent
+from alasio.config.table.config import AlasioConfigTable
+from alasio.logger import logger
+
+# What msgspec raises for a payload it cannot read: not msgpack at all, cut off
+# half way, or bytes that are not valid UTF-8 where the model wants a str
+DECODE_ERRORS = (ValidationError, DecodeError, UnicodeDecodeError)
+# What it raises for a value it cannot write: a str it cannot encode as UTF-8,
+# or a field holding a type the msgpack encoder has no rule for
+ENCODE_ERRORS = (EncodeError, UnicodeEncodeError, TypeError)
+
+
+class ConfigRepairError(Exception):
+    """
+    Raised when a write cannot be trusted to have written what it read.
+
+    Only a broken transaction or a wrong column type gets here: inside the lock
+    the bytes read are the bytes written, so a failed comparison is a bug, not
+    a lost race.
+    """
+    pass
+
+
+def iter_orphan_rows(declared, rows):
+    """
+    The rows of a full table scan that the mod no longer declares.
+
+    Pure function, no IO: the caller already has the rows of its scan.
+
+    Args:
+        declared (set[tuple[str, str]]): The keys the mod still declares.
+        rows (list[ConfigRow]): Rows of the config table.
+
+    Returns:
+        list[ConfigRow]: Rows to delete, in table order.
+    """
+    return [row for row in rows if (row.task, row.group) not in declared]
+
+
+def plan_group_repair(task, group, model, old, compact=True):
+    """
+    Plan the write that makes a stored row match its model.
+
+    The repair comes from `msgspecerror.load_msgpack_with_default()`: with
+    ``guess_default=False`` it drops the failing entry as the minimal repair and
+    returns the model instance the row is worth. That instance is what gets
+    stored, so a row that a reader would fall back on becomes a row a reader
+    accepts, and nothing in this module decides what the repaired value is.
+
+    A row the library accepts needs no repair, but its bytes can still be ones
+    no writer would produce: an entry the model no longer declares, or an entry
+    restating the default of its arg. `compact` plans those too, using nothing
+    but the object the library returned: what the writers store is
+    `encode(model instance)`, so a row whose bytes differ from that is a row
+    written by an older model. Writing it back changes no value a reader sees:
+    an entry that is dropped was either unreadable or equal to the default the
+    reader falls back to, so such a plan carries no set event at all.
+
+    Args:
+        task (str):
+        group (str):
+        model (type): msgspec Struct class of the group.
+        old (bytes): Stored msgpack value.
+        compact (bool): True to also plan a row that is valid but not written
+            the way this model writes it.
+
+    Returns:
+        ConfigRepairEvent | None:
+            None when the row needs no write: it is valid and already holds the
+            bytes this model writes, or compaction is off and it has no error.
+            An event with `new=None` when the row must not be written; its
+            `errors` say why.
+            An event with the bytes to write otherwise, and the set events that
+            write would produce.
+    """
+    obj, errors = load_msgpack_with_default(old, model)
+    if not errors and not compact:
+        # Nothing is wrong with the row and the caller does not want the bytes
+        # cleaned up: stop before encoding, so a caller that only repairs pays
+        # nothing for a feature it does not use
+        return None
+    if obj is NODEFAULT:
+        # msgspecerror reports "no result" when the model, or a field inside it,
+        # has no default to build: there is nothing to write, and a default row
+        # would not even satisfy the model
+        if not errors:
+            return None
+        return ConfigRepairEvent(task=task, group=group, model=model, old=old, errors=tuple(errors))
+    try:
+        new = msgpack_encode(obj)
+    except ENCODE_ERRORS as e:
+        # A field the encoder cannot write, e.g. a raw object: keep the row as
+        # it is rather than failing the whole pass
+        return ConfigRepairEvent(
+            task=task, group=group, model=model, old=old,
+            errors=tuple(errors) + (_reason(f'the repaired row cannot be encoded: {e}'),))
+    if new == old:
+        # The stored row already is the row this model writes
+        return None
+    if not errors and old == b'\x80':
+        # An empty map is how a group is reset, and decoding one yields exactly
+        # the object the model builds without arguments, so both forms hold the
+        # same value: rewriting one into the other is churn, and the empty map
+        # is the smaller of the two
+        return None
+    # What the write changes, read off the two payloads: the stored entries
+    # against the entries the encoder wrote, both as plain maps. No field table
+    # and no defaults, so a field stored under another name than its attribute
+    # needs no special case, and an entry the model omits because it holds its
+    # default is simply absent.
+    try:
+        before = msgpack_decode(old)
+    except DECODE_ERRORS:
+        # A row that is not a map of entries has nothing a page could be showing
+        before = {}
+    if not isinstance(before, dict):
+        before = {}
+    # What the write changes, read off the two payloads. Only an entry the
+    # written row holds can be an edit a page replays: an entry the new row
+    # dropped was either a name the model no longer declares or a value restating
+    # the default the reader falls back to, and a page has no value to show for
+    # either. A row that is only rewritten therefore produces no event at all.
+    set_events = tuple(
+        ConfigSetEvent(task=task, group=group, arg=name, value=value)
+        for name, value in msgpack_decode(new).items()
+        if name not in before or before[name] != value
+    )
+    return ConfigRepairEvent(
+        task=task, group=group, model=model, old=old, new=new, errors=tuple(errors), set_events=set_events)
+
+
+class ConfigRepair:
+    """
+    One pass over one config database: scan it, then settle it in one lock.
+
+    A pass covers every row the mod declares, not the rows of a single task: a
+    config belongs to one mod, and whether a row is broken does not depend on
+    which task asks. The model of a row is the one the task that declares it
+    binds, so a group read by several tasks is still validated with its owner.
+
+    The scan runs outside any transaction: one plain SELECT, then every stored
+    row worth a write is planned. The settle phase is one ``BEGIN IMMEDIATE``
+    for the whole config, repairs and leftover deletions together. That one
+    transaction is what makes a pass atomic: a reader never sees half of it, and
+    a failure leaves every row holding the value it had.
+
+    Attributes:
+        mod (ModBase):
+        config_name (str):
+        clean (bool): True to delete the rows the mod no longer declares.
+        compact (bool): True to rewrite a valid row stored the way an older
+            model wrote it, i.e. to drop a deleted arg and an entry restating a
+            default.
+        plans (list[ConfigRepairEvent]): Rows worth a lock, filled by prepare().
+            A row that cannot be written is already counted and reported there,
+            so everything in this list has bytes to put in the database.
+        orphans (list[ConfigRow]): Rows the scan found undeclared.
+        scanned (int): Rows the pass saw.
+        checked (int): Rows the pass validated against a model.
+        repaired (int): Rows written back to replace a value the model rejected.
+        compacted (int): Rows written back only to drop bytes this model would
+            not write.
+        skipped (int): Rows the lock found nothing to do for: the row was gone,
+            or what sits there now needs no write.
+        replanned (int): Rows whose plan was rebuilt from the in-lock read.
+        failed (int): Rows that could not be repaired.
+        removed (int): Leftovers deleted.
+        events (list[ConfigRepairEvent]): One per row that was written, removed
+            or failed, in the order the pass saw them. A row with nothing to do
+            has no event: it is a count. What was written and what it changed is
+            on those events, so the pass keeps no second copy.
+    """
+
+    def __init__(self, mod, config_name, clean=True, compact=True):
+        """
+        Args:
+            mod (ModBase): The mod that owns the config, provides the index and
+                models.
+            config_name (str): Config database name.
+            clean (bool): True to delete the rows the mod no longer declares.
+            compact (bool): True to rewrite a valid row stored the way an older
+                model wrote it. A caller whose rows are about to be read right
+                now (a worker starting a task) turns it off: those rows are not
+                broken, and rewriting them would take the write lock.
+        """
+        self.mod = mod
+        self.config_name = config_name
+        self.clean = clean
+        self.compact = compact
+        self.table = AlasioConfigTable(config_name)
+        self.plans = []
+        self.orphans = []
+        # The pass accumulates its outcome while it runs: a pass is one repair,
+        # so these are the only place the counts and the events of it live
+        self.scanned = 0
+        self.checked = 0
+        self.repaired = 0
+        self.compacted = 0
+        self.skipped = 0
+        self.replanned = 0
+        self.failed = 0
+        self.removed = 0
+        self.events = []
+        self._prepared = False
+
+    def run(self, rows=None):
+        """
+        Prepare the pass (unless it already is) and settle everything.
+
+        Args:
+            rows (dict[tuple[str, str], bytes] | None): Rows a caller already
+                read, keyed by storage key. A worker holds exactly that snapshot
+                in memory, so it hands it over instead of letting the pass query
+                the table again.
+
+        Returns:
+            ConfigRepair: This pass, holding the whole outcome. A pass runs
+                once: a second run() would count the same rows again.
+        """
+        if not self._prepared:
+            self.prepare(rows)
+        self.settle()
+        return self
+
+    def prepare(self, rows=None):
+        """
+        Read the table without a lock and plan every row worth a write.
+
+        Everything this method can decide is decided here, including the rows
+        that cannot be written: they are counted and reported now, so the write
+        phase has nothing to classify and no row without bytes in `plans`.
+
+        Rows the mod does not declare are collected as leftovers, but only when
+        the caller asked for cleanup and the index can be trusted.
+
+        Args:
+            rows (dict[tuple[str, str], bytes] | None): The rows of the table, if
+                the caller already read them. A snapshot carries no table row, so
+                it is never cleaned: telling a leftover from a live row is the
+                job of a scan, and the caller that has a snapshot never deletes.
+        """
+        self._prepared = True
+        if rows is None:
+            scanned = self.table.select()
+            rows = {(row.task, row.group): row.value for row in scanned}
+        else:
+            scanned = None
+        self.scanned = len(rows)
+        # One ref per storage key, the model of its first declaration; a row
+        # declared with two models is reported and left out of the pass. A row
+        # is stored under the task that owns its ref, so the refs are also the
+        # keys this config can hold: the same enumeration decides what to
+        # validate and what a delete may not touch.
+        refs = self.mod.list_repair_refs()
+        for group, ref in refs:
+            task = ref.task
+            value = rows.get((task, group))
+            if value is None:
+                # No row means every field is at its default already. Writing
+                # a row would create a setting nobody ever made.
+                continue
+            self.checked += 1
+            model = self.mod.get_group_model(file=ref.file, cls=ref.cls)
+            if model is None:
+                self.failed += 1
+                self.events.append(ConfigRepairEvent(
+                    task=task, group=group,
+                    errors=(_reason(f'no model for group "{ref.cls}" in "{ref.file}"'),)))
+                continue
+            plan = plan_group_repair(task, group, model, value, compact=self.compact)
+            if plan is None:
+                # Valid, and already stored the way this model writes it
+                continue
+            if plan.new is None:
+                # It cannot be written: the reason is on the event, and a row
+                # with nothing to write needs no lock to report
+                self.failed += 1
+                self.events.append(plan)
+                continue
+            self.plans.append(plan)
+        if not self.clean or scanned is None:
+            return
+        index = self.mod.task_index_data()
+        if not any(name != '_global_bind' for name in index):
+            # An index without a single task is a broken generation, not a mod
+            # that lost every task: rows cannot be told apart from leftovers,
+            # so this pass reports instead of deleting
+            logger.warning(
+                f'Config data cleanup skipped at "{self.config_name}": '
+                f'the mod "{self.mod.name}" declares no task')
+            return
+        # Every key the index declares, read straight off the index rather than
+        # off the refs: a key declared with two models is left out of `refs`
+        # because it cannot be repaired with either, but it is still declared,
+        # and a reader still uses it. Deleting its row would destroy a setting
+        # that `init_task()` binds on every start.
+        declared = {
+            (ref.task, group)
+            for task_ref in index.values()
+            for group, ref in task_ref.group.items()
+        }
+        self.orphans = iter_orphan_rows(declared, scanned)
+
+    def settle(self):
+        """
+        Repair every planned row and delete every leftover, in one transaction.
+
+        The scan only decides which rows are worth a lock: every value is read
+        again inside the transaction, and a row that changed since the scan is
+        judged again from the bytes that are actually stored. Repairs and
+        deletions share the transaction, so a failure rolls the whole config
+        back and the next pass sees exactly the rows this one did.
+
+        What the transaction did is written onto the pass once it commits: a
+        rolled-back pass reports the failure, never a write that did not land.
+        """
+        if not self.plans and not self.orphans:
+            return
+        done = []
+        leftovers = []
+        try:
+            with self.table.immediate_transaction() as c:
+                for plan in self.plans:
+                    done.append(self.settle_plan(c, plan))
+                for row in self.orphans:
+                    leftovers.append(self.settle_orphan(c, row))
+        except Exception as e:
+            # The transaction rolled back: nothing was written and nothing was
+            # deleted, so every row of this pass still holds its value. A plan
+            # loses its bytes with them: the report must not claim a write that
+            # did not land.
+            reason = _reason(str(e))
+            self.failed += len(self.plans) + len(self.orphans)
+            self.events.extend(
+                replace(plan, new=None, set_events=(), errors=plan.errors + (reason,))
+                for plan in self.plans)
+            self.events.extend(
+                ConfigRepairEvent(task=row.task, group=row.group, errors=(reason,))
+                for row in self.orphans)
+            return
+        for settled, replanned in done:
+            if replanned:
+                # The row no longer held the bytes of the scan, so the plan was
+                # built from the value read under the lock
+                self.replanned += 1
+            if settled is None:
+                # Nothing to do: the row was gone, or what sits there now needs
+                # no write. Not a fact worth an event
+                self.skipped += 1
+                continue
+            if settled.new is None:
+                self.failed += 1
+            else:
+                # A row the library had an error for was repaired; a row it
+                # accepted was only rewritten into the bytes this model writes.
+                # What it changed travels on the event itself
+                if settled.errors:
+                    self.repaired += 1
+                else:
+                    self.compacted += 1
+            self.events.append(settled)
+        for event in leftovers:
+            if event is None:
+                self.skipped += 1
+                continue
+            self.removed += 1
+            self.events.append(event)
+
+    def settle_plan(self, cursor, plan):
+        """
+        Settle one planned row inside the caller's transaction.
+
+        The plan of the scan only says "this row is worth a lock". The value that
+        is validated is the one read here: a row written between the scan and
+        this call is planned again from the bytes that are actually stored, in
+        the same transaction that then writes it.
+
+        Args:
+            cursor (SqlitePoolCursor): Cursor of the transaction that holds the
+                lock.
+            plan (ConfigRepairEvent): From the scan, never applied unchecked.
+
+        Returns:
+            tuple[ConfigRepairEvent | None, bool]: The event of the row that was
+                written, or None when there was nothing to write, and True when
+                the plan was rebuilt from the in-lock read.
+
+        Raises:
+            ConfigRepairError: The row did not hold the bytes just read, which
+                means the transaction was not exclusive (a bug, not a race).
+        """
+        value = read_value(cursor, plan.task, plan.group)
+        if value is None:
+            # Nothing to write: the row was deleted between the scan and the lock
+            return None, False
+        replanned = False
+        if value != plan.old:
+            # The snapshot is stale. Rebuild the plan from the bytes that are
+            # actually stored, in this same lock, and write before releasing it.
+            fresh = plan_group_repair(plan.task, plan.group, plan.model, value, compact=self.compact)
+            if fresh is None:
+                return None, True
+            if fresh.new is None:
+                # Repairability is a property of the model, not of the bytes, so
+                # the scan should have caught this one already. Reported as a
+                # failure all the same: the row is broken and stays broken.
+                return fresh, True
+            plan = fresh
+            replanned = True
+        if not write_value(cursor, plan.task, plan.group, value, plan.new):
+            raise ConfigRepairError(
+                f'Row {plan.task}.{plan.group} did not hold the bytes read in the same transaction')
+        return plan, replanned
+
+    def settle_orphan(self, cursor, row):
+        """
+        Delete one leftover inside the caller's transaction.
+
+        A leftover is deleted whatever it holds now. What made the row a
+        leftover is its key: no task declares (task, group) any more, so no
+        reader can reach the row and no value it holds can make it reachable.
+        A writer that changed it after the scan changed a row nobody reads, so
+        keeping it would only preserve bytes that are unreachable by
+        construction.
+
+        Args:
+            cursor (SqlitePoolCursor): Cursor of the transaction that holds the
+                lock.
+            row (ConfigRow): Row of the scan.
+
+        Returns:
+            ConfigRepairEvent | None: Removal, or None when the row was already
+                gone and there is nothing to report.
+
+        Raises:
+            ConfigRepairError: The delete matched no row although one was just
+                read, which means the transaction was not exclusive (a bug).
+        """
+        if read_value(cursor, row.task, row.group) is None:
+            return None
+        if not delete_value(cursor, row.task, row.group):
+            raise ConfigRepairError(
+                f'Row {row.task}.{row.group} disappeared under the lock that just read it')
+        return ConfigRepairEvent(task=row.task, group=row.group, removed=True)
+
+
+def read_value(cursor, task, group):
+    """
+    Read the stored bytes of one row inside the caller's transaction.
+
+    Args:
+        cursor (SqlitePoolCursor): Cursor of the transaction that holds the lock,
+            from AlasioTable.immediate_transaction().
+        task (str):
+        group (str):
+
+    Returns:
+        bytes | None: None when the row does not exist.
+    """
+    sql = f'SELECT "value" FROM "{cursor.TABLE_NAME}" WHERE "task"=? AND "group"=?'
+    row = cursor.execute(sql, (task, group)).fetchone()
+    return None if row is None else row[0]
+
+
+def write_value(cursor, task, group, old, new):
+    """
+    Replace the value of one row that still holds the bytes read under the lock.
+
+    Args:
+        cursor (SqlitePoolCursor): Cursor of the transaction that holds the lock.
+        task (str):
+        group (str):
+        old (bytes): Bytes read in this transaction.
+        new (bytes): Repaired value.
+
+    Returns:
+        bool: True when the row was replaced. False means the WHERE clause
+            matched nothing: the lock was not exclusive, or the column holds
+            TEXT instead of BLOB. Both are bugs, never a race.
+    """
+    sql = (f'UPDATE "{cursor.TABLE_NAME}" SET "value"=? '
+           f'WHERE "task"=? AND "group"=? AND "value"=?')
+    return cursor.execute(sql, (new, task, group, old)).rowcount > 0
+
+
+def delete_value(cursor, task, group):
+    """
+    Delete one row by its key, whatever it holds.
+
+    The key is the identity of a row: (task, group) is unique, so a delete of a
+    row that was just read under the lock can only match that row. The value is
+    deliberately not part of the condition: a leftover is unreachable because
+    of its key, and a value written to it after the scan does not make it
+    reachable again.
+
+    Args:
+        cursor (SqlitePoolCursor): Cursor of the transaction that holds the lock.
+        task (str):
+        group (str):
+
+    Returns:
+        bool: True when the row was deleted.
+    """
+    sql = f'DELETE FROM "{cursor.TABLE_NAME}" WHERE "task"=? AND "group"=?'
+    return cursor.execute(sql, (task, group)).rowcount > 0
+
+
+def _reason(message):
+    """
+    A reason this module had to state itself, in the shape of a library error.
+
+    msgspecerror speaks for the value of a row; it says nothing about a model
+    that cannot be built, a row that cannot be encoded, or a transaction that
+    rolled back. Those are reported through the same list, so a reader of an
+    event has one place to look for "why".
+
+    Args:
+        message (str):
+
+    Returns:
+        ErrorInfo: A root-level error, no location to point at.
+    """
+    return ErrorInfo(msg=message, type=ErrorType.INPUT_REJECTED, loc=(), ctx=ErrorCtx())

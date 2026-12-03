@@ -8,6 +8,10 @@ from alasio.config.entry.model import ModelConfigRef, ModelGroupRef, ModelTaskRe
 from alasio.ext import env
 from alasio.logger import logger
 
+pytestmark = [
+    pytest.mark.parallel,
+]
+
 entry = ModEntry(env.ALASIO_ROOT.joinpath('ExampleMod'))
 # Building the mod needs the project root of the mod, and the tests read files
 # relative to it
