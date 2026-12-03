@@ -1,0 +1,169 @@
+"""
+The startup repair of the backend: wait for the startup work, then one child.
+
+The repair is maintenance and it is CPU work, so it has to yield to everything
+the user is waiting for: the bytecode compilation of the release and the warmup
+of the models of every mod. The service therefore waits for those two background
+jobs to end -- events, not a guessed delay -- and only then spawns the repair
+process.
+
+The configs to repair are the ones the backend already knows about: the scan of
+the config folder is what `ConfigScanSource` holds, and the lifespan runs it
+before this service starts. Asking that source for a refresh reuses the cached
+scan when it is still fresh, instead of maintaining a second list of the configs
+of the install.
+
+A failed run never reaches the lifespan: a repair that could not start or that
+died leaves the configs exactly as they were, and the next start (or a worker
+starting a task) repairs them.
+"""
+import time
+
+import trio
+
+from alasio.backend.config_repair.manager import CONFIG_REPAIR_MANAGER, REPAIR_NAME
+from alasio.backend.pyc_warm.manager import PYC_WARM_MANAGER, WARMUP_NAME
+from alasio.backend.topic.scan import ConfigScanSource
+from alasio.config.entry.preload import MOD_PRELOAD
+from alasio.config.repair.model import ConfigRepairResult
+from alasio.logger import logger
+
+
+class ConfigRepairService:
+    """
+    The one repair of this backend process, and the only handle on its child.
+
+    The lifespan holds this object and nothing else of the repair: run() starts
+    the work, close() releases the process whatever state it reached. The
+    manager behind it is an implementation detail of those two calls.
+
+    Attributes:
+        manager (ConfigRepairManager): The child the run is spawned in.
+    """
+
+    def __init__(self, manager=CONFIG_REPAIR_MANAGER):
+        """
+        Args:
+            manager (ConfigRepairManager): The manager of the repair process,
+                the process-wide one unless a test hands in its own.
+        """
+        self.manager = manager
+
+    async def run(self):
+        """
+        [trio] Wait for the startup work, then repair every config once.
+        """
+        try:
+            await self._wait_idle()
+            await self.run_once()
+        except Exception as e:
+            # Maintenance: a failed run must never reach the lifespan
+            logger.warning(f'[ConfigRepair] Run failed: {e}')
+            logger.exception(e)
+
+    def close(self):
+        """
+        Stop the repair process of this backend, if it is still running.
+
+        A repair is a one-shot maintenance child: whatever it had not written
+        when the backend stops is picked up by the next start, or by a worker
+        that reads the config, so closing it loses nothing. The call belongs to
+        the service rather than to the caller: this is the only object of the
+        repair the backend holds, and a backend that closes the two ends
+        separately would have to know which one owns the process.
+        """
+        self.manager.close()
+
+    async def _wait_idle(self):
+        """
+        [trio] Wait until the startup CPU work of the backend ended.
+
+        The bytecode warmup is waited for as long as it runs: it is the heaviest
+        thing a fresh start does, and a repair started next to it would compete
+        with the compilation for the same cores. A backend that is shutting down
+        abandons the wait (the thread ends when the warmup child is closed).
+        """
+        await trio.to_thread.run_sync(
+            lambda: PYC_WARM_MANAGER.worker_wait_stopped(WARMUP_NAME),
+            abandon_on_cancel=True,
+        )
+
+        # The models and the json of every mod, two threads per mod in this
+        # process. A whole install warms in well under a second; one that is
+        # still not done after 30s is stuck (a slow disk, an antivirus reading
+        # every file), and the repair starts without it: it loads the models it
+        # needs by itself.
+        with trio.move_on_after(30):
+            await MOD_PRELOAD.wait_all()
+
+    async def run_once(self):
+        """
+        [trio] Repair the configs the backend scans, in one child process.
+        """
+        jobs = await self._configs()
+        if not jobs:
+            logger.info('[ConfigRepair] No config to repair')
+            return
+
+        start = time.perf_counter()
+        results = await self._repair(jobs)
+        if results is None:
+            # Never started: the log already says why, and a summary would read
+            # as "repaired nothing" while the run never happened
+            return
+        ConfigRepairResult.log_finished(results, time.perf_counter() - start, expected=len(jobs))
+
+    async def _configs(self):
+        """
+        [trio] The configs of the install, as the backend already scanned them.
+
+        `ConfigScanSource` is the scan of the config folder the backend serves:
+        it is built at startup (the lifespan creates the first config through
+        it) and its refresh reuses a scan younger than its freshness window. The
+        repair only reads the names off it -- rescans and the gui.db bookkeeping
+        stay the scan's business.
+
+        Returns:
+            tuple[str, ...]: Config names to repair, in the order gui.db shows.
+        """
+        source = ConfigScanSource()
+        await source.reinit()
+        return tuple(source.data)
+
+    async def _repair(self, jobs):
+        """
+        Start the one repair process, wait for it, and take its results.
+
+        Args:
+            jobs (tuple[str, ...]): Config names to repair.
+
+        Returns:
+            list[ConfigRepairResult] | None: None when the run never started.
+        """
+        try:
+            started, reason = await trio.to_thread.run_sync(self.manager.repair_start, jobs)
+        except Exception as e:
+            logger.warning(f'[ConfigRepair] Failed to start: {e}')
+            return None
+        if not started:
+            logger.info(f'[ConfigRepair] Skip this run: {reason}')
+            return None
+
+        # The repair reads a few dozen rows per config; a run that is still
+        # going after 30s is stuck (a lock held by another process, a disk that
+        # stopped answering), not slow.
+        #
+        # abandon_on_cancel: a backend shutdown must not wait out the timeout.
+        # The abandoned thread ends when close() (the lifespan cleanup) kills
+        # the child, which is also what the daemon flag guarantees.
+        finished = await trio.to_thread.run_sync(
+            lambda: self.manager.worker_wait_stopped(REPAIR_NAME, 30),
+            abandon_on_cancel=True,
+        )
+        if not finished:
+            logger.warning('[ConfigRepair] Did not finish in 30s, killed')
+            await trio.to_thread.run_sync(self.manager.worker_force_kill, REPAIR_NAME)
+        return self.manager.take_results()
+
+
+CONFIG_REPAIR = ConfigRepairService()

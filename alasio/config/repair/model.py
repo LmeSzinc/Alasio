@@ -1,10 +1,10 @@
 """
-The result of one repair pass, and the shapes it is counted and sent in.
+The result of one repair job, and the shapes it is counted and sent in.
 
 These structs are the only thing that leaves the repair: a worker logs the events
-of the pass it ran, and the repair subprocess encodes the report of each config
+of the pass it ran, and the repair subprocess encodes the result of each config
 for the backend to replay. Nothing here talks to the database, so a process that
-only re-logs a report pays for no more than this module.
+only re-logs a result pays for no more than this module.
 
 `ConfigRepairEvent` is both the plan of a row and the outcome of it: the scan
 fills in what to write and what that write changes, the lock settles the same
@@ -12,16 +12,23 @@ instance, and the caller reads the result off it. A row that turns out to need
 nothing produces no event at all.
 
 A struct also knows how to describe itself: the line a user reads for a row lives
-on the row, so the worker that repaired it and the backend that replays its report
-write the same text without sharing a formatter.
+on the row, the line of a whole config lives on the result of that job, so the
+worker that repaired it and the backend that replays its result write the same
+text without sharing a formatter.
 """
 from typing import Any, Tuple, Union
 
-from msgspec import Struct
+from msgspec import DecodeError, Struct, ValidationError
+from msgspec.msgpack import decode as msgpack_decode
 from msgspec.structs import replace
 from msgspecerror import ErrorInfo
 
 from alasio.logger import logger
+
+# Events one config may carry in a result. A config of a few hundred rows where
+# every row is broken would otherwise fill the log of the backend with one
+# config's worth of lines; the overflow is counted and reported as one line.
+MAX_EVENTS = 200
 
 
 class ConfigRepairEvent(Struct, omit_defaults=True):
@@ -35,10 +42,10 @@ class ConfigRepairEvent(Struct, omit_defaults=True):
             row does: one per entry the write adds or changes. Empty when no
             value a reader sees moves.
         model (Any): Validation model of the group, kept to re-plan the row from
-            the bytes read under the lock. Never part of a report.
-        old (bytes): Bytes the plan was made from. Cleared before a report.
+            the bytes read under the lock. Never part of a result.
+        old (bytes): Bytes the plan was made from. Cleared before a result.
         new (bytes): Bytes to write, None for a row that is not written. Staying
-            on the event is how a report tells a written row from a failed one.
+            on the event is how a result tells a written row from a failed one.
         errors (Tuple[ErrorInfo, ...]): Why. Exactly what msgspecerror reported,
             plus a reason this module states itself when the library had nothing
             to say: a model that cannot be built, a row that cannot be encoded, a
@@ -115,17 +122,22 @@ class ConfigRepairEvent(Struct, omit_defaults=True):
         logger.warning(message)
 
 
-class ConfigRepairReport(Struct):
+class ConfigRepairResult(Struct, omit_defaults=True):
     """
-    One repair pass, as the caller on the other side of a process needs it.
+    What one repair job answered: the pass it ran, and where it ran.
 
-    A pass accumulates the same numbers while it runs; this is the snapshot it
-    encodes once the pass is over. The events are the whole story of what
-    happened, so the report does not repeat them: no list of written bytes and no
-    flattened copy of the set events, both of which a reader can take from the
-    event of the row that carries them.
+    A config is repaired by another process, so its whole outcome goes back to
+    the caller in this one struct: which config it was, which mod owned it, how
+    long it took, the counts of the pass, and the events that explain them. A job
+    that could not run a pass at all carries the reason instead.
 
     Attributes:
+        config (str): Config database the job ran over.
+        mod (str): Mod the child resolved for it, '' when it could not.
+        seconds (float): Wall clock of the pass, 0 when it did not run.
+        error (str): Why the job never ran a pass, '' for a job that ran. A row
+            that failed is counted in `failed` and explained by its event; this
+            field is about the config as a whole.
         scanned (int): Rows the pass saw.
         checked (int): Rows the pass validated against a model.
         repaired (int): Rows written back to replace a value the model rejected.
@@ -135,9 +147,14 @@ class ConfigRepairReport(Struct):
         replanned (int): Rows whose plan was rebuilt from the in-lock read.
         failed (int): Rows that could not be repaired.
         removed (int): Leftover rows deleted.
+        dropped (int): Events left out of `events` because of MAX_EVENTS.
         events (Tuple[ConfigRepairEvent, ...]): One per row that was written,
             removed or failed, in the order the pass saw them.
     """
+    config: str
+    mod: str = ''
+    seconds: float = 0.0
+    error: str = ''
     scanned: int = 0
     checked: int = 0
     repaired: int = 0
@@ -146,24 +163,39 @@ class ConfigRepairReport(Struct):
     replanned: int = 0
     failed: int = 0
     removed: int = 0
+    dropped: int = 0
     events: Tuple[ConfigRepairEvent, ...] = ()
 
     @classmethod
-    def from_pass(cls, repair):
+    def from_pass(cls, config_name, repair, mod='', seconds=0.0):
         """
-        The snapshot of a finished pass.
+        The result of one job, from the pass it ran.
 
         Args:
+            config_name (str): Config database the job ran over.
             repair (ConfigRepair): A pass that has settled.
+            mod (str): Mod the child resolved for it.
+            seconds (float): Wall clock of the pass.
 
         Returns:
-            ConfigRepairReport: Counts and events. What a row was planned from is
-                cleared: a model can not be encoded at all, and the bytes of the
-                scan mean nothing to the process that only logs the outcome. The
-                bytes to write stay, they are how a written row is told from a
-                failed one once this report is all the reader has.
+            ConfigRepairResult: The counts and events of the pass. What a row was
+                planned from is cleared: a model can not be encoded at all, and
+                the bytes of the scan mean nothing to the process that only logs
+                the outcome. The bytes to write stay, they are how a written row
+                is told from a failed one once this result is all the reader has.
+                Events beyond MAX_EVENTS are counted in `dropped` instead of
+                listed: a config where every row is broken must not fill the log
+                of the backend by itself.
         """
+        events = tuple(replace(event, model=None, old=None) for event in repair.events)
+        dropped = 0
+        if len(events) > MAX_EVENTS:
+            dropped = len(events) - MAX_EVENTS
+            events = events[:MAX_EVENTS]
         return cls(
+            config=config_name,
+            mod=mod,
+            seconds=seconds,
             scanned=repair.scanned,
             checked=repair.checked,
             repaired=repair.repaired,
@@ -172,17 +204,98 @@ class ConfigRepairReport(Struct):
             replanned=repair.replanned,
             failed=repair.failed,
             removed=repair.removed,
-            events=tuple(replace(event, model=None, old=None) for event in repair.events))
+            dropped=dropped,
+            events=events,
+        )
 
-    def log(self, config_name):
+    @classmethod
+    def failed_job(cls, config_name, error, mod=''):
         """
-        Write one line per event of this pass, in the order the pass saw them.
+        The result of a job that could not run at all.
 
-        A process that ran the pass and a process that replayed its report write
-        the same text, because the text is a method of the event.
+        Named after the job and not after `failed`: that attribute is the count
+        of rows the pass could not repair, and a struct field wins over a method
+        of the same name.
 
         Args:
-            config_name (str): The config database the pass ran over.
+            config_name (str): Config database the job was for.
+            error (str): Why it could not run.
+            mod (str): Mod the child resolved before it stopped, '' when unknown.
+
+        Returns:
+            ConfigRepairResult: A result with no pass behind it.
+        """
+        return cls(config=config_name, mod=mod, error=error)
+
+    @classmethod
+    def decode(cls, data):
+        """
+        Read the result one child sent through the pipe.
+
+        Args:
+            data (bytes): The msgpack payload of the child.
+
+        Returns:
+            ConfigRepairResult | None: None when the bytes are not a result,
+                which is a warning and never an error: the run still repaired
+                what it repaired.
+        """
+        try:
+            return msgpack_decode(data, type=cls)
+        except (DecodeError, ValidationError) as e:
+            logger.warning(f'[ConfigRepair] Unreadable result: {e}')
+            return None
+
+    def log(self):
+        """
+        Write what this job did: its events, then the line of the config.
+
+        The events come first because they explain the counts: a user who sees
+        ``repaired=2`` right after the two rows it came from does not have to
+        search the log for them.
         """
         for event in self.events:
-            event.log(config_name)
+            event.log(self.config)
+        if self.error:
+            logger.warning(f'[ConfigRepair] "{self.config}" failed: {self.error}')
+            return
+        logger.info(
+            f'[ConfigRepair] "{self.config}" (mod="{self.mod}"): '
+            f'rows={self.scanned} checked={self.checked} repaired={self.repaired} '
+            f'compacted={self.compacted} removed={self.removed} skipped={self.skipped} '
+            f'failed={self.failed} {self.seconds:.2f}s')
+        if self.dropped:
+            logger.warning(
+                f'[ConfigRepair] "{self.config}": {self.dropped} more events were not listed')
+
+    @classmethod
+    def log_finished(cls, results, seconds, expected=0):
+        """
+        Write the line of a whole run, and say what never reported.
+
+        Args:
+            results (list[ConfigRepairResult]): Results the caller received, in
+                the order the child sent them.
+            seconds (float): Wall clock of the run in the caller.
+            expected (int): Jobs of the run, to tell a missing result from a run
+                that ended early.
+        """
+        if expected > len(results):
+            logger.warning(f'[ConfigRepair] Process ended without a result for '
+                           f'{expected - len(results)} of {expected} configs')
+        rows = repaired = compacted = removed = skipped = failed = 0
+        for result in results:
+            if result.error:
+                # The job never ran a pass: the config is exactly as broken as
+                # it was, whatever counts a pass of it would have said
+                failed += 1
+                continue
+            rows += result.scanned
+            repaired += result.repaired
+            compacted += result.compacted
+            removed += result.removed
+            skipped += result.skipped
+            failed += result.failed
+        logger.info(
+            f'[ConfigRepair] Finished: configs={len(results)} rows={rows} repaired={repaired} '
+            f'compacted={compacted} removed={removed} skipped={skipped} failed={failed} {seconds:.2f}s')

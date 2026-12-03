@@ -1,0 +1,375 @@
+"""
+Tests of the repair runtime, see alasio/backend/config_repair/runner.py.
+
+A job is a config name: the mod is what the config records about itself, so every
+reason a config cannot be repaired (no file, no mod, a mod that is not loaded, an
+index that cannot be read) is a result of that job instead of an exception that
+would end the run. `main()` is the whole child: lower the process, walk the jobs,
+send each result through the pipe.
+"""
+import sys
+from types import SimpleNamespace
+
+import pytest
+from msgspec import Struct
+from msgspec.msgpack import decode as msgpack_decode, encode as msgpack_encode
+
+from alasio.backend.config_repair import runner as runner_module
+from alasio.config.repair.model import ConfigRepairResult
+from alasio.ext import env
+from alasio.ext.path import PathStr
+from alasio.testing.filesystem import fs  # noqa: F401
+from tests.config.repair.stubs import (
+    CONFIG_NAME, EMPTY_ROW, GARBAGE, RepairTestBase, StubGroupRef, StubMod, StubTaskRef
+)
+
+pytestmark = [
+    pytest.mark.parallel,
+]
+
+MOD_NAME = 'stub'
+
+
+class Group(Struct, omit_defaults=True, dict=True):
+    """The model of the group the jobs below repair"""
+    Enable: bool = False
+
+
+class BrokenMod(StubMod):
+    """A mod whose index cannot be read"""
+
+    def task_index_data(self):
+        raise RuntimeError('the index cannot be read')
+
+
+def stub_mod(index=None, models=None):
+    """
+    A mod that declares one group of Main, and answers the model of it
+
+    Args:
+        index (dict): Task index, one group of Main by default
+        models (dict): Models by (file, cls)
+
+    Returns:
+        StubMod: The stand-in mod
+    """
+    if index is None:
+        index = {'Main': StubTaskRef({'Group': StubGroupRef('Main')})}
+    if models is None:
+        models = {('model.py', 'Group'): Group}
+    return StubMod(index, models=models)
+
+
+class RunnerTestBase(RepairTestBase):
+    """A job whose config, mod and key table are the ones of the test"""
+
+    @pytest.fixture(autouse=True)
+    def _stand_ins(self, monkeypatch):
+        """
+        Answer every lookup the job does with the values of the test.
+
+        Args:
+            monkeypatch: The pytest monkeypatch fixture
+        """
+        self.monkeypatch = monkeypatch
+        monkeypatch.setattr(runner_module, 'config_exists', lambda name: True)
+        monkeypatch.setattr(
+            runner_module, 'AlasioKeyTable',
+            lambda name: SimpleNamespace(mod_get=lambda: MOD_NAME))
+        self.use_mod(stub_mod())
+
+    def use_mod(self, mod):
+        """
+        Make the loader answer this mod, and no other.
+
+        Args:
+            mod (StubMod): The mod of the job
+        """
+        self.monkeypatch.setattr(
+            runner_module, 'MOD_LOADER', SimpleNamespace(dict_mod={MOD_NAME: mod}))
+
+
+class TestRepairConfig(RunnerTestBase):
+    """One config, from the name to the result"""
+
+    def test_a_config_that_needs_nothing(self):
+        """A row a reader accepts is checked, not written"""
+        stored = msgpack_encode(Group(Enable=True))
+        self.put('Main', 'Group', stored)
+
+        result = runner_module.repair_config(CONFIG_NAME)
+
+        assert (result.config, result.mod) == (CONFIG_NAME, MOD_NAME)
+        assert result.error == ''
+        assert (result.scanned, result.checked) == (1, 1)
+        assert (result.repaired, result.events) == (0, ())
+        assert self.get('Main', 'Group') == stored
+
+    def test_a_config_whose_file_is_gone(self):
+        """Opening the table would create the file, so the job stops before it"""
+        self.monkeypatch.setattr(runner_module, 'config_exists', lambda name: False)
+
+        result = runner_module.repair_config('gone')
+
+        assert (result.error, result.events) == ('no such config file', ())
+
+    def test_a_config_without_a_mod(self):
+        """A config file that records no mod cannot be validated"""
+        self.monkeypatch.setattr(
+            runner_module, 'AlasioKeyTable', lambda name: SimpleNamespace(mod_get=lambda: ''))
+
+        result = runner_module.repair_config(CONFIG_NAME)
+
+        assert (result.error, result.mod) == ('config has no mod recorded', '')
+
+    def test_a_mod_that_is_not_loaded(self):
+        """The config names a mod this install does not have"""
+        # The loader answers no mod at all
+        self.monkeypatch.setattr(runner_module, 'MOD_LOADER', SimpleNamespace(dict_mod={}))
+
+        result = runner_module.repair_config(CONFIG_NAME)
+
+        assert result.error == 'no such mod: "stub"'
+
+    def test_a_key_table_that_cannot_be_read(self):
+        """A broken config file fails its own job, and only its own"""
+        def raising(name):
+            raise RuntimeError('file is not a database')
+
+        self.monkeypatch.setattr(runner_module, 'AlasioKeyTable', raising)
+
+        result = runner_module.repair_config(CONFIG_NAME)
+
+        assert result.error == 'RuntimeError: file is not a database'
+
+    def test_the_row_is_repaired_and_written_back(self):
+        """The job is the pass of the repair, not a second implementation"""
+        self.put('Main', 'Group', GARBAGE)
+
+        result = runner_module.repair_config(CONFIG_NAME)
+
+        assert (result.scanned, result.repaired) == (1, 1)
+        assert self.get('Main', 'Group') == EMPTY_ROW
+        assert [event.group for event in result.events] == ['Group']
+
+    def test_a_leftover_row_is_removed(self):
+        """A job of the backend cleans up, unlike the one of a worker"""
+        self.put('Main', 'Group', msgpack_encode(Group()))
+        self.put('Main', 'Gone', msgpack_encode(Group()))
+
+        result = runner_module.repair_config(CONFIG_NAME)
+
+        assert (result.scanned, result.removed) == (2, 1)
+        assert self.get('Main', 'Gone') is None
+
+    def test_an_index_that_cannot_be_read_fails_the_config(self):
+        """A mod that cannot say which rows it declares validates nothing"""
+        self.use_mod(BrokenMod({}))
+
+        result = runner_module.repair_config(CONFIG_NAME)
+
+        assert (result.mod, result.error) == (MOD_NAME, 'RuntimeError: the index cannot be read')
+        assert (result.scanned, result.events) == (0, ())
+
+
+class TestConfigExists:
+    """A config is the file on disk, not the row of the scan"""
+
+    @pytest.fixture
+    def root(self, fs, monkeypatch):
+        """
+        A project root with an empty config folder, as the tables resolve it.
+
+        Returns:
+            PathStr: The root every config path is built on
+        """
+        root = PathStr.new(fs.root_dir.path)
+        monkeypatch.setattr(env, 'PROJECT_ROOT', root)
+        return root
+
+    def test_a_config_that_is_there(self, root, fs):
+        fs.create_file(str(root.joinpath('config/demo.db')))
+        assert runner_module.config_exists('demo') is True
+
+    def test_a_config_that_was_deleted(self, root):
+        """Opening the table would create it, so the job must not open it"""
+        assert runner_module.config_exists('demo') is False
+
+
+def test_the_result_crosses_the_pipe_as_msgpack():
+    """The child sends the result of the repair domain, not a copy of it"""
+    result = ConfigRepairResult(
+        config=CONFIG_NAME, mod=MOD_NAME, seconds=0.5, scanned=1, checked=1, repaired=1)
+    decoded = msgpack_decode(msgpack_encode(result), type=ConfigRepairResult)
+    assert decoded == result
+    assert decoded.repaired == 1
+
+
+class FakeConn:
+    """
+    The parent end of the pipe.
+
+    Attributes:
+        sent (list[bytes]): The results sent
+        closed (bool): Whether it was closed
+    """
+
+    def __init__(self):
+        self.sent = []
+        self.closed = False
+
+    def send_bytes(self, data):
+        """
+        Args:
+            data (bytes): The result being sent
+        """
+        self.sent.append(data)
+
+    def close(self):
+        """Close the connection."""
+        self.closed = True
+
+
+class FakeConnLost(FakeConn):
+    """A pipe whose parent is gone: every send raises"""
+
+    def send_bytes(self, data):
+        """
+        Args:
+            data (bytes): Ignored
+
+        Raises:
+            EOFError: Always, the parent is gone
+        """
+        raise EOFError()
+
+
+def make_result(config_name, error=''):
+    """A result of one job, as a run answers one"""
+    if error:
+        return ConfigRepairResult.failed_job(config_name, error)
+    return ConfigRepairResult(config=config_name)
+
+
+def decoded(conn):
+    """The results the pipe carried, in order"""
+    return [msgpack_decode(data, type=ConfigRepairResult) for data in conn.sent]
+
+
+class TestMain:
+    """The runtime of the child: one result per job, through the pipe"""
+
+    @pytest.fixture(autouse=True)
+    def _no_priority_change(self, monkeypatch):
+        """
+        Keep the test process off the idle priority class.
+
+        main() lowers the process it runs in, and in a test that process is the
+        one running the whole suite. TestSetLowestPriority covers the call itself.
+        """
+        monkeypatch.setattr(runner_module, 'set_lowest_priority', lambda: None)
+
+    @pytest.fixture
+    def jobs(self, monkeypatch):
+        """
+        Stand in for the repair of one config.
+
+        Returns:
+            callable: Takes the results main() has to answer, in order
+        """
+        def answer(results):
+            by_name = {result.config: result for result in results}
+
+            def repair_config(config_name):
+                assert config_name in by_name, f'unexpected job: {config_name}'
+                return by_name[config_name]
+
+            monkeypatch.setattr(runner_module, 'repair_config', repair_config)
+
+        return answer
+
+    def test_sends_one_result_per_job(self, jobs):
+        """The results are msgpack lines on the pipe, not prints"""
+        jobs([make_result('a'), make_result('b', error='x')])
+        conn = FakeConn()
+        runner_module.main(('a', 'b'), conn)
+
+        assert conn.closed is True
+        assert [(result.config, result.error) for result in decoded(conn)] == [
+            ('a', ''), ('b', 'x')]
+
+    def test_no_job(self, jobs):
+        """A run without a config still opens and closes its pipe"""
+        jobs([])
+        conn = FakeConn()
+        runner_module.main((), conn)
+        assert (conn.sent, conn.closed) == ([], True)
+
+    def test_a_lost_parent_is_not_an_error(self, jobs):
+        """A backend that died during the run leaves nobody to report to"""
+        jobs([make_result('a'), make_result('b')])
+        conn = FakeConnLost()
+        # The run stops at the first failed send instead of raising
+        runner_module.main(('a', 'b'), conn)
+        assert conn.closed is True
+
+    def test_a_failing_job_does_not_end_the_run(self, jobs):
+        """Every config is offered to the repair, in order"""
+        jobs([make_result('bad', error='RuntimeError: boom'), make_result('good')])
+        conn = FakeConn()
+        runner_module.main(('bad', 'good'), conn)
+
+        assert [(result.config, result.error) for result in decoded(conn)] == [
+            ('bad', 'RuntimeError: boom'), ('good', '')]
+
+    def test_the_process_is_lowered_before_the_first_job(self, monkeypatch):
+        """The repair asks for the lowest priority before it touches a config"""
+        seen = []
+        monkeypatch.setattr(runner_module, 'set_lowest_priority', lambda: seen.append('lowered'))
+
+        def repair_config(config_name):
+            seen.append('run')
+            return make_result(config_name)
+
+        monkeypatch.setattr(runner_module, 'repair_config', repair_config)
+        runner_module.main(('a',), FakeConn())
+        assert seen == ['lowered', 'run']
+
+    def test_a_job_that_raises_becomes_a_result(self, monkeypatch):
+        """A broken config does not take the ones after it down"""
+        def repair_config(config_name):
+            if config_name == 'bad':
+                raise RuntimeError('boom')
+            return make_result(config_name)
+
+        monkeypatch.setattr(runner_module, 'repair_config', repair_config)
+        conn = FakeConn()
+        runner_module.main(('bad', 'good'), conn)
+
+        assert [(result.config, result.error) for result in decoded(conn)] == [
+            ('bad', 'RuntimeError: boom'), ('good', '')]
+
+
+class TestSetLowestPriority:
+    """
+    The process really is lowered, and a platform that cannot do it still runs.
+
+    What matters here is that the request is made and that its absence is not an
+    error; whether the platform honours it is the job of the platform tests and
+    of the CI matrix, not of a line of the backend log.
+    """
+
+    def test_it_lowers_the_process(self, monkeypatch):
+        calls = []
+        from alasio.ext.proc import nice
+
+        monkeypatch.setattr(
+            nice, 'set_lowest_process_priority', lambda: calls.append(True) or (True, None))
+        runner_module.set_lowest_priority()
+        assert calls == [True]
+
+    def test_a_platform_without_the_abstraction(self, monkeypatch):
+        """Importing the abstraction is what breaks on some platforms"""
+        monkeypatch.setitem(sys.modules, 'alasio.ext.proc.nice', None)
+        # A run that cannot be lowered is still a run
+        runner_module.set_lowest_priority()

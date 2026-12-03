@@ -14,7 +14,7 @@ from alasio.config.repair import core as repair_core
 from alasio.config.repair.core import (
     ConfigRepair, delete_value, iter_orphan_rows, plan_group_repair, read_value, write_value
 )
-from alasio.config.repair.model import ConfigRepairReport
+from alasio.config.repair.model import ConfigRepairResult
 from alasio.config.table.config import ConfigRow
 from alasio.logger import logger
 from tests.config.repair.stubs import (
@@ -536,7 +536,7 @@ class TestSettle(PassTestBase):
 
 
 class TestPassIsTheResult(PassTestBase):
-    """The pass holds its own outcome; a report is the same state as a wire type"""
+    """The pass holds its own outcome; a result is the same state as a wire type"""
 
     def test_run_returns_the_pass_that_was_run(self):
         self.put('Main', 'Group', msgpack_encode({'Enable': 'yes'}))
@@ -544,31 +544,31 @@ class TestPassIsTheResult(PassTestBase):
         assert repair.run() is repair
         assert (repair.scanned, repair.checked, repair.repaired) == (1, 1, 1)
 
-    def test_report_is_a_snapshot_of_the_pass(self):
-        """One source of truth: the report only wraps what the pass accumulated"""
+    def test_the_result_is_a_snapshot_of_the_pass(self):
+        """One source of truth: a result only carries what the pass accumulated"""
         self.put('Main', 'Group', msgpack_encode({'Enable': 'yes', 'Count': 7}))
         self.put('Main', 'Gone', msgpack_encode({'Enable': True}))
         repair = ConfigRepair(self.mod(), CONFIG_NAME).run()
 
-        report = ConfigRepairReport.from_pass(repair)
+        result = ConfigRepairResult.from_pass(CONFIG_NAME, repair)
 
-        assert (report.scanned, report.checked) == (repair.scanned, repair.checked)
-        assert (report.repaired, report.removed) == (repair.repaired, repair.removed)
-        assert (report.skipped, report.replanned, report.failed) == (
+        assert (result.scanned, result.checked) == (repair.scanned, repair.checked)
+        assert (result.repaired, result.removed) == (repair.repaired, repair.removed)
+        assert (result.skipped, result.replanned, result.failed) == (
             repair.skipped, repair.replanned, repair.failed)
-        # The events of a report are the same rows, without what only the writer
+        # The events of a result are the same rows, without what only the writer
         # needs: the model and the bytes a plan was made from. The bytes to write
         # stay, since they are how a written row is told from a failed one
-        assert len(report.events) == len(repair.events)
-        for reported, event in zip(report.events, repair.events):
+        assert len(result.events) == len(repair.events)
+        for reported, event in zip(result.events, repair.events):
             assert (reported.task, reported.group, reported.new) == (
                 event.task, event.group, event.new)
             assert reported.errors == event.errors
             assert reported.set_events == event.set_events
             assert (reported.model, reported.old) == (None, None)
-        # What the pass keeps accumulating after this call is not the report's
+        # What the pass keeps accumulating after this call is not the result's
         repair.events.clear()
-        assert len(report.events) == 2
+        assert len(result.events) == 2
 
 
 class TestCompaction(PassTestBase):

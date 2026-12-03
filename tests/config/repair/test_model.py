@@ -1,16 +1,19 @@
 """
-Tests for the text of a repair, which lives on the event and the report.
+Tests for the text of a repair, which lives on the event and the result of one
+config.
 
 The exact line is asserted, not a part of it: the worker writes it in its own
-process and the backend logs the report of the repair subprocess, so a drift in
+process and the backend logs the result of the repair subprocess, so a drift in
 the wording would break the log the user is asked to read.
 """
+from types import SimpleNamespace
+
 import pytest
 from msgspec.msgpack import decode as msgpack_decode, encode as msgpack_encode
 from msgspecerror import ErrorCtx, ErrorInfo, ErrorType
 
 from alasio.config.entry.model import ConfigSetEvent
-from alasio.config.repair.model import ConfigRepairEvent, ConfigRepairReport
+from alasio.config.repair.model import MAX_EVENTS, ConfigRepairEvent, ConfigRepairResult
 from alasio.logger import logger
 
 pytestmark = [
@@ -20,6 +23,8 @@ pytestmark = [
 CONFIG_NAME = 'example'
 # A write that landed: it carries the bytes it put in the database
 WRITTEN = b'\x81\xa6Enable\xc3'
+# The bytes a plan was made from, which a result no longer carries
+STORED = b'\x81\xa6Enable\xa3yes'
 
 
 def make_error(loc, msg='Expected `bool`, got `str`', type=ErrorType.TYPE_MISMATCH):
@@ -40,6 +45,24 @@ def make_event(**kwargs):
     kwargs.setdefault('task', 'Main')
     kwargs.setdefault('group', 'Group')
     return ConfigRepairEvent(**kwargs)
+
+
+def make_pass(events=(), **counts):
+    """
+    A settled pass, in the shape from_pass() reads.
+
+    Args:
+        events (tuple[ConfigRepairEvent, ...]): The events of the pass
+        counts (int): The counts the pass accumulated, 0 unless given
+
+    Returns:
+        SimpleNamespace: The pass
+    """
+    values = dict(
+        scanned=0, checked=0, repaired=0, compacted=0, skipped=0,
+        replanned=0, failed=0, removed=0, events=list(events))
+    values.update(counts)
+    return SimpleNamespace(**values)
 
 
 class TestFormatLine:
@@ -123,126 +146,260 @@ INFO | Config data removed at "example" Main.Gone
 """
 
 
-class TestLogReport:
-    """A report replays the line of every event it holds, in order"""
+class TestBuildResult:
+    """A result is built from what the pass measured"""
 
-    def test_one_line_per_event(self):
-        report = ConfigRepairReport(
-            repaired=1, compacted=1, removed=1,
+    def test_the_counts_of_the_pass_are_carried(self):
+        """The numbers are the ones of the pass, not a second tally to keep in sync"""
+        result = ConfigRepairResult.from_pass(
+            CONFIG_NAME, make_pass(scanned=2, checked=2, repaired=1), mod='m', seconds=0.25)
+        assert (result.config, result.mod, result.seconds) == (CONFIG_NAME, 'm', 0.25)
+        assert result.error == ''
+        assert (result.scanned, result.checked, result.repaired) == (2, 2, 1)
+        assert (result.dropped, result.events) == (0, ())
+
+    def test_what_only_the_writer_needs_is_cleared(self):
+        """A model can not be encoded, and the old bytes mean nothing to a reader"""
+        event = make_event(model=ConfigSetEvent, old=STORED, new=WRITTEN)
+        result = ConfigRepairResult.from_pass(CONFIG_NAME, make_pass(events=(event,)))
+        carried, = result.events
+        assert (carried.model, carried.old, carried.new) == (None, None, WRITTEN)
+
+    def test_a_failed_job_carries_no_pass(self):
+        """A job that did not run has nothing to report but the reason"""
+        result = ConfigRepairResult.failed_job(CONFIG_NAME, 'no such config file')
+        assert (result.error, result.scanned, result.events, result.dropped) == (
+            'no such config file', 0, (), 0)
+
+    def test_the_event_list_is_capped(self):
+        """A config where every row is broken must not fill the log alone"""
+        events = tuple(make_event(group=f'G{i}', new=WRITTEN, errors=(make_error(('Enable',)),))
+                       for i in range(MAX_EVENTS + 5))
+        result = ConfigRepairResult.from_pass(CONFIG_NAME, make_pass(events=events))
+        assert len(result.events) == MAX_EVENTS
+        assert result.dropped == 5
+        # The events kept are the first ones, so the result reads like the scan
+        assert result.events[0].group == 'G0'
+
+    def test_a_result_at_the_cap_is_not_truncated(self):
+        events = tuple(make_event(new=WRITTEN) for _ in range(MAX_EVENTS))
+        result = ConfigRepairResult.from_pass(CONFIG_NAME, make_pass(events=events))
+        assert (len(result.events), result.dropped) == (MAX_EVENTS, 0)
+
+
+class TestDecodeResult:
+    """The bytes the child sent are the result the caller reads"""
+
+    def test_roundtrip(self):
+        """Counts, events and their errors survive the pipe"""
+        original = ConfigRepairResult(
+            config=CONFIG_NAME, mod='m', seconds=0.5,
+            scanned=3, checked=2, repaired=1, removed=1, replanned=1,
+            events=(make_event(new=WRITTEN, errors=(make_error(('Enable',)),)),
+                    make_event(group='Gone', removed=True)))
+        decoded = ConfigRepairResult.decode(msgpack_encode(original))
+        assert decoded == original
+        assert [event.group for event in decoded.events] == ['Group', 'Gone']
+        assert [error.loc for error in decoded.events[0].errors] == [('Enable',)]
+
+    def test_bytes_that_are_not_a_result(self):
+        with logger.mock_capture_writer() as capture:
+            assert ConfigRepairResult.decode(b'not a result') is None
+        assert capture.concat().startswith('WARNING | [ConfigRepair] Unreadable result: ')
+
+    def test_an_empty_payload(self):
+        with logger.mock_capture_writer() as capture:
+            assert ConfigRepairResult.decode(b'') is None
+        assert capture.concat().startswith('WARNING | [ConfigRepair] Unreadable result: ')
+
+    def test_a_payload_without_a_config(self):
+        """A result is placed by its config name; nothing else can stand in"""
+        with logger.mock_capture_writer() as capture:
+            assert ConfigRepairResult.decode(msgpack_encode({'mod': 'm'})) is None
+        assert capture.concat().startswith('WARNING | [ConfigRepair] Unreadable result: ')
+
+
+class TestTransport:
+    """The result of one config crosses the process boundary of the repair"""
+
+    @pytest.mark.parametrize('result', [
+        # Nothing happened at all
+        ConfigRepairResult(config=CONFIG_NAME),
+        # A repaired row: the message and path of every error travel with it
+        ConfigRepairResult(config=CONFIG_NAME, repaired=1, events=(
+            make_event(new=WRITTEN, errors=(make_error(('Enable',)),)),)),
+        # A compacted row: the edits it produces travel as plain maps
+        ConfigRepairResult(config=CONFIG_NAME, compacted=1, events=(
+            make_event(new=WRITTEN, set_events=(
+                ConfigSetEvent(task='Main', group='Group', arg='Count', value=7),
+            )),)),
+        # A removed row and a failed one
+        ConfigRepairResult(config=CONFIG_NAME, removed=1, failed=1, events=(
+            make_event(group='Gone', removed=True),
+            make_event(errors=(make_error((), msg='the model cannot be default constructed'),)),)),
+    ])
+    def test_the_result_is_msgpack_serializable(self, result):
+        """What the repair subprocess sends is exactly this: msgpack bytes"""
+        data = msgpack_encode(result)
+        assert isinstance(data, bytes)
+        assert msgpack_decode(data, type=ConfigRepairResult) is not None
+
+    def test_a_result_carrying_a_model_cannot_be_encoded(self):
+        """Why a result clears it: msgspec has no rule for a class"""
+        result = ConfigRepairResult(
+            config=CONFIG_NAME, events=(make_event(model=ConfigSetEvent, new=WRITTEN),))
+        with pytest.raises(TypeError):
+            msgpack_encode(result)
+
+    def test_set_events_cross_the_boundary_as_maps(self):
+        """A ConfigSetEvent can not be decoded, so an event carries plain maps"""
+        result = ConfigRepairResult(config=CONFIG_NAME, events=(make_event(set_events=(
+            ConfigSetEvent(task='Main', group='Group', arg='Enable', value=True),)),))
+        decoded = msgpack_decode(msgpack_encode(result), type=ConfigRepairResult)
+        assert decoded.events[0].set_events == (
+            {'task': 'Main', 'group': 'Group', 'arg': 'Enable', 'value': True, 'error': None},)
+
+    def test_a_result_logged_after_the_trip_writes_the_same(self):
+        """The process that only replays a result writes the same text"""
+        result = ConfigRepairResult(
+            config=CONFIG_NAME, scanned=1, checked=1, repaired=1,
+            events=(make_event(new=WRITTEN, errors=(make_error(('Enable',)),)),))
+        decoded = msgpack_decode(msgpack_encode(result), type=ConfigRepairResult)
+        with logger.mock_capture_writer() as capture:
+            decoded.log()
+        assert capture.concat() == """\
+WARNING | Config data repaired at "example" Main.Group: Expected `bool`, got `str` - at `$.Enable`
+INFO | [ConfigRepair] "example" (mod=""): rows=1 checked=1 repaired=1 compacted=0 removed=0 skipped=0 failed=0 0.00s
+"""
+
+    def test_the_default_is_a_job_that_repaired_nothing(self):
+        """A result only names its config; a pass of nothing is all zero"""
+        assert ConfigRepairResult(config=CONFIG_NAME) == ConfigRepairResult(
+            config=CONFIG_NAME, mod='', seconds=0.0, error='', scanned=0, checked=0,
+            repaired=0, compacted=0, skipped=0, replanned=0, failed=0, removed=0,
+            dropped=0, events=())
+        assert msgpack_decode(msgpack_encode(ConfigRepairResult(config=CONFIG_NAME)),
+                              type=ConfigRepairResult) == ConfigRepairResult(config=CONFIG_NAME)
+
+
+class TestLogResult:
+    """One result, the lines a user reads"""
+
+    def test_the_events_come_before_the_line_of_the_config(self):
+        """The summary follows the rows it counts, one line each"""
+        result = ConfigRepairResult(
+            config=CONFIG_NAME, mod='m', seconds=0.25,
+            scanned=3, checked=3, repaired=1, compacted=1, removed=1,
             events=(
                 make_event(new=WRITTEN, errors=(make_error(('Enable',)),)),
                 make_event(group='Other', new=WRITTEN),
                 make_event(group='Gone', removed=True),
             ))
         with logger.mock_capture_writer() as capture:
-            report.log(CONFIG_NAME)
+            result.log()
         assert capture.concat() == """\
 WARNING | Config data repaired at "example" Main.Group: Expected `bool`, got `str` - at `$.Enable`
 INFO | Config data compacted at "example" Main.Other
 INFO | Config data removed at "example" Main.Gone
+INFO | [ConfigRepair] "example" (mod="m"): rows=3 checked=3 repaired=1 compacted=1 removed=1 skipped=0 failed=0 0.25s
 """
 
     def test_every_error_of_a_row_is_written(self):
         """Nothing is summarised: a long line is still the whole reason"""
-        report = ConfigRepairReport(repaired=1, events=(make_event(
-            new=WRITTEN,
-            errors=(
+        result = ConfigRepairResult(
+            config=CONFIG_NAME, scanned=1, checked=1, repaired=1,
+            events=(make_event(new=WRITTEN, errors=(
                 make_error(('Enable',)),
                 make_error(('Count',), msg='Expected `int`, got `str`'),
                 make_error(('Items', 2), msg='Expected `int`, got `str`'),
             )),))
         with logger.mock_capture_writer() as capture:
-            report.log(CONFIG_NAME)
+            result.log()
         assert capture.concat() == """\
 WARNING | Config data repaired at "example" Main.Group: Expected `bool`, got `str` - at `$.Enable`; Expected `int`, got `str` - at `$.Count`; Expected `int`, got `str` - at `$.Items[2]`
+INFO | [ConfigRepair] "example" (mod=""): rows=1 checked=1 repaired=1 compacted=0 removed=0 skipped=0 failed=0 0.00s
 """
 
-    def test_empty_report_writes_nothing(self):
+    def test_a_clean_config_is_only_its_line(self):
+        """A config that needed nothing still says it was checked"""
+        result = ConfigRepairResult(
+            config=CONFIG_NAME, mod='m', seconds=0.05, scanned=63, checked=63)
         with logger.mock_capture_writer() as capture:
-            ConfigRepairReport().log(CONFIG_NAME)
-        assert capture.concat() == ''
-
-
-class TestReportTransport:
-    """The report crosses the process boundary of the repair as msgpack"""
-
-    def test_report_roundtrip(self):
-        report = ConfigRepairReport(
-            scanned=3, checked=2, repaired=1, compacted=1, removed=1, failed=0, skipped=0,
-            replanned=1,
-            events=(
-                make_event(new=WRITTEN, errors=(make_error(('Enable',)),)),
-                make_event(group='Gone', removed=True),
-                make_event(new=WRITTEN),
-            ))
-        decoded = msgpack_decode(msgpack_encode(report), type=ConfigRepairReport)
-        assert decoded.compacted == 1
-        # The fields a report is read for survive the trip. An error keeps its
-        # message, type and location; the value it was walking is never part of
-        # one (a repaired row proves it), so nothing of it is lost
-        assert [
-            (e.task, e.group, e.new, e.removed) for e in decoded.events
-        ] == [
-            (e.task, e.group, e.new, e.removed) for e in report.events
-        ]
-        assert [
-            (error.msg, error.type, error.loc) for error in decoded.events[0].errors
-        ] == [
-            (error.msg, error.type, error.loc) for error in report.events[0].errors
-        ]
-        assert decoded.events[0].errors[0].type is ErrorType.TYPE_MISMATCH
-
-    @pytest.mark.parametrize('report', [
-        # Nothing happened at all
-        ConfigRepairReport(),
-        # A repaired row: the message and path of every error travel with it
-        ConfigRepairReport(repaired=1, events=(
-            make_event(new=WRITTEN, errors=(make_error(('Enable',)),)),)),
-        # A compacted row: the edits it produces travel as plain maps
-        ConfigRepairReport(compacted=1, events=(
-            make_event(new=WRITTEN, set_events=(
-                ConfigSetEvent(task='Main', group='Group', arg='Count', value=7),
-            )),)),
-        # A removed row and a failed one
-        ConfigRepairReport(removed=1, failed=1, events=(
-            make_event(group='Gone', removed=True),
-            make_event(errors=(make_error((), msg='the model cannot be default constructed'),)),)),
-    ])
-    def test_report_is_msgpack_serializable(self, report):
-        """What the repair subprocess sends is exactly this: msgpack bytes"""
-        data = msgpack_encode(report)
-        assert isinstance(data, bytes)
-        assert msgpack_decode(data, type=ConfigRepairReport) is not None
-
-    def test_a_report_carrying_a_model_cannot_be_encoded(self):
-        """Why a snapshot clears it: msgspec has no rule for a class"""
-        report = ConfigRepairReport(events=(make_event(model=ConfigSetEvent, new=WRITTEN),))
-        with pytest.raises(TypeError):
-            msgpack_encode(report)
-
-    def test_set_events_cross_the_boundary_as_maps(self):
-        """A ConfigSetEvent can not be decoded, so an event carries plain maps"""
-        report = ConfigRepairReport(events=(make_event(set_events=(
-            ConfigSetEvent(task='Main', group='Group', arg='Enable', value=True),)),))
-        decoded = msgpack_decode(msgpack_encode(report), type=ConfigRepairReport)
-        assert decoded.events[0].set_events == (
-            {'task': 'Main', 'group': 'Group', 'arg': 'Enable', 'value': True, 'error': None},)
-
-    def test_a_report_logged_after_the_trip_writes_the_same(self):
-        """The process that only replays a report writes the same text"""
-        report = ConfigRepairReport(repaired=1, events=(
-            make_event(new=WRITTEN, errors=(make_error(('Enable',)),)),))
-        decoded = msgpack_decode(msgpack_encode(report), type=ConfigRepairReport)
-        with logger.mock_capture_writer() as capture:
-            decoded.log(CONFIG_NAME)
+            result.log()
         assert capture.concat() == """\
-WARNING | Config data repaired at "example" Main.Group: Expected `bool`, got `str` - at `$.Enable`
+INFO | [ConfigRepair] "example" (mod="m"): rows=63 checked=63 repaired=0 compacted=0 removed=0 skipped=0 failed=0 0.05s
 """
 
-    def test_empty_report_is_all_zero(self):
-        """The default of a report is a pass that did nothing and has nothing to say"""
-        assert ConfigRepairReport() == ConfigRepairReport(
-            scanned=0, checked=0, repaired=0, skipped=0, replanned=0, failed=0, removed=0,
-            compacted=0, events=())
-        assert msgpack_decode(msgpack_encode(ConfigRepairReport()), type=ConfigRepairReport) == (
-            ConfigRepairReport())
+    def test_a_failed_job_names_the_reason(self):
+        """A config that could not run is a warning, and no summary follows"""
+        with logger.mock_capture_writer() as capture:
+            ConfigRepairResult.failed_job(CONFIG_NAME, 'config has no mod recorded').log()
+        assert capture.concat() == """\
+WARNING | [ConfigRepair] "example" failed: config has no mod recorded
+"""
+
+    def test_dropped_events_are_counted(self):
+        """The events a result could not carry are still a fact of the run"""
+        result = ConfigRepairResult(
+            config=CONFIG_NAME, scanned=MAX_EVENTS + 3, checked=MAX_EVENTS + 3,
+            compacted=MAX_EVENTS + 3, dropped=3,
+            events=tuple(make_event(new=WRITTEN) for _ in range(MAX_EVENTS)))
+        with logger.mock_capture_writer() as capture:
+            result.log()
+        lines = capture.concat().splitlines()
+        assert len(lines) == MAX_EVENTS + 2
+        assert lines[-2] == (
+            'INFO | [ConfigRepair] "example" (mod=""): rows=203 checked=203 repaired=0 '
+            'compacted=203 removed=0 skipped=0 failed=0 0.00s')
+        assert lines[-1] == 'WARNING | [ConfigRepair] "example": 3 more events were not listed'
+
+
+class TestLogFinished:
+    """One line for the whole run, from the results that arrived"""
+
+    def test_the_counts_of_every_config_are_added_up(self):
+        results = [
+            ConfigRepairResult(config='a', scanned=2, checked=2, repaired=1, removed=1),
+            ConfigRepairResult(config='b', scanned=3, checked=2, compacted=1, skipped=1),
+        ]
+        with logger.mock_capture_writer() as capture:
+            ConfigRepairResult.log_finished(results, 1.5, expected=2)
+        assert capture.concat() == """\
+INFO | [ConfigRepair] Finished: configs=2 rows=5 repaired=1 compacted=1 removed=1 skipped=1 failed=0 1.50s
+"""
+
+    def test_a_job_that_never_ran_a_pass_is_a_failure(self):
+        """The run is over and that config is still broken: it is not silence"""
+        results = [ConfigRepairResult.failed_job('a', 'no such config file'),
+                   ConfigRepairResult(config='b', scanned=1)]
+        with logger.mock_capture_writer() as capture:
+            ConfigRepairResult.log_finished(results, 0.5, expected=2)
+        assert capture.concat() == """\
+INFO | [ConfigRepair] Finished: configs=2 rows=1 repaired=0 compacted=0 removed=0 skipped=0 failed=1 0.50s
+"""
+
+    def test_the_rows_a_pass_failed_on_are_counted_too(self):
+        """A row that could not be repaired is a failure of the run as well"""
+        results = [ConfigRepairResult(config='a', scanned=2, failed=1)]
+        with logger.mock_capture_writer() as capture:
+            ConfigRepairResult.log_finished(results, 0.5, expected=1)
+        assert capture.concat() == """\
+INFO | [ConfigRepair] Finished: configs=1 rows=2 repaired=0 compacted=0 removed=0 skipped=0 failed=1 0.50s
+"""
+
+    def test_results_that_never_arrived_are_named(self):
+        """A crashed child must not read as a run that found nothing to do"""
+        with logger.mock_capture_writer() as capture:
+            ConfigRepairResult.log_finished([ConfigRepairResult(config='a')], 2.0, expected=3)
+        assert capture.concat() == """\
+WARNING | [ConfigRepair] Process ended without a result for 2 of 3 configs
+INFO | [ConfigRepair] Finished: configs=1 rows=0 repaired=0 compacted=0 removed=0 skipped=0 failed=0 2.00s
+"""
+
+    def test_an_empty_run(self):
+        """Every config failed before a pass; the run still finished"""
+        with logger.mock_capture_writer() as capture:
+            ConfigRepairResult.log_finished([], 0.1, expected=0)
+        assert capture.concat() == """\
+INFO | [ConfigRepair] Finished: configs=0 rows=0 repaired=0 compacted=0 removed=0 skipped=0 failed=0 0.10s
+"""

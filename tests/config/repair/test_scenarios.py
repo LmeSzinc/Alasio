@@ -15,7 +15,7 @@ from msgspec import Struct, defstruct
 from msgspec.msgpack import encode as msgpack_encode
 
 from alasio.config.repair.core import ConfigRepair
-from alasio.config.repair.model import ConfigRepairReport
+from alasio.config.repair.model import ConfigRepairResult
 from alasio.logger import logger
 from tests.config.repair.stubs import (
     CONFIG_NAME, EMPTY_ROW, GARBAGE, RepairTestBase, StubGroupRef, StubMod, StubTaskRef
@@ -84,9 +84,10 @@ class ScenarioBase(RepairTestBase):
         return ConfigRepair(mod, CONFIG_NAME, clean=clean, compact=compact).run()
 
     def lines(self, passed):
-        """Every line the report of the pass writes, as one string"""
+        """Every line the events of the pass write, as one string"""
         with logger.mock_capture_writer() as capture:
-            ConfigRepairReport.from_pass(passed).log(CONFIG_NAME)
+            for event in passed.events:
+                event.log(CONFIG_NAME)
         return capture.concat()
 
 
@@ -96,11 +97,11 @@ class TestNoChange(ScenarioBase):
     def test_a_row_in_the_written_form_is_left_alone(self):
         stored = msgpack_encode(Group(Enable=True, Count=7))
         passed = self.run_pass(Group, stored)
-        report = ConfigRepairReport.from_pass(passed)
-        assert (report.scanned, report.checked) == (1, 1)
-        assert (report.repaired, report.compacted, report.removed) == (0, 0, 0)
-        assert (report.failed, report.skipped, report.replanned) == (0, 0, 0)
-        assert report.events == ()
+        result = ConfigRepairResult.from_pass(CONFIG_NAME, passed)
+        assert (result.scanned, result.checked) == (1, 1)
+        assert (result.repaired, result.compacted, result.removed) == (0, 0, 0)
+        assert (result.failed, result.skipped, result.replanned) == (0, 0, 0)
+        assert result.events == ()
         assert self.get('Main', 'Group') == stored
         # A row that needs nothing is a count, not a log line
         assert self.lines(passed) == ''
@@ -120,16 +121,16 @@ class TestNoChange(ScenarioBase):
     def test_a_row_that_was_never_written_is_not_created(self):
         """A missing row already reads as every arg at its default"""
         passed = self.run_pass(Group)
-        report = ConfigRepairReport.from_pass(passed)
-        assert (report.scanned, report.checked, report.repaired) == (0, 0, 0)
+        result = ConfigRepairResult.from_pass(CONFIG_NAME, passed)
+        assert (result.scanned, result.checked, result.repaired) == (0, 0, 0)
         assert self.get('Main', 'Group') is None
         assert self.lines(passed) == ''
 
     def test_an_empty_row_of_a_default_model_is_left_alone(self):
         """A group reset writes the empty map, and it reads as the default row"""
         passed = self.run_pass(Group, EMPTY_ROW)
-        report = ConfigRepairReport.from_pass(passed)
-        assert (report.compacted, report.repaired, report.events) == (0, 0, ())
+        result = ConfigRepairResult.from_pass(CONFIG_NAME, passed)
+        assert (result.compacted, result.repaired, result.events) == (0, 0, ())
         assert self.get('Main', 'Group') == EMPTY_ROW
 
     def test_a_second_pass_writes_nothing(self):
@@ -140,8 +141,8 @@ class TestNoChange(ScenarioBase):
             second = self.run_pass(Group)
         finally:
             conn.set_trace_callback(None)
-        report = ConfigRepairReport.from_pass(second)
-        assert (report.repaired, report.compacted, report.events) == (0, 0, ())
+        result = ConfigRepairResult.from_pass(CONFIG_NAME, second)
+        assert (result.repaired, result.compacted, result.events) == (0, 0, ())
         assert not any(statement.startswith('BEGIN') for statement in statements)
 
 
@@ -150,11 +151,11 @@ class TestGroupModelChanged(ScenarioBase):
 
     def test_broken_args_fall_back_and_the_rest_survive(self):
         passed = self.run_pass(Group, msgpack_encode({'Enable': 'yes', 'Count': 7, 'Name': 'keep'}))
-        report = ConfigRepairReport.from_pass(passed)
-        assert (report.scanned, report.checked, report.repaired) == (1, 1, 1)
-        assert (report.compacted, report.failed, report.skipped) == (0, 0, 0)
+        result = ConfigRepairResult.from_pass(CONFIG_NAME, passed)
+        assert (result.scanned, result.checked, result.repaired) == (1, 1, 1)
+        assert (result.compacted, result.failed, result.skipped) == (0, 0, 0)
         assert self.get('Main', 'Group') == msgpack_encode(Group(Count=7, Name='keep'))
-        event, = report.events
+        event, = result.events
         assert [error.loc for error in event.errors] == [('Enable',)]
         assert event.new == msgpack_encode(Group(Count=7, Name='keep'))
         # What a page showed for the two surviving args is unchanged, so there is
@@ -167,10 +168,10 @@ WARNING | Config data repaired at ":memory:" Main.Group: Expected `bool`, got `s
     def test_every_arg_renamed_leaves_the_empty_row(self):
         """No arg the model declares is left, and no arg is an error either"""
         passed = self.run_pass(Group, msgpack_encode({'Alpha': 1, 'Beta': 2}))
-        report = ConfigRepairReport.from_pass(passed)
-        assert (report.repaired, report.compacted) == (0, 1)
+        result = ConfigRepairResult.from_pass(CONFIG_NAME, passed)
+        assert (result.repaired, result.compacted) == (0, 1)
         assert self.get('Main', 'Group') == EMPTY_ROW
-        event, = report.events
+        event, = result.events
         assert event.errors == ()
         assert event.set_events == ()
         assert self.lines(passed) == """\
@@ -182,10 +183,10 @@ INFO | Config data compacted at ":memory:" Main.Group
         what gets stored: the library's answer, not a partial patch"""
         stored = msgpack_encode({f'F{i}': 'x' for i in range(101)})
         passed = self.run_pass(BigGroup, stored)
-        report = ConfigRepairReport.from_pass(passed)
-        assert (report.repaired, report.compacted, report.failed) == (1, 0, 0)
+        result = ConfigRepairResult.from_pass(CONFIG_NAME, passed)
+        assert (result.repaired, result.compacted, result.failed) == (1, 0, 0)
         assert self.get('Main', 'Group') == msgpack_encode(BigGroup())
-        event, = report.events
+        event, = result.events
         # The 100 replacements it walked plus the root error that gave up
         assert len(event.errors) == 101
         assert [error.loc for error in event.errors[-1:]] == [()]
@@ -204,10 +205,10 @@ class TestArgRuleChanged(ScenarioBase):
 
     def test_the_broken_arg_falls_back_and_the_rest_survive(self):
         passed = self.run_pass(Group, msgpack_encode({'Count': 'x', 'Name': 'keep'}))
-        report = ConfigRepairReport.from_pass(passed)
-        assert (report.repaired, report.compacted, report.failed) == (1, 0, 0)
+        result = ConfigRepairResult.from_pass(CONFIG_NAME, passed)
+        assert (result.repaired, result.compacted, result.failed) == (1, 0, 0)
         assert self.get('Main', 'Group') == msgpack_encode(Group(Name='keep'))
-        event, = report.events
+        event, = result.events
         assert [error.loc for error in event.errors] == [('Count',)]
         assert event.set_events == ()
         assert self.lines(passed) == """\
@@ -223,8 +224,8 @@ WARNING | Config data repaired at ":memory:" Main.Group: Expected `int`, got `st
             passed = self.run_pass(RequiredGroup)
         finally:
             conn.set_trace_callback(None)
-        report = ConfigRepairReport.from_pass(passed)
-        assert (report.checked, report.failed, report.repaired) == (1, 1, 0)
+        result = ConfigRepairResult.from_pass(CONFIG_NAME, passed)
+        assert (result.checked, result.failed, result.repaired) == (1, 1, 0)
         assert self.get('Main', 'Group') == stored
         # A row with nothing to write needs no lock
         assert not any(statement.startswith('BEGIN') for statement in statements)
@@ -245,14 +246,14 @@ class TestGroupRemoved(ScenarioBase):
 
         passed = ConfigRepair(mod, CONFIG_NAME).run()
 
-        report = ConfigRepairReport.from_pass(passed)
-        assert (report.scanned, report.checked) == (3, 1)
-        assert (report.repaired, report.removed, report.failed) == (0, 2, 0)
-        assert (report.compacted, report.skipped) == (0, 0)
+        result = ConfigRepairResult.from_pass(CONFIG_NAME, passed)
+        assert (result.scanned, result.checked) == (3, 1)
+        assert (result.repaired, result.removed, result.failed) == (0, 2, 0)
+        assert (result.compacted, result.skipped) == (0, 0)
         assert self.get('Main', 'Group') == msgpack_encode(Group(Enable=True))
         assert self.get('Main', 'Gone') is None
         assert self.get('Other', 'Group') is None
-        assert [(event.task, event.group, event.removed) for event in report.events] == [
+        assert [(event.task, event.group, event.removed) for event in result.events] == [
             ('Main', 'Gone', True), ('Other', 'Group', True)]
         # A group the mod stopped declaring is an update, not a fault
         assert self.lines(passed) == """\
@@ -270,9 +271,9 @@ INFO | Config data removed at ":memory:" Other.Group
         repair.prepare()
         self.put('Main', 'Gone', msgpack_encode({'Enable': False}))
 
-        report = ConfigRepairReport.from_pass(repair.run())
+        result = ConfigRepairResult.from_pass(CONFIG_NAME, repair.run())
 
-        assert (report.removed, report.skipped) == (1, 0)
+        assert (result.removed, result.skipped) == (1, 0)
         assert self.get('Main', 'Gone') is None
 
     def test_a_broken_index_removes_nothing(self):
@@ -282,9 +283,9 @@ INFO | Config data removed at ":memory:" Other.Group
         self.put('Main', 'Group', msgpack_encode(Group()))
 
         with logger.mock_capture_writer() as capture:
-            report = ConfigRepairReport.from_pass(ConfigRepair(mod, CONFIG_NAME).run())
+            result = ConfigRepairResult.from_pass(CONFIG_NAME, ConfigRepair(mod, CONFIG_NAME).run())
 
-        assert (report.removed, report.events) == (0, ())
+        assert (result.removed, result.events) == (0, ())
         assert self.get('Main', 'Group') == msgpack_encode(Group())
         assert capture.concat() == """\
 WARNING | Config data cleanup skipped at ":memory:": the mod "stub" declares no task
@@ -296,10 +297,10 @@ class TestArgRemoved(ScenarioBase):
 
     def test_the_entry_is_dropped_and_no_edit_is_reported(self):
         passed = self.run_pass(Group, msgpack_encode({'Enable': True, 'Legacy': 9}))
-        report = ConfigRepairReport.from_pass(passed)
-        assert (report.repaired, report.compacted) == (0, 1)
+        result = ConfigRepairResult.from_pass(CONFIG_NAME, passed)
+        assert (result.repaired, result.compacted) == (0, 1)
         assert self.get('Main', 'Group') == msgpack_encode(Group(Enable=True))
-        event, = report.events
+        event, = result.events
         assert event.errors == ()
         # Nothing a page displayed changed: a key the model ignores was never
         # shown, so there is no edit to replay
@@ -311,10 +312,10 @@ INFO | Config data compacted at ":memory:" Main.Group
     def test_a_strict_model_drops_the_entry_and_keeps_the_rest(self):
         """The library reports the unknown entry and answers the row without it"""
         passed = self.run_pass(StrictGroup, msgpack_encode({'Enable': True, 'Legacy': 1}))
-        report = ConfigRepairReport.from_pass(passed)
-        assert (report.repaired, report.compacted) == (1, 0)
+        result = ConfigRepairResult.from_pass(CONFIG_NAME, passed)
+        assert (result.repaired, result.compacted) == (1, 0)
         assert self.get('Main', 'Group') == msgpack_encode(StrictGroup(Enable=True))
-        event, = report.events
+        event, = result.events
         assert [error.loc for error in event.errors] == [('Legacy',)]
         assert self.lines(passed) == """\
 WARNING | Config data repaired at ":memory:" Main.Group: Object contains unknown field `Legacy`
@@ -328,10 +329,10 @@ class TestDefaultChanged(ScenarioBase):
         """The key is one no writer produces any more, and dropping it changes
         nothing a reader sees: the model answers the same value"""
         passed = self.run_pass(GroupCount5, msgpack_encode({'Count': 5}))
-        report = ConfigRepairReport.from_pass(passed)
-        assert (report.repaired, report.compacted) == (0, 1)
+        result = ConfigRepairResult.from_pass(CONFIG_NAME, passed)
+        assert (result.repaired, result.compacted) == (0, 1)
         assert self.get('Main', 'Group') == EMPTY_ROW
-        event, = report.events
+        event, = result.events
         assert event.set_events == ()
         assert self.lines(passed) == """\
 INFO | Config data compacted at ":memory:" Main.Group
@@ -341,8 +342,8 @@ INFO | Config data compacted at ":memory:" Main.Group
         """A value the user set is not the default, whatever the default was"""
         stored = msgpack_encode({'Count': 0})
         passed = self.run_pass(GroupCount5, stored)
-        report = ConfigRepairReport.from_pass(passed)
-        assert (report.repaired, report.compacted, report.events) == (0, 0, ())
+        result = ConfigRepairResult.from_pass(CONFIG_NAME, passed)
+        assert (result.repaired, result.compacted, result.events) == (0, 0, ())
         assert self.get('Main', 'Group') == stored
         assert self.lines(passed) == ''
 
@@ -360,10 +361,10 @@ class TestBrokenBytes(ScenarioBase):
     ])
     def test_a_row_that_cannot_be_read_becomes_the_default_row(self, stored, message):
         passed = self.run_pass(Group, stored)
-        report = ConfigRepairReport.from_pass(passed)
-        assert (report.repaired, report.compacted, report.failed) == (1, 0, 0)
+        result = ConfigRepairResult.from_pass(CONFIG_NAME, passed)
+        assert (result.repaired, result.compacted, result.failed) == (1, 0, 0)
         assert self.get('Main', 'Group') == EMPTY_ROW
-        event, = report.events
+        event, = result.events
         assert [error.loc for error in event.errors] == [()]
         assert event.set_events == ()
         # A root error names no path: there is nowhere under the row to point at
@@ -374,10 +375,10 @@ WARNING | Config data repaired at ":memory:" Main.Group: {message}
     def test_a_row_with_invalid_utf8_keeps_the_args_it_could_read(self):
         """The library repairs the bytes in place, it does not drop the row"""
         passed = self.run_pass(Group, b'\x81\xa4Name\xa2\xff\xfe')
-        report = ConfigRepairReport.from_pass(passed)
-        assert (report.repaired, report.compacted) == (1, 0)
+        result = ConfigRepairResult.from_pass(CONFIG_NAME, passed)
+        assert (result.repaired, result.compacted) == (1, 0)
         assert self.get('Main', 'Group') == msgpack_encode({'Name': '\ufffd\ufffd'})
-        event, = report.events
+        event, = result.events
         assert [error.type.name for error in event.errors] == ['UNICODE_DECODE_ERROR']
         assert [(edit.arg, edit.value) for edit in event.set_events] == [
             ('Name', '\ufffd\ufffd')]
@@ -397,8 +398,8 @@ class TestModelCannotExpress(ScenarioBase):
 
         passed = ConfigRepair(mod, CONFIG_NAME).run()
 
-        report = ConfigRepairReport.from_pass(passed)
-        assert (report.checked, report.failed, report.repaired) == (1, 1, 0)
+        result = ConfigRepairResult.from_pass(CONFIG_NAME, passed)
+        assert (result.checked, result.failed, result.repaired) == (1, 1, 0)
         assert self.get('Main', 'Group') == stored
         assert self.lines(passed) == """\
 WARNING | Config data repair failed at ":memory:" Main.Group: no model for group "Group" in "model.py"
@@ -416,9 +417,9 @@ WARNING | Config data repair failed at ":memory:" Main.Group: no model for group
             ('model.py', 'Group'): Group, ('model.py', 'OtherGroup'): OtherGroup})
 
         with logger.mock_capture_writer() as capture:
-            report = ConfigRepairReport.from_pass(ConfigRepair(mod, CONFIG_NAME).run())
+            result = ConfigRepairResult.from_pass(CONFIG_NAME, ConfigRepair(mod, CONFIG_NAME).run())
 
-        assert (report.checked, report.failed, report.removed) == (0, 0, 0)
+        assert (result.checked, result.failed, result.removed) == (0, 0, 0)
         assert self.get('Main', 'Group') == stored
         assert capture.concat() == """\
 WARNING | DataInconsistent: "Group" of task "Main" is declared with different models "model.py:Group" and "model.py:OtherGroup"
@@ -428,10 +429,10 @@ WARNING | DataInconsistent: "Group" of task "Main" is declared with different mo
         """The library answers NODEFAULT: there is no value to store"""
         stored = msgpack_encode({'Must': 'x'})
         passed = self.run_pass(RequiredGroup, stored)
-        report = ConfigRepairReport.from_pass(passed)
-        assert (report.failed, report.repaired, report.compacted) == (1, 0, 0)
+        result = ConfigRepairResult.from_pass(CONFIG_NAME, passed)
+        assert (result.failed, result.repaired, result.compacted) == (1, 0, 0)
         assert self.get('Main', 'Group') == stored
-        assert report.events[0].new is None
+        assert result.events[0].new is None
 
 
 class TestWholeConfig(ScenarioBase):
@@ -449,9 +450,9 @@ class TestWholeConfig(ScenarioBase):
 
         passed = ConfigRepair(mod, CONFIG_NAME).run()
 
-        report = ConfigRepairReport.from_pass(passed)
-        assert (report.scanned, report.checked) == (3, 2)
-        assert (report.repaired, report.removed, report.failed) == (2, 1, 0)
+        result = ConfigRepairResult.from_pass(CONFIG_NAME, passed)
+        assert (result.scanned, result.checked) == (3, 2)
+        assert (result.repaired, result.removed, result.failed) == (2, 1, 0)
         assert self.get('Main', 'Group') == msgpack_encode(Group(Count=7))
         assert self.get('Main', 'Broken') == EMPTY_ROW
         assert self.get('Main', 'Gone') is None

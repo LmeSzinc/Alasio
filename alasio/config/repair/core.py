@@ -26,12 +26,11 @@ same transaction. No reader sees half of a pass, a failure leaves the config
 exactly as it was, and there is no window where the lock is dropped between a
 read and the write that depends on it.
 
-The plan of a row and the report of what happened to it are one object,
-`ConfigRepairEvent`: the scan fills in what to write and what that write changes,
-the lock settles it in place, and the caller reads the outcome off the same
-instance. A row therefore never has two records that can disagree. A row that
-turns out to need nothing produces no event at all: it is a count, not a fact
-worth reporting.
+The plan of a row and the outcome of it are one object, `ConfigRepairEvent`:
+the scan fills in what to write and what that write changes, the lock settles it
+in place, and the caller reads the outcome off the same instance. A row therefore
+never has two records that can disagree. A row that turns out to need nothing
+produces no event at all: it is a count, not a fact worth reporting.
 
 The class takes the mod instead of being a method of it: a repair is not part of
 the runtime API of a mod, and a process that only spawns the repair never
