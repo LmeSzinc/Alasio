@@ -26,7 +26,7 @@ pytestmark = [
 STOPPED = 'INFO | [WorkerManager] Worker stopped: pyc_warm, exitcode={}\n'
 
 
-def wait_for(predicate, timeout=30):
+def wait_for(predicate, timeout=5):
     """
     Poll a predicate until it holds.
 
@@ -43,6 +43,41 @@ def wait_for(predicate, timeout=30):
             return True
         time.sleep(0.02)
     return False
+
+
+def wait_for_end(manager, timeout=5):
+    """
+    Wait for the run to end, and answer the state it was left in.
+
+    The wait is the one the manager gives a worker (worker_wait_stopped): the
+    stopped event of the entry is set by every state an entry stops in, so a
+    child that crashed ends the wait at once instead of running the budget out.
+    Reading the state dict alone cannot tell a crash from a child that is still
+    on its way -- an entry the manager kept after a crash never leaves the dict
+    -- so polling the dict reports every failure as a timeout.
+
+    The budget only covers a child that never stops at all: the stand-ins of the
+    suite end in well under a second.
+
+    Args:
+        manager (PycWarmManager): The manager of the test
+        timeout (float): Seconds to wait for the run to end
+
+    Returns:
+        str: The state the entry was left in, '' when it ended cleanly (the
+            manager removes that entry), and the state it is still in when the
+            wait ran out
+    """
+    manager.worker_wait_stopped(WARMUP_NAME, timeout)
+    state = manager.state.get(WARMUP_NAME, None)
+    if state is not None and state.state == 'idle':
+        # The stopped event is set before an idle entry is removed (see
+        # WorkerManager._set_state), so a waiter that wakes on a clean end can
+        # still see the entry. The removal is the same ending, a moment later:
+        # wait for it, or a caller that reads the dict right after races it.
+        wait_for(lambda: WARMUP_NAME not in manager.state, timeout=timeout)
+        return ''
+    return state.state if state is not None else ''
 
 
 @pytest.fixture
@@ -116,7 +151,7 @@ class TestStart:
         """The report becomes lines of the backend, and goes no further."""
         use_target(monkeypatch, warm_targets.report_target)
         assert manager.start() is True
-        assert wait_for(lambda: WARMUP_NAME not in manager.state)
+        assert wait_for_end(manager) == '', capture.concat()
         assert capture.concat() == (
             'INFO | [PycWarm] 12 stale, 11 compiled, 1 failed in 0.50s, 3 units, 1 found nothing\n'
             'WARNING | [PycWarm] mod/alas: 1 of 10 failed: module/main.py: OSError: file is locked\n'
@@ -127,7 +162,7 @@ class TestStart:
         """The manager keeps no copy of a finished report."""
         use_target(monkeypatch, warm_targets.report_target)
         assert manager.start() is True
-        assert wait_for(lambda: WARMUP_NAME not in manager.state)
+        assert wait_for_end(manager) == ''
         assert not hasattr(manager, 'report')
         assert manager.state == {}
 
@@ -135,7 +170,7 @@ class TestStart:
         """A warmup that could not scope the release says so, and no more."""
         use_target(monkeypatch, warm_targets.error_target)
         assert manager.start() is True
-        assert wait_for(lambda: WARMUP_NAME not in manager.state)
+        assert wait_for_end(manager) == '', capture.concat()
         assert capture.concat() == (
             'WARNING | [PycWarm] Warmup failed: RuntimeError: the scope could not be read\n'
             + STOPPED.format(0)
@@ -145,7 +180,7 @@ class TestStart:
         """Bytes that are not a report are a warning, never a crash."""
         use_target(monkeypatch, warm_targets.garbage_target)
         assert manager.start() is True
-        assert wait_for(lambda: WARMUP_NAME not in manager.state)
+        assert wait_for_end(manager) == '', capture.concat()
         lines = capture.concat().splitlines()
         assert lines[0].startswith('WARNING | [PycWarm] Unreadable report: ')
         assert lines[1] == STOPPED.format(0).strip()
@@ -165,8 +200,7 @@ class TestStart:
         assert manager.start() is True
         # The entry lands in "error", which start() accepts for a retry: a
         # warmup that could not run is retried on the next backend start
-        assert wait_for(lambda: manager.state.get(WARMUP_NAME, None) is not None
-                        and manager.state[WARMUP_NAME].state == 'error')
+        assert wait_for_end(manager) == 'error', capture.concat()
         assert capture.concat().endswith(STOPPED.format(1))
         assert manager.start() is True
 

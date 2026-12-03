@@ -34,7 +34,7 @@ CONFIG_LINE = ('INFO | [ConfigRepair] "{}" (mod="example"): '
                'rows=2 checked=1 repaired=0 compacted=0 removed=0 skipped=0 failed=0 0.10s\n')
 
 
-def wait_for(predicate, timeout=30):
+def wait_for(predicate, timeout=5):
     """
     Poll a predicate until it holds.
 
@@ -51,6 +51,42 @@ def wait_for(predicate, timeout=30):
             return True
         time.sleep(0.02)
     return False
+
+
+def wait_for_end(manager, timeout=5):
+    """
+    Wait for the run to end, and answer the state it was left in.
+
+    The wait is the one the manager gives a worker (worker_wait_stopped): the
+    stopped event of the entry is set by every state an entry stops in, so a
+    child that crashed ends the wait at once instead of running the budget out.
+    Reading the state dict alone cannot tell a crash from a child that is still
+    on its way -- an entry the manager kept after a crash never leaves the dict
+    -- so polling the dict reports every failure as a timeout.
+
+    The budget only covers a child that never stops at all: every child of the
+    suite ends in well under a second, and the run of the real entry, the one
+    that imports the repair runtime first, in about a fifth of it.
+
+    Args:
+        manager (ConfigRepairManager): The manager of the test
+        timeout (float): Seconds to wait for the run to end
+
+    Returns:
+        str: The state the entry was left in, '' when it ended cleanly (the
+            manager removes that entry), and the state it is still in when the
+            wait ran out
+    """
+    manager.worker_wait_stopped(REPAIR_NAME, timeout)
+    state = manager.state.get(REPAIR_NAME, None)
+    if state is not None and state.state == 'idle':
+        # The stopped event is set before an idle entry is removed (see
+        # WorkerManager._set_state), so a waiter that wakes on a clean end can
+        # still see the entry. The removal is the same ending, a moment later:
+        # wait for it, or a caller that reads the dict right after races it.
+        wait_for(lambda: REPAIR_NAME not in manager.state, timeout=timeout)
+        return ''
+    return state.state if state is not None else ''
 
 
 @pytest.fixture
@@ -122,7 +158,7 @@ class TestStart:
         use_target(monkeypatch, spawn_targets.report_target)
         started, reason = manager.repair_start(('a', 'b'))
         assert (started, reason) == (True, 'Success')
-        assert wait_for(lambda: REPAIR_NAME not in manager.state)
+        assert wait_for_end(manager) == '', capture.concat()
         assert capture.concat() == (
             'INFO | [ConfigRepair] Starting repair: 2 configs\n'
             + CONFIG_LINE.format('a')
@@ -136,14 +172,14 @@ class TestStart:
         assert manager.repair_start(('a', 'b'))[0] is True
         # The child was built and started before repair_start returned
         assert manager._jobs == ()
-        assert wait_for(lambda: REPAIR_NAME not in manager.state)
+        assert wait_for_end(manager) == '', capture.concat()
         assert manager._jobs == ()
 
     def test_the_results_are_kept_for_the_service(self, manager, monkeypatch, capture):
         """The manager holds the outcome of the run until it is taken once."""
         use_target(monkeypatch, spawn_targets.report_target)
         assert manager.repair_start(('a', 'b'))[0] is True
-        assert wait_for(lambda: REPAIR_NAME not in manager.state)
+        assert wait_for_end(manager) == '', capture.concat()
 
         results = manager.take_results()
         assert [result.config for result in results] == ['a', 'b']
@@ -154,7 +190,7 @@ class TestStart:
         """A config that failed says why, and is not counted as repaired."""
         use_target(monkeypatch, spawn_targets.error_target)
         assert manager.repair_start(('a',))[0] is True
-        assert wait_for(lambda: REPAIR_NAME not in manager.state)
+        assert wait_for_end(manager) == '', capture.concat()
         assert capture.concat() == (
             'INFO | [ConfigRepair] Starting repair: 1 configs\n'
             'WARNING | [ConfigRepair] "a" failed: no such config file\n'
@@ -167,7 +203,7 @@ class TestStart:
         """Bytes that are not a result are a warning, never a crash."""
         use_target(monkeypatch, spawn_targets.garbage_target)
         assert manager.repair_start(('a',))[0] is True
-        assert wait_for(lambda: REPAIR_NAME not in manager.state)
+        assert wait_for_end(manager) == '', capture.concat()
         lines = capture.concat().splitlines()
         assert lines[0] == 'INFO | [ConfigRepair] Starting repair: 1 configs'
         assert lines[1].startswith('WARNING | [ConfigRepair] Unreadable result: ')
@@ -213,8 +249,7 @@ class TestStart:
         """A child that exits non-zero already answered what it repaired."""
         use_target(monkeypatch, spawn_targets.failing_target)
         assert manager.repair_start(('a',))[0] is True
-        assert wait_for(lambda: manager.state.get(REPAIR_NAME, None) is not None
-                        and manager.state[REPAIR_NAME].state == 'error')
+        assert wait_for_end(manager) == 'error', capture.concat()
         assert capture.concat().endswith(STOPPED.format(1))
         assert [result.config for result in manager.take_results()] == ['a']
 
@@ -226,7 +261,7 @@ class TestStart:
         place where the entry is imported the way a spawn child imports it.
         """
         assert manager.repair_start(()) == (True, 'Success')
-        assert wait_for(lambda: REPAIR_NAME not in manager.state)
+        assert wait_for_end(manager) == '', capture.concat()
         assert capture.concat() == (
             'INFO | [ConfigRepair] Starting repair: 0 configs\n'
             + STOPPED.format(0)
@@ -290,7 +325,7 @@ class TestClose:
         """A backend that shuts down mid-run leaves no outcome behind"""
         use_target(monkeypatch, spawn_targets.report_target)
         assert manager.repair_start(('a', 'b'))[0] is True
-        assert wait_for(lambda: REPAIR_NAME not in manager.state)
+        assert wait_for_end(manager) == '', capture.concat()
         # The run ended and the service never came for the results: the events
         # of two configs are still reachable from the manager
         assert len(manager._results) == 2
