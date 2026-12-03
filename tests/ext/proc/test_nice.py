@@ -34,7 +34,7 @@ class TestLoadPriorityFunctions:
 
     def test_takes_the_functions_of_the_platform_extension(self, monkeypatch):
         """psutil >= 7.1.2 keeps both functions in the platform extension"""
-        # No such module on psutil >= 7.1, and a None entry makes the import
+        # No such module on psutil >= 7.1.2, and a None entry makes the import
         # fail on the older releases that still ship it
         monkeypatch.setitem(sys.modules, 'psutil._psutil_posix', None)
         monkeypatch.setattr(psutil, '_psutil_posix', None, raising=False)
@@ -61,6 +61,13 @@ class TestLoadPriorityFunctions:
         get, set_ = nice.load_priority_functions(cext)
         assert get is cext_posix.getpriority
         assert set_ is cext_posix.setpriority
+
+    @pytest.mark.skipif(not psutil.WINDOWS, reason='only windows binds its own extension')
+    def test_windows_binds_the_platform_extension_directly(self):
+        """Windows has both functions in _psutil_windows on every release"""
+        import psutil._psutil_windows as cext
+        assert nice.nice_get is cext.proc_priority_get
+        assert nice.nice_set is cext.proc_priority_set
 
 
 class TestSetLowerProcessPriority:

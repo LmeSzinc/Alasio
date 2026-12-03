@@ -12,7 +12,9 @@ def load_priority_functions(cext):
     extension, which is the api those releases were tested with, so it is used
     whenever it is there. psutil >= 7.1.2 removed that extension and moved both
     functions into the C extension of each platform, where they are named
-    proc_priority_get() / proc_priority_set().
+    proc_priority_get() / proc_priority_set(). Only the posix platforms need
+    this lookup: `psutil._psutil_windows` has carried both functions under the
+    new names since psutil 5.9.3.
 
     Args:
         cext (module): C extension of the current platform, such as
@@ -31,7 +33,7 @@ def load_priority_functions(cext):
 if psutil.WINDOWS:
     import psutil._psutil_windows as cext
 
-    nice_get, nice_set = load_priority_functions(cext)
+    nice_get, nice_set = cext.proc_priority_get, cext.proc_priority_set
 
 elif psutil.LINUX:
     import psutil._psutil_linux as cext
