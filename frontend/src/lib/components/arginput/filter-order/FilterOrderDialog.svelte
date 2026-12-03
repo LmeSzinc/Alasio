@@ -62,6 +62,25 @@
     wasOpen = open;
   });
 
+  /**
+   * True once the dialog is on screen, the rows are mounted after that
+   *
+   * A filter value holds dozens of rows and every row registers itself as a
+   * draggable and a droppable, so mounting them all before the dialog is
+   * painted makes the click on the edit button wait for the whole list. The
+   * shell of the dialog is painted first, the rows join it on the next frame,
+   * the same as the dt="filter-regex" editor does (FilterRegexDialog.svelte).
+   */
+  let rowsReady = $state(false);
+  $effect(() => {
+    if (!open) {
+      rowsReady = false;
+      return;
+    }
+    const frame = requestAnimationFrame(() => (rowsReady = true));
+    return () => cancelAnimationFrame(frame);
+  });
+
   // The unused column is the rest of "option", it always follows the option
   // order, so a drag inside it has no visual effect. With secondary options
   // the column lists the primary items, a primary that is in the order (with
@@ -337,6 +356,9 @@
             <div class="flex min-h-16 items-center justify-center px-2 text-center text-xs text-muted-foreground">
               {t.Input.FilterOrderSelectedEmpty()}
             </div>
+          {:else if !rowsReady}
+            <!-- The list is filled on the frame after the dialog opens, so the
+                 click that opens it is not spent on the whole list -->
           {:else}
             <!-- The key carries the index: a repeated item is a legal row to
                  show (the value is blocked until one of its rows is
@@ -378,6 +400,8 @@
               <div class="flex min-h-16 items-center justify-center px-2 text-center text-xs text-muted-foreground">
                 {t.Input.FilterOrderUnusedEmpty()}
               </div>
+            {:else if !rowsReady}
+              <!-- The rows follow the shell, see the selected column -->
             {:else}
               <!-- Every block is one primary item of "option", in the option
                    order: a bare row when it declares no secondary options, a
@@ -409,6 +433,8 @@
             <div class="flex min-h-16 items-center justify-center px-2 text-center text-xs text-muted-foreground">
               {t.Input.FilterOrderUnusedEmpty()}
             </div>
+          {:else if !rowsReady}
+            <!-- The rows follow the shell, see the selected column -->
           {:else}
             {#each unused as item (item)}
               <FilterOrderItem

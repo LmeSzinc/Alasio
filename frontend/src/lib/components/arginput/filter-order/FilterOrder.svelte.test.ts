@@ -432,6 +432,24 @@ describe("TestFilterOrderDialog", () => {
     expect(columnLabels("unused")).toEqual(["Fleet-3", "Fleet-4", "Call Submarine"]);
   });
 
+  it("fills the rows on the frame after the dialog opens", async () => {
+    // The click that opens the dialog must not wait for the whole list: the
+    // shell (title, column headings, footer) is painted first, the rows follow
+    // on the next frame
+    const { target } = await mountArg(makeArg());
+    editButtons(target)[0].click();
+    await flushEffects();
+
+    expect(dialog()).not.toBeNull();
+    expect(dialog()!.textContent).toContain("Sortie order");
+    expect(selectedRows()).toHaveLength(0);
+    expect(columnLabels("unused")).toEqual([]);
+
+    await settle();
+    expect(columnLabels("selected")).toEqual(["Fleet-1", "Fleet-2", "Submarine"]);
+    expect(columnLabels("unused")).toEqual(["Fleet-3", "Fleet-4", "Call Submarine"]);
+  });
+
   it("removes an item to the unused column and adds it back at the end", async () => {
     const { target } = await mountArg(makeArg());
     await openDialog(target);
