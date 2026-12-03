@@ -120,6 +120,9 @@ class RestartManager(RestartStep):
         if self.current is not None and self.current.name == INIT_FLOW:
             self.current = None
             self.publish_view()
+            # no startup flow ever ran (and none will in this process): whatever
+            # waits for the startup must not wait for a flow that never comes
+            self.startup_completed.set()
             logger.warning('[Restart] The startup flow is not running, the backend has no '
                            'maintenance flow')
 
@@ -354,6 +357,12 @@ class RestartManager(RestartStep):
             except Exception as e:
                 logger.error(f'[Restart] Flow "{flow.name}" failed: {e}')
                 logger.exception(e)
+        if isinstance(flow, FlowStartup) and not self.frozen:
+            # The startup is over and this process keeps running: the work that
+            # waits for it (the repair of the configs) may go on. A startup that
+            # handed over set `frozen` instead and never sets this -- the next
+            # process announces a startup of its own
+            self.startup_completed.set()
         if not self.frozen and self.nursery is not None:
             # the slot is free, no handover published anything and the manager
             # still serves tasks: drain what was queued while the flow owned the

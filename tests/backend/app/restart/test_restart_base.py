@@ -489,6 +489,37 @@ class TestSlot:
         ]
 
 
+class TestStartupCompleted:
+    """The event a caller waits on to know the startup is over"""
+
+    def test_a_fresh_state_did_not_complete_a_startup(self):
+        """The backend waits for its own startup, not for one of a previous run."""
+        base = RestartBase()
+        assert base.startup_completed.is_set() is False
+
+    def test_reset_announces_a_new_startup(self):
+        """A reset state waits for the startup that is about to run."""
+        base = RestartBase()
+        base.startup_completed.set()
+        base.reset()
+        assert base.startup_completed.is_set() is False
+
+    @pytest.mark.trio
+    async def test_a_waiter_wakes_on_the_event(self, autojump_clock):
+        """The wait ends on the event, not after a delay."""
+        base = RestartBase()
+
+        async def finish():
+            await trio.sleep(5)
+            base.startup_completed.set()
+
+        async with trio.open_nursery() as nursery:
+            nursery.start_soon(finish)
+            started = trio.current_time()
+            await base.startup_completed.wait()
+            assert trio.current_time() - started == 5
+
+
 class TestHandoverIntent:
     """The freeze of the resume intent"""
 

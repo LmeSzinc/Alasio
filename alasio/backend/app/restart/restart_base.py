@@ -395,12 +395,18 @@ class RestartBase:
             reaches its nursery, and from the moment its teardown starts (the
             flows are being cancelled and joined: no flow is claimed, no view
             is pushed, no task is spawned then)
+        startup_completed (trio.Event): Set when the startup flow ended and the
+            process keeps running. A startup that handed over never sets it:
+            the process is being replaced and the next one announces its own
+            startup. The callers that cannot run before the configs of the
+            install are settled (the startup repair) wait on it
     """
 
     def __init__(self):
         self.current: "Optional[Flow]" = None
         self.frozen = False
         self.nursery = None
+        self.startup_completed = trio.Event()
 
     def reset(self):
         """
@@ -409,6 +415,10 @@ class RestartBase:
         self.current = None
         self.frozen = False
         self.nursery = None
+        # a fresh process announces its own startup: a caller waiting on the
+        # event of the old state must not read the end of a startup that is
+        # gone as the end of the one it waits for
+        self.startup_completed = trio.Event()
 
     # ------------------------------------------------------------------
     # Read side: the rpc layer, the worker manager and the Restart topic

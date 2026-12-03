@@ -336,6 +336,69 @@ class TestRun:
         assert manager.flow_name == ''
 
 
+class TestStartupCompleted:
+    """
+    The event the startup announces its end with.
+
+    The work that must not run before the configs of the install are settled
+    waits on it (the startup repair): the event says "the startup ended and this
+    process keeps running", so a startup that handed over never sets it.
+    """
+
+    @pytest.mark.trio
+    async def test_a_startup_that_ended_sets_it(self):
+        """The backend is idle: the work waiting for the startup may go on."""
+        async with trio.open_nursery() as nursery:
+            h = await Harness.start(nursery)
+            assert h.manager.startup_completed.is_set() is False
+            await h.run_idle()
+            assert h.manager.startup_completed.is_set() is True
+            nursery.cancel_scope.cancel()
+
+    @pytest.mark.trio
+    async def test_a_startup_that_restarts_never_sets_it(self, monkeypatch):
+        """A handover replaces the process: the new one announces its own."""
+
+        async def body_handover(self):
+            await trio.sleep(0)
+            # what the handover of the startup leaves behind: the resume intent
+            # is published and the process is being replaced
+            self.manager.frozen = True
+            self.manager.finished[self.name].set()
+
+        monkeypatch.setattr(FlowStartup, 'run', body_handover)
+        async with trio.open_nursery() as nursery:
+            h = await Harness.start(nursery)
+            await h.manager.finished['startup'].wait()
+            await trio.testing.wait_all_tasks_blocked()
+            assert h.manager.startup_completed.is_set() is False
+            nursery.cancel_scope.cancel()
+
+    @pytest.mark.trio
+    async def test_a_failed_startup_sets_it(self, monkeypatch):
+        """The backend keeps running after a failed startup: nothing restarts."""
+
+        async def broken(self):
+            self.manager.finished[self.name].set()
+            raise ValueError('the startup failed')
+
+        monkeypatch.setattr(FlowStartup, 'run', broken)
+        async with trio.open_nursery() as nursery:
+            h = await Harness.start(nursery)
+            await h.manager.finished['startup'].wait()
+            await trio.testing.wait_all_tasks_blocked()
+            assert h.manager.startup_completed.is_set() is True
+            nursery.cancel_scope.cancel()
+
+    @pytest.mark.trio
+    async def test_an_abandoned_startup_sets_it(self):
+        """No startup flow will ever run in this process."""
+        manager = FakeManager()
+        manager.enter_init()
+        manager.abandon_startup()
+        assert manager.startup_completed.is_set() is True
+
+
 async def _never(*args):
     """Task that does nothing (the manager is not running in that test)"""
 
