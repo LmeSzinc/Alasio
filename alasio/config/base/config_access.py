@@ -236,9 +236,6 @@ class AlasioConfigBaseAccess(AlasioConfigGenerated):
                     self.__dict__.pop(key, None)
             self._dict_row.clear()
             self._dict_group.clear()
-            # The next init_task() reads the table again: what a pass saw
-            # before says nothing about the rows of that snapshot
-            self._repair.release()
             self._config_cached = False
 
             if self._modified:
@@ -328,7 +325,8 @@ class AlasioConfigBaseAccess(AlasioConfigGenerated):
             # Repair beside the binding, not before it: the objects bound above
             # are the ones a pass would write, so the task does not wait for
             # the database. The constructor pass has no task yet and must not
-            # write, it only binds the global groups.
+            # write, it only binds the global groups. Only the first task start
+            # of this process hands the snapshot over, see WorkerRepair.
             if self.task:
                 self._repair.request(dict_row)
 

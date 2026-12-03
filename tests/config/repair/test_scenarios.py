@@ -91,6 +91,18 @@ class ScenarioBase(RepairTestBase):
         return capture.concat()
 
 
+class CountingMod(StubMod):
+    """A stub mod that records the models a pass resolves"""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.resolved = []
+
+    def get_group_model(self, file, cls):
+        self.resolved.append((file, cls))
+        return super().get_group_model(file, cls)
+
+
 class TestNoChange(ScenarioBase):
     """Nothing about the mod moved, so a pass has nothing to do"""
 
@@ -125,6 +137,28 @@ class TestNoChange(ScenarioBase):
         assert (result.scanned, result.checked, result.repaired) == (0, 0, 0)
         assert self.get('Main', 'Group') is None
         assert self.lines(passed) == ''
+
+    def test_a_group_without_a_row_never_resolves_its_model(self):
+        """A group the database does not record has nothing to validate"""
+        index = {'Main': StubTaskRef({
+            'Group': StubGroupRef('Main'),
+            'Other': StubGroupRef('Main', cls='Other'),
+            'Third': StubGroupRef('Main', cls='Third'),
+        })}
+        mod = CountingMod(index, models={
+            ('model.py', 'Group'): Group,
+            ('model.py', 'Other'): Group,
+            ('model.py', 'Third'): Group,
+        })
+        self.put('Main', 'Other', msgpack_encode(Group(Enable=True)))
+
+        passed = ConfigRepair(mod, CONFIG_NAME).run()
+
+        assert passed.checked == 1
+        # The two groups without a row never had their model loaded
+        assert mod.resolved == [('model.py', 'Other')]
+        assert self.get('Main', 'Group') is None
+        assert self.get('Main', 'Third') is None
 
     def test_an_empty_row_of_a_default_model_is_left_alone(self):
         """A group reset writes the empty map, and it reads as the default row"""

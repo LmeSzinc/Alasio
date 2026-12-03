@@ -300,8 +300,10 @@ class ConfigRepair:
             task = ref.task
             value = rows.get((task, group))
             if value is None:
-                # No row means every field is at its default already. Writing
-                # a row would create a setting nobody ever made.
+                # No row means every field is at its default already. There is
+                # nothing to validate, so the model of the group is not even
+                # resolved, and writing a row would create a setting nobody
+                # ever made.
                 continue
             self.checked += 1
             model = self.mod.get_group_model(file=ref.file, cls=ref.cls)

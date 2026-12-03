@@ -1,5 +1,5 @@
 """
-Repair the stored rows of one config in a thread of the worker process.
+Repair the stored rows of one config once per worker process.
 
 A worker starts a task with the values it has just read, and a repair writes
 back exactly those values: the read path replaces an argument it cannot
@@ -8,13 +8,20 @@ is therefore database hygiene, not preparation of the task, and it has no
 reason to hold the task start. This module runs the pass beside the task
 instead of before it.
 
+The pass runs once, at the first task the worker starts, and never again in
+that process. A later task start reads whatever the database then holds: a row
+that is broken again is still answered by the fallback of the read path, so a
+second write-back changes nothing a task does, and the process is not worth the
+extra lock on every task switch. The one pass covers every row of the config,
+not the groups of the task it happened to start with.
+
 The pass runs with ``compact=False``. A worker needs the rows it reads to be
 valid; rewriting a row that only differs in the bytes a writer would produce
 (a deleted arg, an entry restating a default) is the job of the background
-sweep, because doing it here would take the write lock on every task start for
-a row no reader can observe differently. The pass also never deletes: the
-worker hands over a snapshot of the rows it read, and telling a leftover from a
-live row needs a full table scan, which is the sweep's second job.
+sweep, because doing it here would take the write lock on a task start for a
+row no reader can observe differently. The pass also never deletes: the worker
+hands over a snapshot of the rows it read, and telling a leftover from a live
+row needs a full table scan, which is the sweep's second job.
 """
 from threading import Lock, Thread
 
@@ -24,13 +31,16 @@ from alasio.logger import logger
 
 class WorkerRepair:
     """
-    The repair of one config, run in a daemon thread of the worker process.
+    The repair of one config, run in a daemon thread at the first task start.
 
     The caller hands over the snapshot of the config table it already holds, so
     the pass never queries the table to find the rows: the worker read them to
     bind its groups anyway. A row that is already stored the way its model
-    writes it needs no lock at all, so a clean config costs a decode per row in
-    the background and nothing else.
+    writes it needs no lock at all, so a clean config costs one decode per row
+    in the background and nothing else.
+
+    Nothing of the snapshot stays here: the thread is dropped when it ends, and
+    a second task start does not hand the rows over again.
 
     Attributes:
         mod (ModBase): The mod that owns the config, provides the index and
@@ -46,70 +56,100 @@ class WorkerRepair:
         """
         self.mod = mod
         self.config_name = config_name
-        # Storage keys a settled pass has validated. Only the rows that
-        # appeared since are handed to the next pass.
-        self._checked = set()
-        # The running pass, None before the first request
+        # True once a pass was started: this process repairs its config once
+        self._started = False
+        # The running pass, None before the first request and after it ends
         self._thread = None
-        # Guards both fields: the pass settles in another thread while the
+        # Guards the fields above: the pass settles in another thread while the
         # caller may be asking for the next one
         self._lock = Lock()
 
     def request(self, rows):
         """
-        Validate the rows no pass has seen yet, in a daemon thread.
+        Repair the config from this snapshot, if this process has not done so.
 
         Returns immediately: the task starts with the values it has already
-        read, and those are the values the pass would write. At most one pass
-        runs at a time; a request that arrives while one is running is left to
-        the next task start, which finds the rows the running pass did not
-        cover.
+        read, and those are the values the pass would write. A request after
+        the first one starts nothing, whether the pass is running or done.
 
         Args:
             rows (dict[tuple[str, str], bytes]): The rows of the config table,
-                as the caller read them. The pending subset is copied here,
-                because the caller drops its snapshot on the next release().
+                as the caller read them. The dict is handed to the pass as it
+                is: the caller keeps its snapshot and drops it on release(),
+                and the thread drops its reference when the pass ends.
 
         Returns:
             bool: True when a pass was started.
         """
+        if self._started:
+            # The flag only ever goes from False to True, so a read outside the
+            # lock can answer for every start after the first one: the common
+            # case of a task switch never takes the lock
+            return False
         with self._lock:
-            if self._thread is not None and self._thread.is_alive():
-                # A second pass would validate the same rows and fight the
-                # first one for the same write lock
+            # A second caller can have read the flag before the first one set
+            # it, so the answer is taken again under the lock
+            if self._started:
                 return False
-            pending = {key: value for key, value in rows.items() if key not in self._checked}
-            if not pending:
-                return False
+            self._started = True
             self._thread = Thread(
-                target=self._run, args=(pending,),
+                target=self._run, args=(rows,),
                 name=f'ConfigRepair-{self.config_name}', daemon=True)
             self._thread.start()
             return True
 
-    def release(self):
+    def wait(self, timeout=None):
         """
-        Forget which rows were validated.
+        Wait for the pass that is running, if any.
 
-        Called when the caller drops the snapshot the rows were read into: the
-        next task start hands over the rows it reads then, whatever a pass saw
-        before.
+        Nothing in the runtime waits: the task starts with the values it has
+        already read, and the write-back is hygiene. This exists for a caller
+        that has to observe the write-back before it goes on, which is what a
+        test of this class does.
+
+        Args:
+            timeout (float): Seconds to wait, None to wait as long as the pass
+                runs.
+
+        Returns:
+            bool: True when no pass is running any more.
         """
         with self._lock:
-            self._checked.clear()
+            thread = self._thread
+        if thread is None:
+            return True
+        thread.join(timeout)
+        return not thread.is_alive()
 
     def _run(self, rows):
         """
-        Run one pass and write its events to the log of this process.
+        Run the one pass, then drop the rows it was handed.
 
-        A failure is logged and dropped: the values the task already holds are
-        the ones the pass would have written, so a repair that cannot run must
-        not take the task with it. The rows are not marked as checked then,
-        and the next task start tries again.
+        A failure is logged and dropped as well: the values the task already
+        holds are the ones the pass would have written, so a repair that cannot
+        run must not take the task with it. There is no retry: the next task
+        start reads the fallback value anyway.
 
         Args:
-            rows (dict[tuple[str, str], bytes]): The pending rows, owned by
-                this thread.
+            rows (dict[tuple[str, str], bytes]): The rows of the config table.
+        """
+        try:
+            self._repair(rows)
+        finally:
+            with self._lock:
+                # A thread object keeps the arguments it was started with, and
+                # those arguments hold the bytes of every row of the snapshot.
+                # The pass is done with them, and this process will not run
+                # another one, so the last reference to the whole config table
+                # goes with the thread
+                self._thread = None
+
+    def _repair(self, rows):
+        """
+        Run the pass and write its events to the log of this process.
+
+        Args:
+            rows (dict[tuple[str, str], bytes]): The rows of the config table.
         """
         try:
             repair = ConfigRepair(
@@ -121,8 +161,3 @@ class WorkerRepair:
         # line, and each event names its own reason
         for event in repair.events:
             event.log(self.config_name)
-        with self._lock:
-            # Rows that failed are checked too: a pass reached a verdict on
-            # them, and the next task start must not retry the same rows on
-            # every switch. release() is how that verdict is forgotten.
-            self._checked.update(rows)

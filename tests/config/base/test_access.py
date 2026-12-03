@@ -677,13 +677,14 @@ class TestSaveBroadcast:
 
 class TestRepairAtTaskStart:
     """
-    Test suite for the repair a worker runs when it starts a task
+    Test suite for the repair a worker runs at its first task start
 
     The values a task holds are the ones a pass writes, so the repair runs in a
     thread beside the task instead of holding its start. It validates every row
     of the config from the snapshot the worker already read, writes back what a
     reader would fall back on, and never deletes or compacts: those are the
-    jobs of the background sweep.
+    jobs of the background sweep. One pass per process is enough: a later task
+    start reads the same fallback value the read path already gives it.
     """
 
     TEST_CONFIG_NAME = ':memory:'
@@ -715,10 +716,7 @@ class TestRepairAtTaskStart:
     @staticmethod
     def wait(config):
         """Wait for the pass the last init_task() started"""
-        thread = config._repair._thread
-        assert thread is not None
-        thread.join(timeout=10)
-        assert not thread.is_alive()
+        assert config._repair.wait(timeout=10)
 
     def test_a_broken_row_is_repaired_after_the_task_started(self, config):
         """The task reads the value the pass writes, the write-back follows"""
@@ -829,19 +827,77 @@ class TestRepairAtTaskStart:
         assert capture.fd.any_contains(
             'Config data repair failed at ":memory:": database is locked')
 
-    def test_a_validated_row_is_not_handed_over_again(self, config):
-        """Only the rows that appeared since the last pass are checked"""
+    def test_the_second_task_start_does_not_repair_again(self, config, monkeypatch):
+        """One pass per worker process: a later start runs nothing"""
+        self.put('Main', 'Scheduler', b'not_msgpack_data')
+        passes = []
+        real_run = ConfigRepair.run
+
+        def run(self, rows=None):
+            passes.append(dict(rows))
+            return real_run(self, rows)
+
+        monkeypatch.setattr(ConfigRepair, 'run', run)
+
+        config.init_task('Main')
+        self.wait(config)
+        assert passes == [{('Main', 'Scheduler'): b'not_msgpack_data'}]
+        assert self.get('Main', 'Scheduler') == b'\x80'
+
+        # Even a snapshot read again does not start a second pass
+        config.release()
+        config.init_task('Main')
+        self.wait(config)
+        assert len(passes) == 1
+
+    def test_a_row_broken_after_the_pass_still_reads_as_the_fallback(self, config):
+        """A later break is answered by the read path, not by another pass"""
         self.put('Main', 'Scheduler', b'not_msgpack_data')
         config.init_task('Main')
         self.wait(config)
-        assert config._repair._checked == {('Main', 'Scheduler')}
 
-        # Nothing appeared since that pass
-        assert config._repair.request(config._dict_row) is False
-
-        # release() drops the snapshot, so the next start checks again
+        # Someone stores a value this process will never judge
+        self.put('Main', 'Scheduler', b'still_not_msgpack')
         config.release()
-        assert config._repair._checked == set()
+        config.init_task('Main')
+        self.wait(config)
+
+        # The task gets the same value a repair would have written, and the
+        # row is left as it is: a second pass is the sweep's job
+        assert config.Scheduler.Enable is False
+        assert self.get('Main', 'Scheduler') == b'still_not_msgpack'
+
+    def test_a_started_pass_answers_without_the_lock(self, config):
+        """A task switch must not wait for the pass that is still running"""
+        self.put('Main', 'Scheduler', b'not_msgpack_data')
+        config.init_task('Main')
+        self.wait(config)
+
+        lock = config._repair._lock
+        assert lock.acquire(timeout=5)
+        try:
+            # The lock is held here, so a request that needed it would block:
+            # the flag alone answers, and it only ever goes one way
+            answers = []
+            caller = threading.Thread(
+                target=lambda: answers.append(config._repair.request(config._dict_row)))
+            caller.start()
+            caller.join(timeout=5)
+            assert not caller.is_alive()
+            assert answers == [False]
+        finally:
+            lock.release()
+
+    def test_the_worker_keeps_no_copy_of_the_settings(self, config):
+        """The snapshot lives in the thread, which is gone when the pass ends"""
+        self.put('Main', 'Scheduler', b'not_msgpack_data')
+
+        config.init_task('Main')
+        self.wait(config)
+
+        assert config._repair._started is True
+        assert config._repair._thread is None
+        assert not any(isinstance(value, bytes) for value in vars(config._repair).values())
 
     def test_the_constructor_does_not_repair(self, example_mod):
         """A config without a task only binds: construction must not write"""
