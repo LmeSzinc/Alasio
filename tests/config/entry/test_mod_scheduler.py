@@ -217,20 +217,24 @@ class TestConflicts:
         assert capture.concat() == ''
 
 
+@pytest.fixture(scope='module')
+def mod():
+    """The index of ExampleMod, the one the repair pass runs on"""
+    return Mod(entry)
+
+
+@pytest.fixture(scope='module')
+def refs(mod):
+    """The refs of that index, built once for the module"""
+    with logger.mock_capture_writer() as capture:
+        refs = mod.list_repair_refs()
+    # No conflict in a generated index, nothing to report
+    assert capture.concat() == ''
+    return refs
+
+
 class TestExampleMod:
     """The index of ExampleMod, the one the repair pass runs on"""
-
-    @pytest.fixture(scope='class')
-    def mod(self):
-        return Mod(entry)
-
-    @pytest.fixture(scope='class')
-    def refs(self, mod):
-        with logger.mock_capture_writer() as capture:
-            refs = mod.list_repair_refs()
-        # No conflict in a generated index, nothing to report
-        assert capture.concat() == ''
-        return refs
 
     def test_every_declared_row_is_listed_once(self, mod, refs):
         """The result is the index, deduplicated, in declaration order"""
