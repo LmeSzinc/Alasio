@@ -2,6 +2,31 @@ import sys
 
 import psutil
 
+# Windows answers ERROR_PARTIAL_COPY (299) when ReadProcessMemory can only copy
+# part of the target process: the process is being created or terminated at that
+# moment, and the same read usually succeeds a moment later.
+# https://github.com/giampaolo/psutil/issues/875
+ERROR_PARTIAL_COPY = 299
+
+
+class PartialCopy(Exception):
+    """
+    A process answered ERROR_PARTIAL_COPY and its cmdline is worth reading again
+
+    ReadProcessMemory answers it while the target process is being created or
+    terminated, so the same read usually succeeds a moment later and the caller
+    may retry instead of dropping the process.
+    """
+
+    def __init__(self, pid):
+        """
+        Args:
+            pid (int): Process that answered ERROR_PARTIAL_COPY
+        """
+        super().__init__('process %s answered ERROR_PARTIAL_COPY' % pid)
+        self.pid = pid
+
+
 # psutil.Process.cmdline()
 if psutil.LINUX:
     import psutil._psutil_linux as cext
@@ -50,6 +75,10 @@ elif psutil.WINDOWS:
         # nothing else: both of its branches read the PEB first, and
         # use_peb=False raises "requires Windows 8.1+" below 8.1 on its own.
         # Without the retry the version has nothing left to decide.
+        # [MODIFIED] No retry_error_partial_copy here. ERROR_PARTIAL_COPY is
+        # retried by process_iter() after it has read the whole process table:
+        # that scan gives the process the few milliseconds it needs to leave
+        # the transition, without stalling the scan for up to one second.
         # [MODIFIED] No PY2 support
         return cext.proc_cmdline(pid, use_peb=True)
 
@@ -99,26 +128,53 @@ else:  # pragma: no cover
     raise NotImplementedError('platform %s is not supported' % sys.platform)
 
 
-def get_cmdline(pid):
+def get_cmdline(pid, raise_partial_copy=False):
     """
     Args:
         pid (int):
+        raise_partial_copy (bool): Raise PartialCopy instead of answering []
+            when the process is transiently unreadable. Defaults to False.
 
     Returns:
         list[str]: process cmdline or [] on error
+
+    Raises:
+        PartialCopy: If raise_partial_copy is True and the process answered
+            ERROR_PARTIAL_COPY, which is worth reading again
     """
     try:
         # This would be fast on psutil<=5.9.8 taking overall time 0.027s
         # but taking 0.39s on psutil>=6.0.0
         return cmdline(pid)
-    except (psutil.AccessDenied, psutil.NoSuchProcess, IndexError, OSError):
+    except Exception as e:
         # psutil.AccessDenied
         # NoSuchProcess: process no longer exists (pid=xxx)
         # ProcessLookupError: [Errno 3] assume no such process (originated from psutil_pid_is_running -> 0)
         # OSError: [WinError 87] 参数错误。: '(originated from ReadProcessMemory)'
+        # OverflowError: pid does not fit the pid type of the C binding
+        if raise_partial_copy and is_partial_copy_error(e):
+            raise PartialCopy(pid) from e
         return []
-    except Exception:
-        return []
+
+
+def is_partial_copy_error(error):
+    """
+    Check if an error means a transient, partially readable process
+
+    ERROR_PARTIAL_COPY is a Windows error and only Windows errors carry the
+    winerror field. errno is not a substitute: the C extension maps the Windows
+    error to an errno of its own, so a real partial copy reports errno 22 and a
+    process that fails for another reason could report some other value.
+
+    Args:
+        error (Exception): Error raised by cmdline()
+
+    Returns:
+        bool: True if the cmdline is worth reading again
+    """
+    if not psutil.WINDOWS:
+        return False
+    return getattr(error, 'winerror', None) == ERROR_PARTIAL_COPY
 
 
 def get_executable(pid):

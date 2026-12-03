@@ -21,7 +21,7 @@ import psutil
 import pytest
 
 from alasio.ext.proc import cmd as cmd_module
-from alasio.ext.proc.cmd import get_cmdline, get_executable
+from alasio.ext.proc.cmd import ERROR_PARTIAL_COPY, PartialCopy, get_cmdline, get_executable, is_partial_copy_error
 
 pytestmark = pytest.mark.parallel
 
@@ -29,6 +29,37 @@ pytestmark = pytest.mark.parallel
 # The middle one does not fit the DWORD the windows binding takes, the last one
 # fits no pid type at all: both have to be an error of the lookup, not of the scan.
 MISSING_PIDS = [0x7FFFFFFF, 2 ** 31 + 5, 10 ** 20]
+
+
+class FakeWindowsError(Exception):
+    """
+    An exception shaped like the one the windows C extension raises
+
+    OSError carries winerror on windows only, so a real OSError cannot express
+    it on the platform that runs the tests.
+    """
+
+    def __init__(self, winerror):
+        """
+        Args:
+            winerror (int): Error code the windows api answered
+        """
+        super().__init__(winerror)
+        self.winerror = winerror
+
+
+@pytest.fixture
+def windows(monkeypatch):
+    """
+    Make the module believe it runs on windows
+
+    ERROR_PARTIAL_COPY only exists there, so the tests driving it have to say
+    which platform they run as instead of depending on the machine.
+
+    Args:
+        monkeypatch (pytest.MonkeyPatch): Fixture of pytest
+    """
+    monkeypatch.setattr(cmd_module, 'psutil', SimpleNamespace(WINDOWS=True))
 
 
 class FakeOpenText:
@@ -90,6 +121,8 @@ class TestGetCmdline:
         # [WinError 87] of ReadProcessMemory, [Errno 3] of psutil_pid_is_running
         OSError(3, 'No such process'),
         PermissionError(13, 'Permission denied'),
+        # [WinError 299] of ReadProcessMemory, a transient partial read
+        FakeWindowsError(ERROR_PARTIAL_COPY),
         # Anything else the platform raises, the scan must survive it
         RuntimeError('unexpected'),
     ])
@@ -99,6 +132,87 @@ class TestGetCmdline:
 
         monkeypatch.setattr(cmd_module, 'cmdline', cmdline)
         assert get_cmdline(1234) == []
+
+
+class TestGetCmdlineRaisePartialCopy:
+    """Tests for the flag that reports a transiently unreadable process."""
+
+    @pytest.fixture
+    def failing(self, monkeypatch):
+        """
+        Replace the platform cmdline() with one that raises
+
+        Args:
+            monkeypatch (pytest.MonkeyPatch): Fixture of pytest
+
+        Returns:
+            callable: Installs the error and answers it
+        """
+        def install(error):
+            def cmdline(pid):
+                raise error
+
+            monkeypatch.setattr(cmd_module, 'cmdline', cmdline)
+            return error
+
+        return install
+
+    def test_answers_an_empty_cmdline_by_default(self, windows, failing):
+        failing(FakeWindowsError(ERROR_PARTIAL_COPY))
+        assert get_cmdline(1234) == []
+
+    def test_raises_when_asked(self, windows, failing):
+        error = failing(FakeWindowsError(ERROR_PARTIAL_COPY))
+        with pytest.raises(PartialCopy) as info:
+            get_cmdline(1234, raise_partial_copy=True)
+        assert info.value.pid == 1234
+        assert info.value.__cause__ is error
+
+    @pytest.mark.parametrize('error', [
+        # A process owned by another user, never retryable
+        psutil.AccessDenied(pid=1),
+        # A process that died between the pid list and the lookup
+        psutil.NoSuchProcess(pid=1),
+        # Another windows error of ReadProcessMemory
+        FakeWindowsError(87),
+        # errno 299 belongs to another error space, not to a partial copy
+        OSError(ERROR_PARTIAL_COPY, 'Only part of a read was completed'),
+        # Anything else the platform raises, the scan must survive it
+        RuntimeError('unexpected'),
+    ])
+    def test_other_errors_are_still_dropped(self, windows, failing, error):
+        failing(error)
+        assert get_cmdline(1234, raise_partial_copy=True) == []
+
+    def test_a_platform_without_the_error_never_raises(self, monkeypatch, failing):
+        """errno 299 on another platform is a different error"""
+        monkeypatch.setattr(cmd_module, 'psutil', SimpleNamespace(WINDOWS=False))
+        failing(FakeWindowsError(ERROR_PARTIAL_COPY))
+        assert get_cmdline(1234, raise_partial_copy=True) == []
+
+
+class TestIsPartialCopyError:
+    """Tests for the classification of a retryable read error."""
+
+    def test_a_partial_copy_on_windows(self, windows):
+        assert is_partial_copy_error(FakeWindowsError(ERROR_PARTIAL_COPY))
+
+    def test_another_windows_error(self, windows):
+        assert not is_partial_copy_error(FakeWindowsError(87))
+
+    @pytest.mark.parametrize('error', [
+        psutil.AccessDenied(pid=1),
+        psutil.NoSuchProcess(pid=1),
+        OSError(ERROR_PARTIAL_COPY, 'Only part of a read was completed'),
+        OSError(13, 'Access is denied'),
+        ValueError('unexpected'),
+    ])
+    def test_other_errors_are_not_a_partial_copy(self, windows, error):
+        assert not is_partial_copy_error(error)
+
+    def test_is_never_a_partial_copy_on_another_platform(self, monkeypatch):
+        monkeypatch.setattr(cmd_module, 'psutil', SimpleNamespace(WINDOWS=False))
+        assert not is_partial_copy_error(FakeWindowsError(ERROR_PARTIAL_COPY))
 
 
 class TestGetExecutable:
@@ -244,5 +358,11 @@ class TestWindowsCmdline:
     def test_a_process_of_another_user_is_dropped_without_a_retry(self, recording, error):
         """The missing use_peb=False call is the documented gap, not a bug"""
         calls = recording(error)
+        assert get_cmdline(1234) == []
+        assert calls == [(1234, True)]
+
+    def test_a_partial_copy_is_not_retried_inside_cmdline(self, recording):
+        """The retry belongs to process_iter(), cmdline() reads once"""
+        calls = recording(FakeWindowsError(ERROR_PARTIAL_COPY))
         assert get_cmdline(1234) == []
         assert calls == [(1234, True)]
