@@ -27,8 +27,10 @@ platform at import time, and its body is the only call the class method makes:
 BSD answers the system wide table from the C extension directly, so it has no
 per-process reader and a refused table cannot be recovered there.
 
-This module is deliberately not exported by `alasio.ext.proc.__init__`: it has
-no caller in the repository yet, and the export is decided when one arrives.
+This module is exported by `alasio.ext.proc.__init__` as `iter_listening_pid`:
+it is the function of the module a caller is meant to use. The parsing and the
+listen check stay private, and `process_connections()` stays importable from
+this module for a caller that wants the sockets of one process.
 """
 import ipaddress
 import socket
@@ -79,7 +81,7 @@ else:  # pragma: no cover
     raise NotImplementedError('platform %s is not supported' % sys.platform)
 
 
-def parse_address(address):
+def _parse_address(address):
     """
     Split an "ip:port" address into an ip address and a port
 
@@ -129,7 +131,7 @@ def parse_address(address):
     return ip, port
 
 
-def is_listening(conn):
+def _is_listening(conn):
     """
     Check if a connection row is a socket that owns its local port
 
@@ -164,7 +166,7 @@ def _owns_address(conn, ip, port):
     # A unix socket has a path instead of an ip and a port
     if getattr(laddr, 'port', None) != port:
         return False
-    if not is_listening(conn):
+    if not _is_listening(conn):
         return False
     try:
         listen_ip = ipaddress.ip_address(laddr.ip)
@@ -245,7 +247,7 @@ def iter_listening_pid(address, kind='inet'):
         psutil.AccessDenied: If the platform refuses the socket table and has
             no per-process reader to fall back on
     """
-    ip, port = parse_address(address)
+    ip, port = _parse_address(address)
     if kind not in conn_tmap:
         raise ValueError('Invalid kind "%s", valid ones are: %s' % (kind, ', '.join(sorted(conn_tmap))))
     try:

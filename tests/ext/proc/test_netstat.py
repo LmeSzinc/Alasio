@@ -19,6 +19,9 @@ the fallback of a platform that refuses the system wide table must not build
 one either. `process_connections()` is bound at import time, so its branches and
 the fallback built on them are driven by loading the module again on a fake
 platform, the same way the other modules of the package are tested.
+
+The parse and the listen check are private helpers: only iter_listening_pid() is
+the public api of the module, and it is the one the package exports.
 """
 import importlib.util
 import socket
@@ -29,7 +32,7 @@ import psutil
 import pytest
 
 from alasio.ext.proc import netstat as netstat_module
-from alasio.ext.proc.netstat import iter_listening_pid, parse_address
+from alasio.ext.proc.netstat import _parse_address, iter_listening_pid
 
 pytestmark = pytest.mark.parallel
 
@@ -201,7 +204,7 @@ def netstat_on(monkeypatch):
 
 
 class TestParseAddress:
-    """Tests for parse_address()."""
+    """Tests for _parse_address()."""
 
     @pytest.mark.parametrize('address, expected_ip, expected_port', [
         ('127.0.0.1:5555', '127.0.0.1', 5555),
@@ -218,7 +221,7 @@ class TestParseAddress:
     def test_parses_an_address(self, address, expected_ip, expected_port):
         import ipaddress
 
-        ip, port = parse_address(address)
+        ip, port = _parse_address(address)
         assert ip == ipaddress.ip_address(expected_ip)
         assert port == expected_port
 
@@ -240,7 +243,7 @@ class TestParseAddress:
     ])
     def test_refuses_a_malformed_address(self, address):
         with pytest.raises(ValueError):
-            parse_address(address)
+            _parse_address(address)
 
     def test_the_error_is_raised_at_call_time(self, system):
         """The caller wraps the call, not the iteration, so this may not be lazy"""
@@ -583,3 +586,21 @@ class TestAvoidsTheProcessWrapper:
         module, _ = netstat_on(platform, processes={1234: []}, linux=lambda kind, pid: [],
                                macos=lambda pid, families, types: [])
         assert module.process_connections(1234, 'inet') == []
+
+
+class TestPackageExport:
+    """The package exports the function a caller is meant to use."""
+
+    def test_the_package_exports_the_function(self):
+        import alasio.ext.proc as proc
+
+        assert proc.iter_listening_pid is iter_listening_pid
+        assert 'iter_listening_pid' in proc.__all__
+
+    def test_the_package_exports_nothing_else_of_the_module(self):
+        """The parsing and the listen check are helpers of the module"""
+        import alasio.ext.proc as proc
+
+        assert not hasattr(proc, 'parse_address')
+        assert not hasattr(proc, 'is_listening')
+        assert not hasattr(proc, 'process_connections')

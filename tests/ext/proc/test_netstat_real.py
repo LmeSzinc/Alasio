@@ -17,7 +17,7 @@ import sys
 
 import pytest
 
-from alasio.ext.proc.netstat import is_listening, iter_listening_pid, process_connections
+from alasio.ext.proc.netstat import _is_listening, iter_listening_pid, process_connections
 
 pytestmark = pytest.mark.parallel
 
@@ -143,7 +143,7 @@ class TestProcessConnectionsOfThisProcess:
         connections = process_connections(os.getpid(), 'inet')
         assert connections
         assert any(
-            getattr(conn.laddr, 'port', None) == port and is_listening(conn)
+            getattr(conn.laddr, 'port', None) == port and _is_listening(conn)
             for conn in connections
         )
 
