@@ -130,6 +130,15 @@ class TestStart:
             + STOPPED.format(0)
         )
 
+    def test_the_jobs_are_not_kept_after_the_spawn(self, manager, monkeypatch, capture):
+        """The names are the input of one spawn, not a state of the manager"""
+        use_target(monkeypatch, spawn_targets.report_target)
+        assert manager.repair_start(('a', 'b'))[0] is True
+        # The child was built and started before repair_start returned
+        assert manager._jobs == ()
+        assert wait_for(lambda: REPAIR_NAME not in manager.state)
+        assert manager._jobs == ()
+
     def test_the_results_are_kept_for_the_service(self, manager, monkeypatch, capture):
         """The manager holds the outcome of the run until it is taken once."""
         use_target(monkeypatch, spawn_targets.report_target)
@@ -194,6 +203,8 @@ class TestStart:
         started, reason = manager.repair_start(('a',))
         assert started is False
         assert reason == 'cannot create process'
+        # The names went nowhere, so the manager does not keep them either
+        assert manager._jobs == ()
         assert manager.state[REPAIR_NAME].state == 'error'
         assert capture.concat().endswith(
             'WARNING | [ConfigRepair] Failed to start: cannot create process\n')
@@ -274,6 +285,20 @@ class TestClose:
         """A backend that never repaired anything closes cleanly."""
         manager.close()
         assert manager.state == {}
+
+    def test_close_drops_the_results_nobody_took(self, manager, monkeypatch, capture):
+        """A backend that shuts down mid-run leaves no outcome behind"""
+        use_target(monkeypatch, spawn_targets.report_target)
+        assert manager.repair_start(('a', 'b'))[0] is True
+        assert wait_for(lambda: REPAIR_NAME not in manager.state)
+        # The run ended and the service never came for the results: the events
+        # of two configs are still reachable from the manager
+        assert len(manager._results) == 2
+
+        manager.close()
+
+        assert manager._results == []
+        assert manager.take_results() == []
 
 
 class TestSingleton:

@@ -570,6 +570,17 @@ class TestPassIsTheResult(PassTestBase):
         repair.events.clear()
         assert len(result.events) == 2
 
+    def test_the_scan_state_is_dropped_after_the_transaction(self):
+        """The plans are the input of the transaction, not an outcome of the pass"""
+        self.put('Main', 'Group', msgpack_encode({'Enable': 'yes'}))
+        self.put('Main', 'Gone', msgpack_encode({'Enable': True}))
+        repair = ConfigRepair(self.mod(), CONFIG_NAME).run()
+
+        assert (repair.plans, repair.orphans) == ([], [])
+        # What the pass did stays on it
+        assert (repair.repaired, repair.removed) == (1, 1)
+        assert [event.group for event in repair.events] == ['Group', 'Gone']
+
 
 class TestCompaction(PassTestBase):
     """A valid row stored the way no writer writes it today"""

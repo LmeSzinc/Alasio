@@ -360,6 +360,22 @@ class ConfigRepair:
         """
         if not self.plans and not self.orphans:
             return
+        try:
+            self._settle_rows()
+        finally:
+            # The plans and the leftovers are the input of that transaction, not
+            # a state of the pass: what it did is already on the counters and the
+            # events. Keeping them would keep the bytes and the models of every
+            # planned row alive for as long as the caller holds the pass
+            self.plans = []
+            self.orphans = []
+
+    def _settle_rows(self):
+        """
+        Run the one transaction of this pass, and fold it into the counters.
+
+        Called by settle() only, which drops the plans afterwards.
+        """
         done = []
         leftovers = []
         try:

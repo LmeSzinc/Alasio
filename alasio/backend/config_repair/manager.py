@@ -49,13 +49,17 @@ class ConfigRepairManager(WorkerManager):
     def __init__(self):
         super().__init__()
         # Jobs handed to the child. Written under the lock before the spawn and
-        # read by _spawn_process, then never used again
+        # read by _spawn_process; the spawn copies them, so repair_start() drops
+        # them as soon as the process exists
         self._jobs = ()
         # Results of the run in flight, appended by the recv thread in the order
         # the child sent them and taken by take_results. One per config, because
         # a job is a config and a config is repaired once per run
         self._results = []
         self._results_lock = threading.Lock()
+        # Set by close(): a manager that is going away does not collect a result
+        # that arrives while it shuts down
+        self._closed = False
 
     def repair_start(self, jobs, project_root=''):
         """
@@ -84,6 +88,7 @@ class ConfigRepairManager(WorkerManager):
             self._jobs = tuple(jobs)
             with self._results_lock:
                 self._results = []
+                self._closed = False
             state.pending_restart = False
             child_conn = self._mark_starting_locked(state)
 
@@ -96,6 +101,11 @@ class ConfigRepairManager(WorkerManager):
             # state: the repair is maintenance, a spawn that fails is a warning
             logger.warning(f'[ConfigRepair] Failed to start: {e}')
             return False, str(e)
+        finally:
+            # The child was built with the tuple as it was at that moment and
+            # the spawn pickled it before start() returned, so the names of the
+            # run are the input of one spawn, not a state of this manager
+            self._jobs = ()
 
     def _spawn_process(self, mod, config, child_conn, project_root='', mod_root='', path_main=''):
         """
@@ -155,12 +165,17 @@ class ConfigRepairManager(WorkerManager):
         if result is None:
             return
         with self._results_lock:
-            self._results.append(result)
+            if not self._closed:
+                self._results.append(result)
         result.log()
 
     def take_results(self):
         """
-        Pop the results of the last run.
+        Pop the results of the last run: taking them is dropping them.
+
+        A result is a one-shot outcome, not a state of the manager. The list is
+        swapped for an empty one, so the events of every config of the run stop
+        being reachable from here as soon as the caller has them.
 
         Returns:
             list[ConfigRepairResult]: One per config that answered, in the order
@@ -169,6 +184,21 @@ class ConfigRepairManager(WorkerManager):
         with self._results_lock:
             results, self._results = self._results, []
             return results
+
+    def close(self):
+        """
+        Stop the child, and drop what the run left behind.
+
+        The inherited close() terminates the process; this class adds the two
+        pieces that belong to one run rather than to the manager -- the names
+        handed to the child and the results nobody took, which is exactly the
+        case of a backend that shuts down while the repair runs.
+        """
+        super().close()
+        with self._results_lock:
+            self._closed = True
+            self._results = []
+        self._jobs = ()
 
 
 CONFIG_REPAIR_MANAGER = ConfigRepairManager()
