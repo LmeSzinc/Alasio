@@ -444,12 +444,32 @@ class TestMain:
 
 class TestSetLowestPriority:
     """
-    The process really is lowered, and a platform that cannot do it still runs.
+    The process is lowered where that can be taken back, and nowhere else.
 
-    What matters here is that the request is made and that its absence is not an
-    error; whether the platform honours it is the job of the platform tests and
-    of the CI matrix, not of a line of the backend log.
+    What matters here is that the request is made where it is reversible and that
+    its absence is not an error; whether the platform honours it is the job of
+    the platform tests and of the CI matrix, not of a line of the backend log.
     """
+
+    @pytest.fixture(autouse=True)
+    def platform(self, monkeypatch):
+        """
+        Run the cases below as windows, the only platform that is lowered.
+
+        A posix system cannot raise its own nice value back, so the repair keeps
+        the priority it inherited there and none of the calls below is made;
+        TestThePlatform is the other half of the contract.
+
+        Returns:
+            callable: Takes the value psutil.WINDOWS should answer
+        """
+        import psutil
+
+        def install(is_windows):
+            monkeypatch.setattr(psutil, 'WINDOWS', is_windows)
+
+        install(True)
+        return install
 
     def test_it_lowers_the_process(self, monkeypatch):
         calls = []
@@ -492,14 +512,13 @@ class TestSetLowestPriority:
         assert calls == []
 
     def test_a_restore_the_platform_refuses_is_ignored(self, monkeypatch):
-        """A posix process cannot raise its own nice value without privilege"""
+        """The run already holds what it did, the priority is not the run"""
         from alasio.ext.proc import nice
 
         def refuse(pid, value):
-            raise PermissionError('nice requires privilege')
+            raise PermissionError('priority requires privilege')
 
         monkeypatch.setattr(nice, 'nice_set', refuse)
-        # The run already holds what it did, the priority is not the run
         runner_module.restore_priority(32)
 
     def test_a_platform_without_the_abstraction(self, monkeypatch):
@@ -509,3 +528,43 @@ class TestSetLowestPriority:
         assert runner_module.set_lowest_priority() is None
         # ...and a priority nobody lowered needs no restore
         runner_module.restore_priority(None)
+
+
+class TestThePlatform:
+    """Which platforms are lowered at all"""
+
+    def test_a_posix_platform_keeps_its_priority(self, monkeypatch):
+        """
+        A posix process cannot hand a nice value back, so it is never taken
+
+        The repair would stay starved for the rest of its life, its own exit
+        included, and the manager stops a child that is still there half a
+        second after its pipe ended and records that stop as a failure.
+        """
+        import psutil
+
+        from alasio.ext.proc import nice
+
+        calls = []
+        monkeypatch.setattr(psutil, 'WINDOWS', False)
+        monkeypatch.setattr(nice, 'nice_get', lambda pid: calls.append('get') or 0)
+        monkeypatch.setattr(
+            nice, 'set_lowest_process_priority', lambda: calls.append('set') or (True, None))
+
+        assert runner_module.set_lowest_priority() is None
+        assert calls == []
+
+    def test_windows_is_lowered(self, monkeypatch):
+        """The strict scheduler of windows is what makes the request necessary"""
+        import psutil
+
+        from alasio.ext.proc import nice
+
+        calls = []
+        monkeypatch.setattr(psutil, 'WINDOWS', True)
+        monkeypatch.setattr(nice, 'nice_get', lambda pid: 0x20)
+        monkeypatch.setattr(
+            nice, 'set_lowest_process_priority', lambda: calls.append('set') or (True, None))
+
+        assert runner_module.set_lowest_priority() == 0x20
+        assert calls == ['set']

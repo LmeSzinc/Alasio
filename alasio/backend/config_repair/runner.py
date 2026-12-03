@@ -159,11 +159,26 @@ def _repair_config(config_name):
 
 def set_lowest_priority():
     """
-    Lower the priority of this process, best effort.
+    Lower the priority of this process for the run, and answer what to restore.
 
     The repair is maintenance: when something else wants the CPU -- the game
-    script, the GUI, the video decode -- that something else runs first. Whether
-    a platform actually applies the request is a question for the platform tests
+    script, the GUI, the video decode -- that something else runs first. The
+    request is only made where it can be taken back, which is Windows:
+
+    - Windows schedules by strict priority, so a process of the idle class gets
+      no CPU at all while anything else is runnable. Lowering is what makes the
+      repair yield there, and the class it had can be set again without
+      privilege (restore_priority()).
+    - A posix process cannot raise its own nice value back without privilege, so
+      lowering it there is one-way. A repair left at nice 19 for the rest of its
+      life is not only slower than it has to be: the manager reads the end of
+      the pipe as the end of the run and stops a child that is still there half
+      a second later, recording that stop as a failure, and a starved process
+      cannot exit inside that window. The share based scheduler of posix
+      interleaves the repair with everything else on its own, so it keeps the
+      priority it inherited.
+
+    Whether the platform applies the request is a question for the platform tests
     and the CI matrix, not for this process: a platform that refuses still
     repairs correctly, only at the priority it inherited, and there is nothing
     useful this process could do about it at runtime.
@@ -174,10 +189,14 @@ def set_lowest_priority():
             is nothing to restore.
     """
     try:
+        import psutil
+
         from alasio.ext.proc.nice import nice_get, set_lowest_process_priority
     except Exception:
         # Importing the abstraction is what breaks on some platforms / psutil
         # versions, and that is not a reason not to repair
+        return None
+    if not psutil.WINDOWS:
         return None
     try:
         saved = nice_get(os.getpid())
@@ -200,9 +219,8 @@ def restore_priority(saved):
     the close of the pipe and the exit status of a child whose work had already
     ended, against 0.06s once the priority is handed back.
 
-    Nothing here is an error. A posix system refuses to raise its own nice value
-    without privilege, and the process keeps the value it was given: share based
-    scheduling still runs it, unlike the idle class of windows.
+    Only Windows reaches this, see set_lowest_priority(). Nothing here is an
+    error: the run already holds what it did, and the priority is not the run.
 
     Args:
         saved ("Optional[int]"): Priority answered by set_lowest_priority()
