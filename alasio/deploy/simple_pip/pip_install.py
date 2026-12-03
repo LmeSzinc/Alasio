@@ -308,6 +308,12 @@ class SimplePip:
         running interpreter is the fallback source of the launcher, for a
         target environment built without pip.
 
+        The launcher is read from the environment, so the cache lives as long
+        as the environment does not change: install() and uninstall() drop it
+        when they change the files of the environment (see
+        _environment_changed), the next installation reads the launcher of
+        the environment as it is then.
+
         Returns:
             EntryScripts: The generator of the scripts of every installation
                 of this environment
@@ -320,6 +326,20 @@ class SimplePip:
             pointer_size=self.pointer_size,
             version_info=self.version_info,
         )
+
+    def _environment_changed(self):
+        """
+        Drop what this installer read from the environment and is now stale.
+
+        The entry scripts hold the launcher of distlib read from the
+        site-packages of the environment: an installation replaces the files
+        of a distribution, and a distribution may be pip itself, whose copy of
+        distlib provides the launcher. The next access builds the entry
+        scripts again, so the launcher of a later installation is the one the
+        environment holds after this change, and a launcher an earlier read
+        found missing is looked for again.
+        """
+        cached_property.pop(self, 'entry_scripts')
 
     @property
     def dist_info(self) -> "dict[str, PathStr]":
@@ -390,6 +410,8 @@ class SimplePip:
         if result is None:
             return False
         files, folders = result
+        # The files of the environment changed, a launcher read before is stale
+        self._environment_changed()
         logger.info(f'Uninstalled {name}: {files} files, {folders} folders removed')
         return True
 
@@ -418,8 +440,8 @@ class SimplePip:
         are generated the way pip generates them: a script that names the
         interpreter of the environment on POSIX, an executable built on the
         launcher of distlib on Windows, read from the environment (see
-        scripts.py). An environment without a launcher is reported and the
-        scripts of the wheel are not generated, the files of the wheel are
+        entry_scripts.py). An environment without a launcher is reported and
+        the scripts of the wheel are not generated, the files of the wheel are
         installed all the same.
 
         The .py files are compiled by the interpreter of the environment, the
@@ -448,6 +470,10 @@ class SimplePip:
                 'No cache tag of the target interpreter, the pyc files of an '
                 'installation are named after it: create the installer with '
                 'SimplePip.from_python() or SimplePip.from_current()')
+        # The entry scripts are read from the environment as it is now: what
+        # an earlier access read (a launcher, or a launcher that was missing)
+        # is not used to install this wheel
+        self._environment_changed()
         wheel = PathStr.new(wheel)
         with THREAD_POOL.wait_jobs() as pool:
             with zipfile.ZipFile(wheel, 'r') as zf:
@@ -502,6 +528,9 @@ class SimplePip:
         record.add_content(f'{dist_info_folder}/RECORD', None)
         record_file = self.site_packages / dist_info_folder / 'RECORD'
         record_file.file_write(record.dump_bytes())
+        # The files of the environment changed, a launcher read before (or
+        # found missing then) is stale for the next installation
+        self._environment_changed()
         logger.info(f'Successfully installed {package_name}')
 
     @staticmethod

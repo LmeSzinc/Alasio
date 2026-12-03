@@ -846,6 +846,65 @@ demo-1.0.dist-info/top_level.txt,sha256=65wmuu5H8Z5Jk6d7ypNtD_CeNVqC09t5vxVOv_Go
         with pytest.raises(FileNotFoundError):
             SimplePip(site_packages(fs)).install('/w/demo-1.0-py3-none-any.whl')
 
+    def test_entry_scripts_cache_cleared_before_planning(self, fs, pyc_compile):
+        """An installation never plans with entry scripts read before it started."""
+        site = site_packages(fs)
+        pip = SimplePip(site)
+        cached = pip.entry_scripts
+        wheel = build_wheel('/w/demo-1.0-py3-none-any.whl', {'demo/__init__.py': b''}, dist_info=False)
+        with pytest.raises(ValueError, match='expected 1 .dist-info directory'):
+            pip.install(wheel)
+        assert pip.entry_scripts is not cached
+
+    def test_entry_scripts_cache_cleared_after_install(self, fs, pyc_compile):
+        """The entry scripts of the environment are rebuilt after an installation."""
+        site = site_packages(fs)
+        pip = SimplePip(site)
+        cached = pip.entry_scripts
+        wheel = build_wheel('/w/demo-1.0-py3-none-any.whl', {'demo/__init__.py': b'a = 1\n'})
+        pip.install(wheel)
+        assert pip.entry_scripts is not cached
+        # The rebuilt instance is cached again for the next installation
+        assert pip.entry_scripts is pip.entry_scripts
+
+    def test_entry_scripts_launcher_found_after_install(self, fs, pyc_compile, monkeypatch):
+        """A launcher the environment gains with an installation is read again."""
+        monkeypatch.setattr('alasio.deploy.simple_pip.python_probe.WINDOWS', True)
+        site = abs_path(fs, '/env/Lib/site-packages')
+        pip = SimplePip(site, platform='win-amd64', pointer_size=8)
+        # Nothing provides a launcher before the installation, the answer is cached
+        assert pip.entry_scripts.launchers == {
+            'console_scripts': None, 'gui_scripts': None,
+        }
+        # A wheel ships the copy of distlib pip vendors, pip's own wheel does
+        wheel = build_wheel('/w/demo-1.0-py3-none-any.whl', {
+            'pip/_vendor/distlib/t64.exe': b'launcher-t',
+            'pip/_vendor/distlib/w64.exe': b'launcher-w',
+            'demo/__init__.py': b'a = 1\n',
+        })
+        pip.install(wheel)
+        assert pip.entry_scripts.launchers == {
+            'console_scripts': b'launcher-t', 'gui_scripts': b'launcher-w',
+        }
+
+    def test_entry_scripts_cache_cleared_after_uninstall(self, fs, pyc_compile):
+        """The entry scripts of the environment are rebuilt after an uninstallation."""
+        site = site_packages(fs)
+        wheel = build_wheel('/w/demo-1.0-py3-none-any.whl', {'demo/__init__.py': b'a = 1\n'})
+        pip = SimplePip(site)
+        pip.install(wheel)
+        cached = pip.entry_scripts
+        assert pip.uninstall('demo') is True
+        assert pip.entry_scripts is not cached
+
+    def test_entry_scripts_cache_kept_when_nothing_removed(self, fs):
+        """An uninstallation of a package that is not installed changes nothing."""
+        site = site_packages(fs)
+        pip = SimplePip('python.exe', site)
+        cached = pip.entry_scripts
+        assert pip.uninstall('demo') is False
+        assert pip.entry_scripts is cached
+
     def test_uninstall(self, fs, pyc_compile):
         """Uninstalling removes every installed file, the summary of it is logged."""
         site = site_packages(fs)
