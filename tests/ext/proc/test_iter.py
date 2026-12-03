@@ -8,9 +8,9 @@ process that is being created or terminated may answer ERROR_PARTIAL_COPY, so it
 is read again after the rest of the table instead of stalling the walk. The
 windows side of the walk has filters of its own (the idle processes and the
 conhost processes of the session), so the two branches are driven with a fake
-process table instead of being left to whichever platform runs the suite.
+process table instead of being left to whichever platform runs the suite. The
+walk over the real table is covered in test_iter_real.py.
 """
-import os
 from types import SimpleNamespace
 
 import psutil
@@ -18,7 +18,7 @@ import pytest
 
 from alasio.ext.proc import iter as iter_module
 from alasio.ext.proc.cmd import PartialCopy
-from alasio.ext.proc.iter import pids, process_iter
+from alasio.ext.proc.iter import process_iter
 
 pytestmark = pytest.mark.parallel
 
@@ -149,46 +149,6 @@ class TestIsAcceptableCmdline:
     ])
     def test_is_acceptable_cmdline(self, cmd, expected):
         assert iter_module._is_acceptable_cmdline(cmd) is expected
-
-
-class TestPids:
-    """Tests for pids()."""
-
-    def test_is_sorted(self):
-        values = pids()
-        assert values == sorted(values)
-        assert all(isinstance(pid, int) for pid in values)
-
-    def test_has_no_duplicates(self):
-        values = pids()
-        assert len(values) == len(set(values))
-
-    def test_contains_the_calling_process(self):
-        assert os.getpid() in pids()
-
-
-class TestProcessIterOnRealProcesses:
-    """The walk over the process table of the machine."""
-
-    def test_yields_a_non_empty_cmdline_for_every_process(self):
-        rows = list(process_iter())
-        assert rows
-        for pid, cmdline in rows:
-            assert isinstance(pid, int)
-            assert isinstance(cmdline, list)
-            assert len(cmdline) >= 1
-            assert all(isinstance(argument, str) for argument in cmdline)
-
-    def test_contains_the_calling_process(self):
-        rows = dict(process_iter())
-        assert os.getpid() in rows
-        assert rows[os.getpid()]
-
-    @pytest.mark.skipif(not psutil.WINDOWS, reason='the idle processes are a windows concept')
-    def test_skips_the_idle_processes(self):
-        rows = dict(process_iter())
-        assert 0 not in rows
-        assert 4 not in rows
 
 
 class TestProcessIterOnWindows:

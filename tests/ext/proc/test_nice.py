@@ -8,15 +8,14 @@ proc_priority_set(). The functions are resolved at import time, so a wrong
 resolution is an ImportError of the whole module, which is what the CI saw on
 linux and macOS.
 
-The tests cover four layers: the resolution answers of both psutil layouts, the
+The tests cover three layers: the resolution answers of both psutil layouts, the
 sunos branch reading psinfo for every process (driven by a fake platform, see
-below), the two setters decide the right value for the platform and report a
-refusal instead of raising, and a real child process really is lowered by the
-platform binding.
+below), and the two setters deciding the right value for the platform and
+reporting a refusal instead of raising. A real child process that really is
+lowered by the platform binding is covered in test_nice_real.py.
 """
 import importlib.util
 import os
-import subprocess
 import sys
 import types
 
@@ -225,40 +224,3 @@ class TestSetLowestProcessPriority:
 
         monkeypatch.setattr(nice, 'nice_set', nice_set)
         assert nice.set_lowest_process_priority(1234) == (False, error)
-
-
-class TestPriorityOfARealProcess:
-    """The platform binding behind nice_get() / nice_set()."""
-
-    def test_a_child_process_really_is_lowered(self):
-        """
-        The child is ours, so both requests are granted on every platform
-
-        Lowering the priority of a process never needs a privilege: only raising
-        it again does, which is why the test lowers a child and lets it die
-        instead of restoring the priority of the test process.
-        """
-        child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'])
-        try:
-            # The raw binding is the value psutil wraps, on windows it is the
-            # priority class instead of the nice value
-            assert nice.nice_get(child.pid) == int(psutil.Process(child.pid).nice())
-            assert nice.set_lower_process_priority(child.pid) == (True, None)
-            assert nice.nice_get(child.pid) == LOWER_PRIORITY
-            assert int(psutil.Process(child.pid).nice()) == LOWER_PRIORITY
-            assert nice.set_lowest_process_priority(child.pid) == (True, None)
-            assert nice.nice_get(child.pid) == LOWEST_PRIORITY
-            assert int(psutil.Process(child.pid).nice()) == LOWEST_PRIORITY
-        finally:
-            child.kill()
-            child.wait()
-
-    @pytest.mark.skipif(not psutil.WINDOWS, reason='a priority class is a windows concept')
-    def test_nice_get_answers_the_bare_priority_class(self):
-        """psutil wraps the class in the Priority enum, this binding does not"""
-        value = nice.nice_get(os.getpid())
-        priority = psutil.Process().nice()
-        assert type(value) is int
-        assert value == priority
-        # The documented deviation: equal by value, not the same object
-        assert value is not priority

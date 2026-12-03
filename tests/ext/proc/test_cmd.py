@@ -2,19 +2,11 @@
 Tests for alasio.ext.proc.cmd.
 
 The module keeps a fork of psutil's cmdline() for every platform, so the tests
-check it the way the fork is meant to behave: the value of a real process is the
-value psutil itself reports, and every error a dead or protected process raises
-becomes an empty cmdline instead of ending the process scan.
-
-The linux fork reads /proc/<pid>/cmdline by itself, so its parsing of the null
-byte separators is driven by a canned file content and runs on linux only. The
-other platforms read the cmdline through the C extension and are covered with a
-real child process instead.
+check the fork's own logic here: which error becomes an empty cmdline, which one
+is worth reading again, and how the linux fork parses the null byte separators.
+The value of a real process and the pids that name none are checked against
+psutil in test_cmd_real.py, on the process table of the machine.
 """
-import os
-import subprocess
-import sys
-import time
 from types import SimpleNamespace
 
 import psutil
@@ -24,11 +16,6 @@ from alasio.ext.proc import cmd as cmd_module
 from alasio.ext.proc.cmd import ERROR_PARTIAL_COPY, PartialCopy, get_cmdline, get_executable, is_partial_copy_error
 
 pytestmark = pytest.mark.parallel
-
-# No such process exists on any platform, so every lookup of them has to fail.
-# The middle one does not fit the DWORD the windows binding takes, the last one
-# fits no pid type at all: both have to be an error of the lookup, not of the scan.
-MISSING_PIDS = [0x7FFFFFFF, 2 ** 31 + 5, 10 ** 20]
 
 
 class FakeWindowsError(Exception):
@@ -105,11 +92,6 @@ class TestGetCmdline:
         monkeypatch.setattr(cmd_module, 'cmdline', cmdline)
         assert get_cmdline(1234) == ['python', '-m', 'pytest']
         assert seen == [1234]
-
-    @pytest.mark.skipif(psutil.SUNOS, reason='sunos answers the cmdline as one string, the fork splits it into a list')
-    def test_matches_psutil_for_a_real_process(self):
-        """The fork answers what the psutil it was copied from answers"""
-        assert get_cmdline(os.getpid()) == psutil.Process().cmdline()
 
     @pytest.mark.parametrize('error', [
         # A process owned by another user
@@ -225,40 +207,6 @@ class TestGetExecutable:
     def test_an_empty_cmdline_answers_an_empty_string(self, monkeypatch):
         monkeypatch.setattr(cmd_module, 'get_cmdline', lambda pid: [])
         assert get_executable(1234) == ''
-
-    @pytest.mark.skipif(psutil.SUNOS, reason='sunos answers the cmdline as one string, the fork splits it into a list')
-    def test_of_the_calling_process_is_its_first_argument(self):
-        assert get_executable(os.getpid()) == get_cmdline(os.getpid())[0]
-
-
-class TestCmdlineOfARealProcess:
-    """The platform implementation reads the argv of a process that exists."""
-
-    @pytest.mark.skipif(psutil.SUNOS, reason='sunos answers the cmdline as one string, the fork splits it into a list')
-    def test_a_child_process_is_readable(self):
-        marker = 'alasio-ext-proc-cmdline-marker'
-        child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)', marker])
-        try:
-            # A posix child is forked before it execs, so for a moment /proc still
-            # reports the cmdline it inherited from this process
-            deadline = time.monotonic() + 10
-            while time.monotonic() < deadline:
-                cmdline = get_cmdline(child.pid)
-                if marker in cmdline:
-                    break
-                time.sleep(0.01)
-        finally:
-            child.kill()
-            child.wait()
-        assert marker in cmdline
-
-    @pytest.mark.parametrize('pid', MISSING_PIDS)
-    def test_a_missing_process_answers_an_empty_cmdline(self, pid):
-        assert get_cmdline(pid) == []
-
-    @pytest.mark.parametrize('pid', MISSING_PIDS)
-    def test_a_missing_process_has_no_executable(self, pid):
-        assert get_executable(pid) == ''
 
 
 @pytest.mark.skipif(not psutil.LINUX, reason='the /proc/<pid>/cmdline parser only exists on linux')
