@@ -32,7 +32,9 @@ Usage:
     RepoPack(base, tool).run()
 """
 
-from alasio.deploy_dev.git_over_cdn.pack_zip import PackIdxZipWriter
+from alasio.deploy_dev.git_over_cdn.pack_zip import PackCheckError, PackIdxZipReader, PackIdxZipWriter
+from alasio.git.file.exception import PackBroken
+from alasio.git.file.packscan import pack_is_of_pair
 from alasio.logger import logger
 
 
@@ -58,6 +60,61 @@ class RepoPack:
         """
         self.base = base
         self.tool = tool
+
+    def kept(self, old):
+        """
+        Whether the zip of this pair is already on the disk, proven from itself.
+
+        Two checks, both of the file and of the repo, never of a record of an
+        earlier run: a clean CI directory behaves like a warm one and both
+        answer the same.
+
+        1. PackIdxZipReader proves the archive: the two members, their names
+           and the SHA-1 chain of the pair. That is what the bytes of the zip
+           can prove on their own;
+        2. pack_is_of_pair proves the objects: the sha1 the idx names are
+           exactly the objects the pack holds inside the range, read out of the
+           pack itself.
+
+        A zip that misses a proof is not an error: the answer is False and the
+        caller builds it again, because the zip of a path is the output of this
+        step and not an input of the run. That holds for a pair whose two
+        members cannot be read as one object set either: PackBroken is caught
+        here and answered False, never raised.
+
+        The zip is touched only once it is proven: an artifact that is about to
+        be rebuilt is not a file of the generation, and a touched file would
+        survive the cleanup of the run even if the rebuild failed.
+
+        Args:
+            old (str): Old version sha1
+
+        Returns:
+            bool: True when the artifact is there and is the artifact of this
+                pair, False when it has to be built
+        """
+        latest = self.base.latest_commit
+        file = self.base.zip_file(old)
+        try:
+            reader = PackIdxZipReader(file, latest)
+        except FileNotFoundError:
+            return False
+        except PackCheckError as e:
+            logger.info(f'Update pack to rebuild: "{file}": {e}')
+            return False
+        try:
+            matched = pack_is_of_pair(reader.pack_data, reader.idx_data, latest, old)
+        except PackBroken as e:
+            # a pair whose two members do not describe one object set is not a
+            # pair: the artifact is rebuilt, the same as a mismatched one
+            logger.info(f'Update pack to rebuild: "{file}": {e}')
+            return False
+        if not matched:
+            logger.info(
+                f'Update pack to rebuild: "{file}": the objects are not the range {latest} ^{old}')
+            return False
+        self.base.touch(file)
+        return True
 
     def build(self, old):
         """
@@ -101,9 +158,10 @@ class RepoPack:
         Build the artifact of every old version of the window.
 
         The window comes from base.lookback_commit; every old version gets its
-        zip, and every built zip is touched, so the set of the run is exactly
-        base.touched(). Built zips are logged with their position in the
-        window, so the progress of a run with many versions is visible.
+        zip, and every zip is touched, so the set of the run is exactly
+        base.touched(). A pair whose zip passes kept() is not built, and is
+        logged as such; a built zip is logged with its position in the window,
+        so the progress of a run with many versions is visible.
 
         Returns:
             None
@@ -120,6 +178,9 @@ class RepoPack:
             f'Generating update packs of "{self.base.workspace.name}": '
             f'{total} versions, latest={latest}')
         for index, old in enumerate(lookback, start=1):
+            if self.kept(old):
+                logger.info(f'[{index}/{total}] Update pack exists, skipped: {old}')
+                continue
             logger.info(f'[{index}/{total}] Packing update pack from {old}')
             self.build(old)
         logger.info(

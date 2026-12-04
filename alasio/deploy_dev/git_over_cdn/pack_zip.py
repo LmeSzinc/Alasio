@@ -26,21 +26,21 @@ ZipCheck, or raises:
 
 Nothing outside the zip is read: no record of an earlier run is consulted, so a
 clean CI directory behaves like a warm one. The archive is opened once, and the
-bytes of both members are handed out with the verdict, so the caller that
-needs the pack itself (the commit graph check) pays no second read, and no file
-handle is held once the reader is built.
+bytes of both members are handed out with the verdict, so a caller that needs
+the pack itself pays no second read, and no file handle is held once the reader
+is built.
 
-The commit graph of the pack (latest is its only tip, old is not in it) is a
-third proof, and it belongs to the pack scanner: the reader answers the bytes,
-the scanner answers the graph.
+The reader proves what the bytes of the zip can prove on their own. Whether the
+pack is the artifact of a version pair is a question about the objects of a
+repository, and is asked of the object set, not of the archive.
 
 Usage:
     from alasio.deploy_dev.git_over_cdn.pack_zip import PackIdxZipReader, PackIdxZipWriter
 
     PackIdxZipWriter(file, latest, zip_time).write(pack, idx)
     reader = PackIdxZipReader(file, latest)
-    reader.check.pack_sha1
-    pack = reader.pack_data
+    if reader.check.pack_sha1 == expected:
+        keep the archive
 """
 
 import hashlib

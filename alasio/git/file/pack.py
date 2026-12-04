@@ -1,6 +1,6 @@
 from alasio.ext.path.atomic import atomic_read_bytes
 from alasio.git.file.exception import PackBroken
-from alasio.git.file.idx import IdxFile
+from alasio.git.file.idx import IN_MEMORY_FILE, IdxFile
 from alasio.git.obj.obj import GitObject, parse_objdata
 
 
@@ -67,6 +67,52 @@ class PackFile(IdxFile):
         if not self.dict_offset:
             return
         data = atomic_read_bytes(self.pack_file)
+        self.pack_split(data)
+
+    @classmethod
+    def from_bytes(cls, pack_data, idx_data):
+        """
+        Read the objects of a pack that is already in memory.
+
+        The pair of a pack and its idx has no file of its own when it is a
+        member of a zip or a pack of a transport: the sha1 table of the idx
+        locates every object of the pack, so the objects can be sliced out of
+        the bytes without either of the two files.
+
+        The constructor is handed the name from_bytes() of IdxFile uses, only
+        so the object carries every attribute a reader expects: the two paths
+        it derives are never opened here.
+
+        Args:
+            pack_data (bytes | memoryview): The pack, header to trailing
+                checksum
+            idx_data (bytes | memoryview): Its idx, including its own trailing
+                sha1
+
+        Returns:
+            PackFile: The pack, its entries already sliced by the sha1 of the
+                idx. dict_object_data holds them, see addread()
+
+        Raises:
+            PackBroken: If the idx or the pack is not readable, or an offset of
+                the idx points outside the pack
+        """
+        reader = cls(IN_MEMORY_FILE)
+        reader._parse(idx_data, len(pack_data))
+        reader.pack_split(pack_data)
+        return reader
+
+    def pack_split(self, data):
+        """
+        Slice the bytes of a pack into the entry of every sha1 the idx names.
+
+        Args:
+            data (bytes | memoryview): The pack, header to trailing checksum
+
+        Raises:
+            PackBroken: If the pack is too short for its trailer, or an offset
+                of the idx points outside it
+        """
         data = memoryview(data)
         # the end of objects, last 20 bytes is sha1 of all object sha1
         object_end = len(data) - 20

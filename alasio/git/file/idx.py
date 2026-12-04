@@ -6,6 +6,10 @@ from alasio.ext.path.atomic import atomic_read_bytes
 from alasio.ext.path.calc import with_suffix
 from alasio.git.file.exception import PackBroken
 
+# name from_bytes() hands to the file based constructor: an idx in memory has
+# no file, and the two paths derived from this one are never opened
+IN_MEMORY_FILE = '<bytes>'
+
 
 class IdxFile:
     def __init__(self, file):
@@ -57,16 +61,64 @@ class IdxFile:
         """
         # Get pack size
         pack_size = os.stat(self.pack_file).st_size
-        # the end of objects, last 20 bytes is sha1 of all object sha1
-        pack_end = pack_size - 20
-        if pack_end <= 0:
-            raise PackBroken(f'Pack file too short: {pack_size}')
-
         # Get idx mtime
         mtime = os.stat(self.idx_file).st_mtime
 
         # Read
         data = atomic_read_bytes(self.idx_file)
+        size = self._parse(data, pack_size)
+        self.mtime = mtime
+        return size
+
+    @classmethod
+    def from_bytes(cls, idx_data, pack_size):
+        """
+        Parse an idx that is already in memory, with the size of its pack.
+
+        The idx of a pack that is read as bytes (a member of a zip, a pack
+        built in memory) has no file of its own: the pack size the offset table
+        is resolved against comes from the caller. The constructor is handed a
+        name that is not a file, only so the object carries every attribute a
+        reader of the idx expects; the two paths it derives are never opened,
+        and the mtime stays 0 because there is no file to stat.
+
+        Args:
+            idx_data (bytes | memoryview): The idx file, including its own
+                trailing sha1
+            pack_size (int): Size of the pack the idx describes, trailing
+                checksum included
+
+        Returns:
+            IdxFile: The parsed idx
+
+        Raises:
+            PackBroken: If the header, a table, a trailer or the trailing sha1
+                of the idx is wrong
+        """
+        reader = cls(IN_MEMORY_FILE)
+        reader._parse(idx_data, pack_size)
+        return reader
+
+    def _parse(self, data, pack_size):
+        """
+        Parse the bytes of an idx, against the size of its pack.
+
+        Args:
+            data (bytes | memoryview): The idx file
+            pack_size (int): Size of the pack, trailing checksum included
+
+        Returns:
+            int: Amount of hashes in idx file
+
+        Raises:
+            PackBroken: If the header, a table, a trailer or the trailing sha1
+                of the idx is wrong
+        """
+        # the end of objects, last 20 bytes is sha1 of all object sha1
+        pack_end = pack_size - 20
+        if pack_end <= 0:
+            raise PackBroken(f'Pack file too short: {pack_size}')
+
         # Version 2 pack index
         if not data.startswith(b'\xfftOc\x00\x00\x00\x02'):
             raise PackBroken(f'Unexpected idx header {data[:8]}')
@@ -183,6 +235,6 @@ class IdxFile:
         self.dict_offset = dict_offset
         self.dict_offset_to_sha1 = dict_offset_to_sha1
         self.pack_end = pack_end
-        self.mtime = mtime
         self.pack_sha1 = pack_sha1
         self.idx_sha1 = idx_sha1
+        return len(sha1_list)
