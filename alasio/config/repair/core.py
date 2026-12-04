@@ -43,8 +43,7 @@ from msgspecerror import ErrorCtx, ErrorInfo, ErrorType, load_msgpack_with_defau
 
 from alasio.config.entry.model import ConfigSetEvent
 from alasio.config.repair.model import ConfigRepairEvent
-from alasio.config.table.config import AlasioConfigTable
-from alasio.logger import logger
+from alasio.config.table.config import AlasioConfigTable, ConfigRow
 
 # What msgspec raises for a payload it cannot read: not msgpack at all, cut off
 # half way, or bytes that are not valid UTF-8 where the model wants a str
@@ -63,22 +62,6 @@ class ConfigRepairError(Exception):
     a lost race.
     """
     pass
-
-
-def iter_orphan_rows(declared, rows):
-    """
-    The rows of a full table scan that the mod no longer declares.
-
-    Pure function, no IO: the caller already has the rows of its scan.
-
-    Args:
-        declared (set[tuple[str, str]]): The keys the mod still declares.
-        rows (list[ConfigRow]): Rows of the config table.
-
-    Returns:
-        list[ConfigRow]: Rows to delete, in table order.
-    """
-    return [row for row in rows if (row.task, row.group) not in declared]
 
 
 def plan_group_repair(task, group, model, old, compact=True):
@@ -204,9 +187,12 @@ class ConfigRepair:
         plans (list[ConfigRepairEvent]): Rows worth a lock, filled by prepare().
             A row that cannot be written is already counted and reported there,
             so everything in this list has bytes to put in the database.
-        orphans (list[ConfigRow]): Rows the scan found undeclared.
+        orphans (list[ConfigRow]): Rows the scan found undeclared, in table
+            order.
         scanned (int): Rows the pass saw.
-        checked (int): Rows the pass validated against a model.
+        checked (int): Rows the pass accepted: validated against a model, or
+            holding the empty map a group reset writes, which already means every
+            arg at its default.
         repaired (int): Rows written back to replace a value the model rejected.
         compacted (int): Rows written back only to drop bytes this model would
             not write.
@@ -280,8 +266,17 @@ class ConfigRepair:
         that cannot be written: they are counted and reported now, so the write
         phase has nothing to classify and no row without bytes in `plans`.
 
-        Rows the mod does not declare are collected as leftovers, but only when
-        the caller asked for cleanup and the index can be trusted.
+        One walk over the stored rows decides everything a row is: a key the
+        mod does not declare is a leftover, a key it declares with two models and
+        a group whose model cannot be loaded are failures, and the rest is
+        planned. The leftovers are only deleted by a caller that handed over a
+        whole table and asked for cleanup; a snapshot collects the same list and
+        drops it.
+
+        A mod that declares no row at all (an index without a task, or one that
+        could not be read) is answered before the walk: with no ref, every row
+        would look like a leftover, and a pass that cannot tell one from a row it
+        simply cannot check must not delete anything.
 
         Args:
             rows (dict[tuple[str, str], bytes] | None): The rows of the table, if
@@ -290,36 +285,51 @@ class ConfigRepair:
                 job of a scan, and the caller that has a snapshot never deletes.
         """
         self._prepared = True
-        if rows is None:
-            scanned = self.table.select()
-            rows = {(row.task, row.group): row.value for row in scanned}
-        else:
-            scanned = None
+        is_scan = rows is None
+        if is_scan:
+            rows = {(row.task, row.group): row.value for row in self.table.select()}
         self.scanned = len(rows)
-        # One ref per storage key, the model of its first declaration; a row
-        # declared with two models is reported and left out of the pass. A row
-        # is stored under the task that owns its ref, so the refs are also the
-        # keys this config can hold: the same enumeration decides what to
-        # validate and what a delete may not touch.
-        refs = self.mod.list_repair_refs()
-        for group, ref in refs:
-            task = ref.task
-            value = rows.get((task, group))
-            if value is None or value == b'\x80':
-                # No row means every field is at its default already, and the
-                # empty map a group reset writes means exactly the same. There is
-                # nothing to validate, so the model of the group is not even
-                # resolved, and writing a row would create a setting nobody ever
-                # made.
+        # Every key a reader can reach. A key declared with two models answers
+        # the list of those declarations: it is still declared, so its row is
+        # kept, but there is no one model to write it with
+        refs = self.mod.get_repair_refs()
+        if not refs:
+            # Nothing is declared, so nothing can be told from a leftover and
+            # no row has a model to be planned with: the pass does nothing
+            return
+        orphans = []
+        for (task, group), value in rows.items():
+            ref = refs.get((task, group))
+            if ref is None:
+                # No task declares the key: a leftover
+                orphans.append(ConfigRow(task=task, group=group, value=value))
                 continue
-            self.checked += 1
-            model = self.mod.get_group_model(file=ref.file, cls=ref.cls)
-            if model is None:
+            if value == b'\x80':
+                # The empty map a group reset writes means every arg at its
+                # default already, so the row is accepted and its model is not
+                # even resolved. Writing it would create a setting nobody made
+                self.checked += 1
+                continue
+            if isinstance(ref, list):
+                # Declared with different models: there is no one model to write
+                # the row with. A reader still uses it, so it stays where it is
                 self.failed += 1
                 self.events.append(ConfigRepairEvent(
                     task=task, group=group,
-                    errors=(_reason(f'no model for group "{ref.cls}" in "{ref.file}"'),)))
+                    errors=(_reason('DataInconsistent: the row is declared with different models'),)))
                 continue
+            model = self.mod.get_group_model(file=ref.file, cls=ref.cls)
+            if model is None:
+                # The index declares the group, but the mod cannot produce its
+                # model: the index and the models disagree, which is an error of
+                # the generation, not a row a cleanup may delete
+                self.failed += 1
+                self.events.append(ConfigRepairEvent(
+                    task=task, group=group,
+                    errors=(_reason(
+                        f'DataInconsistent: no model for group "{ref.cls}" in "{ref.file}"'),)))
+                continue
+            self.checked += 1
             plan = plan_group_repair(task, group, model, value, compact=self.compact)
             if plan is None:
                 # Valid, and already stored the way this model writes it
@@ -331,28 +341,8 @@ class ConfigRepair:
                 self.events.append(plan)
                 continue
             self.plans.append(plan)
-        if not self.clean or scanned is None:
-            return
-        index = self.mod.task_index_data()
-        if not any(name != '_global_bind' for name in index):
-            # An index without a single task is a broken generation, not a mod
-            # that lost every task: rows cannot be told apart from leftovers,
-            # so this pass reports instead of deleting
-            logger.warning(
-                f'Config data cleanup skipped at "{self.config_name}": '
-                f'the mod "{self.mod.name}" declares no task')
-            return
-        # Every key the index declares, read straight off the index rather than
-        # off the refs: a key declared with two models is left out of `refs`
-        # because it cannot be repaired with either, but it is still declared,
-        # and a reader still uses it. Deleting its row would destroy a setting
-        # that `init_task()` binds on every start.
-        declared = {
-            (ref.task, group)
-            for task_ref in index.values()
-            for group, ref in task_ref.group.items()
-        }
-        self.orphans = iter_orphan_rows(declared, scanned)
+        if self.clean and is_scan:
+            self.orphans = orphans
 
     def settle(self):
         """

@@ -70,6 +70,12 @@ class TestValidateTaskIndex:
         })
         gen.validate_task_index()
 
+    def test_an_index_without_a_task_is_accepted(self, fs):
+        """A mod without a task declares no row, so there is no binding to check"""
+        gen = IndexGenerator(make_entry(fs))
+        gen.task_index_data = self.index_of({'_global_bind': {}})
+        gen.validate_task_index()
+
 
 class TestModelIndex:
     def test_written_without_any_task(self, fs):

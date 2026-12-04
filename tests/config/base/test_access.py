@@ -874,15 +874,15 @@ class TestRepairAtTaskStart:
         """A release between counting the rows and reading them keeps every row"""
         self.put('Main', 'Scheduler', b'not_msgpack_data')
 
-        real_list = config.mod.list_repair_refs
+        real_get = config.mod.get_repair_refs
 
-        def list_repair_refs():
+        def get_repair_refs():
             # prepare() has already counted the rows and is about to read them:
             # this is the second half of the window a release can hit
             config.release()
-            return real_list()
+            return real_get()
 
-        monkeypatch.setattr(config.mod, 'list_repair_refs', list_repair_refs)
+        monkeypatch.setattr(config.mod, 'get_repair_refs', get_repair_refs)
 
         config.init_task('Main')
         config.request_repair()

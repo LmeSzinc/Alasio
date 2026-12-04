@@ -37,7 +37,7 @@ class IndexMod(ModScheduler):
     """
     A mod whose task index is the one under test.
 
-    list_repair_refs() only reads task_index_data(), so an index is the whole
+    get_repair_refs() only reads task_index_data(), so an index is the whole
     input: no entry, no project root, no models.
     """
 
@@ -52,12 +52,12 @@ class IndexMod(ModScheduler):
         return self._index
 
 
-def listed(mod, **kwargs):
-    """The (group, task, cls) triples of the result, in list order"""
-    return [(group, ref.task, ref.cls) for group, ref in mod.list_repair_refs(**kwargs)]
+def keys(mod, **kwargs):
+    """The (task, group) keys of the result, in declaration order"""
+    return list(mod.get_repair_refs(**kwargs))
 
 
-class TestListRepairRefs:
+class TestGetRepairRefs:
     """Which rows one pass covers, and in what order"""
 
     def test_global_bind_groups_come_first(self):
@@ -66,7 +66,7 @@ class TestListRepairRefs:
             '_global_bind': task_ref(Shared=group_ref('_global_bind')),
             'Main': task_ref(Main=group_ref('Main')),
         })
-        assert listed(mod) == [('Shared', '_global_bind', 'Group'), ('Main', 'Main', 'Group')]
+        assert keys(mod) == [('_global_bind', 'Shared'), ('Main', 'Main')]
 
     def test_every_task_is_covered_in_index_order(self):
         """One call is the whole config, not the groups of one task"""
@@ -76,11 +76,11 @@ class TestListRepairRefs:
             'Alas': task_ref(Alas=group_ref('Alas')),
             'Gems': task_ref(Gems=group_ref('Gems')),
         })
-        assert listed(mod) == [
-            ('Shared', '_global_bind', 'Group'),
-            ('Main', 'Main', 'Group'),
-            ('Alas', 'Alas', 'Group'),
-            ('Gems', 'Gems', 'Group'),
+        assert keys(mod) == [
+            ('_global_bind', 'Shared'),
+            ('Main', 'Main'),
+            ('Alas', 'Alas'),
+            ('Gems', 'Gems'),
         ]
 
     def test_a_row_is_listed_under_the_task_that_owns_it(self):
@@ -89,22 +89,29 @@ class TestListRepairRefs:
             'Main': task_ref(Shared=group_ref('Main', cls='One')),
             'Alas': task_ref(Shared=group_ref('Main', cls='One')),
         })
-        group, ref = mod.list_repair_refs()[0]
-        assert (group, ref.task, ref.cls) == ('Shared', 'Main', 'One')
+        (key, ref), = mod.get_repair_refs().items()
+        assert key == ('Main', 'Shared')
+        assert (ref.task, ref.cls) == ('Main', 'One')
 
-    def test_a_mod_without_tasks_lists_nothing(self):
-        assert IndexMod({}).list_repair_refs() == []
+    def test_a_mod_without_tasks_answers_nothing(self):
+        """A mod without a task declares no row, and that is not an error"""
+        assert IndexMod({}).get_repair_refs() == {}
 
-    def test_a_mod_without_global_bind_still_lists_its_tasks(self):
+    def test_a_mod_with_only_global_bind_answers_its_global_rows(self):
+        """_global_bind still names the owner task of every group it binds"""
+        mod = IndexMod({'_global_bind': task_ref(Shared=group_ref('Device'))})
+        assert keys(mod) == [('Device', 'Shared')]
+
+    def test_a_mod_without_global_bind_still_answers_its_tasks(self):
         mod = IndexMod({'Main': task_ref(Main=group_ref('Main'))})
-        assert listed(mod) == [('Main', 'Main', 'Group')]
+        assert keys(mod) == [('Main', 'Main')]
 
-    def test_the_result_is_a_list(self):
+    def test_the_result_is_a_dict_keyed_by_storage_key(self):
         """The caller gets a snapshot, it can walk the result more than once"""
-        refs = IndexMod({'Main': task_ref(Main=group_ref('Main'))}).list_repair_refs()
-        assert isinstance(refs, list)
-        assert [(group, ref.task) for group, ref in refs] == [('Main', 'Main')]
-        assert [(group, ref.task) for group, ref in refs] == [('Main', 'Main')]
+        refs = IndexMod({'Main': task_ref(Main=group_ref('Main'))}).get_repair_refs()
+        assert isinstance(refs, dict)
+        assert list(refs) == [('Main', 'Main')]
+        assert list(refs) == [('Main', 'Main')]
 
 
 class TestDuplicateDeclarations:
@@ -118,8 +125,8 @@ class TestDuplicateDeclarations:
             'Main': task_ref(Main=group_ref('Main')),
         })
         with logger.mock_capture_writer() as capture:
-            result = listed(mod)
-        assert result == [('Emulator', 'Device', 'Emulator'), ('Main', 'Main', 'Group')]
+            refs = mod.get_repair_refs()
+        assert list(refs) == [('Device', 'Emulator'), ('Main', 'Main')]
         assert capture.concat() == ''
 
     def test_three_declarations_are_one_row(self):
@@ -130,8 +137,8 @@ class TestDuplicateDeclarations:
             'OpsiExplore': task_ref(OpsiGeneral=group_ref('OpsiGeneral')),
         })
         with logger.mock_capture_writer() as capture:
-            result = listed(mod)
-        assert result == [('OpsiGeneral', 'OpsiGeneral', 'Group')]
+            refs = mod.get_repair_refs()
+        assert list(refs) == [('OpsiGeneral', 'OpsiGeneral')]
         assert capture.concat() == ''
 
     def test_the_first_declaration_is_the_one_kept(self):
@@ -140,7 +147,9 @@ class TestDuplicateDeclarations:
             '_global_bind': task_ref(Shared=group_ref('_global_bind')),
             'Main': task_ref(Shared=group_ref('_global_bind')),
         })
-        assert listed(mod) == [('Shared', '_global_bind', 'Group')]
+        refs = mod.get_repair_refs()
+        assert list(refs) == [('_global_bind', 'Shared')]
+        assert refs[('_global_bind', 'Shared')].task == '_global_bind'
 
     def test_two_files_with_the_same_class_are_a_conflict(self):
         """A model is a (file, class) pair: the same class name is not the same model"""
@@ -149,8 +158,9 @@ class TestDuplicateDeclarations:
             'Alas': task_ref(Shared=group_ref('Main', cls='One', file='two.py')),
         })
         with logger.mock_capture_writer() as capture:
-            result = listed(mod)
-        assert result == []
+            refs = mod.get_repair_refs()
+        assert [(ref.file, ref.cls) for ref in refs[('Main', 'Shared')]] == [
+            ('one.py', 'One'), ('two.py', 'One')]
         assert capture.concat() == (
             'WARNING | DataInconsistent: "Shared" of task "Main" is declared with different '
             'models "one.py:One" and "two.py:One"\n')
@@ -159,39 +169,46 @@ class TestDuplicateDeclarations:
 class TestConflicts:
     """One row declared with two models: there is no right model to repair it with"""
 
-    def test_a_row_with_two_models_is_not_listed(self):
-        """The row is left out, the rest of the config is still listed"""
+    def test_a_row_with_two_models_answers_the_list(self):
+        """The row stays declared, it just has no one model to repair it with"""
         mod = IndexMod({
             'Main': task_ref(Model=group_ref('Main'), Shared=group_ref('Main', cls='One')),
             'Alas': task_ref(Shared=group_ref('Main', cls='Two')),
         })
         with logger.mock_capture_writer() as capture:
-            result = listed(mod)
-        assert result == [('Model', 'Main', 'Group')]
+            refs = mod.get_repair_refs()
+        assert list(refs) == [('Main', 'Model'), ('Main', 'Shared')]
+        assert isinstance(refs[('Main', 'Model')], ModelGroupRef)
+        assert [ref.cls for ref in refs[('Main', 'Shared')]] == ['One', 'Two']
         assert capture.concat() == (
             'WARNING | DataInconsistent: "Shared" of task "Main" is declared with different models '
             '"module/config/main/main_model.py:One" and "module/config/main/main_model.py:Two"\n')
 
     def test_a_conflicting_row_is_reported_once(self):
-        """The third declaration, same as the first, does not report it again"""
+        """The third declaration, same as the first, is not a third model"""
         mod = IndexMod({
             'Main': task_ref(Shared=group_ref('Main', cls='One')),
             'Alas': task_ref(Shared=group_ref('Main', cls='Two')),
             'Gems': task_ref(Shared=group_ref('Main', cls='One')),
         })
         with logger.mock_capture_writer() as capture:
-            result = listed(mod)
-        assert result == []
+            refs = mod.get_repair_refs()
+        assert [ref.cls for ref in refs[('Main', 'Shared')]] == ['One', 'Two']
         assert capture.concat().count('DataInconsistent') == 1
 
-    def test_a_conflicting_row_does_not_come_back(self):
-        """Once dropped, a later declaration with the first model keeps it out"""
+    def test_a_third_model_is_named_too(self):
+        """Every distinct declaration is on the list, so every one is reported"""
         mod = IndexMod({
             'Main': task_ref(Shared=group_ref('Main', cls='One')),
             'Alas': task_ref(Shared=group_ref('Main', cls='Two')),
-            'Gems': task_ref(Shared=group_ref('Main', cls='One')),
+            'Gems': task_ref(Shared=group_ref('Main', cls='Three')),
         })
-        assert mod.list_repair_refs() == []
+        with logger.mock_capture_writer() as capture:
+            refs = mod.get_repair_refs()
+        assert [ref.cls for ref in refs[('Main', 'Shared')]] == ['One', 'Two', 'Three']
+        assert capture.concat() == (
+            'WARNING | DataInconsistent: "Shared" of task "Main" is declared with different models '
+            f'"{FILE}:One", "{FILE}:Two" and "{FILE}:Three"\n')
 
     def test_a_conflicting_row_can_raise(self):
         """The generator rejects the index instead of writing a row it cannot answer"""
@@ -200,20 +217,20 @@ class TestConflicts:
             'Alas': task_ref(Shared=group_ref('Main', cls='Two')),
         })
         with pytest.raises(DataInconsistent) as e:
-            mod.list_repair_refs(raise_on_conflict=True)
+            mod.get_repair_refs(raise_on_conflict=True)
         assert str(e.value) == (
             '"Shared" of task "Main" is declared with different models '
             '"module/config/main/main_model.py:One" and "module/config/main/main_model.py:Two"')
 
     def test_a_conflict_before_the_last_task_still_raises(self):
-        """The whole index is walked, a conflict is not masked by a later task"""
+        """A conflict is not masked by a later task"""
         mod = IndexMod({
             'Main': task_ref(Shared=group_ref('Main', cls='One')),
             'Alas': task_ref(Shared=group_ref('Main', cls='Two')),
         })
         with logger.mock_capture_writer() as capture:
             with pytest.raises(DataInconsistent):
-                mod.list_repair_refs(raise_on_conflict=True)
+                mod.get_repair_refs(raise_on_conflict=True)
         assert capture.concat() == ''
 
 
@@ -227,7 +244,7 @@ def mod():
 def refs(mod):
     """The refs of that index, built once for the module"""
     with logger.mock_capture_writer() as capture:
-        refs = mod.list_repair_refs()
+        refs = mod.get_repair_refs()
     # No conflict in a generated index, nothing to report
     assert capture.concat() == ''
     return refs
@@ -245,17 +262,18 @@ class TestExampleMod:
             if task is not None
             for group, ref in task.group.items()
         ]
-        assert [(ref.task, group) for group, ref in refs] == list(dict.fromkeys(declared))
+        assert list(refs) == list(dict.fromkeys(declared))
         assert len(refs) == 63
 
     def test_the_global_bind_is_listed_first(self, mod, refs):
         global_bind = mod.task_index_data()['_global_bind'].group
-        assert [group for group, _ in refs[:len(global_bind)]] == list(global_bind)
+        assert [group for _, group in list(refs)[:len(global_bind)]] == list(global_bind)
 
     def test_no_row_is_declared_with_two_models(self, mod, refs):
         """The generated index is consistent, so the check can be strict"""
-        mod.list_repair_refs(raise_on_conflict=True)
+        mod.get_repair_refs(raise_on_conflict=True)
+        assert all(isinstance(ref, ModelGroupRef) for ref in refs.values())
 
     def test_the_refs_are_the_structs_of_the_index(self, refs):
         """task_index_data() is decoded with msgspec, there is nothing to adapt"""
-        assert all(isinstance(ref, ModelGroupRef) for _, ref in refs)
+        assert all(isinstance(ref, ModelGroupRef) for ref in refs.values())

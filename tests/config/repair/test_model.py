@@ -348,13 +348,15 @@ WARNING | [ConfigRepair] "example" failed: config has no mod recorded
         """The child is muted, so the backend replays what the job logged"""
         result = ConfigRepairResult(
             config=CONFIG_NAME, scanned=2, checked=1, repaired=1,
-            log_messages=(('WARNING', 'Config data cleanup skipped at "example": no task'),
-                          ('ERROR', 'a model cannot be read')),
+            log_messages=(
+                ('WARNING', 'DataInconsistent: "Shared" of task "Main" is declared with '
+                            'different models "a.py:One" and "b.py:Two"'),
+                ('ERROR', 'a model cannot be read')),
             events=(make_event(new=WRITTEN, errors=(make_error(('Enable',)),)),))
         with logger.mock_capture_writer() as capture:
             result.log()
         assert capture.concat() == """\
-WARNING | Config data cleanup skipped at "example": no task
+WARNING | DataInconsistent: "Shared" of task "Main" is declared with different models "a.py:One" and "b.py:Two"
 ERROR | a model cannot be read
 WARNING | Config data repaired at "example" Main.Group: Expected `bool`, got `str` - at `$.Enable`
 INFO | [ConfigRepair] "example" (mod=""): rows=2 checked=1 repaired=1 compacted=0 removed=0 skipped=0 failed=0 0.00s

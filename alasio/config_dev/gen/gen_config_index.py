@@ -19,7 +19,7 @@ class _PendingIndex(ModScheduler):
     """
     A mod whose task index is the one about to be written.
 
-    list_repair_refs() only reads task_index_data(), so the check of a generation
+    get_repair_refs() only reads task_index_data(), so the check of a generation
     in progress runs on the index that will land on disk.
     """
 
@@ -208,7 +208,7 @@ class GenConfigIndex(CrossNavGenerator):
         except (DecodeError, TypeError) as e:
             raise DefinitionError(f'Invalid task index: {e}', file=self.task_index_file) from None
         try:
-            _PendingIndex(index).list_repair_refs(raise_on_conflict=True)
+            _PendingIndex(index).get_repair_refs(raise_on_conflict=True)
         except DataInconsistent as e:
             raise DefinitionError(str(e), file=self.task_index_file) from None
 

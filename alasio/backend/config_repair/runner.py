@@ -96,9 +96,8 @@ def repair_config(config_name):
     Repair one config and answer what the pass did.
 
     The job runs under a capture writer: this process mutes its logger, so a
-    warning of the pass -- a cleanup skipped on a broken index, a key declared
-    with two models -- would otherwise be lost. Those lines travel with the
-    result, and the backend replays them.
+    warning of the pass -- a row declared with two models -- would otherwise be
+    lost. Those lines travel with the result, and the backend replays them.
 
     Args:
         config_name (str): Config database name.

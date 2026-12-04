@@ -12,11 +12,8 @@ from msgspec.structs import replace
 from msgspecerror import load_msgpack_with_default
 
 from alasio.config.repair import core as repair_core
-from alasio.config.repair.core import (
-    ConfigRepair, delete_value, iter_orphan_rows, plan_group_repair, read_value, write_value
-)
+from alasio.config.repair.core import ConfigRepair, delete_value, plan_group_repair, read_value, write_value
 from alasio.config.repair.model import ConfigRepairResult
-from alasio.config.table.config import ConfigRow
 from alasio.logger import logger
 from tests.config.repair.stubs import (
     CONFIG_NAME, EMPTY_ROW, GARBAGE, NOW, RepairTestBase, StubGroupRef, StubMod, StubTaskRef
@@ -336,20 +333,6 @@ class TestErrorLocations:
         # msgspecerror only collects the value while walking a row for its own
         # caller; the repair path never asks for that walk
         assert error.error_value_resolved is False
-
-
-class TestOrphanRows:
-    """Which rows of a scan the mod no longer declares"""
-
-    def test_orphan_rows_of_a_scan(self):
-        declared = {('Main', 'Kept')}
-        rows = [
-            ConfigRow(task='Main', group='Kept', value=EMPTY_ROW),
-            ConfigRow(task='Main', group='Gone', value=EMPTY_ROW),
-            ConfigRow(task='NoSuchTask', group='Kept', value=EMPTY_ROW),
-        ]
-        assert [row.group for row in iter_orphan_rows(declared, rows)] == ['Gone', 'Kept']
-        assert [row.task for row in iter_orphan_rows(declared, rows)] == ['Main', 'NoSuchTask']
 
 
 class TestRowPrimitives(RepairTestBase):
@@ -782,9 +765,86 @@ class TestCleanupWithRepairs(RepairTestBase):
         self.put('Main', 'Shared', value)
         with logger.mock_capture_writer() as capture:
             report = ConfigRepair(mod, CONFIG_NAME).run()
-        assert (report.checked, report.removed, report.failed) == (0, 0, 0)
+        assert (report.checked, report.failed, report.removed) == (0, 1, 0)
         assert self.get('Main', 'Shared') == value
         assert 'DataInconsistent' in capture.concat()
+        failed, = report.events
+        assert (failed.task, failed.group, failed.new) == ('Main', 'Shared', None)
+        assert failed.error_text() == 'DataInconsistent: the row is declared with different models'
+
+    def test_a_row_whose_model_cannot_be_loaded_is_a_failure_not_a_leftover(self):
+        """The key is declared, so the row is kept: the index is what is wrong"""
+        mod = StubMod({'Main': StubTaskRef({'Group': StubGroupRef('Main')})})
+        value = msgpack_encode(Sample())
+        self.put('Main', 'Group', value)
+
+        report = ConfigRepair(mod, CONFIG_NAME).run()
+
+        assert (report.checked, report.failed, report.removed) == (0, 1, 0)
+        assert self.get('Main', 'Group') == value
+        failed, = report.events
+        assert (failed.task, failed.group, failed.removed) == ('Main', 'Group', False)
+        assert failed.error_text() == 'DataInconsistent: no model for group "Group" in "model.py"'
+
+    def test_a_mod_without_a_task_repairs_what_it_declares(self):
+        """_global_bind alone is a mod without a task, not a broken index"""
+        mod = StubMod(
+            {'_global_bind': StubTaskRef({'Group': StubGroupRef('Main')})},
+            models={('model.py', 'Group'): Sample})
+        value = msgpack_encode(Sample())
+        self.put('Main', 'Group', value)
+        self.put('Main', 'Gone', msgpack_encode({'Enable': True}))
+
+        report = ConfigRepair(mod, CONFIG_NAME).run()
+
+        assert (report.checked, report.failed) == (1, 0)
+        assert self.get('Main', 'Group') == value
+        # The row no ref names is a leftover like any other
+        assert report.removed == 1
+        assert self.get('Main', 'Gone') is None
+
+    def test_a_mod_that_declares_no_row_touches_nothing(self):
+        """With no ref, every row would look like a leftover: nothing is written"""
+        value = msgpack_encode(Sample())
+        self.put('Main', 'Group', value)
+
+        report = ConfigRepair(StubMod({}), CONFIG_NAME).run()
+
+        assert (report.scanned, report.checked, report.failed) == (1, 0, 0)
+        assert (report.removed, report.repaired, report.events) == (0, 0, [])
+        assert self.get('Main', 'Group') == value
+
+    def test_one_walk_classifies_every_row_of_the_table(self):
+        """Each stored row lands in exactly one branch of the scan"""
+        index = {
+            'Main': StubTaskRef({
+                'Group': StubGroupRef('Main'),
+                'Reset': StubGroupRef('Main', cls='Reset'),
+                'Missing': StubGroupRef('Main', cls='Missing'),
+                'Shared': StubGroupRef('Main', cls='One'),
+            }),
+            'Alas': StubTaskRef({'Shared': StubGroupRef('Main', cls='Two')}),
+        }
+        mod = StubMod(index, models={('model.py', 'Group'): Sample})
+        self.put('Main', 'Group', msgpack_encode(Sample()))
+        self.put('Main', 'Reset', EMPTY_ROW)
+        self.put('Main', 'Missing', GARBAGE)
+        self.put('Main', 'Shared', msgpack_encode({'Enable': True}))
+        self.put('Main', 'Gone', msgpack_encode({'Enable': True}))
+
+        with logger.mock_capture_writer():
+            report = ConfigRepair(mod, CONFIG_NAME).run()
+
+        # Accepted: the valid row and the reset row. Failed: the group without
+        # a model and the key declared with two. Removed: the undeclared key
+        assert (report.scanned, report.checked) == (5, 2)
+        assert (report.failed, report.removed) == (2, 1)
+        assert [(event.group, event.removed) for event in report.events] == [
+            ('Missing', False), ('Shared', False), ('Gone', True)]
+        assert self.get('Main', 'Gone') is None
+        # A declared row stays where it is, whatever the index could make of it
+        assert self.get('Main', 'Missing') == GARBAGE
+        assert self.get('Main', 'Shared') == msgpack_encode({'Enable': True})
 
     def test_leftover_already_deleted_is_counted_once(self):
         self.put('Main', 'Group', msgpack_encode(Sample()))
@@ -818,18 +878,18 @@ class TestCleanupWithRepairs(RepairTestBase):
         assert (report.repaired, report.removed, report.events) == (0, 0, [])
         assert statements.count('BEGIN IMMEDIATE;') == 0
 
-    def test_index_without_a_task_deletes_nothing(self):
-        """A broken index cannot tell a leftover from a live row"""
+    def test_index_without_a_task_keeps_its_global_rows(self):
+        """A mod without a task still declares the rows of _global_bind"""
         mod = StubMod({'_global_bind': StubTaskRef({'Shared': StubGroupRef('_global_bind')})})
         self.put('_global_bind', 'Shared', msgpack_encode({'Enable': True}))
         self.put('Main', 'Scheduler', msgpack_encode({'Enable': True}))
-        with logger.mock_capture_writer() as capture:
+        with logger.mock_capture_writer():
             report = ConfigRepair(mod, CONFIG_NAME).run()
-        assert report.removed == 0
-        assert self.get('Main', 'Scheduler') == msgpack_encode({'Enable': True})
-        assert capture.concat() == (
-            'WARNING | Config data cleanup skipped at ":memory:": '
-            'the mod "stub" declares no task\n')
+        # The declared row has no model the stub can load, so it is a failure;
+        # the row no ref names is a leftover
+        assert (report.checked, report.failed, report.removed) == (0, 1, 1)
+        assert self.get('_global_bind', 'Shared') == msgpack_encode({'Enable': True})
+        assert self.get('Main', 'Scheduler') is None
 
 
 class TestRollback(RepairTestBase):
@@ -896,7 +956,9 @@ class TestRollback(RepairTestBase):
         """The deletions the transaction did reach keep the outcome it gave them"""
         for group in ('Gone1', 'Gone2'):
             self.put('Main', group, msgpack_encode({'Enable': True}))
-        repair = ConfigRepair(self.mod(), CONFIG_NAME)
+        # A declared group keeps the pass running; the two rows above are the
+        # leftovers it deletes
+        repair = ConfigRepair(self.mod('Kept'), CONFIG_NAME)
         repair.prepare()
         assert [row.group for row in repair.orphans] == ['Gone1', 'Gone2']
         # The lock finds the first one gone and cannot delete the second
@@ -971,8 +1033,7 @@ class TestConfigRepair(RepairTestBase):
 
     def ref_model(self, mod, task, group):
         """The model of a stored row, resolved the way the pass resolves it"""
-        refs = {(ref.task, group): ref for group, ref in mod.list_repair_refs()}
-        ref = refs[(task, group)]
+        ref = mod.get_repair_refs()[(task, group)]
         return mod.get_group_model(file=ref.file, cls=ref.cls)
 
     def test_broken_row_is_repaired_valid_row_kept_leftover_removed(self, example_mod):
@@ -1035,12 +1096,12 @@ class TestConfigRepair(RepairTestBase):
         assert self.get('Commission', 'Scheduler') == msgpack_encode(other_model())
 
     def test_missing_model_is_reported_not_written(self):
-        """A group whose model cannot be loaded keeps its bytes and is counted"""
+        """The index declares the group, so the row is kept and the index is wrong"""
         index = {'Main': StubTaskRef({'Group': StubGroupRef('Main')})}
         mod = StubMod(index)
         self.put('Main', 'Group', GARBAGE)
         report = ConfigRepair(mod, CONFIG_NAME, clean=False).run()
-        assert (report.checked, report.failed, report.repaired) == (1, 1, 0)
+        assert (report.checked, report.failed, report.repaired) == (0, 1, 0)
         assert [error.msg for error in report.events[0].errors] == (
-            ['no model for group "Group" in "model.py"'])
+            ['DataInconsistent: no model for group "Group" in "model.py"'])
         assert self.get('Main', 'Group') == GARBAGE

@@ -168,7 +168,7 @@ class TestNoChange(ScenarioBase):
         assert self.get('Main', 'Group') == EMPTY_ROW
 
     def test_an_empty_row_never_resolves_its_model(self):
-        """A reset row is the same setting as no row, so it is not even checked"""
+        """A reset row is the default row: it passes the pass without a model"""
         self.put('Main', 'Group', EMPTY_ROW)
         index = {'Main': StubTaskRef({'Group': StubGroupRef('Main')})}
         mod = CountingMod(index, models={('model.py', 'Group'): Group})
@@ -176,15 +176,17 @@ class TestNoChange(ScenarioBase):
         passed = ConfigRepair(mod, CONFIG_NAME).run()
 
         result = ConfigRepairResult.from_pass(CONFIG_NAME, passed)
-        assert (result.scanned, result.checked) == (1, 0)
+        assert (result.scanned, result.checked) == (1, 1)
+        assert (result.repaired, result.compacted, result.failed) == (0, 0, 0)
         assert mod.resolved == []
         assert self.get('Main', 'Group') == EMPTY_ROW
 
-    def test_an_empty_row_of_a_required_model_is_not_validated(self):
-        """An empty row is the same setting as no row, and no row is not checked"""
+    def test_an_empty_row_of_a_required_model_is_left_alone(self):
+        """An empty row holds no entry, so there is nothing a model could reject"""
         passed = self.run_pass(RequiredGroup, EMPTY_ROW)
         result = ConfigRepairResult.from_pass(CONFIG_NAME, passed)
-        assert (result.failed, result.repaired, result.events) == (0, 0, ())
+        assert (result.checked, result.failed, result.repaired) == (1, 0, 0)
+        assert result.events == ()
         assert self.get('Main', 'Group') == EMPTY_ROW
 
     def test_a_second_pass_writes_nothing(self):
@@ -330,20 +332,20 @@ INFO | Config data removed at ":memory:" Other.Group
         assert (result.removed, result.skipped) == (1, 0)
         assert self.get('Main', 'Gone') is None
 
-    def test_a_broken_index_removes_nothing(self):
-        """An index without a task cannot tell a leftover from a live row"""
+    def test_an_index_without_a_task_still_cleans_up(self):
+        """A mod without a task is not an error: the row no ref names is a leftover"""
         index = {'_global_bind': StubTaskRef({'Group': StubGroupRef('_global_bind')})}
         mod = StubMod(index)
         self.put('Main', 'Group', msgpack_encode(Group()))
 
-        with logger.mock_capture_writer() as capture:
-            result = ConfigRepairResult.from_pass(CONFIG_NAME, ConfigRepair(mod, CONFIG_NAME).run())
+        result = ConfigRepairResult.from_pass(CONFIG_NAME, ConfigRepair(mod, CONFIG_NAME).run())
 
-        assert (result.removed, result.events) == (0, ())
-        assert self.get('Main', 'Group') == msgpack_encode(Group())
-        assert capture.concat() == """\
-WARNING | Config data cleanup skipped at ":memory:": the mod "stub" declares no task
-"""
+        # The row is keyed under Main, while the ref names _global_bind: no ref
+        # answers for it, so it is removed like any other leftover
+        assert result.removed == 1
+        removed, = result.events
+        assert (removed.task, removed.group, removed.removed) == ('Main', 'Group', True)
+        assert self.get('Main', 'Group') is None
 
 
 class TestArgRemoved(ScenarioBase):
@@ -442,9 +444,10 @@ WARNING | Config data repaired at ":memory:" Main.Group: 'utf-8' codec can't dec
 
 
 class TestModelCannotExpress(ScenarioBase):
-    """Scenario 7: nothing can be written, so the row is left as it is"""
+    """Scenario 7: the pass has no model to write the row with"""
 
-    def test_a_group_without_a_model_is_reported_not_written(self):
+    def test_a_group_whose_model_cannot_be_loaded_is_an_error_not_a_leftover(self):
+        """The index declares the group, so the row stays and the index is wrong"""
         stored = msgpack_encode({'Enable': True})
         self.put('Main', 'Group', stored)
         index = {'Main': StubTaskRef({'Group': StubGroupRef('Main')})}
@@ -453,13 +456,31 @@ class TestModelCannotExpress(ScenarioBase):
         passed = ConfigRepair(mod, CONFIG_NAME).run()
 
         result = ConfigRepairResult.from_pass(CONFIG_NAME, passed)
-        assert (result.checked, result.failed, result.repaired) == (1, 1, 0)
+        assert (result.scanned, result.checked) == (1, 0)
+        assert (result.failed, result.removed, result.repaired) == (1, 0, 0)
         assert self.get('Main', 'Group') == stored
         assert self.lines(passed) == """\
-WARNING | Config data repair failed at ":memory:" Main.Group: no model for group "Group" in "model.py"
+WARNING | Config data repair failed at ":memory:" Main.Group: DataInconsistent: no model for group "Group" in "model.py"
 """
 
-    def test_a_key_declared_with_two_models_is_neither_repaired_nor_removed(self):
+    def test_a_group_whose_model_cannot_be_loaded_is_an_error_for_a_snapshot_too(self):
+        """A worker sees the same index and reports the same failure"""
+        stored = msgpack_encode({'Enable': True})
+        self.put('Main', 'Group', stored)
+        index = {'Main': StubTaskRef({'Group': StubGroupRef('Main')})}
+        mod = StubMod(index)
+
+        passed = ConfigRepair(mod, CONFIG_NAME, clean=False).run()
+
+        result = ConfigRepairResult.from_pass(CONFIG_NAME, passed)
+        assert (result.checked, result.failed) == (0, 1)
+        assert result.removed == 0
+        assert self.get('Main', 'Group') == stored
+        assert self.lines(passed) == """\
+WARNING | Config data repair failed at ":memory:" Main.Group: DataInconsistent: no model for group "Group" in "model.py"
+"""
+
+    def test_a_key_declared_with_two_models_is_a_failure_that_is_not_removed(self):
         """Writing it with either model would fight the reader of the other"""
         stored = msgpack_encode({'Enable': True})
         self.put('Main', 'Group', stored)
@@ -471,13 +492,34 @@ WARNING | Config data repair failed at ":memory:" Main.Group: no model for group
             ('model.py', 'Group'): Group, ('model.py', 'OtherGroup'): OtherGroup})
 
         with logger.mock_capture_writer() as capture:
-            result = ConfigRepairResult.from_pass(CONFIG_NAME, ConfigRepair(mod, CONFIG_NAME).run())
+            passed = ConfigRepair(mod, CONFIG_NAME).run()
 
-        assert (result.checked, result.failed, result.removed) == (0, 0, 0)
+        result = ConfigRepairResult.from_pass(CONFIG_NAME, passed)
+        assert (result.checked, result.failed, result.removed) == (0, 1, 0)
+        assert result.events[0].error_text() == (
+            'DataInconsistent: the row is declared with different models')
         assert self.get('Main', 'Group') == stored
         assert capture.concat() == """\
 WARNING | DataInconsistent: "Group" of task "Main" is declared with different models "model.py:Group" and "model.py:OtherGroup"
 """
+
+    def test_a_conflicting_key_that_holds_a_reset_row_is_not_a_failure(self):
+        """An empty map holds no setting to fail on"""
+        self.put('Main', 'Group', EMPTY_ROW)
+        index = {
+            'Main': StubTaskRef({'Group': StubGroupRef('Main', cls='Group')}),
+            'Alas': StubTaskRef({'Group': StubGroupRef('Main', cls='OtherGroup')}),
+        }
+        mod = StubMod(index, models={
+            ('model.py', 'Group'): Group, ('model.py', 'OtherGroup'): OtherGroup})
+
+        with logger.mock_capture_writer():
+            passed = ConfigRepair(mod, CONFIG_NAME).run()
+
+        result = ConfigRepairResult.from_pass(CONFIG_NAME, passed)
+        assert (result.checked, result.failed, result.removed) == (1, 0, 0)
+        assert result.events == ()
+        assert self.get('Main', 'Group') == EMPTY_ROW
 
     def test_a_model_that_cannot_be_default_built_leaves_the_row(self):
         """The library answers NODEFAULT: there is no value to store"""

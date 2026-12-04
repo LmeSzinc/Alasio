@@ -172,22 +172,22 @@ class TestRepairConfig(RunnerTestBase):
         assert (result.mod, result.error) == (MOD_NAME, 'RuntimeError: the index cannot be read')
         assert (result.scanned, result.events) == (0, ())
 
-    def test_a_cleanup_that_was_skipped_is_carried(self):
-        """The child is muted: the warning must travel with the result"""
+    def test_a_mod_without_a_task_declares_no_row(self):
+        """An empty index is a mod without tasks, and it repairs nothing at all"""
         self.use_mod(StubMod({'_global_bind': StubTaskRef({})}))
         stored = msgpack_encode(Group(Enable=True))
         self.put('Main', 'Group', stored)
 
         result = runner_module.repair_config(CONFIG_NAME)
 
-        assert result.log_messages == (
-            ('WARNING', 'Config data cleanup skipped at ":memory:": '
-                        'the mod "stub" declares no task'),)
-        # An index that cannot be trusted deletes nothing
+        assert (result.mod, result.error) == (MOD_NAME, '')
+        # With no ref every row would look like a leftover, so nothing is deleted
+        assert (result.scanned, result.checked, result.failed, result.removed) == (1, 0, 0, 0)
+        assert result.events == ()
         assert self.get('Main', 'Group') == stored
 
     def test_a_key_declared_with_two_models_is_carried(self):
-        """A row left out of the pass is visible to the backend too"""
+        """A row that cannot be repaired is visible to the backend too"""
         index = {
             'Main': StubTaskRef({'Group': StubGroupRef('Main', cls='Group')}),
             'Alas': StubTaskRef({'Group': StubGroupRef('Main', cls='OtherGroup')}),
@@ -201,7 +201,9 @@ class TestRepairConfig(RunnerTestBase):
         assert result.log_messages == (
             ('WARNING', 'DataInconsistent: "Group" of task "Main" is declared with '
                         'different models "model.py:Group" and "model.py:OtherGroup"'),)
-        assert (result.checked, result.failed) == (0, 0)
+        assert (result.checked, result.failed, result.removed) == (0, 1, 0)
+        assert result.events[0].error_text() == (
+            'DataInconsistent: the row is declared with different models')
         assert self.get('Main', 'Group') == stored
 
     def test_lines_logged_before_a_job_fails_still_travel(self):

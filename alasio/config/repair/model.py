@@ -139,7 +139,9 @@ class ConfigRepairResult(Struct, omit_defaults=True):
             that failed is counted in `failed` and explained by its event; this
             field is about the config as a whole.
         scanned (int): Rows the pass saw.
-        checked (int): Rows the pass validated against a model.
+        checked (int): Rows the pass accepted: validated against a model, or
+            holding the empty map a group reset writes, which already means every
+            arg at its default.
         repaired (int): Rows written back to replace a value the model rejected.
         compacted (int): Rows written back only to drop bytes this model would
             not write.
