@@ -22,6 +22,15 @@ pytestmark = [
     pytest.mark.parallel,
 ]
 
+# Seconds the device is given to answer the one OPEN the client has to time out
+# on. It bounds that wait of the client and nothing else: a handshake is a full
+# connect through the accept and serve threads of the device, and a runner that
+# runs a pool of test processes schedules those tens of milliseconds late, so a
+# handshake bounded by this value fails before the device ever answers it
+OPEN_TIMEOUT = 0.3
+# Timeout a client ships with, the handshake of a connection is given all of it
+CLIENT_TIMEOUT = AdbProtocolTCP().timeout
+
 
 class TestUnansweredOpen:
     """A device that answers the handshake but leaves OPENs unanswered
@@ -33,13 +42,28 @@ class TestUnansweredOpen:
     at `is_connected`, never runs.
     """
 
+    @staticmethod
+    def connected(client):
+        """
+        Connect with the timeout the client ships with, then shorten the wait
+        for an OPEN of the same client
+
+        Args:
+            client (AdbProtocolTCP): Client to connect
+
+        Returns:
+            AdbProtocolTCP: The same client, connected
+        """
+        client.timeout = CLIENT_TIMEOUT
+        client.connect()
+        client.timeout = OPEN_TIMEOUT
+        return client
+
     def test_an_unanswered_open_keeps_the_connection(self):
         """One timeout is not enough to drop a device that may be busy"""
         with FakeAdbd() as adbd:
             adbd.open_fault = 'silent'
-            client = AdbProtocolTCP(port=adbd.port)
-            client.timeout = 0.1
-            client.connect()
+            client = self.connected(AdbProtocolTCP(port=adbd.port))
             try:
                 with pytest.raises(AdbConnectionTimeout):
                     client.open_stream('shell:x')
@@ -52,9 +76,7 @@ class TestUnansweredOpen:
         """The timeout of the last OPEN drops the connection, connect() rebuilds it"""
         with FakeAdbd() as adbd:
             adbd.open_fault = 'silent'
-            client = AdbProtocolTCP(port=adbd.port)
-            client.timeout = 0.1
-            client.connect()
+            client = self.connected(AdbProtocolTCP(port=adbd.port))
             try:
                 for _ in range(ADB_OPEN_TIMEOUT_LIMIT - 1):
                     with pytest.raises(AdbConnectionTimeout):
@@ -73,7 +95,7 @@ class TestUnansweredOpen:
 
                 # a device that answers again is served by a new connection
                 adbd.open_fault = ''
-                client.connect()
+                self.connected(client)
                 assert client.is_connected is True
                 assert client._open_timeouts == 0
                 with client.open_stream('shell:x') as stream:
@@ -88,9 +110,7 @@ class TestUnansweredOpen:
         """A peer that answers an OPEN is alive, the next timeout starts over"""
         with FakeAdbd() as adbd:
             adbd.open_fault = 'silent'
-            client = AdbProtocolTCP(port=adbd.port)
-            client.timeout = 0.1
-            client.connect()
+            client = self.connected(AdbProtocolTCP(port=adbd.port))
             try:
                 for _ in range(ADB_OPEN_TIMEOUT_LIMIT - 1):
                     with pytest.raises(AdbConnectionTimeout):
@@ -113,9 +133,7 @@ class TestUnansweredOpen:
         """A CLSE is an answer: the device read the OPEN and refused it"""
         with FakeAdbd(refuse=lambda service: True) as adbd:
             adbd.open_fault = 'silent'
-            client = AdbProtocolTCP(port=adbd.port)
-            client.timeout = 0.1
-            client.connect()
+            client = self.connected(AdbProtocolTCP(port=adbd.port))
             try:
                 with pytest.raises(AdbConnectionTimeout):
                     client.open_stream('shell:x')
