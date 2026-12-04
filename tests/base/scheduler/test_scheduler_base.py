@@ -1041,6 +1041,27 @@ class TestAlasioSchedulerTaskLoop:
         scheduler.Main.assert_called_once()
         assert "Restart" not in scheduler.skip_first_tasks
 
+    def test_task_loop_repairs_the_stored_rows_at_the_task_start(self, scheduler):
+        """The scheduler asks for the repair after it binds the task"""
+        _patch_backend()
+        config = _cache_config(scheduler)
+        _cache_device(scheduler)
+
+        now = datetime.now(timezone.utc).replace(microsecond=0)
+        pending = [_make_task_item("Main")]
+        next_task = _make_task_item("Main", now)
+        config.get_next_task.return_value = (pending, [], next_task)
+        scheduler.Main = mock.MagicMock(return_value=None)
+
+        order = []
+        config.init_task.side_effect = lambda: order.append("init_task")
+        config.request_repair.side_effect = lambda: order.append("repair")
+
+        result = scheduler._task_loop()
+
+        assert result is True
+        assert order == ["init_task", "repair"]
+
     def test_task_loop_run_failure_handle_error_true(self, scheduler):
         """_task_loop returns True when task fails but Error.HandleError is True."""
         _patch_backend()

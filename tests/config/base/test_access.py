@@ -685,6 +685,10 @@ class TestRepairAtTaskStart:
     reader would fall back on, and never deletes or compacts: those are the
     jobs of the background sweep. One pass per process is enough: a later task
     start reads the same fallback value the read path already gives it.
+
+    The pass starts only when the scheduler asks for it explicitly, so binding
+    a task and constructing a config are read only; the worker itself is built
+    on that request as well.
     """
 
     TEST_CONFIG_NAME = ':memory:'
@@ -715,7 +719,7 @@ class TestRepairAtTaskStart:
 
     @staticmethod
     def wait(config):
-        """Wait for the pass the last init_task() started"""
+        """Wait for the pass the last request_repair() started"""
         assert config._repair.wait(timeout=10)
 
     def test_a_broken_row_is_repaired_after_the_task_started(self, config):
@@ -725,6 +729,7 @@ class TestRepairAtTaskStart:
         config.init_task('Main')
         # The task holds the value a pass would write, so it does not wait
         assert config.Scheduler.Enable is False
+        config.request_repair()
         self.wait(config)
 
         assert self.get('Main', 'Scheduler') == b'\x80'
@@ -741,6 +746,7 @@ class TestRepairAtTaskStart:
             conn = c.connection
         try:
             config.init_task('Main')
+            config.request_repair()
             self.wait(config)
         finally:
             conn.set_trace_callback(None)
@@ -758,6 +764,7 @@ class TestRepairAtTaskStart:
         self.put('Main', 'Scheduler', stored)
 
         config.init_task('Main')
+        config.request_repair()
         self.wait(config)
 
         assert config.Scheduler.Enable is True
@@ -778,6 +785,7 @@ class TestRepairAtTaskStart:
 
         with logger.mock_capture_writer() as capture:
             config.init_task('Main')
+            config.request_repair()
             self.wait(config)
 
         assert self.get('Main', 'Scheduler') == b'not_msgpack_data'
@@ -800,6 +808,7 @@ class TestRepairAtTaskStart:
 
         with logger.mock_capture_writer() as capture:
             config.init_task('Main')
+            config.request_repair()
             self.wait(config)
 
         assert self.get('Main', 'Scheduler') == b'\x80'
@@ -808,7 +817,7 @@ class TestRepairAtTaskStart:
         assert not capture.fd.any_contains('Config data repair failed')
 
     def test_the_pass_runs_off_the_task_start(self, config, monkeypatch):
-        """init_task() returns while the pass is still running"""
+        """The explicit request returns while the pass is still running"""
         self.put('Main', 'Scheduler', b'not_msgpack_data')
 
         entered = threading.Event()
@@ -823,6 +832,7 @@ class TestRepairAtTaskStart:
         monkeypatch.setattr(ConfigRepair, 'run', run)
 
         config.init_task('Main')
+        config.request_repair()
         assert entered.wait(timeout=10)
         # The pass has not written yet, the task has already started
         assert self.get('Main', 'Scheduler') == b'not_msgpack_data'
@@ -850,6 +860,7 @@ class TestRepairAtTaskStart:
         monkeypatch.setattr(ConfigRepair, 'run', run)
 
         config.init_task('Main')
+        config.request_repair()
         assert entered.wait(timeout=10)
         # What _wait_future() does when the task is not due yet
         config.release()
@@ -874,6 +885,7 @@ class TestRepairAtTaskStart:
         monkeypatch.setattr(config.mod, 'list_repair_refs', list_repair_refs)
 
         config.init_task('Main')
+        config.request_repair()
         self.wait(config)
 
         assert self.get('Main', 'Scheduler') == b'\x80'
@@ -889,6 +901,7 @@ class TestRepairAtTaskStart:
 
         with logger.mock_capture_writer() as capture:
             config.init_task('Main')
+            config.request_repair()
             self.wait(config)
 
         assert config.Scheduler.Enable is False
@@ -909,6 +922,7 @@ class TestRepairAtTaskStart:
         monkeypatch.setattr(ConfigRepair, 'run', run)
 
         config.init_task('Main')
+        config.request_repair()
         self.wait(config)
         assert passes == [{('Main', 'Scheduler'): b'not_msgpack_data'}]
         assert self.get('Main', 'Scheduler') == b'\x80'
@@ -916,6 +930,7 @@ class TestRepairAtTaskStart:
         # Even a snapshot read again does not start a second pass
         config.release()
         config.init_task('Main')
+        config.request_repair()
         self.wait(config)
         assert len(passes) == 1
 
@@ -923,12 +938,14 @@ class TestRepairAtTaskStart:
         """A later break is answered by the read path, not by another pass"""
         self.put('Main', 'Scheduler', b'not_msgpack_data')
         config.init_task('Main')
+        config.request_repair()
         self.wait(config)
 
         # Someone stores a value this process will never judge
         self.put('Main', 'Scheduler', b'still_not_msgpack')
         config.release()
         config.init_task('Main')
+        config.request_repair()
         self.wait(config)
 
         # The task gets the same value a repair would have written, and the
@@ -940,20 +957,27 @@ class TestRepairAtTaskStart:
         """A task switch must not wait for the pass that is still running"""
         self.put('Main', 'Scheduler', b'not_msgpack_data')
         config.init_task('Main')
+        config.request_repair()
         self.wait(config)
 
         lock = config._repair._lock
         assert lock.acquire(timeout=5)
         try:
             # The lock is held here, so a request that needed it would block:
-            # the flag alone answers, and it only ever goes one way
-            answers = []
-            caller = threading.Thread(
-                target=lambda: answers.append(config._repair.request(config._dict_row)))
+            # the started flag alone answers, and it only ever goes one way
+            answered = threading.Event()
+
+            def request():
+                config.request_repair()
+                answered.set()
+
+            caller = threading.Thread(target=request)
             caller.start()
+            assert answered.wait(timeout=5)
             caller.join(timeout=5)
             assert not caller.is_alive()
-            assert answers == [False]
+            # The answer was "no pass", nothing was started again
+            assert config._repair._thread is None
         finally:
             lock.release()
 
@@ -962,11 +986,21 @@ class TestRepairAtTaskStart:
         self.put('Main', 'Scheduler', b'not_msgpack_data')
 
         config.init_task('Main')
+        config.request_repair()
         self.wait(config)
 
         assert config._repair._started is True
         assert config._repair._thread is None
         assert not any(isinstance(value, bytes) for value in vars(config._repair).values())
+
+    def test_init_task_is_bind_only(self, config):
+        """Binding a task reads the rows, it does not hand them to a pass"""
+        self.put('Main', 'Scheduler', b'not_msgpack_data')
+
+        config.init_task('Main')
+
+        assert config._repair is None
+        assert self.get('Main', 'Scheduler') == b'not_msgpack_data'
 
     def test_the_constructor_does_not_repair(self, example_mod):
         """A config without a task only binds: construction must not write"""
@@ -978,16 +1012,32 @@ class TestRepairAtTaskStart:
         config = MyConfig(self.TEST_CONFIG_NAME, task='')
         self.put('Main', 'Scheduler', b'not_msgpack_data')
 
-        assert config._repair._thread is None
+        assert config._repair is None
+        assert self.get('Main', 'Scheduler') == b'not_msgpack_data'
+
+    def test_construction_with_a_task_does_not_repair(self, example_mod):
+        """A config constructed with a task, as a dev tool does, must not write"""
+
+        class MyConfig(AlasioConfigBase):
+            entry = example_mod.entry
+            Scheduler: "scheduler.Scheduler"
+
+        self.put('Main', 'Scheduler', b'not_msgpack_data')
+
+        config = MyConfig(self.TEST_CONFIG_NAME, task='Main')
+
+        assert config.task == 'Main'
+        assert config._repair is None
         assert self.get('Main', 'Scheduler') == b'not_msgpack_data'
 
     def test_a_template_config_is_not_repaired(self, example_mod):
-        """A template config is read only, including the row repair"""
+        """A template config is read only, even when the explicit call arrives"""
 
         class MyConfig(AlasioConfigBase):
             entry = example_mod.entry
             Scheduler: "scheduler.Scheduler"
 
         config = MyConfig('template_repair_test', task='Main')
+        config.request_repair()
 
-        assert config._repair._thread is None
+        assert config._repair is None

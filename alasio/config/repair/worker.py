@@ -9,11 +9,14 @@ reason to hold the task start. This module runs the pass beside the task
 instead of before it.
 
 The pass runs once, at the first task the worker starts, and never again in
-that process. A later task start reads whatever the database then holds: a row
-that is broken again is still answered by the fallback of the read path, so a
-second write-back changes nothing a task does, and the process is not worth the
-extra lock on every task switch. The one pass covers every row of the config,
-not the groups of the task it happened to start with.
+that process. The worker scheduler requests it explicitly after it binds the
+task, so a config constructed directly, by a test or a dev tool, never writes
+back; the worker itself is built on that same request. A later task start
+reads whatever the database then holds: a row that is broken again is still
+answered by the fallback of the read path, so a second write-back changes
+nothing a task does, and the process is not worth the extra lock on every task
+switch. The one pass covers every row of the config, not the groups of the task
+it happened to start with.
 
 The pass runs with ``compact=False``. A worker needs the rows it reads to be
 valid; rewriting a row that only differs in the bytes a writer would produce
@@ -95,11 +98,12 @@ class WorkerRepair:
             if self._started:
                 return False
             self._started = True
-            # A caller releases the config right after the task start, which
+            # The caller releases the config right after the task start, which
             # clears the snapshot it handed over: the pass reads its own copy,
             # so a release can never leave it with an empty or half table.
-            # init_task() calls this under the config lock and release() takes
-            # the same lock, so the copy cannot interleave with a clear
+            # request_repair() calls this under the config lock and
+            # release() takes the same lock, so the copy cannot interleave with
+            # a clear
             snapshot = dict(rows)
             self._thread = Thread(
                 target=self._run, args=(snapshot,),

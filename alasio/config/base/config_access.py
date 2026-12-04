@@ -1,6 +1,6 @@
 import threading
 from collections import defaultdict
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Union
 
 from msgspec import NODEFAULT, Struct
 from msgspecerror import get_class_annotation_dict, load_msgpack_with_default
@@ -120,8 +120,10 @@ class AlasioConfigBaseAccess(AlasioConfigGenerated):
         self.mod = Mod(entry)
         # Repair of the stored rows, run in a thread of this process: the values
         # a task reads are the ones a pass would write, so the write-back does
-        # not have to finish before the task starts
-        self._repair = WorkerRepair(self.mod, config_name)
+        # not have to finish before the task starts.
+        # None until the scheduler asks for the one pass of this process, see
+        # request_repair(): a config nothing repairs never builds it.
+        self._repair: "Union[WorkerRepair, None]" = None
         # Task to run and bind.
         # Task means the name of the function to run in AzurLaneAutoScript class.
         self.task = task
@@ -277,6 +279,10 @@ class AlasioConfigBaseAccess(AlasioConfigGenerated):
         """
         Load the config of the current task
 
+        Binding only reads: it never repairs. The worker scheduler asks for the
+        repair of the stored rows explicitly, see request_repair(), so a config
+        constructed directly by a test or a dev tool does not write.
+
         Args:
             task (str): Task to bind, None to keep the task of the config
         """
@@ -322,16 +328,32 @@ class AlasioConfigBaseAccess(AlasioConfigGenerated):
             for group, arg, value in deep_iter_depth2(self._override_config):
                 self._apply_override_config(group, arg, value)
 
-            # Repair beside the binding, not before it: the objects bound above
-            # are the ones a pass would write, so the task does not wait for
-            # the database. The constructor pass has no task yet and must not
-            # write, it only binds the global groups. Only the first task start
-            # of this process hands the snapshot over, see WorkerRepair.
-            if self.task:
-                self._repair.request(dict_row)
-
             # reset class specific cache
             cached_property.pop(self, 'bound')
+
+    def request_repair(self):
+        """
+        Repair the stored rows of this config beside the task that started
+
+        The worker scheduler calls this at the first task start of the
+        process: the task keeps the values it has already read, and the pass
+        writes them back in a background thread, so a task start never waits
+        for the database. The pass is requested explicitly because a directly
+        constructed config, in a test or a dev tool, must not write.
+
+        The pass and the worker that runs it are built on the first call, not
+        in the constructor: a config that never asks for a repair never holds
+        one. Later calls do nothing. A template config is read only and never
+        repairs.
+        """
+        if self.is_template_config:
+            return
+        with self._lock:
+            if self._repair is None:
+                self._repair = WorkerRepair(self.mod, self.config_name)
+            # release() clears the snapshot and takes the same lock, so the
+            # pass copies a complete table, see WorkerRepair.request()
+            self._repair.request(self._dict_row)
 
     def _cross_get_group(self, task, group):
         """
