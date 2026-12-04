@@ -101,6 +101,7 @@ class AlasioConfigBaseAccess(AlasioConfigGenerated):
             # cached_property
             '_annotations',
             '_annotations_alasio',
+            '_mod_mismatch',
             'servertime',
             'bound',
         )
@@ -224,8 +225,11 @@ class AlasioConfigBaseAccess(AlasioConfigGenerated):
                 dict_row[key] = row.value
             self._dict_row = dict_row
             self._dict_group = {}
-            # check mod
-            self._check_config_mod()
+            # check mod: claim a new config for this mod and record whether the
+            # rows belong to another one. Read here, under the lock and once per
+            # load, because the key table is the record the whole load trusts;
+            # release() drops the answer with the rest of the cache
+            _ = self._mod_mismatch
             # finish
             self._config_cached = True
 
@@ -258,10 +262,21 @@ class AlasioConfigBaseAccess(AlasioConfigGenerated):
 
             cached_property.pop(self, 'bound')
             cached_property.pop(self, 'servertime')
+            cached_property.pop(self, '_mod_mismatch')
 
-    def _check_config_mod(self):
+    @cached_property
+    def _mod_mismatch(self):
         """
-        Check if loading config with the correct mod
+        Whether this config records another mod than the one it is loaded with.
+
+        A config of another mod is not repaired: the models of this mod would
+        write rows that mod wrote, so the read path keeps its fallback value and
+        no pass rewrites or deletes them. A config without a recorded mod is
+        claimed for this mod instead, which is the side effect of the read path
+        that gives an externally created file its owner.
+
+        Returns:
+            bool: True when the config records another mod.
         """
         table = AlasioKeyTable(self.config_name)
         mod_name = table.mod_get()
@@ -269,11 +284,13 @@ class AlasioConfigBaseAccess(AlasioConfigGenerated):
         if not mod_name:
             logger.info(f'Init config="{self.config_name}" as mod="{self.mod.name}"')
             table.mod_set(self.mod.name)
-            return
+            return False
         # wrong mod
         if mod_name != self.mod.name:
             logger.warning(f'Loading config="{self.config_name}" mod="{mod_name}" as mod="{self.mod.name}", '
-                           f'maybe wrong config?')
+                           f'maybe wrong config? Config data repair is skipped for it.')
+            return True
+        return False
 
     def init_task(self, task=None):
         """
@@ -344,11 +361,18 @@ class AlasioConfigBaseAccess(AlasioConfigGenerated):
         The pass and the worker that runs it are built on the first call, not
         in the constructor: a config that never asks for a repair never holds
         one. Later calls do nothing. A template config is read only and never
-        repairs.
+        repairs. A config whose key table records another mod is not repaired
+        either: the models of this mod would write rows that belong to the
+        other one, so a wrong config stays as it is until it is loaded with
+        its own mod.
         """
         if self.is_template_config:
             return
         with self._lock:
+            if self._mod_mismatch:
+                # the check has already warned at load; repairing would turn
+                # a config of another mod into rows this mod would write
+                return
             if self._repair is None:
                 self._repair = WorkerRepair(self.mod, self.config_name)
             # release() clears the snapshot and takes the same lock, so the

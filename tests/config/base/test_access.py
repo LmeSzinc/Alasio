@@ -11,6 +11,7 @@ from alasio.config.const import DataInconsistent
 from alasio.config.entry.model import ConfigSetEvent
 from alasio.config.repair.core import ConfigRepair
 from alasio.config.table.config import AlasioConfigTable, ConfigRow
+from alasio.config.table.key import AlasioKeyTable
 from alasio.db.conn import SQLITE_POOL
 from alasio.ext import env
 from alasio.logger import logger
@@ -688,7 +689,9 @@ class TestRepairAtTaskStart:
 
     The pass starts only when the scheduler asks for it explicitly, so binding
     a task and constructing a config are read only; the worker itself is built
-    on that request as well.
+    on that request as well. A config that records another mod is not repaired:
+    its rows were written by that mod, and the models of this one must not
+    rewrite them.
     """
 
     TEST_CONFIG_NAME = ':memory:'
@@ -889,6 +892,39 @@ class TestRepairAtTaskStart:
         self.wait(config)
 
         assert self.get('Main', 'Scheduler') == b'\x80'
+
+    def test_a_config_of_another_mod_is_not_repaired(self, config):
+        """A config that records another mod is not ours to rewrite"""
+        AlasioKeyTable(self.TEST_CONFIG_NAME).mod_set('another_mod')
+        self.put('Main', 'Scheduler', b'not_msgpack_data')
+
+        with logger.mock_capture_writer() as capture:
+            config.init_task('Main')
+            config.request_repair()
+
+        # The task still binds with the fallback of this mod's model, only the
+        # write-back is not ours to run
+        assert config.Scheduler.Enable is False
+        # The pass is never built, so the row keeps the bytes of the other mod
+        assert config._repair is None
+        assert self.get('Main', 'Scheduler') == b'not_msgpack_data'
+        assert capture.fd.any_contains(
+            'Loading config=":memory:" mod="another_mod" as mod="example_mod", '
+            'maybe wrong config? Config data repair is skipped for it.')
+
+    def test_the_mod_check_is_cached_until_the_table_is_released(self, config):
+        """The key table is read once per load, not on every repair request"""
+        config.init_task('Main')
+        assert config._mod_mismatch is False
+
+        # The record changes behind the loaded cache: the answer belongs to the
+        # load, so it stays False until release() drops it with the table
+        AlasioKeyTable(self.TEST_CONFIG_NAME).mod_set('another_mod')
+        assert config._mod_mismatch is False
+
+        config.release()
+        config.init_task('Main')
+        assert config._mod_mismatch is True
 
     def test_a_failed_pass_does_not_block_the_task(self, config, monkeypatch):
         """A repair that raises is a warning: the task starts anyway"""
