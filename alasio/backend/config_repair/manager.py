@@ -111,8 +111,9 @@ class ConfigRepairManager(WorkerManager):
         """
         Create the repair process of this backend, without starting it.
 
-        The target is declared in a module of stdlib imports only, so the backend
-        keeps a light reference to it, see alasio/config/repair/entry.py.
+        The target is declared in a module that imports nothing at module level,
+        so the backend keeps a light reference to it, see
+        alasio/backend/config_repair/entry.py.
 
         Args:
             mod (str): Name of the entry, not a mod

@@ -75,7 +75,7 @@ class TestProcessBoundary:
     Tests of the import contract of the entry module.
     """
 
-    def test_module_level_imports_are_stdlib_only(self):
+    def test_the_entry_has_no_module_level_import(self):
         """The backend imports this module to spawn, it must stay light."""
         source = open(entry_module.__file__, encoding='utf-8').read()
         tree = ast.parse(source)

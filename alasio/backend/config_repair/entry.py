@@ -1,10 +1,11 @@
 # =============================================================================
-# PROCESS BOUNDARY -- module-level imports must stay stdlib-only.
+# PROCESS BOUNDARY -- the entry has no module-level import at all.
 #
 # This module is the repair spawn target: the backend imports it to spawn, and
-# the spawn child imports it to resolve the pickled target. Every alasio import
-# here must be a local import (inside config_repair_entry), or the backend would
-# load the repair runtime and every model it needs just to be able to spawn it.
+# the spawn child imports it to resolve the pickled target. Every import the
+# entry needs must stay a local import (inside config_repair_entry), or the
+# backend would load the repair runtime and every model it needs just to be able
+# to spawn it.
 # =============================================================================
 
 # Repair process entry point.
