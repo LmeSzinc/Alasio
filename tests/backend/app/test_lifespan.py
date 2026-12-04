@@ -310,3 +310,78 @@ class TestMpipeRecvLoopAbort:
     def test_pipe_eof_aborts_the_maintenance(self, monkeypatch):
         calls = self._run_with_cancel_spy(monkeypatch, close_parent=True)
         assert calls == ['abort']
+
+
+class TestConfigRepairWiring:
+    """The lifespan owns the startup repair: it schedules it and closes it"""
+
+    def test_the_repair_is_started_with_the_lifespan_and_closed_after_it(self, monkeypatch):
+        """The task runs beside the lifespan and the child is stopped on the way out"""
+        from types import SimpleNamespace
+
+        from alasio.backend.app import app as app_module
+        from alasio.config.entry import loader as loader_module, preload as preload_module
+
+        class Background:
+            """A task that runs until the lifespan cancels it"""
+
+            def __init__(self):
+                self.started = 0
+
+            async def run(self):
+                self.started += 1
+                await trio.sleep_forever()
+
+        async def main():
+            started = trio.Event()
+            closed = []
+
+            class Repair:
+                """The repair service of the lifespan"""
+
+                async def run(self):
+                    started.set()
+                    await trio.sleep_forever()
+
+                def close(self):
+                    closed.append('close')
+
+            background = Background()
+            monkeypatch.setattr(app_module, 'set_backend_role', lambda: None)
+            monkeypatch.setattr(app_module, 'restore_context_cls', lambda: None)
+            monkeypatch.setattr(app_module, 'task_listen_shutdown', background.run)
+            monkeypatch.setattr(app_module, 'task_gc', background.run)
+            monkeypatch.setattr(app_module, 'TASK_QUEUE_UPDATE_MANAGER', background)
+            monkeypatch.setattr(app_module, 'golden_test_watch_loop', background.run)
+            monkeypatch.setattr(
+                app_module, 'ConfigScanSource',
+                SimpleNamespace(create_default_config=background.run))
+            monkeypatch.setattr(app_module, 'SITE', SimpleNamespace(warm_up=background.run))
+            # The two warmups the repair waits for are imported by the lifespan
+            # itself, after the project root is set
+            monkeypatch.setattr(loader_module, 'MOD_LOADER', SimpleNamespace(dict_mod={}))
+            monkeypatch.setattr(preload_module, 'MOD_PRELOAD', background)
+            monkeypatch.setattr(
+                app_module, 'PYC_WARM_MANAGER',
+                SimpleNamespace(start=lambda: None, close=lambda: None))
+            monkeypatch.setattr(app_module, 'CONFIG_REPAIR', Repair())
+            monkeypatch.setattr(app_module, 'DAILY', background)
+            monkeypatch.setattr(app_module, 'UPDATE_CHECK', background)
+            monkeypatch.setattr(app_module, 'RESTART_MANAGER', background)
+            monkeypatch.setattr(
+                app_module, 'BACKEND_WORKER_MANAGER', SimpleNamespace(close=lambda: None))
+            monkeypatch.setattr(
+                app_module, 'SQLITE_POOL', SimpleNamespace(release_all=lambda: None))
+            monkeypatch.setattr(app_module, 'GLOBAL_CONTEXT', SimpleNamespace())
+            monkeypatch.setattr(
+                app_module, 'GlobalContext', SimpleNamespace(singleton_clear=lambda: None))
+
+            async with app_module.lifespan(None):
+                with trio.fail_after(5):
+                    await started.wait()
+                # The repair is a task of the lifespan, not a call that blocks it
+                assert closed == []
+
+            assert closed == ['close']
+
+        trio.run(main)

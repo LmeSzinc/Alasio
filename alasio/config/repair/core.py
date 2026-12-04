@@ -329,6 +329,15 @@ class ConfigRepair:
                     errors=(_reason(
                         f'DataInconsistent: no model for group "{ref.cls}" in "{ref.file}"'),)))
                 continue
+            if not isinstance(value, (bytes, bytearray, memoryview)):
+                # The blob column holds a TEXT value: no model can be applied to
+                # it, and the decoder would raise for the whole pass. Report the
+                # row and keep going, so the rows next to it are still repaired
+                self.failed += 1
+                self.events.append(ConfigRepairEvent(
+                    task=task, group=group,
+                    errors=(_reason('stored value is not a blob'),)))
+                continue
             self.checked += 1
             plan = plan_group_repair(task, group, model, value, compact=self.compact)
             if plan is None:

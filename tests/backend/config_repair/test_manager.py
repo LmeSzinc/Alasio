@@ -334,6 +334,54 @@ class TestStart:
         names = [process.name for process in multiprocessing.active_children()]
         assert names.count(REPAIR_NAME) == 1
 
+    def test_a_kill_in_the_spawn_window_leaves_the_run_to_finish(self, manager, monkeypatch, capture):
+        """A repair child reads no command: the kill queued in its pipe is
+        never consumed, and the run still answers every result"""
+        entered = threading.Event()
+        release = threading.Event()
+
+        def spawn_process(self, mod, config, child_conn, project_root='', mod_root='', path_main=''):
+            process = self._ctx.Process(
+                target=spawn_targets.report_target,
+                args=(self._jobs, child_conn, project_root),
+                name=REPAIR_NAME,
+                daemon=True,
+            )
+            entered.set()
+            # Hold the spawn window open: no process is registered yet, so the
+            # kill below takes the branch a "starting" entry always takes
+            assert release.wait(timeout=5)
+            return process
+
+        monkeypatch.setattr(ConfigRepairManager, '_spawn_process', spawn_process)
+        outcome = {}
+
+        def start():
+            try:
+                outcome['started'] = manager.repair_start(('a',))
+            except BaseException as e:
+                outcome['error'] = e
+
+        caller = threading.Thread(target=start)
+        caller.start()
+        try:
+            assert entered.wait(timeout=5)
+            state = manager.state[REPAIR_NAME]
+            assert (state.state, state.process) == ('starting', None)
+
+            assert manager.worker_force_kill(REPAIR_NAME) == (True, 'Success')
+            assert state.state == 'force-killing'
+        finally:
+            release.set()
+            caller.join(timeout=10)
+
+        assert not caller.is_alive()
+        assert outcome == {'started': (True, 'Success')}
+        # The command sat in the pipe, the child never read it: it finished the
+        # job and the entry ended cleanly with the result it sent
+        assert wait_for_end(manager) == '', capture.concat()
+        assert [result.config for result in manager.take_results()] == ['a']
+
     def test_a_start_while_restarting_is_refused(self, manager, monkeypatch, capture):
         """A repair started now would be killed by the restart and never resume."""
         use_target(monkeypatch, spawn_targets.report_target)

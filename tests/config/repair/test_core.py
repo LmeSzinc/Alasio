@@ -6,7 +6,7 @@ import datetime as d
 import typing as t
 
 import pytest
-from msgspec import Struct, field
+from msgspec import NODEFAULT, Struct, field
 from msgspec.msgpack import decode as msgpack_decode, encode as msgpack_encode
 from msgspec.structs import replace
 from msgspecerror import load_msgpack_with_default
@@ -84,6 +84,11 @@ class Aliased(Struct, omit_defaults=True, dict=True):
 class StoredNested(Struct, omit_defaults=True, dict=True):
     """A model whose only stored entry is a nested struct"""
     Inner: Nested = field(default_factory=Nested)
+
+
+class Unencodable(Struct):
+    """A model whose repaired value holds a field msgpack cannot write"""
+    Value: t.Any = object()
 
 
 class TestPlanGroupRepair:
@@ -226,6 +231,21 @@ class TestPlanGroupRepair:
     def test_the_empty_row_of_a_required_model_is_not_validated(self):
         """An empty row is the same setting as no row, and no row is not validated"""
         assert plan_group_repair('Main', 'Group', Required, EMPTY_ROW) is None
+
+    def test_a_repaired_row_the_encoder_cannot_write_is_reported(self):
+        """A field the encoder has no rule for keeps the row as it is"""
+        plan = plan_group_repair('Main', 'Group', Unencodable, GARBAGE)
+        assert plan.new is None
+        # The reason of the library stays first, the encoder's follows it
+        assert plan.errors[0].type.name == 'MSGPACK_MALFORMED'
+        assert plan.errors[-1].msg.startswith('the repaired row cannot be encoded: ')
+        assert 'Encoding objects of type object is unsupported' in plan.errors[-1].msg
+
+    def test_the_library_answering_no_result_without_an_error_writes_nothing(self, monkeypatch):
+        """NODEFAULT means there is no value, even without a reported error"""
+        monkeypatch.setattr(
+            repair_core, 'load_msgpack_with_default', lambda old, model: (NODEFAULT, []))
+        assert plan_group_repair('Main', 'Group', Sample, GARBAGE) is None
 
 
 class TestWhatTheLibraryAnsweredIsStored:
@@ -530,6 +550,74 @@ class TestSettle(PassTestBase):
         assert self.get('Main', 'Group') == GARBAGE
         assert not any(statement.startswith('BEGIN') for statement in statements)
 
+    def test_a_row_that_cannot_be_encoded_does_not_stop_the_pass(self):
+        """A value the encoder has no rule for is a failure of that row only"""
+        self.put('Main', 'Group', GARBAGE)
+        self.put('Main', 'Other', GARBAGE)
+        index = {'Main': StubTaskRef({
+            'Group': StubGroupRef('Main'),
+            'Other': StubGroupRef('Main', cls='Other')})}
+        mod = StubMod(index, models={
+            ('model.py', 'Group'): Unencodable, ('model.py', 'Other'): Sample})
+
+        report = ConfigRepair(mod, CONFIG_NAME, clean=False).run()
+
+        assert (report.scanned, report.checked, report.failed, report.repaired) == (2, 2, 1, 1)
+        failed, = [event for event in report.events if event.new is None]
+        assert (failed.group, failed.new) == ('Group', None)
+        assert failed.error_text().startswith('MessagePack data is malformed')
+        assert 'cannot be encoded' in failed.error_text()
+        # The unrepairable row keeps its bytes, the row next to it is repaired
+        assert self.get('Main', 'Group') == GARBAGE
+        assert self.get('Main', 'Other') == msgpack_encode(Sample())
+
+    def test_a_row_the_lock_cannot_plan_is_a_failure(self, monkeypatch):
+        """The row changed into bytes the model has no value for at all"""
+        self.put('Main', 'Group', GARBAGE)
+        repair = self.prepared()
+        plan, = repair.plans
+        # The plan of the scan cannot be applied: the row holds other bytes now
+        # and the plan built from them has nothing to write
+        self.put('Main', 'Group', b'\xc1')
+        unrepairable = replace(plan, new=None, set_events=())
+        real_plan = repair_core.plan_group_repair
+
+        def plan_or_none(task, group, model, old, compact=True):
+            if old == b'\xc1':
+                return unrepairable
+            return real_plan(task, group, model, old, compact=compact)
+
+        monkeypatch.setattr(repair_core, 'plan_group_repair', plan_or_none)
+
+        report = repair.run()
+
+        assert (report.failed, report.skipped, report.replanned, report.repaired) == (1, 0, 1, 0)
+        assert self.get('Main', 'Group') == b'\xc1'
+        event, = report.events
+        assert event.new is None
+        assert event.errors == plan.errors
+        # The row never asked for a write, so the transaction is not its reason
+        assert 'rolled back' not in event.error_text()
+
+    def test_a_text_value_is_a_failure_of_that_row_only(self):
+        """A TEXT row aborts neither the pass nor the rows next to it"""
+        self.put('Main', 'Group', 'not a blob')
+        self.put('Main', 'Other', GARBAGE)
+        index = {'Main': StubTaskRef({
+            'Group': StubGroupRef('Main'),
+            'Other': StubGroupRef('Main', cls='Other')})}
+        mod = StubMod(index, models={
+            ('model.py', 'Group'): Sample, ('model.py', 'Other'): Sample})
+
+        report = ConfigRepair(mod, CONFIG_NAME, clean=False).run()
+
+        assert (report.scanned, report.checked, report.failed, report.repaired) == (2, 1, 1, 1)
+        failed, = [event for event in report.events if event.new is None]
+        assert (failed.group, failed.new) == ('Group', None)
+        assert failed.error_text() == 'stored value is not a blob'
+        assert self.get('Main', 'Group') == 'not a blob'
+        assert self.get('Main', 'Other') == msgpack_encode(Sample())
+
 
 class TestPassIsTheResult(PassTestBase):
     """The pass holds its own outcome; a result is the same state as a wire type"""
@@ -539,6 +627,24 @@ class TestPassIsTheResult(PassTestBase):
         repair = ConfigRepair(self.mod(), CONFIG_NAME, clean=False)
         assert repair.run() is repair
         assert (repair.scanned, repair.checked, repair.repaired) == (1, 1, 1)
+
+    def test_a_second_run_counts_nothing_and_writes_nothing(self):
+        """A pass runs once: its first run already settled every row"""
+        self.put('Main', 'Group', msgpack_encode({'Enable': 'yes'}))
+        repair = ConfigRepair(self.mod(), CONFIG_NAME, clean=False).run()
+        assert (repair.scanned, repair.checked, repair.repaired) == (1, 1, 1)
+        events = list(repair.events)
+
+        statements, conn = self.start_trace()
+        try:
+            assert repair.run() is repair
+        finally:
+            conn.set_trace_callback(None)
+
+        # The prepared pass has no plan left, so the second run writes nothing
+        assert (repair.scanned, repair.checked, repair.repaired) == (1, 1, 1)
+        assert repair.events == events
+        assert statements == []
 
     def test_the_result_is_a_snapshot_of_the_pass(self):
         """One source of truth: a result only carries what the pass accumulated"""

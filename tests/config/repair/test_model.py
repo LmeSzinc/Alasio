@@ -450,6 +450,18 @@ WARNING | [ConfigRepair] Process ended without a result for 2 of 3 configs
 INFO | [ConfigRepair] Finished: configs=1 rows=0 repaired=0 compacted=0 removed=0 skipped=0 failed=0 2.00s
 """
 
+    def test_more_results_than_expected_are_still_counted(self):
+        """A small expected count hides no result and adds no warning"""
+        results = [
+            ConfigRepairResult(config='a', scanned=1, repaired=1),
+            ConfigRepairResult(config='b', scanned=2),
+        ]
+        with logger.mock_capture_writer() as capture:
+            ConfigRepairResult.log_finished(results, 0.5, expected=1)
+        assert capture.concat() == """\
+INFO | [ConfigRepair] Finished: configs=2 rows=3 repaired=1 compacted=0 removed=0 skipped=0 failed=0 0.50s
+"""
+
     def test_an_empty_run(self):
         """Every config failed before a pass; the run still finished"""
         with logger.mock_capture_writer() as capture:

@@ -311,6 +311,20 @@ class FakeConnLost(FakeConn):
         raise EOFError()
 
 
+class FakeConnBroken(FakeConn):
+    """A pipe whose write end is closed: every send raises OSError"""
+
+    def send_bytes(self, data):
+        """
+        Args:
+            data (bytes): Ignored
+
+        Raises:
+            OSError: Always, the pipe is broken
+        """
+        raise OSError('broken pipe')
+
+
 def make_result(config_name, error=''):
     """A result of one job, as a run answers one"""
     if error:
@@ -379,6 +393,14 @@ class TestMain:
         # The run stops at the first failed send instead of raising
         runner_module.main(('a', 'b'), conn)
         assert conn.closed is True
+
+    def test_a_broken_pipe_is_not_an_error(self, jobs):
+        """A closed pipe is the same lost parent as EOF, and ends the run"""
+        jobs([make_result('a'), make_result('b')])
+        conn = FakeConnBroken()
+        # The run stops at the first send that cannot land instead of raising
+        runner_module.main(('a', 'b'), conn)
+        assert (conn.sent, conn.closed) == ([], True)
 
     def test_a_failing_job_does_not_end_the_run(self, jobs):
         """Every config is offered to the repair, in order"""
