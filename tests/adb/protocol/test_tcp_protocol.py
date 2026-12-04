@@ -2269,20 +2269,26 @@ class TestDisconnect:
 class _HalfCloseSocket:
     """A socket whose half close ends the reader, the way a device answers a FIN"""
 
-    def __init__(self, reader_ended, answer=True):
+    def __init__(self, reader_ended, answer=True, end_on_read=False):
         """
         Args:
             reader_ended (threading.Event): Set when the reader of the socket ends
             answer (bool): True to end the reader on the half close, False to
                 stand for a device that never answers
+            end_on_read (bool): True to end the reader when the read direction
+                is shut down, the fallback of a device that never answers.
+                Defaults to False
         """
         self.calls = []
         self._reader_ended = reader_ended
         self._answer = answer
+        self._end_on_read = end_on_read
 
     def shutdown(self, how):
         self.calls.append(('shutdown', how))
         if self._answer and how == socket.SHUT_WR:
+            self._reader_ended.set()
+        if self._end_on_read and how == socket.SHUT_RDWR:
             self._reader_ended.set()
 
     def close(self):
@@ -2349,8 +2355,52 @@ class TestGracefulClose:
         # join() may return a little before the timeout it was given, the
         # resolution of the clock on Windows is 15.6ms
         assert elapsed >= 0.05
-        # the descriptor is released even though the reader still waits
-        assert sock.calls == [('shutdown', socket.SHUT_WR), ('close', False)]
+        # the descriptor is released even though the reader still waits, and
+        # the read direction is taken down before the close so the reader can
+        # end on a device that never answers
+        assert sock.calls == [
+            ('shutdown', socket.SHUT_WR),
+            ('shutdown', socket.SHUT_RDWR),
+            ('close', False),
+        ]
+
+        reader_ended.set()
+        thread.join(timeout=1)
+
+    def test_the_read_direction_is_taken_down_when_the_reader_does_not_end(self, monkeypatch):
+        """A device that never answers does not leave the reader in the socket
+
+        A close of another thread does not end a read that already waits on the
+        descriptor on every platform, so the read direction is shut down before
+        the close. The shutdown ends the reader, and the call joins it once more
+        before it returns.
+        """
+        monkeypatch.setattr(tcp_protocol, 'DISCONNECT_JOIN_TIMEOUT', 0.1)
+        reader_ended = threading.Event()
+        sock = _HalfCloseSocket(reader_ended, answer=False, end_on_read=True)
+        thread = self.reader(reader_ended)
+
+        AdbProtocolTCP._graceful_close(sock, thread)
+
+        assert sock.calls == [
+            ('shutdown', socket.SHUT_WR),
+            ('shutdown', socket.SHUT_RDWR),
+            ('close', True),
+        ]
+        # the forced shutdown ended the reader and the call waited for it
+        assert thread.is_alive() is False
+
+    def test_a_reader_that_does_not_end_is_reported(self, monkeypatch):
+        """A reader that outlives the closed descriptor does not go unnoticed"""
+        monkeypatch.setattr(tcp_protocol, 'DISCONNECT_JOIN_TIMEOUT', 0.05)
+        reader_ended = threading.Event()
+        sock = _HalfCloseSocket(reader_ended, answer=False)
+        thread = self.reader(reader_ended)
+
+        with logger.mock_capture_writer() as capture:
+            AdbProtocolTCP._graceful_close(sock, thread)
+
+        assert capture.fd.any_contains('Dispatch thread did not end')
 
         reader_ended.set()
         thread.join(timeout=1)
@@ -2362,6 +2412,65 @@ class TestGracefulClose:
         AdbProtocolTCP._graceful_close(sock, None)
 
         assert sock.calls == [('shutdown', socket.SHUT_WR), ('close',)]
+
+
+class TestDetachConnection:
+    """A detached connection hands back the socket and the thread that reads it"""
+
+    @staticmethod
+    def waiting_reader():
+        """
+        Start a thread that stands for the dispatch thread of a connection.
+
+        Returns:
+            tuple: (thread, event) the thread waits on, set the event to end it
+        """
+        ended = threading.Event()
+        thread = threading.Thread(target=ended.wait, daemon=True)
+        thread.start()
+        return thread, ended
+
+    def test_a_reader_without_a_socket_is_not_forgotten(self):
+        """A thread left without a socket still comes back to its caller
+
+        The socket and the thread are cleared together, so a caller must not
+        lose the thread when only the socket is missing: a thread that is
+        cleared here can never be joined again.
+        """
+        protocol = AdbProtocolTCP()
+        thread, ended = self.waiting_reader()
+        protocol._recv_thread = thread
+
+        with protocol._connect_lock:
+            sock, detached = protocol._detach_connection()
+
+        assert sock is None
+        assert detached is thread
+        assert protocol._sock is None
+        assert protocol._recv_thread is None
+
+        ended.set()
+        thread.join(timeout=1)
+        assert not thread.is_alive()
+
+    def test_disconnect_releases_a_reader_without_a_socket(self, monkeypatch):
+        """disconnect() is not a no-op while a reader of the object is alive"""
+        monkeypatch.setattr(tcp_protocol, 'DISCONNECT_JOIN_TIMEOUT', 0.05)
+        protocol = AdbProtocolTCP()
+        thread, ended = self.waiting_reader()
+        protocol._recv_thread = thread
+
+        with logger.mock_capture_writer() as capture:
+            protocol.disconnect()
+
+        # the object holds no thread after the call, and a reader that outlived
+        # the wait is reported instead of being dropped silently
+        assert protocol._recv_thread is None
+        assert capture.fd.any_contains('Dispatch thread did not end')
+
+        ended.set()
+        thread.join(timeout=1)
+        assert not thread.is_alive()
 
 
 class TestDisconnectOfAHealthyDevice:

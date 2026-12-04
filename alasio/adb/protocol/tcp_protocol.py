@@ -20,9 +20,10 @@ from alasio.logger import logger
 # data checksum and magic, six little endian unsigned 32 bit integers
 MESSAGE_STRUCT = Struct('<6I')
 
-# Seconds disconnect() waits for the dispatch thread to end after the half
-# close it sends. A device answers the FIN of the half close by closing its
-# side, so this is only spent on a link that is already gone.
+# Seconds disconnect() waits for the dispatch thread to end, once after the
+# half close it sends and again after the descriptor is closed. A device
+# answers the FIN of the half close by closing its side, so this is only spent
+# on a link that is already gone.
 DISCONNECT_JOIN_TIMEOUT = 2
 
 
@@ -458,7 +459,7 @@ class AdbProtocolTCP:
             pass
 
     @staticmethod
-    def _graceful_close(sock: "socket.socket", thread: "Thread | None"):
+    def _graceful_close(sock: "socket.socket | None", thread: "Thread | None"):
         """
         Half close a socket, let its dispatch thread end, then close it.
 
@@ -471,30 +472,51 @@ class AdbProtocolTCP:
         python/cpython#154224 for the macOS case.
 
         A device that does not answer the FIN is given
-        `DISCONNECT_JOIN_TIMEOUT` seconds, after which the descriptor is closed
-        anyway and the read of that thread ends on the close or on the timeout
-        of the socket.
+        `DISCONNECT_JOIN_TIMEOUT` seconds. The read direction is then taken
+        down before the close, because a close alone does not end a read that
+        already waits on the descriptor on every platform, and the thread is
+        joined once more before the call returns.
 
         Args:
-            sock (socket.socket): Socket to close
+            sock (socket.socket): Socket to close, None is ignored
             thread (Thread): Dispatch thread that reads it, None when there is none
         """
-        try:
+        if sock is not None:
             try:
-                # the receive direction stays open: the FIN of the device is
-                # what wakes the dispatch thread, closing the read side here
-                # may drop that FIN together with the data of the device
-                sock.shutdown(socket.SHUT_WR)
-            except (OSError, AttributeError):
-                # already closed, or a socket stand-in without shutdown
-                pass
-            if thread is not None and thread.is_alive() and thread is not current_thread():
-                thread.join(timeout=DISCONNECT_JOIN_TIMEOUT)
-        finally:
-            try:
-                sock.close()
-            except OSError:
-                pass
+                try:
+                    # the receive direction stays open: the FIN of the device is
+                    # what wakes the dispatch thread, closing the read side here
+                    # may drop that FIN together with the data of the device
+                    sock.shutdown(socket.SHUT_WR)
+                except (OSError, AttributeError):
+                    # already closed, or a socket stand-in without shutdown
+                    pass
+                if thread is not None and thread.is_alive() and thread is not current_thread():
+                    thread.join(timeout=DISCONNECT_JOIN_TIMEOUT)
+                    if thread.is_alive():
+                        # the device did not answer the FIN: take the read
+                        # direction down before the close, a close from another
+                        # thread would leave the read waiting on the descriptor
+                        # on some platforms until the device answers
+                        try:
+                            sock.shutdown(socket.SHUT_RDWR)
+                        except (OSError, AttributeError):
+                            pass
+            finally:
+                try:
+                    sock.close()
+                except OSError:
+                    pass
+
+        if thread is None or thread is current_thread() or not thread.is_alive():
+            return
+        # the descriptor is closed now, wait for the dispatch thread to leave
+        # the connection, so a caller that returns owns its streams and socket
+        # alone and no thread of an earlier connection is still alive
+        thread.join(timeout=DISCONNECT_JOIN_TIMEOUT)
+        if thread.is_alive():
+            logger.warning(
+                f'Dispatch thread did not end within {DISCONNECT_JOIN_TIMEOUT}s after the connection was closed')
 
     def _abort_streams(self):
         """
@@ -523,15 +545,15 @@ class AdbProtocolTCP:
         takes the same lock on its way out, so joining it here would deadlock.
 
         Returns:
-            tuple: (socket, thread), both None when there is no connection
+            tuple: (socket, thread), both None when there is no connection. A
+                thread without a socket is handed back as well, so a caller
+                never drops a thread that may still read the connection
         """
         sock = self._sock
         thread = self._recv_thread
         self._sock = None
         self._recv_thread = None
         self._broken = False
-        if sock is None:
-            return None, None
 
         # we don't need graceful stream close before socket close, because adbd
         # will do anyway, so we just release resources on our side. The streams
@@ -772,13 +794,16 @@ class AdbProtocolTCP:
         device answers with its own, and the dispatch thread ends on that
         readable event. The descriptor is closed here, after the thread is
         gone, so no thread closes a socket another thread reads. A device that
-        does not answer still ends the call within `DISCONNECT_JOIN_TIMEOUT`.
+        does not answer the FIN costs `DISCONNECT_JOIN_TIMEOUT` seconds: the
+        read direction is then shut down, the descriptor is closed, and the
+        thread is joined once more before the call returns.
 
         The object holds nothing after this call. A second call is a no-op.
         """
         with self._connect_lock:
-            # check if already disconnected
-            if self._sock is None:
+            # check if already disconnected, a thread without a socket is
+            # still released below
+            if self._sock is None and self._recv_thread is None:
                 return
 
             addr = f'{self.host}:{self.port}'
@@ -806,7 +831,7 @@ class AdbProtocolTCP:
         addr = f'{self.host}:{self.port}'
         with self._connect_lock:
             sock, thread = self._detach_connection()
-        if sock is None:
+        if sock is None and thread is None:
             return
         # release outside of the lock, the dispatch thread takes it as well
         self._graceful_close(sock, thread)
