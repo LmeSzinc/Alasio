@@ -21,7 +21,7 @@ not one of the files a mirror serves.
 
 Both files are written after the publication barrier (repo_latest), so the
 version they name is the version latest.pack serves, and before the cleanup of
-the run (RepoBase.cleanup), so the cleanup keeps the files it just wrote. The
+the run (base.cleanup.run()), so the cleanup keeps the files it just wrote. The
 local record goes first: the published contract is the last file of a
 generation to land on the disk, here and on a mirror.
 

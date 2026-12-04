@@ -26,7 +26,7 @@ cleaner read the list of their own file, they do not classify a path of their
 own, so the rule lives in one place only.
 
 The local record is also the record of what the cleanup of the run keeps: the
-workspace is cleaned by RepoBase.cleanup() against the same set of touched
+workspace is cleaned by RepoBase.cleanup.run() against the same set of touched
 files the two lists come from, so a cache entry survives the runs that still
 fetch it and goes away with the run that stops. Both files are written with the
 publication barrier, see repo.Repo.commit(): they name the version latest.pack

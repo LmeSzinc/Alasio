@@ -7,7 +7,7 @@ of the client, so a machine that cannot reach those indexes downloads them
 through the proxy the operator configured, see RepoBase.fetch_client. One client
 serves every fetcher of a step, with or without the proxy.
 
-The removal of one stale entry (repo_base._remove_stale_entry) has a class of
+The removal of one stale entry (cleanup._remove_stale_entry) has a class of
 its own: it is the boundary between the cleanup and the filesystem, the only
 place of the flow where an error is answered with a log line instead of an
 exception.
@@ -17,14 +17,14 @@ import os
 import pytest
 import trio
 
-from alasio.deploy_dev.pack_server import repo_base
-from alasio.deploy_dev.pack_server.repo_base import RepoBase, _is_missing, _read_tree, _remove_stale_entry
+from alasio.deploy_dev.pack_server import cleanup, repo_base
+from alasio.deploy_dev.pack_server.cleanup import _is_missing, _read_tree, _remove_stale_entry
+from alasio.deploy_dev.pack_server.repo_base import RepoBase
 from alasio.ext.path import PathStr
 from alasio.logger import logger
 from alasio.testing.filesystem import fs  # noqa: F401
 from tests.deploy_dev.pack_server.conftest import join_path
 from tests.deploy_dev.pack_server.test_repo import PROXY, make_config, make_proxy_config, make_repo
-
 
 pytestmark = [
     pytest.mark.parallel,
@@ -179,7 +179,7 @@ class TestRemoveStaleEntry:
     def test_file_still_there(self, fs, monkeypatch):
         """A removal that answers False with the path still there is a failure."""
         fs.create_file('/data/stale.pack', contents=b'x')
-        monkeypatch.setattr(repo_base, 'file_remove', lambda file: False)
+        monkeypatch.setattr(cleanup, 'file_remove', lambda file: False)
         with logger.mock_capture_writer() as capture:
             assert _remove_stale_entry('/data/stale.pack', is_dir=False) is False
         assert capture.concat() == f"""\
@@ -203,7 +203,7 @@ WARNING | Failed to remove stale folder "/data/folder"
         def locked(file):
             raise PermissionError(13, 'The process cannot access the file', file)
 
-        monkeypatch.setattr(repo_base, 'file_remove', locked)
+        monkeypatch.setattr(cleanup, 'file_remove', locked)
         with logger.mock_capture_writer() as capture:
             assert _remove_stale_entry('/data/stale.pack', is_dir=False) is False
         assert capture.concat() == f"""\
@@ -219,7 +219,7 @@ WARNING | Failed to remove stale file "/data/stale.pack": \
         def locked(folder):
             raise OSError(5, 'Input/output error', folder)
 
-        monkeypatch.setattr(repo_base, 'folder_rmtree_empty', locked)
+        monkeypatch.setattr(cleanup, 'folder_rmtree_empty', locked)
         with logger.mock_capture_writer() as capture:
             assert _remove_stale_entry('/data/folder', is_dir=True) is False
         assert capture.concat() == f"""\
@@ -234,7 +234,7 @@ WARNING | Failed to remove stale folder "/data/folder": \
         def vanished(file):
             raise FileNotFoundError(2, 'No such file or directory', file)
 
-        monkeypatch.setattr(repo_base, 'file_remove', vanished)
+        monkeypatch.setattr(cleanup, 'file_remove', vanished)
         with logger.mock_capture_writer() as capture:
             assert _remove_stale_entry('/data/stale.pack', is_dir=False) is True
         assert capture.concat() == ''

@@ -29,7 +29,7 @@ from alasio.deploy.pack.packdep import PACKDEP_PATH
 from alasio.deploy.pack.server_file import LatestInfo
 from alasio.deploy_dev.pack.encode_packdep import encode_packdep
 from alasio.deploy_dev.pack.pack_full import PackFull
-from alasio.deploy_dev.pack_server import repo_base, repo_pack
+from alasio.deploy_dev.pack_server import cleanup, repo_pack
 from alasio.deploy_dev.pack_server.gate import RunDirError, check_run_dir
 from alasio.deploy_dev.pack_server.model import ConfigError, LookbackConfig, PackRepoModel, RepoConfig
 from alasio.deploy_dev.pack_server.repo import Repo
@@ -144,7 +144,7 @@ class PackFlow:
     def commit(self):
         """Publish the version and clean the workspace up."""
         self.latest.run()
-        self.base.cleanup()
+        self.base.cleanup.run()
 
     @property
     def repo_folder(self):
@@ -586,7 +586,7 @@ INFO | Packs of "Author_Repo_master" generated, latest=c3
         def fail(folder):
             return False
 
-        monkeypatch.setattr(repo_base, 'folder_rmtree_empty', fail)
+        monkeypatch.setattr(cleanup, 'folder_rmtree_empty', fail)
         with logger.mock_capture_writer() as capture:
             generate(repo)
         assert f'WARNING | Failed to remove stale folder "{stale}"\n' in capture.concat()

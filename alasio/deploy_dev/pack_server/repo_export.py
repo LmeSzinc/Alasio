@@ -164,8 +164,8 @@ class ReleaseExportJob(UnpackJob):
         A target without a ledger is the normal case of the first export: the
         folder is created by this job, and every file of it that the version
         does not have is a leftover the cleanup of the run removes
-        (RepoBase.cleanup). The client flow reports a target without a ledger as
-        a warning, an export has nothing to report.
+        (RepoBase.cleanup.run()). The client flow reports a target without a
+        ledger as a warning, an export has nothing to report.
 
         Returns:
             dict[str, IdxInfo]: Records of the local ledger, {} when the tree

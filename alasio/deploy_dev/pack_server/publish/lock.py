@@ -14,9 +14,9 @@ is outside the workspace on purpose:
 
 - ``serve.py`` mounts the whole ``{run}/pack`` folder as static files, so a lock
   file inside it would be served over http like a pack;
-- ``RepoBase.cleanup()`` removes every entry of the workspace the run did not
-  touch, the lock file included, and a deleted lock file breaks the exclusion
-  (see alasio.ext.file.filelock).
+- ``RepoBase.cleanup.run()`` removes every entry of the workspace the run did
+  not touch, the lock file included, and a deleted lock file breaks the
+  exclusion (see alasio.ext.file.filelock).
 
 One lock per channel, not one per run: the channels of a run share neither the
 workspace nor the git clone, and a run-level lock would serialise publications

@@ -16,7 +16,7 @@ The files of the versions that are not the latest one are removed after the
 barrier: the folder of the version that was the latest one in an earlier run is
 the leftover of the run, no latest.pack links its packs anymore, and the folder
 would pile up on the disk for every version of the repo. The removal is the one
-of the workspace (RepoBase.cleanup()), it runs right after this file is
+of the workspace (base.cleanup.run()), it runs right after this file is
 written, see repo.
 
 Usage:

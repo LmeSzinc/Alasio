@@ -29,7 +29,7 @@ The three pages are three readers:
   what a client cached of the two others.
 
 The pages of a name the run did not publish are removed by the cleanup of the
-run (RepoBase.cleanup), like every other file of the workspace the run did not
+run (base.cleanup.run()), like every other file of the workspace the run did not
 touch: a name that leaves the provided set takes its folder with it.
 
 The step runs with the publication barrier, see repo.Repo.commit(): a page

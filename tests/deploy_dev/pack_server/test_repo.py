@@ -22,7 +22,7 @@ from alasio.deploy.pack.packdep import PACKDEP_PATH, decode_packdep
 from alasio.deploy.pack.server_file import LatestInfo
 from alasio.deploy_dev.pack import pack_wheel
 from alasio.deploy_dev.pack._pack_cache import PackCache
-from alasio.deploy_dev.pack_server import repo_base, repo_dep
+from alasio.deploy_dev.pack_server import cleanup, repo_dep
 from alasio.deploy_dev.pack_server.fetch_wheel import WheelNotFoundError
 from alasio.deploy_dev.pack_server.manifest import LocalManifest, Manifest, is_private_path
 from alasio.deploy_dev.pack_server.model import LookbackConfig, PackRepoModel, RepoConfig
@@ -902,7 +902,7 @@ class TestCleanup:
             # another process removed
             return False
 
-        monkeypatch.setattr(repo_base, 'file_remove', fail)
+        monkeypatch.setattr(cleanup, 'file_remove', fail)
         with logger.mock_capture_writer() as capture:
             run_commit(make_repo(), make_config(), mirror.client)
 
@@ -926,14 +926,14 @@ class TestCleanup:
         register_wheels(mirror)
         stale = pack_file(run_dir, '0.26.0', 'full.pack')
         fs.create_file(stale, contents=b'stale')
-        original = repo_base.file_remove
+        original = cleanup.file_remove
 
         def locked(file):
             if str(file) == str(stale):
                 raise PermissionError(13, 'The process cannot access the file', str(file))
             return original(file)
 
-        monkeypatch.setattr(repo_base, 'file_remove', locked)
+        monkeypatch.setattr(cleanup, 'file_remove', locked)
         with logger.mock_capture_writer() as capture:
             gen = Repo(make_repo(), make_config(), client=mirror.client)
             gen.run()
@@ -956,14 +956,14 @@ class TestCleanup:
         register_wheels(mirror)
         stale = repo_file(run_dir, 'c2')
         fs.create_file(join_path(stale, 'full.pack'), contents=b'stale')
-        original = repo_base.folder_rmtree_empty
+        original = cleanup.folder_rmtree_empty
 
         def locked(folder):
             if str(folder) == str(stale):
                 raise PermissionError(13, 'The process cannot access the file', str(folder))
             return original(folder)
 
-        monkeypatch.setattr(repo_base, 'folder_rmtree_empty', locked)
+        monkeypatch.setattr(cleanup, 'folder_rmtree_empty', locked)
         with logger.mock_capture_writer() as capture:
             run_commit(make_repo(), make_config(), mirror.client)
 
@@ -982,7 +982,7 @@ class TestCleanup:
         register_wheels(mirror)
         stale = pack_file(run_dir, '0.26.0', 'full.pack')
         fs.create_file(stale, contents=b'stale')
-        original = repo_base.file_remove
+        original = cleanup.file_remove
 
         def raced(file):
             if str(file) == str(stale):
@@ -992,7 +992,7 @@ class TestCleanup:
                 return False
             return original(file)
 
-        monkeypatch.setattr(repo_base, 'file_remove', raced)
+        monkeypatch.setattr(cleanup, 'file_remove', raced)
         with logger.mock_capture_writer() as capture:
             run_commit(make_repo(), make_config(), mirror.client)
 
@@ -1015,14 +1015,14 @@ class TestCleanup:
         fs.create_file(join_path(blocked, 'notes.bin'), contents=b'stale')
         stale_file = pack_file(run_dir, '0.26.0', 'full.pack')
         fs.create_file(stale_file, contents=b'stale')
-        original = repo_base.os.scandir
+        original = os.scandir
 
         def denied(folder):
             if str(folder).replace('\\', '/') == str(blocked):
                 raise PermissionError(13, 'Access is denied', str(folder))
             return original(folder)
 
-        monkeypatch.setattr(repo_base.os, 'scandir', denied)
+        monkeypatch.setattr(os, 'scandir', denied)
         with logger.mock_capture_writer() as capture:
             run_commit(make_repo(), make_config(), mirror.client)
 

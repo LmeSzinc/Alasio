@@ -38,7 +38,7 @@ on the disk.
        the files it keeps private, e.g. the wheel cache and the release trees
        (.manifest.json)
     9. every file of the workspace the run did not touch is removed
-       (RepoBase.cleanup()), after the barrier, so a client that still runs the
+       (base.cleanup.run()), after the barrier, so a client that still runs the
        previous version keeps working until its next check
 
 A step that fails fails the run, and steps 5 to 7 do not run: latest.pack keeps
@@ -218,6 +218,6 @@ class Repo:
         logger.hr('Manifest', level=2)
         self.manifest.run()
         logger.hr('Stale files', level=2)
-        self.base.cleanup()
+        self.base.cleanup.run()
         self._generated = False
         logger.info(f'Repo "{self.base.workspace.name}" committed')
