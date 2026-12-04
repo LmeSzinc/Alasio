@@ -1,9 +1,9 @@
 """
 Tests of the tcp transport against a fake adbd in another process.
 
-`test_tcp_protocol.py` speaks to a fake device in the interpreter of the test:
-both ends of the connection share a GIL, a traceback and a scheduler, and a
-defect that hides behind that sharing can not show itself there. The device of
+The other files of this package speak to a fake device in the interpreter of the
+test: both ends of the connection share a GIL, a traceback and a scheduler, and
+a defect that hides behind that sharing can not show itself there. The device of
 these tests runs in a process of its own, so the connection is the one two
 machines have, limited only by the loopback.
 
@@ -16,140 +16,17 @@ Two things are only observable here:
   something the interpreter of the device arranged for it.
 """
 
-import json
-import queue
-import subprocess
-import sys
-import threading
 import time
 
 import pytest
 
 from alasio.adb.protocol.const import AdbConnectionClosed, ShellResult
 from alasio.adb.protocol.tcp_protocol import AdbProtocolTCP
-from alasio.ext.env import ALASIO_ROOT
+from tests.adb.protocol.fake_adbd.process import FakeAdbdProcess
 
 pytestmark = [
     pytest.mark.parallel,
 ]
-
-# Seconds to wait for the device to start or to stop. A busy ci runner starts
-# a python process slowly, a wedged one has to fail the test instead of
-# hanging the suite
-LIFE_TIMEOUT = 30
-# Seconds to wait for an answer of the device
-ANSWER_TIMEOUT = 30
-
-
-class FakeAdbdProcess:
-    """A fake adbd that serves in a process of its own"""
-
-    def __init__(self):
-        self._process = subprocess.Popen(
-            [sys.executable, '-m', 'tests.adb.protocol.fake_adbd_process'],
-            cwd=ALASIO_ROOT,
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            # the traceback of a device that dies is the message of the
-            # assertion that follows, a pipe nobody reads would lose it
-            stderr=subprocess.STDOUT,
-            text=True,
-        )
-        self._lines = queue.Queue()
-        self._reader = threading.Thread(target=self._collect, daemon=True)
-        self._reader.start()
-        self.port = self._ready()
-
-    def _collect(self):
-        """Read the lines of the device into the queue, None at the end"""
-        for line in self._process.stdout:
-            self._lines.put(line.rstrip('\r\n'))
-        self._lines.put(None)
-
-    def _readline(self, timeout=ANSWER_TIMEOUT):
-        """
-        Read one line of the device.
-
-        Args:
-            timeout (float): Seconds to wait for the line. Defaults to ANSWER_TIMEOUT.
-
-        Returns:
-            str: The line, without its newline
-        """
-        try:
-            line = self._lines.get(timeout=timeout)
-        except queue.Empty:
-            raise AssertionError(f'the fake adbd printed nothing for {timeout}s') from None
-        assert line is not None, f'the fake adbd exited with code {self._process.poll()}'
-        return line
-
-    def _ready(self):
-        """
-        Wait for the listener of the device and read its port.
-
-        Returns:
-            int: Port the device listens on
-        """
-        line = self._readline(LIFE_TIMEOUT)
-        ready, _, port = line.partition(' ')
-        assert ready == 'READY', f'the fake adbd did not listen: {line!r}'
-        return int(port)
-
-    def _write(self, command):
-        """
-        Write one command to the standard input of the device.
-
-        Args:
-            command (str): Command to write
-        """
-        self._process.stdin.write(command + '\n')
-        self._process.stdin.flush()
-
-    def _command(self, command):
-        """
-        Run one command that answers with a json line.
-
-        Args:
-            command (str): Command to write
-
-        Returns:
-            dict: The answer of the device
-        """
-        self._write(command)
-        return json.loads(self._readline())
-
-    def report(self):
-        """
-        Read the recordings of the device so far.
-
-        Returns:
-            dict: What the device saw, see `FakeAdbd.snapshot()`
-        """
-        return self._command('report')
-
-    def drop(self):
-        """Close every connection of the device, the listener stays open"""
-        self._write('drop')
-
-    def close(self):
-        """Stop the device and wait for its process"""
-        if self._process.poll() is not None:
-            return
-        try:
-            self._write('stop')
-            # the report of the stop is the last line, the process exits after
-            self._readline()
-        except (OSError, AssertionError):
-            pass
-        try:
-            self._process.stdin.close()
-        except OSError:
-            pass
-        try:
-            self._process.wait(timeout=LIFE_TIMEOUT)
-        except subprocess.TimeoutExpired:
-            self._process.kill()
-            self._process.wait(timeout=LIFE_TIMEOUT)
 
 
 @pytest.fixture

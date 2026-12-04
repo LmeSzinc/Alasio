@@ -1,20 +1,21 @@
 """
-A fake adbd: the device end of the adb transport over TCP.
+A fake adbd on a port of the loopback: the socket layer of the fake device.
 
 The module is written from the protocol description and it does not import
 `alasio.adb.protocol`: a mirror built on the code under test would repeat the
 bugs of the client and could never catch one. The framing follows the adb
 transport (a 24 byte header of six little endian unsigned int, the checksum of
-the payload and the magic of the command), the service strings follow adbd
-(`shell:<cmd>` and `shell,v2:<cmd>`), the stream protocol follows the endpoints
-(OPEN is answered by OKAY or CLSE, WRTE is acknowledged by OKAY, CLSE ends the
-stream) and the shell protocol v2 follows its packet framing (one byte of id, a
-little endian length, the payload).
+the payload and the magic of the command), and the service strings follow adbd
+(`shell:<cmd>` and `shell,v2:<cmd>`).
 
 The device is a mirror of a real one in both directions: it checks what the host
 sends (magic, checksum, payload size, the trailing null byte of a service name)
 the way adbd checks it, and every answer can be delayed, broken or withheld on
 purpose, so a test can check what the client does when a device misbehaves.
+
+The service semantics (which service exists, how a shell reply is framed) live
+in `fake_adbd.model` and are shared with the memory device of this package. This
+module adds the listener, the handshake, AUTH and the connection lifecycle.
 
 Examples:
     >>> with FakeAdbd(responder=lambda cmd, v2: ShellReply(stdout=b'hi\\n')) as adbd:
@@ -31,48 +32,14 @@ import hashlib
 import socket
 import threading
 import time
-from struct import Struct, unpack_from
+from struct import unpack_from
 
-# Commands of the transport, transcribed from the protocol description rather
-# than imported from the client under test
-CNXN = b'CNXN'
-AUTH = b'AUTH'
-OPEN = b'OPEN'
-OKAY = b'OKAY'
-CLSE = b'CLSE'
-WRTE = b'WRTE'
-
-# Header of every message: command, arg0, arg1, data length, data checksum, magic
-HEADER = Struct('<6I')
-HEADER_SIZE = 24
-
-# Protocol versions, the skipping of the checksum was added in 0x01000001
-ADB_VERSION = 0x01000000
-ADB_VERSION_SKIP_CHECKSUM = 0x01000001
-# Payload of the first version of the transport, accepted by an adbd that does
-# not fill the max payload field of its CNXN at all
-ADB_MAX_PAYLOAD_V1 = 4096
-# Payload a device of this fake accepts, the same constant as the client
-ADB_MAX_PAYLOAD = 256 * 1024
-
-# Packet ids of the shell protocol v2
-SHELL_STDOUT = 1
-SHELL_STDERR = 2
-SHELL_EXIT = 3
-
-# Banner of a device with shell_v2, in the format adbd sends it: the type of the
-# peer, the properties and the features
-DEFAULT_FEATURES = b'shell_v2,cmd,stat_v2,ls_v2,fixed_push_mkdir,apex,abb'
-DEFAULT_BANNER = (
-    b'device::ro.product.name=fake;ro.product.model=FAKE;'
-    b'ro.product.device=fake;features=' + DEFAULT_FEATURES
+from tests.adb.protocol.fake_adbd.model import DEFAULT_BANNER, FakeAdbdModel, ServiceRefused
+from tests.adb.protocol.fake_adbd.wire import (
+    ADB_MAX_PAYLOAD, ADB_MAX_PAYLOAD_V1, ADB_VERSION, ADB_VERSION_SKIP_CHECKSUM, AUTH, CLSE, CNXN, HEADER, HEADER_SIZE,
+    OKAY, OPEN, WRTE, encode_message
 )
-# Banner of a device older than Android 7, which has no shell_v2 at all
-LEGACY_FEATURES = b'cmd,stat_v2,ls_v2,fixed_push_mkdir,apex'
-LEGACY_BANNER = (
-    b'device::ro.product.name=legacy;ro.product.model=LEGACY;'
-    b'ro.product.device=legacy;features=' + LEGACY_FEATURES
-)
+
 # Token of an unauthenticated connection, a device sends 20 random bytes
 AUTH_TOKEN = bytes(range(20))
 # First argument of AUTH: the device sends a token, the host answers with the
@@ -97,35 +64,6 @@ SHA1_DIGEST_INFO = bytes.fromhex('3021300906052b0e03021a05000414')
 ACCEPT_POLL_INTERVAL = 0.01
 # Seconds close() waits for a thread before it gives up on it
 JOIN_TIMEOUT = 5
-
-
-def encode_message(command, arg0, arg1, data=b'', magic=None, checksum=None, length=None):
-    """
-    Encode one message of the adb transport.
-
-    Args:
-        command (bytes): Four byte command name, like b'CNXN'
-        arg0 (int): First argument of the command
-        arg1 (int): Second argument of the command
-        data (bytes): Payload of the message
-        magic (int): Magic to write instead of the correct one. Defaults to
-            None, which writes `command ^ 0xFFFFFFFF`.
-        checksum (int): Checksum to write instead of the correct one. Defaults
-            to None, which writes the sum of the payload.
-        length (int): Length to write instead of the real one. Defaults to None,
-            which writes the length of the payload.
-
-    Returns:
-        bytes: Header and payload, ready to send
-    """
-    value = int.from_bytes(command, 'little')
-    if magic is None:
-        magic = value ^ 0xFFFFFFFF
-    if checksum is None:
-        checksum = sum(data) & 0xFFFFFFFF
-    if length is None:
-        length = len(data)
-    return HEADER.pack(value, arg0, arg1, length, checksum, magic) + data
 
 
 def next_auth_token(token):
@@ -199,69 +137,7 @@ def decode_public_key(blob):
     return n, e
 
 
-def split_service(service):
-    """
-    Split a service name the way adbd parses it.
-
-    Args:
-        service (str): Service name sent by the host, e.g. "shell,v2:echo hi"
-
-    Returns:
-        tuple: (name, options, command), the command is None when the service
-            has no colon at all
-    """
-    name, sep, command = service.partition(':')
-    if not sep:
-        command = None
-    parts = name.split(',')
-    return parts[0], parts[1:], command
-
-
-def shell_v2_stream(stdout=b'', stderr=b'', exitcode=0, frame_size=4096):
-    """
-    Frame the output of a command the way the shell protocol v2 does.
-
-    Args:
-        stdout (bytes): Bytes the command writes on its standard output
-        stderr (bytes): Bytes the command writes on its standard error
-        exitcode (int): Exit code of the command, one byte on the wire
-        frame_size (int): Largest payload of one frame. Defaults to 4096.
-
-    Returns:
-        bytes: The framed stream, ending with the frame of the exit code
-    """
-    packets = []
-    for packet_id, payload in ((SHELL_STDOUT, stdout), (SHELL_STDERR, stderr)):
-        for start in range(0, len(payload), frame_size):
-            piece = payload[start:start + frame_size]
-            packets.append(bytes([packet_id]) + len(piece).to_bytes(4, 'little') + piece)
-    packets.append(bytes([SHELL_EXIT]) + (1).to_bytes(4, 'little') + bytes([exitcode & 0xFF]))
-    return b''.join(packets)
-
-
-class ShellReply:
-    """
-    What the fake device answers to one shell command.
-    """
-
-    def __init__(self, stdout=b'', stderr=b'', exitcode=0, delay=0.0, close=True):
-        """
-        Args:
-            stdout (bytes): Standard output of the command
-            stderr (bytes): Standard error of the command
-            exitcode (int): Exit code of the command, one byte on the wire
-            delay (float): Seconds to sleep before answering. Defaults to 0.
-            close (bool): True to close the stream after the answer, False to
-                leave it open, so the host can time out on it
-        """
-        self.stdout = stdout
-        self.stderr = stderr
-        self.exitcode = exitcode
-        self.delay = delay
-        self.close = close
-
-
-class FakeAdbd:
+class FakeAdbd(FakeAdbdModel):
     """
     A device that speaks the adb transport on a port of the loopback.
 
@@ -354,14 +230,9 @@ class FakeAdbd:
             host (str): Address the device listens on. Defaults to 127.0.0.1,
                 an IPv6 literal like ::1 models a device of that family.
         """
+        super().__init__(banner=banner, version=version, max_payload=max_payload,
+                         responder=responder, refuse=refuse)
         self.host = host
-        self.banner = banner
-        self.version = version
-        self.max_payload = max_payload
-        if responder is None:
-            responder = lambda command, shell_v2: ShellReply()  # noqa: E731
-        self.responder = responder
-        self.refuse = refuse
 
         # switches of the device
         self.auth_required = False
@@ -391,7 +262,6 @@ class FakeAdbd:
         # version 0x01000001 is allowed to do
         self.zero_checksum = False
         self.reply_chunk_size = 4096
-        self.frame_size = 4096
         # Seconds between the bytes of an outgoing message. 0 writes a message
         # in one go, anything else models a link that delivers it a byte at a
         # time, which is a peer that sends just before every timeout
@@ -399,15 +269,13 @@ class FakeAdbd:
         # raw bytes to answer instead of a built CNXN, for a garbage handshake
         self.cnxn_reply = None
 
-        # recordings
+        # recordings of the connection layer, the service layer records its
+        # own in FakeAdbdModel
         self.hello = b''
         self.client_version = 0
         self.client_max_payload = 0
         self.messages = []
-        self.opens = []
         self.opens_without_nul = []
-        self.writes = []
-        self.client_closes = []
         self.write_okays = 0
         # writes the device sent on a stream, chunk per message
         self.stream_writes = 0
@@ -420,7 +288,6 @@ class FakeAdbd:
         self.auth_signatures = []
         self.auth_public_keys = []
 
-        self._lock = threading.RLock()
         self._send_lock = threading.Lock()
         self._threads = []
         # sockets whose reader has to end: the device dropped them, or it stopped
@@ -429,7 +296,6 @@ class FakeAdbd:
         self._stopped = set()
         self._sockets = []
         self._closed = False
-        self._remote_id = 1000
         self._write_credit = {}
         self._server = socket.socket(socket.AF_INET6 if ':' in host else socket.AF_INET, socket.SOCK_STREAM)
         self._server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -442,12 +308,6 @@ class FakeAdbd:
         self.port = self._server.getsockname()[1]
         self._accept_thread = threading.Thread(target=self._accept_loop, daemon=True)
         self._accept_thread.start()
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, exc_type, exc_val, exc_tb):
-        self.close()
 
     def __str__(self):
         return f'{self.__class__.__name__}(port={self.port})'
@@ -496,6 +356,7 @@ class FakeAdbd:
             self._server.close()
         except OSError:
             pass
+        super().close()
 
     def drop_connections(self):
         """
@@ -553,30 +414,6 @@ class FakeAdbd:
                 'stream_writes': self.stream_writes,
                 'violations': [reason for reason, _ in self.violations],
             }
-
-    def wait_for(self, predicate, timeout=5, message=None):
-        """
-        Wait until a recording of the device satisfies a predicate.
-
-        Args:
-            predicate (callable): None-ary callable, True when the state is the
-                one the test waits for
-            timeout (float): Seconds to wait. Defaults to 5.
-            message (str): Message of the assertion. Defaults to None.
-
-        Returns:
-            bool: True when the predicate held before the timeout
-
-        Raises:
-            AssertionError: When the predicate never held
-        """
-        deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline:
-            if predicate():
-                return True
-            time.sleep(0.002)
-        assert predicate(), message or 'the device never reached the expected state'
-        return True
 
     # --------------------------------------------------------------- accept
 
@@ -756,16 +593,13 @@ class FakeAdbd:
                     self._threads.append(thread)
                 thread.start()
             elif command == WRTE:
-                with self._lock:
-                    self.writes.append(data)
-                    written = len(self.writes)
+                written = self.record_write(data)
                 if self.close_after_writes and written >= self.close_after_writes:
                     self._send(sock, CLSE, arg1, arg0)
                 elif self.answer_write_okay:
                     self._send(sock, OKAY, arg1, arg0)
             elif command == CLSE:
-                with self._lock:
-                    self.client_closes.append((arg0, arg1))
+                self.record_client_close(arg0, arg1)
                 # the peer of a closed stream answers with its own CLSE: our id
                 # is arg0 of the message we send, the id of the peer is arg1
                 if self.answer_close_clse:
@@ -804,8 +638,7 @@ class FakeAdbd:
             with self._lock:
                 self.opens_without_nul.append(data)
             service = data.decode('utf-8', 'replace')
-        with self._lock:
-            self.opens.append(service)
+        self.record_open(service)
 
         fault = self.open_fault
         if fault == 'close':
@@ -815,16 +648,15 @@ class FakeAdbd:
             time.sleep(self.open_delay)
         if fault == 'silent':
             return
-        if fault == 'refuse' or not self.accepts(service):
-            # adbd answers a service it can not create with a CLSE and never
-            # assigned a stream id, the remote id stays 0
+        if fault == 'refuse':
+            # a fault asked for by the test, whatever the refuse callback says
             self._send(sock, CLSE, 0, local_id)
             return
-
-        name, options, command = split_service(service)
-        if name != 'shell':
-            # osap, abb, sync and exec are services of their own, this device
-            # only mirrors the shell
+        try:
+            session = self.open_service(service)
+        except ServiceRefused:
+            # adbd answers a service it can not create with a CLSE and never
+            # assigned a stream id, the remote id stays 0
             self._send(sock, CLSE, 0, local_id)
             return
 
@@ -836,15 +668,9 @@ class FakeAdbd:
             # a fault that was meant for the OKAY is never left behind
             self.fault_on_reply = ''
 
-        reply = self.responder(command, 'v2' in options)
-        if reply.delay:
-            time.sleep(reply.delay)
-        if 'v2' in options:
-            payload = shell_v2_stream(reply.stdout, reply.stderr, reply.exitcode, self.frame_size)
-        else:
-            # a shell without v2 has no channel for the standard error, adbd
-            # merges both into the output of the stream
-            payload = reply.stdout + reply.stderr
+        if session.delay:
+            time.sleep(session.delay)
+        payload = session.payload
 
         chunk_size = self.reply_chunk_size
         credit = None
@@ -861,7 +687,7 @@ class FakeAdbd:
                 self._send(sock, WRTE, remote_id, local_id, payload[start:start + chunk_size])
                 with self._lock:
                     self.stream_writes += 1
-            if reply.close:
+            if session.close:
                 self._send(sock, CLSE, remote_id, local_id)
         finally:
             if credit is not None:
@@ -885,25 +711,6 @@ class FakeAdbd:
             with self._lock:
                 self.write_stalls.append(remote_id)
             credit.acquire()
-
-    def accepts(self, service):
-        """
-        Check whether the device creates a service.
-
-        Args:
-            service (str): Service name of the OPEN
-
-        Returns:
-            bool: True when the device accepts the service
-        """
-        if self.refuse is None:
-            return True
-        return not self.refuse(service)
-
-    def _allocate_remote_id(self):
-        with self._lock:
-            self._remote_id += 1
-            return self._remote_id
 
     # ---------------------------------------------------------------- wire
 

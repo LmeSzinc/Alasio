@@ -23,7 +23,7 @@ from alasio.adb.protocol.tcp_protocol import AdbProtocolTCP
 from alasio.ext.concurrent.cmd import CmdlineError, CmdlineResultStr
 from alasio.logger import logger
 from alasio.testing.filesystem import fs  # noqa: F401
-from tests.adb.protocol.fake_adbd import FakeAdbd
+from tests.adb.protocol.fake_adbd.socket import FakeAdbd
 from tests.adb.protocol.keydata import D, E, N, P, Q, der, der_integer, pem, pkcs1_der, pkcs8_der
 
 pytestmark = [

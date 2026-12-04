@@ -23,7 +23,8 @@ from alasio.adb.protocol.const import AdbAuthKeyInvalid, AdbAuthRejected, AdbCon
 from alasio.adb.protocol.tcp import AdbTCP
 from alasio.adb.protocol.tcp_protocol import AdbProtocolTCP
 from alasio.testing.filesystem import fs  # noqa: F401
-from tests.adb.protocol.fake_adbd import AUTH_TOKEN, FakeAdbd, ShellReply
+from tests.adb.protocol.fake_adbd.model import ShellReply
+from tests.adb.protocol.fake_adbd.socket import AUTH_TOKEN, FakeAdbd
 from tests.adb.protocol.keydata import D, E, N, P, Q, pem, pkcs8_der
 
 pytestmark = [

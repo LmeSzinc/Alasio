@@ -2,16 +2,16 @@
 Tests for the high level client on top of the tcp transport.
 
 `AdbTCP` turns a stream into a `ShellResult`, caches the properties of the
-device and reads its sdk level. The device is `fake_adbd`, which answers the
-way a real adbd does, including the banner of an old one.
+device and reads its sdk level. The device is `FakeAdbdMemory`, which answers
+the way a real adbd does, including the banner of an old one, without a socket.
 """
 
 import pytest
 
 from alasio.adb.protocol.const import AdbStreamClosed, AdbStreamTimeout, ShellResult
-from alasio.adb.protocol.tcp import AdbTCP
 from alasio.logger import logger
-from tests.adb.protocol.fake_adbd import LEGACY_BANNER, FakeAdbd, ShellReply, shell_v2_stream
+from tests.adb.protocol.fake_adbd.memory import FakeAdbdMemory
+from tests.adb.protocol.fake_adbd.model import LEGACY_BANNER, ShellReply, shell_v2_stream
 
 pytestmark = [
     pytest.mark.parallel,
@@ -30,13 +30,13 @@ def connect(adbd, timeout=5):
     Connect a client to a fake device
 
     Args:
-        adbd (FakeAdbd): The device
+        adbd (FakeAdbdMemory): The device
         timeout (float): Timeout of the connection. Defaults to 5.
 
     Returns:
-        AdbTCP: The connected client
+        MemoryAdbTCP: The connected client
     """
-    client = AdbTCP(port=adbd.port)
+    client = adbd.client()
     client.timeout = timeout
     client.connect()
     return client
@@ -49,7 +49,7 @@ class TestShellV2:
         """stdout, stderr and the exit code come out separated"""
         reply = ShellReply(stdout=b'out\n', stderr=b'err\n', exitcode=42)
 
-        with FakeAdbd(responder=lambda command, shell_v2: reply) as adbd:
+        with FakeAdbdMemory(responder=lambda command, shell_v2: reply) as adbd:
             client = connect(adbd)
             try:
                 result = client.shell('sh -c out')
@@ -61,7 +61,7 @@ class TestShellV2:
 
     def test_a_command_without_output(self):
         """A silent command is not an error, it is an empty result"""
-        with FakeAdbd() as adbd:
+        with FakeAdbdMemory() as adbd:
             client = connect(adbd)
             try:
                 result = client.shell('true')
@@ -72,7 +72,7 @@ class TestShellV2:
 
     def test_the_exit_code_of_a_failure(self):
         """An exit code of 1 is reported, it is not mistaken for a break"""
-        with FakeAdbd(responder=lambda command, shell_v2: ShellReply(exitcode=1)) as adbd:
+        with FakeAdbdMemory(responder=lambda command, shell_v2: ShellReply(exitcode=1)) as adbd:
             client = connect(adbd)
             try:
                 result = client.shell('false')
@@ -85,9 +85,8 @@ class TestShellV2:
         """The output is rebuilt from many frames and many messages"""
         payload = bytes(range(256)) * 300
 
-        with FakeAdbd(responder=lambda command, shell_v2: ShellReply(stdout=payload)) as adbd:
+        with FakeAdbdMemory(responder=lambda command, shell_v2: ShellReply(stdout=payload)) as adbd:
             adbd.frame_size = 1000
-            adbd.reply_chunk_size = 4096
             client = connect(adbd)
             try:
                 result = client.shell('cat big')
@@ -101,7 +100,7 @@ class TestShellV2:
         """stdout and stderr keep their own order and their own channel"""
         reply = ShellReply(stdout=b'a' * 5000, stderr=b'b' * 5000)
 
-        with FakeAdbd(responder=lambda command, shell_v2: reply, ) as adbd:
+        with FakeAdbdMemory(responder=lambda command, shell_v2: reply, ) as adbd:
             adbd.frame_size = 512
             client = connect(adbd)
             try:
@@ -116,7 +115,7 @@ class TestShellV2:
         """A command with quotes and a pipe reaches the device as it is"""
         command = 'echo "a b" | grep a'
 
-        with FakeAdbd(responder=lambda cmd, shell_v2: ShellReply(stdout=cmd.encode())) as adbd:
+        with FakeAdbdMemory(responder=lambda cmd, shell_v2: ShellReply(stdout=cmd.encode())) as adbd:
             client = connect(adbd)
             try:
                 result = client.shell(command)
@@ -128,7 +127,7 @@ class TestShellV2:
 
     def test_a_refused_shell(self):
         """A device without the shell service is an error, not an empty result"""
-        with FakeAdbd(refuse=lambda service: True) as adbd:
+        with FakeAdbdMemory(refuse=lambda service: True) as adbd:
             client = connect(adbd)
             try:
                 with pytest.raises(AdbStreamClosed):
@@ -138,7 +137,7 @@ class TestShellV2:
 
     def test_the_timeout_of_the_call_reaches_the_stream(self):
         """The timeout of shell() is the timeout of the read, not the default"""
-        with FakeAdbd(responder=lambda command, shell_v2: ShellReply(stdout=b'late', delay=1.0)) as adbd:
+        with FakeAdbdMemory(responder=lambda command, shell_v2: ShellReply(stdout=b'late', delay=1.0)) as adbd:
             client = connect(adbd)
             try:
                 with pytest.raises(AdbStreamTimeout):
@@ -152,7 +151,7 @@ class TestShellV1:
 
     def test_an_old_device_falls_back(self):
         """The banner of an old device has no shell_v2, the plain shell is used"""
-        with FakeAdbd(banner=LEGACY_BANNER, version=0x01000000) as adbd:
+        with FakeAdbdMemory(banner=LEGACY_BANNER, version=0x01000000) as adbd:
             client = connect(adbd)
             try:
                 assert client.features.shell_v2 is False
@@ -165,7 +164,7 @@ class TestShellV1:
 
     def test_the_merged_output_of_an_old_device(self):
         """A shell v1 stream merges the two channels, there is no exit code"""
-        with FakeAdbd(banner=LEGACY_BANNER, responder=lambda command, shell_v2: ShellReply(
+        with FakeAdbdMemory(banner=LEGACY_BANNER, responder=lambda command, shell_v2: ShellReply(
             stdout=b'out\n', stderr=b'err\n', exitcode=3
         )) as adbd:
             client = connect(adbd)
@@ -181,7 +180,7 @@ class TestShellV1:
 
     def test_shell_v2_can_be_turned_off(self):
         """A caller may ask for the plain shell on a modern device"""
-        with FakeAdbd() as adbd:
+        with FakeAdbdMemory() as adbd:
             client = connect(adbd)
             try:
                 result = client.shell('echo hi', shell_v2=False)
@@ -195,7 +194,7 @@ class TestShellV1:
         """The feature list decides, not the version of the protocol"""
         banner = b'device::ro.product.name=x;features=cmd,stat_v2'
 
-        with FakeAdbd(banner=banner, version=0x01000001) as adbd:
+        with FakeAdbdMemory(banner=banner, version=0x01000001) as adbd:
             client = connect(adbd)
             try:
                 client.shell('echo hi')
@@ -208,7 +207,7 @@ class TestShellV1:
         """A shell v1 stream can carry any byte, it is not decoded"""
         payload = bytes(range(256))
 
-        with FakeAdbd(banner=LEGACY_BANNER, responder=lambda command, shell_v2: ShellReply(stdout=payload)) as adbd:
+        with FakeAdbdMemory(banner=LEGACY_BANNER, responder=lambda command, shell_v2: ShellReply(stdout=payload)) as adbd:
             client = connect(adbd)
             try:
                 result = client.shell('cat bin')
@@ -223,7 +222,7 @@ class TestProps:
 
     def test_parsed_from_getprop(self):
         """The property map comes from one getprop of the device"""
-        with FakeAdbd(responder=lambda command, shell_v2: ShellReply(stdout=GETPROP)) as adbd:
+        with FakeAdbdMemory(responder=lambda command, shell_v2: ShellReply(stdout=GETPROP)) as adbd:
             client = connect(adbd)
             try:
                 props = client.props
@@ -242,7 +241,7 @@ class TestProps:
 
     def test_getprop_runs_once(self):
         """The property map is cached for the life of the client"""
-        with FakeAdbd(responder=lambda command, shell_v2: ShellReply(stdout=GETPROP)) as adbd:
+        with FakeAdbdMemory(responder=lambda command, shell_v2: ShellReply(stdout=GETPROP)) as adbd:
             client = connect(adbd)
             try:
                 first = client.props
@@ -255,7 +254,7 @@ class TestProps:
 
     def test_getprop_uses_the_plain_shell(self):
         """A property dump has no exit code, the v1 stream is enough"""
-        with FakeAdbd(responder=lambda command, shell_v2: ShellReply(stdout=GETPROP)) as adbd:
+        with FakeAdbdMemory(responder=lambda command, shell_v2: ShellReply(stdout=GETPROP)) as adbd:
             client = connect(adbd)
             try:
                 client.props
@@ -266,7 +265,7 @@ class TestProps:
 
     def test_a_device_without_properties(self):
         """An empty dump is an empty map, not an error"""
-        with FakeAdbd() as adbd:
+        with FakeAdbdMemory() as adbd:
             client = connect(adbd)
             try:
                 props = client.props
@@ -282,7 +281,7 @@ class TestSdkVer:
 
     def test_a_valid_level(self):
         """The level is an int, read from the property map"""
-        with FakeAdbd(responder=lambda command, shell_v2: ShellReply(stdout=GETPROP)) as adbd:
+        with FakeAdbdMemory(responder=lambda command, shell_v2: ShellReply(stdout=GETPROP)) as adbd:
             client = connect(adbd)
             try:
                 with logger.mock_capture_writer() as capture:
@@ -295,7 +294,7 @@ class TestSdkVer:
 
     def test_a_missing_level(self):
         """A device that does not report a level is logged and reported as 0"""
-        with FakeAdbd(responder=lambda command, shell_v2: ShellReply(stdout=b'[ro.product.brand]: [HUAWEI]\n')) as adbd:
+        with FakeAdbdMemory(responder=lambda command, shell_v2: ShellReply(stdout=b'[ro.product.brand]: [HUAWEI]\n')) as adbd:
             client = connect(adbd)
             try:
                 with logger.mock_capture_writer() as capture:
@@ -308,7 +307,7 @@ class TestSdkVer:
 
     def test_a_level_of_zero(self):
         """A reported level of 0 is invalid as well, it is not silently kept"""
-        with FakeAdbd(responder=lambda command, shell_v2: ShellReply(stdout=b'[ro.build.version.sdk]: [0]\n')) as adbd:
+        with FakeAdbdMemory(responder=lambda command, shell_v2: ShellReply(stdout=b'[ro.build.version.sdk]: [0]\n')) as adbd:
             client = connect(adbd)
             try:
                 with logger.mock_capture_writer() as capture:
@@ -321,7 +320,7 @@ class TestSdkVer:
 
     def test_a_level_that_is_not_a_number(self):
         """A garbage level is reported as 0"""
-        with FakeAdbd(responder=lambda command, shell_v2: ShellReply(stdout=b'[ro.build.version.sdk]: [abc]\n')) as adbd:
+        with FakeAdbdMemory(responder=lambda command, shell_v2: ShellReply(stdout=b'[ro.build.version.sdk]: [abc]\n')) as adbd:
             client = connect(adbd)
             try:
                 with logger.mock_capture_writer() as capture:
@@ -334,7 +333,7 @@ class TestSdkVer:
 
     def test_a_recent_level(self):
         """A high level of a new android is not truncated"""
-        with FakeAdbd(responder=lambda command, shell_v2: ShellReply(stdout=b'[ro.build.version.sdk]: [35]\n')) as adbd:
+        with FakeAdbdMemory(responder=lambda command, shell_v2: ShellReply(stdout=b'[ro.build.version.sdk]: [35]\n')) as adbd:
             client = connect(adbd)
             try:
                 sdk = client.sdk_ver
@@ -349,7 +348,7 @@ class TestDeviceFeatures:
 
     def test_a_device_with_every_feature(self):
         """The features of the banner are parsed into the client"""
-        with FakeAdbd() as adbd:
+        with FakeAdbdMemory() as adbd:
             client = connect(adbd)
             try:
                 features = client.features
@@ -362,7 +361,7 @@ class TestDeviceFeatures:
 
     def test_a_legacy_banner_has_no_shell_v2(self):
         """An old device is recognised by its feature list"""
-        with FakeAdbd(banner=LEGACY_BANNER) as adbd:
+        with FakeAdbdMemory(banner=LEGACY_BANNER) as adbd:
             client = connect(adbd)
             try:
                 assert client.features.shell_v2 is False

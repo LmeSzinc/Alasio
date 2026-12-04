@@ -1,16 +1,17 @@
 """
-The teardown of the fake device.
+The teardown of the socket device.
 
-Closing a device ends the thread of every connection it serves and the accept
-loop, and neither ends by itself: a blocked call keeps waiting. Linux wakes
-neither the `accept()` of a listener nor the `recv()` of a connection when the
-descriptor is shut down or closed, and windows and the bsds wake the accept of a
-closed listener but not a `recv()` of a shut down connection. Both waits are
-therefore bounded, and the device reads its own closed flag between two of them:
-that is the one mechanism that holds on every platform. A teardown that waits
-for a blocked call to return pays its join timeout instead, which is why the
-same suite ran minutes faster on windows, with no test failing and no line in
-the log to show it.
+The device of this file is the one on a port, `fake_adbd.socket`. Its lifecycle
+is the subject: a closed device ends the thread of every connection it serves
+and the accept loop, neither of which ends by itself, because a blocked call
+keeps waiting. Linux wakes neither the `accept()` of a listener nor the
+`recv()` of a connection when the descriptor is shut down or closed, and
+windows and the bsds wake the accept of a closed listener but not a `recv()`
+of a shut down connection. Both waits are therefore bounded, and the device
+reads its own closed flag between two of them: that is the one mechanism that
+holds on every platform. A teardown that waits for a blocked call to return
+pays its join timeout instead, which is why the same suite ran minutes faster
+on windows, with no test failing and no line in the log to show it.
 
 A connection is torn down in an order of its own: half close first, so the peer
 reads an end of stream, then join the thread that reads it, then close the
@@ -27,8 +28,8 @@ import time
 
 import pytest
 
-from tests.adb.protocol import fake_adbd
-from tests.adb.protocol.fake_adbd import FakeAdbd
+from tests.adb.protocol.fake_adbd import socket as fake_adbd_socket
+from tests.adb.protocol.fake_adbd.socket import FakeAdbd
 
 pytestmark = [
     pytest.mark.parallel,
@@ -208,7 +209,7 @@ class TestClose:
 
     def test_the_bounded_wait_is_short(self):
         """The poll interval stays far below a timeout of the suite"""
-        assert fake_adbd.ACCEPT_POLL_INTERVAL < 0.05
+        assert fake_adbd_socket.ACCEPT_POLL_INTERVAL < 0.05
 
     def test_the_close_dials_nothing(self, monkeypatch):
         """The teardown needs no connection of its own to the device
@@ -224,8 +225,8 @@ class TestClose:
         adbd = FakeAdbd()
         peer = connect(adbd)
         try:
-            monkeypatch.setattr(fake_adbd.socket, 'create_connection', refuse)
-            monkeypatch.setattr(fake_adbd.socket.socket, 'connect', refuse)
+            monkeypatch.setattr(fake_adbd_socket.socket, 'create_connection', refuse)
+            monkeypatch.setattr(fake_adbd_socket.socket.socket, 'connect', refuse)
             adbd.close()
         finally:
             monkeypatch.undo()
