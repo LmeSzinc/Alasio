@@ -8,6 +8,7 @@ import typing as t
 import pytest
 from msgspec import Struct, field
 from msgspec.msgpack import decode as msgpack_decode, encode as msgpack_encode
+from msgspec.structs import replace
 from msgspecerror import load_msgpack_with_default
 
 from alasio.config.repair import core as repair_core
@@ -829,6 +830,140 @@ class TestCleanupWithRepairs(RepairTestBase):
         assert capture.concat() == (
             'WARNING | Config data cleanup skipped at ":memory:": '
             'the mod "stub" declares no task\n')
+
+
+class TestRollback(RepairTestBase):
+    """A transaction that rolled back reports what the lock found, not a guess"""
+
+    def mod(self, *groups):
+        """A mod that declares the named groups, all validated with the same model"""
+        index = {'Main': StubTaskRef({group: StubGroupRef('Main', cls=group) for group in groups})}
+        return StubMod(index, models={('model.py', group): Sample for group in groups})
+
+    def test_a_row_the_lock_found_gone_is_a_skip_on_rollback(self, monkeypatch):
+        """The row that broke the transaction is its only failure: a row already
+        gone was never part of it, so nothing the transaction says applies"""
+        self.put('Main', 'A', GARBAGE)
+        self.put('Main', 'B', GARBAGE)
+        repair = ConfigRepair(self.mod('A', 'B'), CONFIG_NAME)
+        repair.prepare()
+        # The lock will find A gone, and B is the row that cannot be written
+        self.table().delete(task='Main', group='A')
+        monkeypatch.setattr(repair_core, 'write_value', lambda *args: False)
+
+        report = repair.run()
+
+        assert (report.failed, report.skipped, report.repaired) == (1, 1, 0)
+        assert [(event.task, event.group) for event in report.events] == [('Main', 'B')]
+        event, = report.events
+        assert event.new is None
+        assert event.set_events == ()
+        # The reason is the transaction's, and it broke on the row that says so
+        assert event.errors[-1].msg == (
+            'the transaction rolled back: '
+            'Row Main.B did not hold the bytes read in the same transaction')
+        assert self.get('Main', 'A') is None
+        assert self.get('Main', 'B') == GARBAGE
+
+    def test_every_row_that_owed_a_write_is_a_failure_on_rollback(self, monkeypatch):
+        """A write the transaction held went away with it, and the write a row
+        never got to make is still owed to the config"""
+        for group in ('A', 'B', 'C'):
+            self.put('Main', group, GARBAGE)
+        # A is written inside the transaction, B is refused, C is never reached
+        monkeypatch.setattr(
+            repair_core, 'write_value',
+            lambda cursor, task, group, old, new: group != 'B')
+
+        report = ConfigRepair(self.mod('A', 'B', 'C'), CONFIG_NAME).run()
+
+        assert (report.scanned, report.checked) == (3, 3)
+        assert (report.failed, report.repaired, report.compacted, report.removed) == (3, 0, 0, 0)
+        assert [f'{event.task}.{event.group}' for event in report.events] == [
+            'Main.A', 'Main.B', 'Main.C']
+        # No write landed, so no event claims one
+        assert all(event.new is None and event.set_events == () for event in report.events)
+        assert [self.get('Main', group) for group in ('A', 'B', 'C')] == [GARBAGE] * 3
+        # A row the transaction never reached names the reason it is not
+        # repaired: that it was part of a transaction that rolled back, not the
+        # error the scan found on it and never repeated
+        assert report.events[-1].format_line(CONFIG_NAME) == (
+            'Config data repair failed at ":memory:" Main.C: '
+            'MessagePack data is malformed: trailing characters (byte 1); '
+            'the transaction rolled back: Row Main.B did not hold the bytes read in the same transaction')
+
+    def test_a_leftover_the_lock_found_gone_is_a_skip_on_rollback(self, monkeypatch):
+        """The deletions the transaction did reach keep the outcome it gave them"""
+        for group in ('Gone1', 'Gone2'):
+            self.put('Main', group, msgpack_encode({'Enable': True}))
+        repair = ConfigRepair(self.mod(), CONFIG_NAME)
+        repair.prepare()
+        assert [row.group for row in repair.orphans] == ['Gone1', 'Gone2']
+        # The lock finds the first one gone and cannot delete the second
+        self.table().delete(task='Main', group='Gone1')
+        monkeypatch.setattr(repair_core, 'delete_value', lambda *args: False)
+
+        report = repair.run()
+
+        assert (report.removed, report.skipped, report.failed) == (0, 1, 1)
+        assert [(event.task, event.group, event.removed) for event in report.events] == [
+            ('Main', 'Gone2', False)]
+        assert self.get('Main', 'Gone2') == msgpack_encode({'Enable': True})
+
+    def test_a_plan_rebuilt_under_the_lock_is_counted_before_the_rollback(self, monkeypatch):
+        """The plan of A was rebuilt from the bytes read under the lock, and a
+        later rollback does not make that untrue"""
+        self.put('Main', 'A', GARBAGE)
+        self.put('Main', 'B', GARBAGE)
+        repair = ConfigRepair(self.mod('A', 'B'), CONFIG_NAME)
+        repair.prepare()
+        # A holds other bytes than the ones the scan read, so its plan is rebuilt
+        # in the lock; the transaction then breaks on B
+        self.put('Main', 'A', b'\xc1')
+        monkeypatch.setattr(
+            repair_core, 'write_value',
+            lambda cursor, task, group, old, new: group != 'B')
+
+        report = repair.run()
+
+        assert (report.replanned, report.failed, report.skipped) == (1, 2, 0)
+        assert [event.group for event in report.events] == ['A', 'B']
+        assert self.get('Main', 'A') == b'\xc1'
+
+    def test_a_row_no_write_can_repair_keeps_its_own_reason_on_rollback(self, monkeypatch):
+        """The lock re-planned A and found nothing to write: the transaction has
+        nothing to say about it, so it reports what the scan already knew"""
+        self.put('Main', 'A', GARBAGE)
+        self.put('Main', 'B', GARBAGE)
+        repair = ConfigRepair(self.mod('A', 'B'), CONFIG_NAME)
+        repair.prepare()
+        plan_a, plan_b = repair.plans
+        assert (plan_a.group, plan_b.group) == ('A', 'B')
+        unrepairable = replace(plan_a, new=None, set_events=())
+        plan_group_repair = repair_core.plan_group_repair
+        monkeypatch.setattr(
+            repair_core, 'plan_group_repair',
+            lambda task, group, model, old, compact=True: (
+                unrepairable if group == 'A'
+                else plan_group_repair(task, group, model, old, compact=compact)))
+        # A holds bytes the scan did not see, so the lock plans it again and gets
+        # an answer no write can carry; then B breaks the transaction
+        self.put('Main', 'A', b'\xc1')
+        monkeypatch.setattr(repair_core, 'write_value', lambda *args: False)
+
+        report = repair.run()
+
+        assert (report.failed, report.replanned, report.skipped) == (2, 1, 0)
+        assert [event.group for event in report.events] == ['A', 'B']
+        # A is as unrepairable after the rollback as before it: it keeps the
+        # reason the scan gave it, and hears nothing about a transaction it was
+        # never part of
+        assert report.events[0].errors == plan_a.errors
+        assert 'rolled back' not in report.events[0].error_text()
+        # B did take part in it, and says so
+        assert report.events[1].errors[-1].msg.startswith('the transaction rolled back: ')
+        assert self.get('Main', 'A') == b'\xc1'
+        assert self.get('Main', 'B') == GARBAGE
 
 
 class TestConfigRepair(RepairTestBase):

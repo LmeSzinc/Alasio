@@ -381,12 +381,20 @@ class ConfigRepair:
 
     def _settle_rows(self):
         """
-        Run the one transaction of this pass, and fold it into the counters.
+        Run the one transaction of this pass, then count what it settled.
 
         Called by settle() only, which drops the plans afterwards.
+
+        Every row is settled into a record while the lock holds it, and the
+        records are counted once the transaction is over. A record says what the
+        lock made of one row; whether the transaction committed says whether
+        that holds. So a rolled-back transaction needs no report of its own: the
+        same records are counted with the bit that says their writes did not
+        land.
         """
         done = []
         leftovers = []
+        error = None
         try:
             with self.table.immediate_transaction() as c:
                 for plan in self.plans:
@@ -394,19 +402,33 @@ class ConfigRepair:
                 for row in self.orphans:
                     leftovers.append(self.settle_orphan(c, row))
         except Exception as e:
-            # The transaction rolled back: nothing was written and nothing was
-            # deleted, so every row of this pass still holds its value. A plan
-            # loses its bytes with them: the report must not claim a write that
-            # did not land.
-            reason = _reason(str(e))
-            self.failed += len(self.plans) + len(self.orphans)
-            self.events.extend(
-                replace(plan, new=None, set_events=(), errors=plan.errors + (reason,))
-                for plan in self.plans)
-            self.events.extend(
-                ConfigRepairEvent(task=row.task, group=row.group, errors=(reason,))
-                for row in self.orphans)
-            return
+            # Nothing was written and nothing was deleted: the config still holds
+            # every value it held before the transaction
+            error = e
+        self._count(done, leftovers, error)
+
+    def _count(self, done, leftovers, error):
+        """
+        Fold the records of the transaction into the counters, and report them.
+
+        What a row is follows from its record; whether that holds follows from
+        whether the transaction committed. Only a row whose write the transaction
+        took down with it changes what it is: a row the lock found nothing to do
+        for is a skip either way, and a row no write can repair is a failure
+        either way.
+
+        Args:
+            done (list): One record for every plan the lock settled, in plan
+                order: a prefix of `plans`, each the return of settle_plan().
+            leftovers (list): One record for every deletion the lock settled, in
+                orphan order: a prefix of `orphans`, each the return of
+                settle_orphan().
+            error (Exception | None): What ended the transaction, None when it
+                committed.
+        """
+        # The reason a write did not land, or None when it did. A rollback is
+        # the only way a record can be a row that came back to the value it held
+        reason = None if error is None else _reason(f'the transaction rolled back: {error}')
         for settled, replanned in done:
             if replanned:
                 # The row no longer held the bytes of the scan, so the plan was
@@ -418,22 +440,51 @@ class ConfigRepair:
                 self.skipped += 1
                 continue
             if settled.new is None:
+                # No write was asked for, so the transaction has nothing to say
+                # about this row: it is as unrepairable after it as before
                 self.failed += 1
+                self.events.append(settled)
+                continue
+            if reason is not None:
+                # The write was part of the transaction that rolled back, so the
+                # row keeps the value it held: the report must not claim bytes
+                # that never reached the config
+                self.failed += 1
+                self.events.append(replace(
+                    settled, new=None, set_events=(), errors=settled.errors + (reason,)))
+                continue
+            # A row the library had an error for was repaired; a row it accepted
+            # was only rewritten into the bytes this model writes. What it
+            # changed travels on the event itself
+            if settled.errors:
+                self.repaired += 1
             else:
-                # A row the library had an error for was repaired; a row it
-                # accepted was only rewritten into the bytes this model writes.
-                # What it changed travels on the event itself
-                if settled.errors:
-                    self.repaired += 1
-                else:
-                    self.compacted += 1
+                self.compacted += 1
             self.events.append(settled)
+        if reason is not None:
+            # A plan the transaction never reached still owes its write to the
+            # config: the row holds the bytes the scan has not replaced
+            self.failed += len(self.plans) - len(done)
+            self.events.extend(
+                replace(plan, new=None, set_events=(), errors=plan.errors + (reason,))
+                for plan in self.plans[len(done):])
         for event in leftovers:
             if event is None:
                 self.skipped += 1
                 continue
+            if reason is not None:
+                self.failed += 1
+                self.events.append(ConfigRepairEvent(
+                    task=event.task, group=event.group, errors=(reason,)))
+                continue
             self.removed += 1
             self.events.append(event)
+        if reason is not None:
+            # The deletions the transaction never reached left the rows in place
+            self.failed += len(self.orphans) - len(leftovers)
+            self.events.extend(
+                ConfigRepairEvent(task=row.task, group=row.group, errors=(reason,))
+                for row in self.orphans[len(leftovers):])
 
     def settle_plan(self, cursor, plan):
         """
