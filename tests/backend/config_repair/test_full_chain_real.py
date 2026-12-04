@@ -1,0 +1,292 @@
+"""
+Tests of the whole repair chain on the shipped mod, run on CI.
+
+The rest of the suite stands in for one end of the chain or the other: the
+manager tests replace the spawn target, and the runner tests stub the loader.
+Here the chain runs as it does in production -- the manager spawns the repair
+entry, the entry prepares a second interpreter and imports the runtime, the
+pass reads the real indexes and model files, writes the config on the real
+disk, and the parent replays the result that comes back through the pipe.
+
+The install is the checkout itself: the project root is the repository root and
+the mod is the shipped ``ExampleMod`` found next to it, which is the layout of
+an installed tree. Nothing of the mod is copied, and the test checks that
+nothing of it is written: the tree the pass reads is snapshotted before the run
+and compared after it. The only file of the test is ``<root>/config/{name}.db``,
+created here and removed afterwards. The child starts with bytecode writing
+turned off (``PYTHONDONTWRITEBYTECODE`` is set before the spawn, so the flag
+holds whether the child is forked or spawned), and loading the models therefore
+leaves no bytecode cache next to them either.
+
+Only CI runs this file: it spawns a second interpreter and writes a config
+database to the real disk, the parts the rest of the suite deliberately keeps
+away from a developer machine.
+
+The rows of the config are named after groups the real task index declares, so a
+broken index, a missing model file or a change of the repair chain fails here
+even though every stubbed test still passes.
+"""
+import os
+import sqlite3
+
+import msgspec
+import pytest
+
+from alasio.backend.config_repair.manager import REPAIR_NAME, ConfigRepairManager
+from alasio.config.table.config import AlasioConfigTable
+from alasio.config.table.key import AlasioKeyTable
+from alasio.ext import env
+from alasio.logger import logger
+
+pytestmark = [
+    pytest.mark.skipif(
+        not env.CI,
+        reason='the real install and the second interpreter are covered by the CI matrix, '
+               'a local run stays on the in-memory suite'),
+    pytest.mark.parallel,
+]
+
+# Name of the folder of the mod of the repository, next to the project root
+EXAMPLE_MOD_FOLDER = 'ExampleMod'
+# Name the mod declares, i.e. the name a repair result carries
+EXAMPLE_MOD_NAME = 'example_mod'
+
+# The empty map: what a group reset writes and what a reader uses for a row that
+# does not exist, i.e. every arg at its default
+RESET = b'\x80'
+# The rows of the config, one of each kind the scan can meet:
+# - a broken value: the model rejects the bytes, the pass writes the defaults
+# - a valid value the model does not write that way: the entry restating a
+#   default is dropped, which is the only write (compaction)
+# - the empty map: accepted as it is, never written
+# - a key no task declares: a leftover, deleted
+ROWS = (
+    ('RestartDevice', 'Scheduler', b'not_msgpack_data'),
+    ('Alas', 'Game', msgspec.msgpack.encode({'PackageName': 'auto'})),
+    ('Device', 'Emulator', RESET),
+    ('NoSuchTask', 'NoSuchGroup', RESET),
+)
+
+
+def config_file(config_name):
+    """
+    The file the config of this run is stored in, under the real project root.
+
+    Args:
+        config_name (str): Config name, also the name of its file
+
+    Returns:
+        PathStr: The database file
+    """
+    return env.ALASIO_ROOT.joinpath(f'config/{config_name}.db')
+
+
+def make_config(config_name):
+    """
+    Create the database of a config that records ExampleMod and the rows.
+
+    The tables are the ones the runtime creates, so a change of their schema is
+    a change of this test too.
+
+    Args:
+        config_name (str): Name of the config, also the name of its file
+
+    Returns:
+        PathStr: The database file
+    """
+    file = config_file(config_name)
+    os.makedirs(str(env.ALASIO_ROOT.joinpath('config')), exist_ok=True)
+    conn = sqlite3.connect(str(file))
+    try:
+        for table in (AlasioKeyTable, AlasioConfigTable):
+            conn.executescript(table.CREATE_TABLE.format(TABLE_NAME=table.TABLE_NAME))
+        conn.execute(
+            f'INSERT INTO "{AlasioKeyTable.TABLE_NAME}" ("key", "value") VALUES (?, ?)',
+            ('Mod', EXAMPLE_MOD_NAME.encode()))
+        conn.executemany(
+            f'INSERT INTO "{AlasioConfigTable.TABLE_NAME}" ("task", "group", "value") '
+            'VALUES (?, ?, ?)',
+            ROWS)
+        conn.commit()
+    finally:
+        conn.close()
+    return file
+
+
+def read_rows(file):
+    """
+    The rows the database holds, keyed by their storage key.
+
+    Args:
+        file (PathStr): The database file
+
+    Returns:
+        dict: key: (task, group), value: stored bytes
+    """
+    conn = sqlite3.connect(str(file))
+    try:
+        return {(task, group): value for task, group, value in conn.execute(
+            f'SELECT "task", "group", "value" FROM "{AlasioConfigTable.TABLE_NAME}"')}
+    finally:
+        conn.close()
+
+
+def snapshot_tree(folder):
+    """
+    Every file of a folder tree, with the size and the modification time.
+
+    A tree that is only read answers the same snapshot before and after a run: a
+    file rewritten there, or one added to it (a bytecode cache, a pack written
+    next to its json), changes the snapshot.
+
+    Args:
+        folder (PathStr): Root of the tree to read
+
+    Returns:
+        dict: key: path of the file, value: (size in bytes, mtime in ns)
+    """
+    out = {}
+    for dirpath, _, filenames in os.walk(str(folder)):
+        for name in filenames:
+            path = os.path.join(dirpath, name)
+            st = os.stat(path)
+            out[path] = (st.st_size, st.st_mtime_ns)
+    return out
+
+
+def remove_config(config_name):
+    """
+    Delete the database of the run, and the folder when this test made it.
+
+    Args:
+        config_name (str): Name of the config, also the name of its file
+    """
+    try:
+        os.remove(str(config_file(config_name)))
+    except FileNotFoundError:
+        pass
+    try:
+        # Only an empty folder goes away: a checkout that keeps configs of its
+        # own keeps them, and this call is a no-op there
+        os.rmdir(str(env.ALASIO_ROOT.joinpath('config')))
+    except OSError:
+        pass
+
+
+def wait_for_end(manager, timeout=60):
+    """
+    Wait for the run to end, and answer the state it was left in.
+
+    The wait is the one the manager gives a worker (worker_wait_stopped): the
+    stopped event of the entry is set by every state an entry stops in, so a
+    child that crashed ends the wait at once instead of running the budget out.
+
+    The budget covers the first import of the repair runtime in a fresh
+    interpreter, which is what a spawn child pays and the test process does not.
+
+    Args:
+        manager (ConfigRepairManager): The manager of the test
+        timeout (float): Seconds to wait for the run to end
+
+    Returns:
+        str: '' when the child stopped cleanly, and the state it is still in
+            when the wait ran out
+    """
+    manager.worker_wait_stopped(REPAIR_NAME, timeout)
+    state = manager.state.get(REPAIR_NAME, None)
+    if state is None or state.state == 'idle':
+        return ''
+    return state.state
+
+
+@pytest.fixture
+def manager():
+    """
+    A fresh manager, closed on the way out.
+
+    Yields:
+        ConfigRepairManager: The manager of the test
+    """
+    ConfigRepairManager.singleton_clear()
+    mgr = ConfigRepairManager()
+    yield mgr
+    mgr.close()
+
+
+@pytest.fixture
+def capture():
+    """
+    Collect the lines the manager logs.
+
+    Yields:
+        CaptureWriter: The writer that holds the lines
+    """
+    with logger.mock_capture_writer() as capture:
+        yield capture
+
+
+class TestExampleModInstall:
+    """
+    The repair child, the shipped mod and a config file, all on the real disk.
+    """
+
+    def test_the_child_repairs_the_shipped_mod_under_the_root_it_was_handed(
+            self, manager, capture, monkeypatch):
+        """The rows of the config are repaired by the models of ExampleMod."""
+        # The child is a second interpreter and it loads the model files of the
+        # checkout: the flag keeps it from dropping bytecode caches next to
+        # them, so the mod is only ever read
+        monkeypatch.setenv('PYTHONDONTWRITEBYTECODE', '1')
+        config_name = f'repair_real_{os.getpid()}'
+        try:
+            db_file = make_config(config_name)
+            mod_tree = env.ALASIO_ROOT.joinpath(f'{EXAMPLE_MOD_FOLDER}/module/config')
+            before = snapshot_tree(mod_tree)
+
+            started, reason = manager.repair_start((config_name,), project_root=str(env.ALASIO_ROOT))
+            assert (started, reason) == (True, 'Success')
+            assert wait_for_end(manager) == '', capture.concat()
+
+            result, = manager.take_results()
+            assert (result.config, result.mod, result.error) == (config_name, EXAMPLE_MOD_NAME, '')
+            assert (result.scanned, result.checked, result.repaired, result.compacted,
+                    result.removed, result.failed, result.skipped) == (4, 3, 1, 1, 1, 0, 0)
+
+            # One event per row that was written, removed or failed, in table order
+            events = {(event.task, event.group): event for event in result.events}
+            assert list(events) == [
+                ('RestartDevice', 'Scheduler'),
+                ('Alas', 'Game'),
+                ('NoSuchTask', 'NoSuchGroup'),
+            ]
+            broken = events[('RestartDevice', 'Scheduler')]
+            assert (broken.new, broken.removed) == (RESET, False)
+            assert broken.errors, 'the malformed value must be reported'
+            compacted = events[('Alas', 'Game')]
+            assert (compacted.new, compacted.removed, compacted.errors) == (RESET, False, ())
+            removed = events[('NoSuchTask', 'NoSuchGroup')]
+            assert (removed.new, removed.removed) == (None, True)
+
+            # The row the model rejected and the row it accepted are both the
+            # bytes this model writes now, and the leftover is gone
+            assert read_rows(db_file) == {
+                ('RestartDevice', 'Scheduler'): RESET,
+                ('Alas', 'Game'): RESET,
+                ('Device', 'Emulator'): RESET,
+            }
+
+            lines = capture.concat()
+            assert lines == f"""\
+INFO | [ConfigRepair] Starting repair: 1 configs
+WARNING | Config data repaired at "{config_name}" RestartDevice.Scheduler: MessagePack data is malformed: trailing characters (byte 1)
+INFO | Config data compacted at "{config_name}" Alas.Game
+INFO | Config data removed at "{config_name}" NoSuchTask.NoSuchGroup
+INFO | [ConfigRepair] "{config_name}" (mod="{EXAMPLE_MOD_NAME}"): rows=4 checked=3 repaired=1 compacted=1 removed=1 skipped=0 failed=0 {result.seconds:.2f}s
+INFO | [WorkerManager] Worker stopped: config_repair, exitcode=0
+"""
+
+            # The pass only read the mod: no model file rewritten there, and no
+            # bytecode cache added next to them
+            assert snapshot_tree(mod_tree) == before
+        finally:
+            remove_config(config_name)
