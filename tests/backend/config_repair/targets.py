@@ -102,6 +102,26 @@ def silent_target(jobs, child_conn, project_root='', mod_root='', path_main=''):
         child_conn.close()
 
 
+def drip_target(jobs, child_conn, project_root='', mod_root='', path_main=''):
+    """
+    Answer one result, then stay alive: a run that moved and is still working.
+
+    Args:
+        jobs (tuple[str, ...]): Config names of the run, the first one answers
+        child_conn (Connection): Pipe connection to the parent
+        project_root (str): Unused
+        mod_root (str): Unused
+        path_main (str): Unused
+    """
+    import msgspec
+
+    child_conn.send_bytes(msgspec.msgpack.encode(_result(jobs[0])))
+    try:
+        time.sleep(60)
+    finally:
+        child_conn.close()
+
+
 def failing_target(jobs, child_conn, project_root='', mod_root='', path_main=''):
     """
     Answer a result and leave with a non-zero code, a run that crashed.

@@ -31,6 +31,12 @@ from alasio.config.repair.model import ConfigRepairResult
 from alasio.ext import env
 from alasio.logger import logger
 
+# Seconds the run may answer nothing before it is treated as stuck. The budget
+# restarts with every result: one child repairs every config of the install, so
+# a large install legitimately takes longer than this, and only silence is
+# evidence of a child that stopped making progress
+STALL_TIMEOUT = 30.0
+
 
 class ConfigRepairService:
     """
@@ -176,20 +182,38 @@ class ConfigRepairService:
             logger.info(f'[ConfigRepair] Skip this run: {reason}')
             return None
 
-        # The repair reads a few dozen rows per config; a run that is still
-        # going after 30s is stuck (a lock held by another process, a disk that
-        # stopped answering), not slow.
+        # The repair reads a few dozen rows per config, so a run that answers
+        # nothing for STALL_TIMEOUT seconds is stuck (a lock held by another
+        # process, a disk that stopped answering), not slow. Every result the
+        # child sends restarts the budget: a config that took minutes to repair
+        # is still a run that moves, and the run is killed only when the child
+        # goes quiet for the whole budget.
         #
-        # abandon_on_cancel: a backend shutdown must not wait out the timeout.
-        # The abandoned thread ends when close() (the lifespan cleanup) kills
-        # the child, which is also what the daemon flag guarantees.
-        finished = await trio.to_thread.run_sync(
-            lambda: self.manager.worker_wait_stopped(REPAIR_NAME, 30),
-            abandon_on_cancel=True,
-        )
-        if not finished:
-            logger.warning('[ConfigRepair] Did not finish in 30s, killed')
+        # Nothing here is polled. wait_progress() blocks on the condition the
+        # recv thread notifies when it decodes a result, and on the end of the
+        # entry: the timeout is the longest silence accepted, not a look at a
+        # counter every second.
+        #
+        # abandon_on_cancel: a backend shutdown must not hold this task. The
+        # abandoned thread leaves as soon as the run ends, which close() does
+        # on the way out (it kills the child and marks the run over).
+        answered = 0
+        while True:
+            progress, ended = await trio.to_thread.run_sync(
+                lambda: self.manager.wait_progress(answered, STALL_TIMEOUT),
+                abandon_on_cancel=True,
+            )
+            if ended:
+                break
+            if progress != answered:
+                # A result arrived: the child is moving, so the silence that
+                # would be a stall starts again from this one
+                answered = progress
+                continue
+            logger.warning(
+                f'[ConfigRepair] No result for {STALL_TIMEOUT:g}s, killed')
             await trio.to_thread.run_sync(self.manager.worker_force_kill, REPAIR_NAME)
+            break
         return self.manager.take_results()
 
 

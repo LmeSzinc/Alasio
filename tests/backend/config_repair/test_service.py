@@ -33,12 +33,23 @@ class FakeManager:
         started (tuple[bool, str]): What repair_start answers
         raises (Exception | None): Raised by repair_start instead
         finished (bool): Whether the child ended in time
+        finished_after (int | None): When set, the run ends on the nth wait
+            instead of at once
+        replies (list[tuple[int, bool]]): Scripted answers of wait_progress(),
+            one per call; the script replaces finished / finished_after
+        waits (list[float]): The timeouts the service waited with, in order
+        seen (list[int]): The count each wait was told the caller had seen
         results (list[ConfigRepairResult]): What take_results answers
     """
 
-    def __init__(self, started=(True, 'Success'), finished=True, results=(), raises=None):
+    def __init__(self, started=(True, 'Success'), finished=True, results=(), raises=None,
+                 finished_after=None, replies=()):
         self.started = started
         self.finished = finished
+        self.finished_after = finished_after
+        self.replies = list(replies)
+        self.waits = []
+        self.seen = []
         self.results = list(results)
         self.raises = raises
         self.jobs = None
@@ -58,13 +69,22 @@ class FakeManager:
             raise self.raises
         return self.started
 
-    def worker_wait_stopped(self, config, timeout=None):
+    def wait_progress(self, seen, timeout=None):
         """
         Args:
-            config (str): Unused
-            timeout (float): Unused
+            seen (int): Results the caller had already accounted for
+            timeout (float): Longest silence the service accepts, recorded
+
+        Returns:
+            tuple[int, bool]: Results answered so far, and whether the run ended
         """
-        return self.finished
+        self.waits.append(timeout)
+        self.seen.append(seen)
+        if self.replies:
+            return self.replies.pop(0)
+        if self.finished_after is not None:
+            return seen, len(self.waits) >= self.finished_after
+        return seen, self.finished
 
     def worker_force_kill(self, config, restart_resume=False):
         """
@@ -195,8 +215,8 @@ WARNING | [ConfigRepair] Failed to start: cannot create process
 
     @pytest.mark.trio
     async def test_a_child_that_never_ended(self, configs, frozen_clock):
-        """The timeout is a budget for the run: the child is killed and what it
-        answered before is still the outcome of the run"""
+        """The budget bounds silence: the child is killed and what it answered
+        before is still the outcome of the run"""
         configs(['a', 'b'])
         manager = FakeManager(finished=False, results=[
             ConfigRepairResult(config='a', scanned=1)])
@@ -205,9 +225,51 @@ WARNING | [ConfigRepair] Failed to start: cannot create process
             await service.run_once()
         assert manager.force_killed is True
         assert capture.concat() == """\
-WARNING | [ConfigRepair] Did not finish in 30s, killed
+WARNING | [ConfigRepair] No result for 30s, killed
 WARNING | [ConfigRepair] Process ended without a result for 1 of 2 configs
 INFO | [ConfigRepair] Finished: configs=1 rows=1 repaired=0 compacted=0 removed=0 skipped=0 failed=0 0.00s
+"""
+
+    @pytest.mark.trio
+    async def test_a_silent_run_is_killed_after_one_wait(self, configs, frozen_clock):
+        """The budget is one wait on the run, not a look at it every second"""
+        configs(['a'])
+        manager = FakeManager(finished=False)
+        with logger.mock_capture_writer() as capture:
+            await ConfigRepairService(manager).run_once()
+        # One blocking wait of the whole budget: the wait ends on the silence
+        # itself, so there is nothing to look at in between
+        assert (manager.force_killed, manager.waits) == (True, [30.0])
+        assert manager.seen == [0]
+        assert capture.concat() == """\
+WARNING | [ConfigRepair] No result for 30s, killed
+WARNING | [ConfigRepair] Process ended without a result for 1 of 1 configs
+INFO | [ConfigRepair] Finished: configs=0 rows=0 repaired=0 compacted=0 removed=0 skipped=0 failed=0 0.00s
+"""
+
+    @pytest.mark.trio
+    async def test_a_result_restarts_the_budget(self, configs, frozen_clock):
+        """A run that keeps answering is never killed for taking long.
+
+        Each wait ends with the result the recv thread pushed, and the next one
+        asks about the count that result produced: the silence that would be a
+        stall starts again, so a config that takes minutes is still moving.
+        """
+        configs(['a', 'b'])
+        manager = FakeManager(
+            replies=[(1, False), (2, False), (2, True)],
+            results=[
+                ConfigRepairResult(config='a', scanned=1),
+                ConfigRepairResult(config='b', scanned=1),
+            ])
+        with logger.mock_capture_writer() as capture:
+            await ConfigRepairService(manager).run_once()
+        assert manager.force_killed is False
+        # Every wait is the whole budget, and each asks about the last result
+        assert manager.waits == [30.0, 30.0, 30.0]
+        assert manager.seen == [0, 1, 2]
+        assert capture.concat() == """\
+INFO | [ConfigRepair] Finished: configs=2 rows=2 repaired=0 compacted=0 removed=0 skipped=0 failed=0 0.00s
 """
 
 

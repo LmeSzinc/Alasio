@@ -299,6 +299,49 @@ class TestStart:
         assert results[0].mod == 'example'
         assert manager.take_results() == []
 
+    def test_a_result_wakes_a_waiting_caller(self, manager, monkeypatch, capture):
+        """The recv thread wakes the waiter, which is why no budget is polled."""
+        use_target(monkeypatch, spawn_targets.drip_target)
+        assert manager.repair_start(('a', 'b'))[0] is True
+
+        # The first wait ends on the result the child sent, not on its budget:
+        # without the wake of the recv thread it would take the whole timeout
+        started = time.perf_counter()
+        assert manager.wait_progress(0, timeout=10) == (1, False)
+        assert time.perf_counter() - started < 5
+        # The next one runs its whole budget: nothing else was sent
+        assert manager.wait_progress(1, timeout=0.1) == (1, False)
+        assert manager.take_results()[0].config == 'a'
+
+    def test_the_end_of_the_run_wakes_the_wait(self, manager, monkeypatch, capture):
+        """An entry that stops ends the wait, a crash and a clean end alike."""
+        use_target(monkeypatch, spawn_targets.report_target)
+        assert manager.repair_start(('a', 'b'))[0] is True
+        assert wait_for_end(manager) == '', capture.concat()
+
+        progress, ended = manager.wait_progress(0, timeout=10)
+        assert (progress, ended) == (2, True)
+
+    def test_close_wakes_the_wait(self, manager, monkeypatch, capture):
+        """A backend that shuts down leaves no run for the waiter to wait for."""
+        use_target(monkeypatch, spawn_targets.silent_target)
+        assert manager.repair_start(('a',))[0] is True
+
+        def shutdown():
+            time.sleep(0.1)
+            manager.close()
+
+        closer = threading.Thread(target=shutdown)
+        closer.start()
+        try:
+            # Without the wake this would wait the whole budget of the test
+            started = time.perf_counter()
+            assert manager.wait_progress(0, timeout=10)[1] is True
+            assert time.perf_counter() - started < 5
+        finally:
+            closer.join(timeout=10)
+        assert not closer.is_alive()
+
     def test_a_job_that_could_not_run(self, manager, monkeypatch, capture):
         """A config that failed says why, and is not counted as repaired."""
         use_target(monkeypatch, spawn_targets.error_target)
