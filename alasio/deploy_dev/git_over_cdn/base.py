@@ -49,6 +49,7 @@ from datetime import datetime, timedelta
 
 from alasio.deploy_dev.pack_server.cleanup import WorkspaceCleanup
 from alasio.deploy_dev.pack_server.lookback import PackRepoLookback
+from alasio.deploy_dev.pack_server.manifest import split_paths
 from alasio.ext import env
 from alasio.ext.cache import cached_property
 from alasio.git.file.exception import ObjectBroken
@@ -142,6 +143,26 @@ class GitOverCdnBase:
                 cleanup.run() reads them
         """
         return self.cleanup.touched()
+
+    def repo_manifest(self):
+        """
+        The entries of the run, split into the published and the private ones.
+
+        The set touch() fills is the whole truth of a run: every file a step
+        read or wrote. This accessor hands it out in the form the manifest of
+        the generation is written of (see manifest.split_paths): the tmp files
+        of an interrupted run and the files of the record are not entries of it,
+        and a path with a '.' or '_' segment is private. The split is computed
+        here and nowhere else, so the contract of the generation and the cleanup
+        read one rule.
+
+        Returns:
+            tuple[list[str], list[str]]: (files, private), '/'-separated paths
+                relative to the workspace, both sorted. The files are the ones a
+                mirror publishes; the private ones stay on the disk of the
+                generator
+        """
+        return split_paths(self.cleanup.touched())
 
     @cached_property
     def workspace(self):
