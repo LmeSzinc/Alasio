@@ -32,8 +32,11 @@ dependencies = [
     # which threw away every other value of it. 0.23 answers ErrorInfoDetail
     # from the *_with_default family, the type that carries whether the value
     # was collected.
-    # 0.23.0.0 is the first version with that repair and still supports python3.8
-    "msgspecerror>=0.23.0.0",
+    # 0.23.0.1 answers a payload the decoder can not read at all with the root
+    # default and a root INPUT_REJECTED error, where 0.23.0.0 raised out of the
+    # load family; the repair pass reads every stored row through that family.
+    # 0.23.0.1 is the first version with that fix and still supports python3.8
+    "msgspecerror>=0.23.0.1",
     # just to ensure not too old
     # 0.23.0 is the last version that support python3.8
     "zstandard>=0.23.0",
