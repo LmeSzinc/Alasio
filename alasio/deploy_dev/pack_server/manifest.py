@@ -20,10 +20,13 @@ file as it is, without reading a field, filtering an entry or encoding a second
 copy of the bytes, so the object of a mirror is byte for byte the file of the
 disk. A list only the local side needs stays on the local side.
 
-The split is decided by the generator, once: a path with a segment that starts
-with '.' or '_' is private, everything else is published. The uploader and the
-cleaner read the list of their own file, they do not classify a path of their
-own, so the rule lives in one place only.
+The split is decided by the generator, once: a path below one of the folders
+this server writes for itself is private (PRIVATE_FOLDERS: the wheel cache and
+the two release trees), everything else is published. The rule is a list of
+folders and not a property of a name, so a file or a folder whose name happens
+to start with '.' or '_' inside a published tree is published as it is. The
+uploader and the cleaner read the list of their own file, they do not classify
+a path of their own, so the rule lives in one place only.
 
 The local record is also the record of what the cleanup of the run keeps: the
 workspace is cleaned by RepoBase.cleanup.run() against the same set of touched
@@ -83,20 +86,32 @@ MANIFEST_SCHEMA = 1
 # may change without touching the contract of a mirror
 LOCAL_MANIFEST_SCHEMA = 1
 
-# the first character of a path segment that marks the path as private: the
-# dot is the convention of a hidden folder on linux (shell glob, rsync, the
-# default view of a file manager), the underscore is the one this project used
-# before the cache was renamed, a leftover of it is private too
-PRIVATE_PREFIXES = ('.', '_')
+# the folders of a workspace that stay on the disk of the generator: the cache
+# of the downloaded wheels, and the wheel cache of the layout an older run wrote
+# (the underscore), plus the two release trees an operator copies. Only these
+# names are private, and only as the first segment of a path: a '.' or '_' name
+# deeper in a published tree is the name of a file of the version, and dropping
+# it from a mirror would lose a file a client may ask for. The folders are
+# written by repo_base (WHEEL_CACHE_FOLDER) and repo_export (REPO_DIR, DEP_DIR),
+# the test pins the three names against these values
+PRIVATE_FOLDERS = ('.wheel_cache', '_wheel_cache', '.repo', '.dep')
 
 
 def is_private_path(path):
     """
     Whether a workspace-relative path is kept off the mirror.
 
-    Only the segments below the workspace are looked at: the workspace name
-    itself is a single path component and never starts with '.' or '_', see
-    RepoBase.workspace.
+    The first segment of the path decides, against PRIVATE_FOLDERS: a path
+    below one of the folders the server writes for itself is private, anything
+    else is published, whatever the other segments are called. The rule is a
+    list of the folders of this server rather than a property of a name, so a
+    workspace or a tree whose name begins with '.' or '_' is not silently
+    dropped from a mirror, and a file of a version that begins that way is
+    still served.
+
+    The files of the record (MANIFEST_FILES) are not classified here:
+    split_paths() drops them before it asks, they are the record of the run and
+    not a file of it.
 
     Args:
         path (str): '/'-separated path relative to the workspace
@@ -104,7 +119,7 @@ def is_private_path(path):
     Returns:
         bool: True when the path is private
     """
-    return any(part.startswith(PRIVATE_PREFIXES) for part in path.split('/'))
+    return path.partition('/')[0] in PRIVATE_FOLDERS
 
 
 def is_temp_path(path):

@@ -14,9 +14,11 @@ import pytest
 
 from alasio.deploy.pack.server_file import LatestInfo
 from alasio.deploy_dev.pack_server.manifest import (
-    LOCAL_MANIFEST_FILE, LOCAL_MANIFEST_SCHEMA, MANIFEST_FILE, MANIFEST_SCHEMA, LocalManifest, Manifest,
-    is_private_path, split_paths
+    LOCAL_MANIFEST_FILE, LOCAL_MANIFEST_SCHEMA, MANIFEST_FILE, MANIFEST_SCHEMA, PRIVATE_FOLDERS, LocalManifest,
+    Manifest, is_private_path, split_paths
 )
+from alasio.deploy_dev.pack_server.repo_base import WHEEL_CACHE_FOLDER
+from alasio.deploy_dev.pack_server.repo_export import DEP_DIR, REPO_DIR
 from alasio.deploy_dev.pack_server.repo_manifest import RepoManifest
 from alasio.ext.path import PathStr
 from alasio.ext.path.atomic import file_read_bytes
@@ -30,9 +32,13 @@ pytestmark = [
 # a tmp file of an interrupted atomic write, the shape is_tmp_file() accepts
 TMP_FILE = 'packrepo/latest.pack.sTD2kF.tmp'
 
+# the wheel cache of the layout an older run wrote, the underscore of a folder
+# that was renamed to WHEEL_CACHE_FOLDER
+LEGACY_WHEEL_CACHE_FOLDER = '_wheel_cache'
+
 
 class TestIsPrivatePath:
-    """The path segments that mark a path as private."""
+    """The folders of the workspace that stay on the disk of the generator."""
 
     @pytest.mark.parametrize('path, expected', [
         # the published folders of a run
@@ -41,19 +47,35 @@ class TestIsPrivatePath:
         ('packdep/httpx/0.28.1/full.pack', False),
         ('wheel/anyio/4.5.2/anyio-4.5.2-py3-none-any.whl', False),
         (MANIFEST_FILE, False),
-        # the local record, next to the published contract
-        (LOCAL_MANIFEST_FILE, True),
         # the cache folders, the dot of the current layout and the underscore
         # of the layout an older run wrote
-        ('.wheel_cache', True),
-        ('.wheel_cache/httpx/0.28.1/index.html', True),
-        ('_wheel_cache/httpx/0.28.1/index.html', True),
-        # a private segment at any depth, not only the first one
-        ('packrepo/.hidden/full.pack', True),
-        ('packrepo/3f2b9c1d/_tmp.pack', True),
+        (WHEEL_CACHE_FOLDER, True),
+        (f'{WHEEL_CACHE_FOLDER}/httpx/0.28.1/index.html', True),
+        (f'{LEGACY_WHEEL_CACHE_FOLDER}/httpx/0.28.1/index.html', True),
+        # the release trees an operator copies, not a mirror
+        (REPO_DIR, True),
+        (f'{REPO_DIR}/config/deploy.yaml', True),
+        (DEP_DIR, True),
+        (f'{DEP_DIR}/alasio/app.py', True),
+        # a name that starts with '.' or '_' below a published folder is the
+        # name of a file of the version, not a folder of the server: it is
+        # published, the split never drops a name for its shape
+        ('packrepo/.hidden/full.pack', False),
+        ('packrepo/3f2b9c1d/_tmp.pack', False),
+        ('.cache/httpx/0.28.1/index.html', False),
+        # the files of the record are dropped by split_paths before the
+        # classifier asks, they are not folders of the workspace
+        (LOCAL_MANIFEST_FILE, False),
     ])
     def test_private_path(self, path, expected):
         assert is_private_path(path) is expected
+
+    def test_the_folders_of_the_server(self):
+        """Every folder the server writes for itself is in the private list."""
+        assert {WHEEL_CACHE_FOLDER, REPO_DIR, DEP_DIR} <= set(PRIVATE_FOLDERS)
+        # the legacy cache of an older layout, the only name of the list that
+        # no module declares any more
+        assert LEGACY_WHEEL_CACHE_FOLDER in PRIVATE_FOLDERS
 
 
 class TestSplitPaths:

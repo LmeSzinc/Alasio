@@ -374,7 +374,8 @@ class RepoBase:
         read or wrote. This accessor hands it out in the form the record of the
         workspace is written of (see manifest.split_paths): the tmp files of an
         interrupted run and the two files of the record are not entries of it,
-        and a path with a '.' or '_' segment is private.
+        and a path below one of the folders the server writes for itself is
+        private (see manifest.PRIVATE_FOLDERS).
 
         The split is computed here and nowhere else: the published contract of
         the workspace records the files, the local record records the private
