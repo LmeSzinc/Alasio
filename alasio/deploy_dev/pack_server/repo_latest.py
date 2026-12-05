@@ -32,6 +32,7 @@ Usage:
 """
 
 from alasio.deploy.pack.server_file import LatestInfo
+from alasio.ext.cache import cached_property
 from alasio.ext.path.atomic import atomic_write
 from alasio.logger import logger
 
@@ -64,6 +65,16 @@ class RepoLatest:
         # back. None until then.
         self.info = None
 
+    @cached_property
+    def file(self):
+        """
+        The barrier of the workspace: {workspace}/packrepo/latest.pack
+
+        Returns:
+            PathStr: Absolute path of the file
+        """
+        return self.base.packrepo_folder.joinpath(LATEST_FILE)
+
     def run(self):
         """
         Write latest.pack: the latest version and its index pack checksum.
@@ -87,7 +98,7 @@ class RepoLatest:
         pack = self.pack.pack
         if pack is None:
             raise RuntimeError('RepoPack.run() must be called before RepoLatest.run()')
-        file = self.base.packrepo_folder.joinpath(LATEST_FILE)
+        file = self.file
         data = pack.latest_pack(self.pack.kept_checksum)
         self.base.touch(file)
         logger.info(f'Writing latest info: version={pack.current_version}, "{file}"')

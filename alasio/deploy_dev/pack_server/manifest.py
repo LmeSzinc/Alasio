@@ -40,18 +40,23 @@ version, not the time of the last write: a run that changes nothing writes
 nothing, and the field keeps meaning "when this generation started". It is an
 audit value, no decision is taken from it.
 
-Usage:
-    from alasio.deploy_dev.pack_server.manifest import LocalManifest, Manifest
+The record is written by ManifestWriter, the step shared by the two servers
+(pack_server and git-over-cdn): it takes the split from the base, names the
+published files and the barrier, writes the local record when the server keeps
+one, and touches every file it writes. Each server supplies the file, the
+version, the checksum and the barrier; the rule of the lists lives here once.
 
-    files, private = base.repo_manifest()
-    Manifest.build(
-        channel='Author_Repo_master', version='3f2b9c1d', checksum='0a1b...',
-        files=files,
-    ).write('{workspace}/manifest.json')
-    LocalManifest.build(
-        channel='Author_Repo_master', version='3f2b9c1d', checksum='0a1b...',
-        private=private,
-    ).write('{workspace}/.manifest.json')
+Usage:
+    from alasio.deploy_dev.pack_server.manifest import ManifestWriter
+
+    ManifestWriter(
+        base,
+        file='{workspace}/manifest.json',
+        version='3f2b9c1d',
+        checksum='0a1b...',
+        barrier='{workspace}/packrepo/latest.pack',
+        local_file='{workspace}/.manifest.json',
+    ).run()
 """
 
 import time
@@ -61,6 +66,8 @@ import msgspec
 
 from alasio.ext.file.jsonfile import json_dumps
 from alasio.ext.path.atomic import atomic_read_bytes, atomic_write, is_tmp_file
+from alasio.ext.path.calc import subpath_to, to_posix
+from alasio.logger import logger
 
 # the file of the published contract in the workspace, and the object key of it
 # on a mirror: {Prefix}/{workspace}/manifest.json
@@ -428,3 +435,150 @@ class LocalManifest(ManifestBase):
                 schema, see _decode
         """
         return _decode(data, cls, LOCAL_MANIFEST_SCHEMA)
+
+
+def _relative_to(workspace, file):
+    """
+    The path of a file relative to the workspace, '/'-separated.
+
+    Args:
+        workspace (str | PathStr): Folder of the channel
+        file (str | PathStr): File below it
+
+    Returns:
+        str: Path relative to the workspace
+
+    Raises:
+        ValueError: If the file is not below the workspace
+    """
+    relative = subpath_to(to_posix(str(file)), to_posix(str(workspace)))
+    if not relative:
+        raise ValueError(f'"{file}" is not a file below the workspace "{workspace}"')
+    return relative
+
+
+class ManifestWriter:
+    """
+    Write the record of one generation: the published contract, and the local
+    record when the server keeps one.
+
+    One class, two servers: pack_server writes {workspace}/manifest.json and
+    {workspace}/.manifest.json, and its barrier is packrepo/latest.pack;
+    git-over-cdn writes {workspace}/{version}/manifest.json, keeps no local
+    record, and its barrier is latest.json. The rule of the published list is
+    the same in both and lives here: every published file of the touch record,
+    the barrier included, the contract itself never.
+
+    The file, the version, the checksum and the barrier are arguments: the flow
+    that owns the barrier step is the only one that knows them, and the record
+    must name exactly what that step published. The published and private
+    halves come from base.repo_manifest(), the same set the cleanup of the base
+    keeps, so the record and the cleanup cannot drift apart.
+
+    Attributes:
+        manifest (Manifest): The contract written by run(), None until then
+        local_manifest (LocalManifest): The local record written by run(), None
+            when the server keeps none or until run()
+    """
+
+    def __init__(self, base, file, version, checksum, barrier, local_file=None):
+        """
+        Args:
+            base (RepoBase | GitOverCdnBase): The workspace, its touch record,
+                and the split of the run (repo_manifest())
+            file (str | PathStr): The published contract, below the workspace
+            version (str): Version the barrier serves
+            checksum (str): Checksum the barrier carries
+            barrier (str | PathStr): The barrier of the generation, below the
+                workspace. Named by the contract whether or not the barrier
+                step has touched it yet: git-over-cdn writes the contract
+                before the barrier, pack_server after it
+            local_file (str | PathStr, optional): The local record, below the
+                workspace. None to keep no local record, the git-over-cdn case.
+                Defaults to None
+        """
+        self.base = base
+        self.file = file
+        self.version = version
+        self.checksum = checksum
+        self.barrier = barrier
+        self.local_file = local_file
+        # the files written by run(), None until then
+        self.manifest = None
+        self.local_manifest = None
+
+    def run(self):
+        """
+        Write the record of the run.
+
+        The published list is the one of base.repo_manifest(), the same set the
+        cleanup of the run keeps: every published file, the barrier included,
+        and the contract itself never. The barrier is named whether or not its
+        step has touched it yet, so the contract of a generation is complete
+        the moment it lands.
+
+        The local record goes first, the published contract last: the file a
+        mirror serves is the last file of the record to land on the disk. Every
+        file written is touched, so the cleanup of the base keeps it whether
+        the write changed the file or found it current.
+
+        Returns:
+            Manifest: The published contract written
+
+        Raises:
+            ValueError: If the contract, the barrier or the local record is not
+                below the workspace
+            OSError: If a file cannot be written
+        """
+        workspace = self.base.workspace
+        own = _relative_to(workspace, self.file)
+        barrier = _relative_to(workspace, self.barrier)
+        if self.local_file is not None:
+            _relative_to(workspace, self.local_file)
+
+        published, private = self.base.repo_manifest()
+        # the contract never names itself: it is the record of the generation,
+        # not a file of it
+        files = [path for path in published if path != own]
+        # the barrier is named whether or not its step touched it yet: a client
+        # of the generation must find it, and its bytes are what the checksum
+        # names
+        if barrier not in files:
+            files.append(barrier)
+
+        local = None
+        if self.local_file is not None:
+            local = LocalManifest.build(
+                channel=workspace.name,
+                version=self.version,
+                checksum=self.checksum,
+                private=private,
+            )
+            local_written = local.write(self.local_file)
+            self.base.touch(self.local_file)
+            self.local_manifest = local
+
+        manifest = Manifest.build(
+            channel=workspace.name,
+            version=self.version,
+            checksum=self.checksum,
+            files=files,
+        )
+        written = manifest.write(self.file)
+        self.base.touch(self.file)
+        self.manifest = manifest
+
+        private_count = f', {len(local.private)} private' if local is not None else ''
+        logger.info(
+            f'Manifest of "{workspace.name}": version={manifest.version}, '
+            f'{len(manifest.files)} files{private_count}')
+        if local is not None:
+            if local_written:
+                logger.info(f'Write local manifest: "{self.local_file}"')
+            else:
+                logger.info(f'Local manifest exists, skipped: "{self.local_file}"')
+        if written:
+            logger.info(f'Write manifest: "{self.file}"')
+        else:
+            logger.info(f'Manifest exists, skipped: "{self.file}"')
+        return manifest

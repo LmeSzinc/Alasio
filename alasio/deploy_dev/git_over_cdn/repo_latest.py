@@ -38,6 +38,7 @@ Usage:
     latest.run()                 # latest.json, the barrier
 """
 
+import hashlib
 import os
 
 import msgspec
@@ -133,6 +134,20 @@ class RepoLatest:
             bytes: Content of latest.json
         """
         return msgspec.json.encode(self.info)
+
+    @cached_property
+    def checksum(self):
+        """
+        The SHA-1 of the barrier bytes, the checksum the manifest carries.
+
+        The digest is taken from data, the exact bytes run() writes, so the
+        contract attests the barrier that will land on the disk and not a
+        second encoding of the same values.
+
+        Returns:
+            str: Lowercase hex digest of data
+        """
+        return hashlib.sha1(self.data).hexdigest()
 
     def write_info(self):
         """

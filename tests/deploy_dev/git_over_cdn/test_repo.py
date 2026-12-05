@@ -333,7 +333,7 @@ class TestFailedCommit:
         def fail(*args, **kwargs):
             raise OSError('disk full')
 
-        monkeypatch.setattr(module, 'RepoManifest', _raise_on_run(fail))
+        monkeypatch.setattr(module, 'ManifestWriter', _raise_on_run(fail))
 
         with pytest.raises(OSError, match='disk full'):
             second_gen.commit()
@@ -356,7 +356,7 @@ class TestFailedCommit:
 
 def _raise_on_run(error):
     """
-    Build a stand-in of RepoManifest whose run() raises.
+    Build a stand-in of ManifestWriter whose run() raises.
 
     Args:
         error (function): Called to build the error of the run
@@ -366,7 +366,7 @@ def _raise_on_run(error):
     """
 
     class FailingManifest:
-        def __init__(self, base, latest):
+        def __init__(self, base, file, version, checksum, barrier, local_file=None):
             pass
 
         def run(self):

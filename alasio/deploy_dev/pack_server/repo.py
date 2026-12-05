@@ -33,10 +33,10 @@ on the disk.
     7. latest.pack is written (see repo_latest), the version a client reads:
        the barrier of the run, a client that reads it finds every pack of the
        version on the disk
-    8. the record of the generation is written (see repo_manifest): the
-       version of the barrier, the files the run publishes (manifest.json) and
-       the files it keeps private, e.g. the wheel cache and the release trees
-       (.manifest.json)
+    8. the record of the generation is written (see manifest.ManifestWriter):
+       the version of the barrier, the files the run publishes (manifest.json)
+       and the files it keeps private, e.g. the wheel cache and the release
+       trees (.manifest.json)
     9. every file of the workspace the run did not touch is removed
        (base.cleanup.run()), after the barrier, so a client that still runs the
        previous version keeps working until its next check
@@ -62,11 +62,11 @@ Usage:
 """
 
 from alasio.deploy_dev.pack_server.gate import check_run_dir
+from alasio.deploy_dev.pack_server.manifest import LOCAL_MANIFEST_FILE, MANIFEST_FILE, ManifestWriter
 from alasio.deploy_dev.pack_server.repo_base import RepoBase
 from alasio.deploy_dev.pack_server.repo_dep import RepoDep
 from alasio.deploy_dev.pack_server.repo_export import ReleaseExport
 from alasio.deploy_dev.pack_server.repo_latest import RepoLatest
-from alasio.deploy_dev.pack_server.repo_manifest import RepoManifest
 from alasio.deploy_dev.pack_server.repo_pack import RepoPack
 from alasio.deploy_dev.pack_server.repo_pypi import RepoPypi
 from alasio.deploy_dev.pack_server.repo_wheel import RepoWheel
@@ -118,7 +118,6 @@ class Repo:
         self.pack = RepoPack(self.base, self.dep)
         self.export = ReleaseExport(self.base, self.pack, self.dep)
         self.latest = RepoLatest(self.base, self.pack)
-        self.manifest = RepoManifest(self.base, self.latest)
         # whether run() completed, the precondition of commit(): a failed run
         # must not publish a version whose packs are incomplete
         self._generated = False
@@ -216,7 +215,15 @@ class Repo:
         # the cleanup it is the record of: the local half first, the published
         # contract last
         logger.hr('Manifest', level=2)
-        self.manifest.run()
+        info = self.latest.info
+        ManifestWriter(
+            self.base,
+            file=self.base.workspace.joinpath(MANIFEST_FILE),
+            version=info.version,
+            checksum=info.checksum,
+            barrier=self.latest.file,
+            local_file=self.base.workspace.joinpath(LOCAL_MANIFEST_FILE),
+        ).run()
         logger.hr('Stale files', level=2)
         self.base.cleanup.run()
         self._generated = False

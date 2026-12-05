@@ -19,7 +19,8 @@ they use through touch(), the record the cleanup of the base reads:
 
 - RepoPack builds or keeps {latest}/{old}.zip for every old version of the
   window, and touches it either way;
-- RepoLatest writes info.json and latest.json, RepoManifest manifest.json;
+- RepoLatest writes info.json and latest.json, and the manifest step writes
+  manifest.json;
 - Repo.commit() ends with base.cleanup.run(), which removes every file and
   folder of the workspace the run did not touch: the previous generation, a zip
   that left the window, an orphan manifest of an earlier failure.

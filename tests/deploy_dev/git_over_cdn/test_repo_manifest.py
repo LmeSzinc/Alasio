@@ -1,12 +1,11 @@
 """
-Tests of `RepoManifest`, the contract of a generation.
+Tests of the manifest step of this server, the contract of a generation.
 
-The step writes the same Manifest the pack server writes, so the shape is
-tested through the reader of that class. What is pinned here is what this
-service supplies: the files of the generation (the touch record, without the
-contract itself and with the barrier), the checksum of the barrier bytes, the
-identity of the contract, and the fact that a generation passes verify_generation
-of the test suite once the barrier is written.
+The mechanism is `ManifestWriter`, shared with the pack server and tested there
+for what it owns: the published set of the touch record, the local record, the
+write order and the touch. What is pinned here is the wiring of this server: the
+contract lives in the folder of the version, it attests the bytes of
+latest.json, and it names the barrier before the barrier is written.
 
 The proof that the output matches its contract is a test and not a step of the
 run: verify_generation() reads every file and hashes the barrier, and both are
@@ -19,9 +18,8 @@ import pytest
 from alasio.deploy_dev.git_over_cdn.base import GitOverCdnBase
 from alasio.deploy_dev.git_over_cdn.model import GitOverCdnModel
 from alasio.deploy_dev.git_over_cdn.repo_latest import LATEST_FILE, RepoLatest
-from alasio.deploy_dev.git_over_cdn.repo_manifest import RepoManifest
 from alasio.deploy_dev.pack_server import manifest as manifest_module
-from alasio.deploy_dev.pack_server.manifest import Manifest
+from alasio.deploy_dev.pack_server.manifest import Manifest, ManifestWriter
 from alasio.deploy_dev.pack_server.model import LookbackConfig, RepoConfig
 from alasio.ext.path.atomic import file_remove
 from alasio.git.mock.mock_repo import MockGitRepo
@@ -125,13 +123,46 @@ def make_latest(base):
     return latest
 
 
+def contract_file(base):
+    """
+    The contract of the generation of the base.
+
+    Args:
+        base (GitOverCdnBase): Base of the repo
+
+    Returns:
+        PathStr: {workspace}/{latest}/manifest.json
+    """
+    return base.manifest_file(base.latest_commit)
+
+
+def write_manifest(base, latest):
+    """
+    Write the contract of the generation, wired the way Repo.commit() wires it.
+
+    Args:
+        base (GitOverCdnBase): Base of the repo
+        latest (RepoLatest): The barrier of the generation
+
+    Returns:
+        Manifest: The contract written
+    """
+    return ManifestWriter(
+        base,
+        file=contract_file(base),
+        version=base.latest_commit,
+        checksum=latest.checksum,
+        barrier=latest.file,
+    ).run()
+
+
 class TestRun:
     def test_the_files_of_the_generation(self, base):
         """The contract names the barrier, the info and every zip, and never itself."""
         put_zips(base)
         latest = make_latest(base)
 
-        manifest = RepoManifest(base, latest).run()
+        manifest = write_manifest(base, latest)
 
         assert manifest.files == [
             'c2/c0.zip',
@@ -146,7 +177,7 @@ class TestRun:
         put_zips(base)
         latest = make_latest(base)
 
-        manifest = RepoManifest(base, latest).run()
+        manifest = write_manifest(base, latest)
 
         assert manifest.channel == CHANNEL
         assert manifest.version == 'c2'
@@ -156,7 +187,7 @@ class TestRun:
         """The bytes attested are the bytes latest.json ends up holding."""
         put_zips(base)
         latest = make_latest(base)
-        manifest = RepoManifest(base, latest).run()
+        manifest = write_manifest(base, latest)
 
         latest.run()
 
@@ -166,7 +197,7 @@ class TestRun:
         """Every file named is on the disk, and the barrier is the one attested."""
         put_zips(base)
         latest = make_latest(base)
-        manifest = RepoManifest(base, latest).run()
+        manifest = write_manifest(base, latest)
         # before the barrier is written, the contract is checked against the
         # bytes the barrier step holds
         assert verify_generation(manifest, base.workspace, barrier_data=latest.data) == 4
@@ -179,9 +210,9 @@ class TestRun:
         put_zips(base)
         latest = make_latest(base)
 
-        RepoManifest(base, latest).run()
+        write_manifest(base, latest)
 
-        assert RepoManifest(base, latest).file.exists()
+        assert contract_file(base).exists()
         assert not latest.file.exists()
 
     def test_the_manifest_is_touched(self, base):
@@ -189,7 +220,7 @@ class TestRun:
         put_zips(base)
         latest = make_latest(base)
 
-        RepoManifest(base, latest).run()
+        write_manifest(base, latest)
 
         assert base.touched() == {
             'c2/c0.zip', 'c2/c1.zip', 'c2/info.json', 'c2/manifest.json'}
@@ -198,13 +229,13 @@ class TestRun:
         """A warm run keeps the file, and generated_at with it."""
         put_zips(base)
         latest = make_latest(base)
-        out = RepoManifest(base, latest)
-        first = out.run()
-        data = out.file.atomic_read_bytes()
+        first = write_manifest(base, latest)
+        file = contract_file(base)
+        data = file.atomic_read_bytes()
 
-        second = out.run()
+        second = write_manifest(base, latest)
 
-        assert out.file.atomic_read_bytes() == data
+        assert file.atomic_read_bytes() == data
         assert second.generated_at == first.generated_at
         assert second.files == first.files
 
@@ -220,19 +251,18 @@ class TestRun:
         monkeypatch.setattr(manifest_module, 'atomic_write', fail)
 
         with pytest.raises(OSError, match='disk full'):
-            RepoManifest(base, latest).run()
+            write_manifest(base, latest)
 
         assert base.touched() == before
-        assert not base.manifest_file('c2').exists()
+        assert not contract_file(base).exists()
 
     def test_the_contract_is_read_by_the_pack_server_reader(self, base):
         """The file is a Manifest of the shared schema, not a copy of it."""
         put_zips(base)
         latest = make_latest(base)
-        out = RepoManifest(base, latest)
-        written = out.run()
+        written = write_manifest(base, latest)
 
-        manifest = Manifest.from_file(out.file)
+        manifest = Manifest.from_file(contract_file(base))
 
         assert manifest == written
 
@@ -242,7 +272,7 @@ class TestVerifyGeneration:
         """A contract that names a file the disk does not hold is caught."""
         put_zips(base)
         latest = make_latest(base)
-        manifest = RepoManifest(base, latest).run()
+        manifest = write_manifest(base, latest)
         latest.run()
         file_remove(base.info_file('c2'))
 
@@ -253,7 +283,7 @@ class TestVerifyGeneration:
         """The bytes of latest.json must be the ones the checksum names."""
         put_zips(base)
         latest = make_latest(base)
-        manifest = RepoManifest(base, latest).run()
+        manifest = write_manifest(base, latest)
         latest.file.atomic_write(b'{"commit":"c0","time":"2020-09-13 12:26:20"}')
 
         with pytest.raises(AssertionError, match=LATEST_FILE):
@@ -263,7 +293,7 @@ class TestVerifyGeneration:
         """The bytes about to be written must hash to the checksum of the contract."""
         put_zips(base)
         latest = make_latest(base)
-        manifest = RepoManifest(base, latest).run()
+        manifest = write_manifest(base, latest)
 
         with pytest.raises(AssertionError, match=LATEST_FILE):
             verify_generation(manifest, base.workspace, barrier_data=b'other bytes')
@@ -272,7 +302,7 @@ class TestVerifyGeneration:
         """A barrier the contract names but the disk does not hold is caught."""
         put_zips(base)
         latest = make_latest(base)
-        manifest = RepoManifest(base, latest).run()
+        manifest = write_manifest(base, latest)
 
         with pytest.raises(FileNotFoundError):
             verify_generation(manifest, base.workspace)

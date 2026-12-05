@@ -12,14 +12,12 @@ private half, and the cleanup that keeps both.
 
 import pytest
 
-from alasio.deploy.pack.server_file import LatestInfo
 from alasio.deploy_dev.pack_server.manifest import (
     LOCAL_MANIFEST_FILE, LOCAL_MANIFEST_SCHEMA, MANIFEST_FILE, MANIFEST_SCHEMA, PRIVATE_FOLDERS, LocalManifest,
-    Manifest, is_private_path, split_paths
+    Manifest, ManifestWriter, is_private_path, split_paths
 )
 from alasio.deploy_dev.pack_server.repo_base import WHEEL_CACHE_FOLDER
 from alasio.deploy_dev.pack_server.repo_export import DEP_DIR, REPO_DIR
-from alasio.deploy_dev.pack_server.repo_manifest import RepoManifest
 from alasio.ext.path import PathStr
 from alasio.ext.path.atomic import file_read_bytes
 from alasio.logger import logger
@@ -362,27 +360,40 @@ class _FakeBase:
         self.touched.append(file)
 
 
-class _FakeLatest:
-    """The part of RepoLatest the manifest step reads."""
+def write_pack_record(base, version, checksum):
+    """
+    Write the record of the pack server, wired the way Repo.commit() wires it.
 
-    def __init__(self, info):
-        self.info = info
+    Args:
+        base (_FakeBase): Workspace and split of the test
+        version (str): Version of the barrier
+        checksum (str): Checksum of the barrier
+
+    Returns:
+        Manifest: The contract written
+    """
+    return ManifestWriter(
+        base,
+        file=base.workspace.joinpath(MANIFEST_FILE),
+        version=version,
+        checksum=checksum,
+        barrier=base.workspace.joinpath('packrepo').joinpath('latest.pack'),
+        local_file=base.workspace.joinpath(LOCAL_MANIFEST_FILE),
+    ).run()
 
 
-class TestRepoManifest:
-    """The step that writes the record of a run."""
+class TestManifestWriter:
+    """The writer both servers use, independent of where their record lives."""
 
-    def test_run_takes_the_barrier_of_the_step(self, fs):
-        """The version and the checksum are the ones RepoLatest published."""
+    def test_the_record_of_the_pack_server(self, fs):
+        """The pack layout: two root files and the packrepo barrier."""
         base = _FakeBase('/run/pack/Author_Repo_master')
-        info = LatestInfo(version='3f2b9c1d', checksum=bytes(range(20)).hex())
-        step = RepoManifest(base, _FakeLatest(info))
-        assert step.manifest is None
-        assert step.local_manifest is None
-        manifest = step.run()
+
+        manifest = write_pack_record(base, '3f2b9c1d', bytes(range(20)).hex())
+
+        assert manifest.channel == 'Author_Repo_master'
         assert manifest.version == '3f2b9c1d'
         assert manifest.checksum == bytes(range(20)).hex()
-        assert manifest.channel == 'Author_Repo_master'
         assert manifest.files == ['packrepo/latest.pack']
         # the private half is in the local record, the two files name one
         # generation
@@ -390,50 +401,60 @@ class TestRepoManifest:
         assert local.private == ['.wheel_cache/a']
         assert (local.channel, local.version, local.checksum) == (
             manifest.channel, manifest.version, manifest.checksum)
-        assert base.workspace.joinpath(MANIFEST_FILE).isfile()
+        assert b'"private"' not in base.workspace.joinpath(MANIFEST_FILE).atomic_read_bytes()
         # the files are written and touched, so the cleanup of the run keeps them
         assert base.touched == [
             base.workspace.joinpath(LOCAL_MANIFEST_FILE),
             base.workspace.joinpath(MANIFEST_FILE),
         ]
 
-    def test_run_records_the_private_half(self, fs):
-        """The local record names the private files, the contract does not."""
+    def test_a_record_that_changes_nothing_is_not_rewritten(self, fs):
+        """A second run over the same generation writes no file."""
         base = _FakeBase('/run/pack/Author_Repo_master')
-        latest = _FakeLatest(LatestInfo(version='v1', checksum='00' * 20))
-        step = RepoManifest(base, latest)
-        manifest = step.run()
-        assert manifest.files == ['packrepo/latest.pack']
-        assert step.local_manifest.private == ['.wheel_cache/a']
-        assert (step.local_manifest.version, step.local_manifest.checksum) == (
-            manifest.version, manifest.checksum)
-        assert b'"private"' not in base.workspace.joinpath(MANIFEST_FILE).atomic_read_bytes()
+        checksum = bytes(range(20)).hex()
+        first = write_pack_record(base, '3f2b9c1d', checksum)
 
-    def test_run_does_not_read_the_barrier_file(self, fs):
-        """The step needs no latest.pack on the disk: the info is an input."""
-        base = _FakeBase('/run/pack/Author_Repo_master')
-        latest = _FakeLatest(LatestInfo(version='v1', checksum='00' * 20))
-        manifest = RepoManifest(base, latest).run()
-        assert manifest.version == 'v1'
-        # the workspace holds the record only, no packrepo folder was needed
-        assert not base.workspace.joinpath('packrepo').exists()
-
-    def test_run_without_the_barrier_step_fails(self, fs):
-        """The record never names a version the workspace does not serve."""
-        base = _FakeBase('/run/pack/Author_Repo_master')
-        with pytest.raises(RuntimeError):
-            RepoManifest(base, _FakeLatest(None)).run()
-        assert not base.workspace.joinpath(MANIFEST_FILE).exists()
-        assert not base.workspace.joinpath(LOCAL_MANIFEST_FILE).exists()
-
-    def test_run_twice_writes_once(self, fs):
-        """A run that changes nothing does not rewrite the files."""
-        base = _FakeBase('/run/pack/Author_Repo_master')
-        latest = _FakeLatest(LatestInfo(version='3f2b9c1d', checksum=bytes(range(20)).hex()))
-        first = RepoManifest(base, latest).run()
         with logger.mock_capture_writer() as capture:
-            second = RepoManifest(base, latest).run()
+            second = write_pack_record(base, '3f2b9c1d', checksum)
+
         log = capture.concat()
         assert 'Local manifest exists, skipped' in log
         assert 'Manifest exists, skipped' in log
         assert second.dump() == first.dump()
+
+    def test_paths_must_be_below_the_workspace(self, fs):
+        """A contract, a barrier or a local record outside the workspace is refused."""
+        base = _FakeBase('/run/pack/Author_Repo_master')
+        file = base.workspace.joinpath(MANIFEST_FILE)
+        barrier = base.workspace.joinpath('packrepo').joinpath('latest.pack')
+        local_file = base.workspace.joinpath(LOCAL_MANIFEST_FILE)
+        cases = [
+            dict(file='/other/manifest.json', barrier=barrier),
+            dict(file=file, barrier='/other/latest.pack'),
+            dict(file=file, barrier=barrier, local_file='/other/.manifest.json'),
+        ]
+        for paths in cases:
+            with pytest.raises(ValueError, match='not a file below the workspace'):
+                ManifestWriter(
+                    base, version='v1', checksum='c1', **paths).run()
+        assert base.touched == []
+
+    def test_the_barrier_is_named_before_it_is_touched(self, fs):
+        """A barrier the run has not touched yet is still part of the contract."""
+        base = _FakeBase('/run/pack/Author_Repo_master')
+        barrier = base.workspace.joinpath('latest.json')
+
+        manifest = ManifestWriter(
+            base,
+            file=base.workspace.joinpath(MANIFEST_FILE),
+            version='v1',
+            checksum='c1',
+            barrier=barrier,
+            local_file=base.workspace.joinpath(LOCAL_MANIFEST_FILE),
+        ).run()
+
+        assert manifest.files == ['latest.json', 'packrepo/latest.pack']
+        assert base.touched == [
+            base.workspace.joinpath(LOCAL_MANIFEST_FILE),
+            base.workspace.joinpath(MANIFEST_FILE),
+        ]

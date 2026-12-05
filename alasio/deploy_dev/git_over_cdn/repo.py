@@ -14,8 +14,8 @@ only when everything is on the disk.
     1. every pair of the window gets its update pack, kept when the zip on the
        disk proves itself or built by git (see repo_pack)
     2. {latest}/info.json, the audit summary of the version (see repo_latest)
-    3. {latest}/manifest.json, the contract of the generation (see
-       repo_manifest), whose checksum is the SHA-1 of the barrier bytes
+    3. {latest}/manifest.json, the contract of the generation, whose checksum is
+       the SHA-1 of the barrier bytes (see pack_server.manifest.ManifestWriter)
     4. latest.json, the barrier a client switches version at (see repo_latest)
     5. every file of the workspace the run did not touch is removed (see
        WorkspaceCleanup of the base)
@@ -44,9 +44,9 @@ Usage:
 from alasio.deploy_dev.git_over_cdn.base import GitOverCdnBase
 from alasio.deploy_dev.git_over_cdn.pack_git import GitPackTool
 from alasio.deploy_dev.git_over_cdn.repo_latest import RepoLatest
-from alasio.deploy_dev.git_over_cdn.repo_manifest import RepoManifest
 from alasio.deploy_dev.git_over_cdn.repo_pack import RepoPack
 from alasio.deploy_dev.pack_server.gate import check_run_dir
+from alasio.deploy_dev.pack_server.manifest import ManifestWriter
 from alasio.ext.cache import cached_property
 from alasio.ext.path.atomic import atomic_failure_cleanup
 from alasio.logger import logger
@@ -168,15 +168,25 @@ class Repo:
         """
         if not self._generated:
             raise RuntimeError('Repo.run() must be called before Repo.commit()')
-        latest = RepoLatest(self.base)
+        base = self.base
+        latest = RepoLatest(base)
         logger.hr('Version info', level=2)
         latest.write_info()
+        # the contract of the generation, before the barrier it names: the
+        # checksum is taken from the barrier bytes the next step writes, so the
+        # manifest may attest a file that is not on the disk yet
         logger.hr('Manifest', level=2)
-        RepoManifest(self.base, latest).run()
+        ManifestWriter(
+            base,
+            file=base.manifest_file(base.latest_commit),
+            version=base.latest_commit,
+            checksum=latest.checksum,
+            barrier=latest.file,
+        ).run()
         logger.hr('Latest info', level=2)
         latest.run()
         logger.hr('Stale files', level=2)
-        self.base.cleanup.run()
+        base.cleanup.run()
         self._generated = False
-        logger.info(f'Repo "{self.base.workspace.name}" committed')
+        logger.info(f'Repo "{base.workspace.name}" committed')
         return latest.info
