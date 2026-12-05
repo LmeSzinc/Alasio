@@ -1,6 +1,6 @@
 import pytest
 
-from alasio.deploy_dev.get_version import get_attr_from_source, get_version_from_source
+from alasio.deploy_dev.wheel.get_version import get_attr_from_source, get_version_from_source
 
 
 class TestGetVersionFromSource:

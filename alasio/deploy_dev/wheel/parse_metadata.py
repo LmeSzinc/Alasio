@@ -4,7 +4,7 @@ from threading import Lock
 from packaging.utils import canonicalize_name
 from packaging.version import Version
 
-from alasio.deploy_dev.get_version import get_attr_from_source, get_version_from_source
+from alasio.deploy_dev.wheel.get_version import get_attr_from_source, get_version_from_source
 from alasio.deploy_dev.wheel.repo_path import RepoPath
 from alasio.ext.cache import cached_property
 from alasio.ext.deep import deep_get
