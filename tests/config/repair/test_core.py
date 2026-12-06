@@ -9,7 +9,7 @@ import pytest
 from msgspec import NODEFAULT, Struct, field
 from msgspec.msgpack import decode as msgpack_decode, encode as msgpack_encode
 from msgspec.structs import replace
-from msgspecerror import load_msgpack_with_default
+from msgspecerror import ErrorType, load_msgpack_with_default
 
 from alasio.config.repair import core as repair_core
 from alasio.config.repair.core import ConfigRepair, delete_value, plan_group_repair, read_value, write_value
@@ -215,6 +215,48 @@ class TestPlanGroupRepair:
         assert errors == []
         assert obj == Sample(Enable=True, Count=5, Name='\ufffd\ufffd')
 
+    @pytest.mark.parametrize('stored', [
+        # A TEXT value of the blob column, empty or not
+        'not a blob',
+        '',
+        # What a json writer would have stored
+        '{"Enable": true}',
+    ])
+    def test_text_row_is_written_as_the_model_default(self, stored):
+        """A value no decoder reads is a root error, so the row is replaced
+
+        The library answers a TEXT payload with the root default, the same way
+        it answers bytes that are not msgpack. Writing that answer back is what
+        takes the error out of the database: a row left as it is would report
+        the same failure on every pass.
+        """
+        plan = plan_group_repair('Main', 'Group', Sample, stored)
+        assert plan.new == msgpack_encode(Sample())
+        assert [error.type.name for error in plan.errors] == ['INPUT_REJECTED']
+        assert [error.loc for error in plan.errors] == [()]
+
+    def test_text_row_of_a_required_model_is_not_written(self):
+        """There is no default to answer with, so the row has no value to be"""
+        plan = plan_group_repair('Main', 'Group', Required, 'not a blob')
+        assert plan.new is None
+        assert [error.type.name for error in plan.errors] == ['INPUT_REJECTED']
+
+    def test_a_text_row_is_judged_like_bytes_no_decoder_reads(self):
+        """The type of a value is judged, not the exception a decoder raises
+
+        Only a bytes-like payload is decoded to read the entries of the old row,
+        so the decoder's TypeError never decides this: a TEXT value goes through
+        the same root error, and the same write, as bytes that are not msgpack.
+        """
+        assert TypeError not in repair_core.DECODE_ERRORS
+        text = plan_group_repair('Main', 'Group', Sample, 'not a blob')
+        garbage = plan_group_repair('Main', 'Group', Sample, GARBAGE)
+        assert text.new == garbage.new == msgpack_encode(Sample())
+        # Neither old row held an entry a page was showing, so both report the
+        # entries of the written row and nothing else
+        assert text.set_events == garbage.set_events
+        assert [event.arg for event in text.set_events] == list(msgpack_decode(text.new))
+
     @pytest.mark.parametrize('stored, reason', [
         # The model needs a field the row cannot give
         (msgpack_encode({'Other': 1}), 'MISSING_FIELD'),
@@ -311,6 +353,36 @@ class TestWhatTheLibraryAnsweredIsStored:
         obj, errors = load_msgpack_with_default(plan.new, WithStrictInner)
         assert errors == []
         assert obj == WithStrictInner(Inner=StrictInner(Flag=True))
+
+
+class TestTheLibraryContractThePassReliesOn:
+    """
+    What the pass needs from the library for a value it cannot read at all.
+
+    Every stored row is handed to load_msgpack_with_default() as it is stored, so
+    a payload the decoder refuses has to come back as a verdict, not as an
+    exception: a row is judged by the library, and the pass keeps no type rule of
+    its own. msgspecerror raised a bare TypeError for a str before 0.23.0.1 and
+    answers the root default plus a root INPUT_REJECTED since.
+    """
+
+    def test_a_text_payload_is_answered_with_the_root_default(self):
+        """A str is a value no msgpack decoder reads, not a caller error"""
+        obj, errors = load_msgpack_with_default('not a blob', Sample)
+        assert obj == Sample()
+        assert len(errors) == 1
+        error, = errors
+        # The verdict and the root location are what this project reads; the
+        # message is msgspec's own refusal of the value
+        assert error.type is ErrorType.INPUT_REJECTED
+        assert error.loc == ()
+
+    def test_a_text_payload_does_not_raise(self):
+        """A caller without a guard of its own still gets an answer"""
+        for payload in ('', 'not a blob', '{"Enable": true}'):
+            obj, errors = load_msgpack_with_default(payload, Sample)
+            assert obj == Sample()
+            assert [error.type for error in errors] == [ErrorType.INPUT_REJECTED]
 
 
 class TestErrorLocations:
@@ -499,6 +571,23 @@ class TestSettle(PassTestBase):
         # planned: the entry the library dropped is not an edit, nothing else is
         assert self.set_events(report) == []
 
+    def test_row_changed_to_a_text_value_is_repaired(self):
+        """A TEXT value found under the lock is replaced like any root error"""
+        self.put('Main', 'Group', GARBAGE)
+        repair = self.prepared()
+        # Someone stores a TEXT value between the scan and the lock: no model can
+        # be applied to it, and the library answers the root default for it, so
+        # the plan of the lock writes the default row over it
+        self.put('Main', 'Group', 'not a blob')
+
+        report = repair.run()
+
+        assert (report.failed, report.repaired, report.skipped, report.replanned) == (0, 1, 0, 1)
+        event, = report.events
+        assert event.new == msgpack_encode(Sample())
+        assert [error.type.name for error in event.errors] == ['INPUT_REJECTED']
+        assert self.get('Main', 'Group') == msgpack_encode(Sample())
+
     def test_row_deleted_since_the_scan_needs_no_write(self):
         self.put('Main', 'Group', GARBAGE)
         repair = self.prepared()
@@ -599,8 +688,12 @@ class TestSettle(PassTestBase):
         # The row never asked for a write, so the transaction is not its reason
         assert 'rolled back' not in event.error_text()
 
-    def test_a_text_value_is_a_failure_of_that_row_only(self):
-        """A TEXT row aborts neither the pass nor the rows next to it"""
+    def test_a_text_value_is_repaired_next_to_the_other_rows(self):
+        """A TEXT row becomes the default row, and the pass goes on
+
+        The value left in the column is one no reader could use, so replacing it
+        is the only thing that takes the warning out of the database.
+        """
         self.put('Main', 'Group', 'not a blob')
         self.put('Main', 'Other', GARBAGE)
         index = {'Main': StubTaskRef({
@@ -611,12 +704,12 @@ class TestSettle(PassTestBase):
 
         report = ConfigRepair(mod, CONFIG_NAME, clean=False).run()
 
-        assert (report.scanned, report.checked, report.failed, report.repaired) == (2, 1, 1, 1)
-        failed, = [event for event in report.events if event.new is None]
-        assert (failed.group, failed.new) == ('Group', None)
-        assert failed.error_text() == 'stored value is not a blob'
-        assert self.get('Main', 'Group') == 'not a blob'
+        assert (report.scanned, report.checked, report.failed, report.repaired) == (2, 2, 0, 2)
+        assert self.get('Main', 'Group') == msgpack_encode(Sample())
         assert self.get('Main', 'Other') == msgpack_encode(Sample())
+        # Both rows are repaired, one event each
+        assert [(event.group, event.new) for event in report.events] == [
+            ('Group', msgpack_encode(Sample())), ('Other', msgpack_encode(Sample()))]
 
 
 class TestPassIsTheResult(PassTestBase):

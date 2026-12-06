@@ -92,7 +92,10 @@ def plan_group_repair(task, group, model, old, compact=True):
         task (str):
         group (str):
         model (type): msgspec Struct class of the group.
-        old (bytes): Stored msgpack value.
+        old (bytes): Stored msgpack value. A value of any other type is answered
+            by the library like a root error, i.e. the row is planned as the
+            default row of the model, so a value no reader could use is replaced
+            instead of being reported again on every pass.
         compact (bool): True to also plan a row that is valid but not written
             the way this model writes it.
 
@@ -112,6 +115,12 @@ def plan_group_repair(task, group, model, old, compact=True):
         # It is the terminal form of a row, so it is answered without the
         # library: there is nothing to validate and nothing a writer would add.
         return None
+    # A value no msgpack decoder reads, such as a TEXT value in the blob column,
+    # is the same kind of breakage as bytes that are not msgpack: the library
+    # answers the root default for it, just as it does for any other root error.
+    # Left unrepaired the row would report that error on every pass, so the plan
+    # replaces it like any other broken row. A model that cannot be built from
+    # defaults answers NODEFAULT below, and then there is nothing to write.
     obj, errors = load_msgpack_with_default(old, model)
     if not errors and not compact:
         # Nothing is wrong with the row and the caller does not want the bytes
@@ -141,11 +150,15 @@ def plan_group_repair(task, group, model, old, compact=True):
     # and no defaults, so a field stored under another name than its attribute
     # needs no special case, and an entry the model omits because it holds its
     # default is simply absent.
-    try:
-        before = msgpack_decode(old)
-    except DECODE_ERRORS:
-        # A row that is not a map of entries has nothing a page could be showing
-        before = {}
+    # A TEXT value of the column is a value no decoder reads at all, so only a
+    # bytes-like payload is decoded: anything else has nothing a page could show
+    before = {}
+    if isinstance(old, (bytes, bytearray, memoryview)):
+        try:
+            before = msgpack_decode(old)
+        except DECODE_ERRORS:
+            # A row that is not a map of entries has nothing a page could be showing
+            before = {}
     if not isinstance(before, dict):
         before = {}
     # What the write changes, read off the two payloads. Only an entry the
@@ -329,15 +342,6 @@ class ConfigRepair:
                     errors=(_reason(
                         f'DataInconsistent: no model for group "{ref.cls}" in "{ref.file}"'),)))
                 continue
-            if not isinstance(value, (bytes, bytearray, memoryview)):
-                # The blob column holds a TEXT value: no model can be applied to
-                # it, and the decoder would raise for the whole pass. Report the
-                # row and keep going, so the rows next to it are still repaired
-                self.failed += 1
-                self.events.append(ConfigRepairEvent(
-                    task=task, group=group,
-                    errors=(_reason('stored value is not a blob'),)))
-                continue
             self.checked += 1
             plan = plan_group_repair(task, group, model, value, compact=self.compact)
             if plan is None:
@@ -520,9 +524,10 @@ class ConfigRepair:
             if fresh is None:
                 return None, True
             if fresh.new is None:
-                # Repairability is a property of the model, not of the bytes, so
-                # the scan should have caught this one already. Reported as a
-                # failure all the same: the row is broken and stays broken.
+                # Nothing this row can be written as: the model has no default to
+                # build, or the value is not a blob at all. The scan reports the
+                # same rows, but the row is judged again here because a writer
+                # may have stored something else since
                 return fresh, True
             plan = fresh
             replanned = True
@@ -574,7 +579,9 @@ def read_value(cursor, task, group):
         group (str):
 
     Returns:
-        bytes | None: None when the row does not exist.
+        bytes | str | None: None when the row does not exist. A row whose column
+            holds TEXT is returned as that text: the repair replaces it like any
+            other value no decoder reads.
     """
     sql = f'SELECT "value" FROM "{cursor.TABLE_NAME}" WHERE "task"=? AND "group"=?'
     row = cursor.execute(sql, (task, group)).fetchone()
@@ -589,13 +596,14 @@ def write_value(cursor, task, group, old, new):
         cursor (SqlitePoolCursor): Cursor of the transaction that holds the lock.
         task (str):
         group (str):
-        old (bytes): Bytes read in this transaction.
+        old (bytes | str): Value read in this transaction, whatever type the
+            column holds.
         new (bytes): Repaired value.
 
     Returns:
         bool: True when the row was replaced. False means the WHERE clause
-            matched nothing: the lock was not exclusive, or the column holds
-            TEXT instead of BLOB. Both are bugs, never a race.
+            matched nothing: the lock was not exclusive. That is a bug, never a
+            race.
     """
     sql = (f'UPDATE "{cursor.TABLE_NAME}" SET "value"=? '
            f'WHERE "task"=? AND "group"=? AND "value"=?')

@@ -868,6 +868,42 @@ class TestConfigCorruptedData(ModConfigTestBase):
         assert responses[0].error is not None
         assert responses[0].value is False
 
+    def test_config_read_of_a_text_value_returns_the_model_default(self, example_mod, task_index_data):
+        """A value no msgpack decoder reads is read as no user setting at all"""
+        table = AlasioConfigTable(self.TEST_CONFIG_NAME)
+        table.upsert_row(
+            ConfigRow(task='Main', group='Scheduler', value='not a blob'),
+            conflicts=('task', 'group'), updates='value')
+
+        config = example_mod.config_read(self.TEST_CONFIG_NAME, task_index_data['Main'].config)
+
+        # The same values a group that was never stored reads as
+        scheduler = config['Main']['Scheduler']
+        assert scheduler['Enable'] is False
+        assert scheduler['NextRun'] == d.datetime(2020, 1, 1, 0, 0, tzinfo=d.timezone.utc)
+        assert scheduler['ServerUpdate'] == '00:00'
+
+    def test_config_set_over_a_text_value_writes_a_row_a_reader_can_use(self, example_mod):
+        """The write merges onto the default the read path falls back to"""
+        table = AlasioConfigTable(self.TEST_CONFIG_NAME)
+        table.upsert_row(
+            ConfigRow(task='Main', group='Scheduler', value='not a blob'),
+            conflicts=('task', 'group'), updates='value')
+
+        with logger.mock_capture_writer() as capture:
+            success, responses = example_mod.config_set(self.TEST_CONFIG_NAME, ConfigSetEvent(
+                task='Main', group='Scheduler', arg='Enable', value=True))
+
+        assert success is True
+        assert [(event.arg, event.value, event.error) for event in responses] == [
+            ('Enable', True, None)]
+        # Why the old value was not merged is reported, not hidden
+        assert capture.fd.any_contains('Config data inconsistent at Main.Scheduler: ')
+        assert capture.fd.any_contains('INPUT_REJECTED')
+        # The TEXT value is replaced by the row this write produces
+        row = table.select_one(task='Main', group='Scheduler')
+        assert decode(row.value) == {'Enable': True}
+
 
 class TestConfigOmitDefaults(ModConfigTestBase):
     """Tests for omit_defaults behavior"""
