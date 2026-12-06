@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { dev } from "$app/env";
   import ArgGroupCard from "$lib/components/arg/ArgGroupCard.svelte";
   import { ScrollAreaOnBackground } from "$lib/components/ui/scroll-area";
   import { t } from "$lib/i18n";
@@ -25,7 +26,13 @@
       <!-- Status of the restart in progress (phase + configs still running) -->
       <RestartStatus />
       <ReturnToLoginTool />
-      <WindowControlsSimulateTool />
+      <!-- Dev-only: the window controls exist only in the electron host (which
+           forces the simulate mode to 'auto') and the drag region outline is
+           loaded in dev builds only, so neither has anything to show or change
+           in a production build. -->
+      {#if dev}
+        <WindowControlsSimulateTool />
+      {/if}
     </ArgGroupCard>
   </div>
 </ScrollAreaOnBackground>
