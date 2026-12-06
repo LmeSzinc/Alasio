@@ -470,20 +470,22 @@ INFO | Write config {run_dir}/config/LmeSzinc_AzurLaneAutoScript.yaml
             Author='LmeSzinc', Repo='AzurLaneAutoScript', Branch='master'))
         assert read_config(config.file) == msgspec.to_builtins(expected)
 
-    def test_invalid_yaml_is_repaired(self, fs, run_dir):
-        """A file that is not valid yaml is replaced by the model defaults, then the empty config is refused."""
-        fs.create_file(config_file(run_dir), contents='Lookback: [unclosed\n')
+    def test_invalid_yaml_is_not_repaired(self, fs, run_dir):
+        """A file that is not valid yaml is refused as it is, the file is not written back.
+
+        The Type of a file is read from the raw yaml, so a file that cannot be
+        parsed cannot be classified: writing the defaults of one model over it
+        could destroy the values of the other server.
+        """
+        content = 'Lookback: [unclosed\n'
+        fs.create_file(config_file(run_dir), contents=content)
         with logger.mock_capture_writer() as capture:
-            with pytest.raises(ConfigError, match='Empty Author'):
+            with pytest.raises(ConfigError, match='not readable yaml'):
                 PackRepoConfig(FILE)
-        assert capture.concat() == f"""\
-WARNING | Invalid pack config value: while parsing a flow sequence
-  in "<byte string>", line 1, column 11
-did not find expected ',' or ']'
-  in "<byte string>", line 2, column 1, file={run_dir}/config/LmeSzinc_AzurLaneAutoScript.yaml
-INFO | Write config {run_dir}/config/LmeSzinc_AzurLaneAutoScript.yaml
-"""
-        assert read_config(config_file(run_dir)) == msgspec.to_builtins(PackRepoModel())
+        # nothing is logged and nothing is written: the operator fixes the file
+        assert capture.concat() == ''
+        with open(config_file(run_dir), encoding='utf-8') as f:
+            assert f.read() == content
 
     @pytest.mark.parametrize('proxy', [
         'http://127.0.0.1:7890',
@@ -584,3 +586,137 @@ Repo:
         monkeypatch.setattr(model, 'check_run_dir', check_run_dir.__wrapped__)
         with pytest.raises(RunDirError):
             PackRepoConfig(FILE)
+
+
+PACK_CONTENT = """\
+Type: pack
+Repo:
+  Remote: https://github.com/LmeSzinc/AzurLaneAutoScript
+  Author: LmeSzinc
+  Repo: AzurLaneAutoScript
+  Branch: master
+"""
+
+GIT_CONTENT = """\
+Type: git
+Repo:
+  Remote: https://github.com/LmeSzinc/StarRailCopilot
+  Author: LmeSzinc
+  Repo: StarRailCopilot
+  Branch: master
+"""
+
+
+def read_text(file):
+    """
+    Read a file of the fake filesystem as text.
+
+    Args:
+        file (str): Path of the file
+
+    Returns:
+        str: Content of the file
+    """
+    with open(file, encoding='utf-8') as f:
+        return f.read()
+
+
+class TestConfigType:
+    """The Type field: which server owns a config file, read before any model."""
+
+    def test_the_runtime_values_match_the_literal(self):
+        """The tuple the readers accept is the Literal the models declare."""
+        from typing import get_args
+
+        assert model.CONFIG_TYPES == get_args(model.ConfigType)
+        assert model.CONFIG_TYPES == (PackRepoConfig.TYPE, 'git')
+
+    def test_the_default_model_is_a_pack_model(self):
+        """A config written before the field existed reads as a pack config."""
+        assert PackRepoModel().Type == 'pack'
+        assert PackRepoConfig.TYPE == 'pack'
+
+    def test_a_missing_file_has_no_type(self, fs, run_dir):
+        """A file that does not exist is classified by its reader, not by the disk."""
+        assert model.read_config_type(f'{run_dir}/config/none.yaml') is None
+
+    @pytest.mark.parametrize('content, expected', [
+        # a file the operator emptied, or one that holds comments only
+        ('', ''),
+        ('# note\n', ''),
+        ('Repo:\n  Author: LmeSzinc\n', ''),
+        ('Type: pack\n', 'pack'),
+        ('Type: git\n', 'git'),
+        ('Type: \'\'\n', ''),
+        ('Type:\n', ''),
+    ])
+    def test_read_type(self, fs, run_dir, content, expected):
+        """The Type of the raw yaml is read as it is, without a model."""
+        fs.create_file(config_file(run_dir), contents=content)
+        assert model.read_config_type(config_file(run_dir)) == expected
+
+    @pytest.mark.parametrize('content, match', [
+        ('Type: wheel\n', 'Unknown Type'),
+        ('Type: 3\n', 'Unknown Type'),
+        ('- a\n- b\n', 'not a yaml mapping'),
+        ('Lookback: [unclosed\n', 'not readable yaml'),
+    ])
+    def test_read_type_refused(self, fs, run_dir, content, match):
+        """A file that cannot be classified is reported, and is not written."""
+        fs.create_file(config_file(run_dir), contents=content)
+        with pytest.raises(ConfigError, match=match) as e:
+            model.read_config_type(config_file(run_dir))
+        assert str(config_file(run_dir)) in str(e.value)
+        assert read_text(config_file(run_dir)) == content
+
+    @pytest.mark.parametrize('type_value, expected, matches', [
+        (None, 'pack', True),
+        ('', 'pack', True),
+        ('pack', 'pack', True),
+        ('git', 'pack', False),
+        ('git', 'git', True),
+        ('pack', 'git', False),
+        # only the git reader sees a missing Type: it is a pack config
+        ('', 'git', False),
+    ])
+    def test_config_type_matches(self, type_value, expected, matches):
+        """A file without the key belongs to the pack server, nothing else."""
+        assert model.config_type_matches(type_value, expected) is matches
+
+    def test_a_pack_config_is_read_by_the_pack_reader(self, fs, run_dir):
+        """The Type of the file is its own: the reader takes it and reads the values."""
+        fs.create_file(config_file(run_dir), contents=PACK_CONTENT)
+        config = PackRepoConfig(FILE)
+        assert config.data.Type == 'pack'
+        assert config.data.Repo.Repo == 'AzurLaneAutoScript'
+
+    def test_a_file_without_the_key_is_a_pack_config(self, fs, run_dir):
+        """The pack configs written before the field existed keep running."""
+        fs.create_file(config_file(run_dir), contents=PACK_CONTENT.replace('Type: pack\n', ''))
+        config = PackRepoConfig(FILE)
+        assert config.data.Type == 'pack'
+
+    def test_the_pack_reader_refuses_a_git_config(self, fs, run_dir):
+        """The other Type is refused before the model reads the file, and the file is not rewritten."""
+        fs.create_file(config_file(run_dir), contents=GIT_CONTENT)
+        with pytest.raises(ConfigError, match='declares Type "git"'):
+            PackRepoConfig(FILE)
+        assert read_text(config_file(run_dir)) == GIT_CONTENT
+
+    def test_the_pack_reader_refuses_an_unknown_type(self, fs, run_dir):
+        """An unknown Type names the value and the file."""
+        fs.create_file(config_file(run_dir), contents='Type: wheel\n')
+        with pytest.raises(ConfigError, match="Unknown Type 'wheel'"):
+            PackRepoConfig(FILE)
+
+    def test_a_broken_file_is_not_rewritten(self, fs, run_dir):
+        """A file that cannot be read as yaml is reported, never repaired."""
+        content = 'Type: pack\nLookback: [unclosed\n'
+        fs.create_file(config_file(run_dir), contents=content)
+        with pytest.raises(ConfigError, match='not readable yaml'):
+            PackRepoConfig(FILE)
+        assert read_text(config_file(run_dir)) == content
+
+    def test_iter_files_is_not_here(self):
+        """The reader reads one file: the entry of the run directory lists the folder."""
+        assert not hasattr(PackRepoConfig, 'iter_files')

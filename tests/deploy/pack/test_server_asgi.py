@@ -12,7 +12,7 @@ together.
 The pack folder of the tests is laid out as a deployment serves it
 ({mirror}/latest.pack, {mirror}/{version}/full.pack), the layout of the
 packdep channels of dep_gen, and it lives in the pack folder the app serves
-({run directory}/pack, see serve.pack_folder).
+({run directory}/pack, see main.pack_folder).
 """
 import os
 
@@ -20,8 +20,8 @@ import httpx2
 import pytest
 
 from alasio.deploy.pack.server_file import ServerFile
-from alasio.deploy_dev.pack_server import serve
-from alasio.deploy_dev.pack_server.serve import create_app, pack_folder
+from alasio.deploy_dev import main as deploy_main
+from alasio.deploy_dev.main import PACK_URL, create_serve_app, pack_folder
 from alasio.ext import env
 from alasio.ext.path import PathStr
 from alasio.testing.filesystem import fs  # noqa: F401
@@ -29,12 +29,12 @@ from tests.deploy_dev.pack.conftest import COMMIT, WEBSITE_FILES, WEBSITE_FULL_P
 
 # folder of the packdep channel of the tests, below the pack folder
 CHANNEL_FOLDER = 'Author_Repo_master/packdep/demo'
-# url prefix of the channel: the app serves the pack folder under serve.PACK_URL
-CHANNEL_URL = f'{serve.PACK_URL}/{CHANNEL_FOLDER}'
+# url prefix of the channel: the app serves the pack folder under PACK_URL
+CHANNEL_URL = f'{PACK_URL}/{CHANNEL_FOLDER}'
 # mirror url of the channel: the app is the mirror
 MIRROR_URL = f'http://pack{CHANNEL_URL}'
 # url of a channel the app does not serve
-MISSING_URL = f'http://pack{serve.PACK_URL}/Author_Repo_master'
+MISSING_URL = f'http://pack{PACK_URL}/Author_Repo_master'
 # content of latest.pack: the version in bytes + the 20 bytes checksum of the
 # index pack of the version, see LatestInfo
 LATEST_PACK = COMMIT.encode() + WEBSITE_INDEX_PACK[-20:]
@@ -71,7 +71,7 @@ def run_dir(fs, monkeypatch):
         PathStr: Absolute path of the run directory
     """
     root = PathStr.new(fs.root_dir.path)
-    channel = root.joinpath(serve.PACK_FOLDER).joinpath(CHANNEL_FOLDER)
+    channel = root.joinpath(deploy_main.PACK_FOLDER).joinpath(CHANNEL_FOLDER)
     fs.create_dir(channel.joinpath(COMMIT))
     fs.create_file(channel.joinpath(COMMIT).joinpath('full.pack'), contents=WEBSITE_FULL_PACK)
     fs.create_file(channel.joinpath('latest.pack'), contents=LATEST_PACK)
@@ -118,7 +118,7 @@ def make_client(run_dir, requests=None):
         httpx2.AsyncClient: The client (created inside the test, closed with
             `async with`)
     """
-    app = create_app(pack_folder())
+    app = create_serve_app(pack_folder())
     if requests is not None:
         app = recording_app(app, requests)
     return httpx2.AsyncClient(transport=httpx2.ASGITransport(app=app), base_url='http://pack')
@@ -195,7 +195,7 @@ class TestPackClientAgainstTheServer:
             info = await server.get_latest_info()
         assert info.version == COMMIT
         assert requests == [
-            ('GET', f'{serve.PACK_URL}/Author_Repo_master/latest.pack', ''),
+            ('GET', f'{PACK_URL}/Author_Repo_master/latest.pack', ''),
             ('GET', f'{CHANNEL_URL}/latest.pack', ''),
         ]
 

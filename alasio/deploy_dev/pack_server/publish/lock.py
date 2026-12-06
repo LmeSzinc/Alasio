@@ -12,8 +12,8 @@ of another, or a barrier and a manifest that do not name the same version.
 The lock is a SQLite file lock on ``{run}/publish/{workspace}.lock``. The folder
 is outside the workspace on purpose:
 
-- ``serve.py`` mounts the whole ``{run}/pack`` folder as static files, so a lock
-  file inside it would be served over http like a pack;
+- ``DeployServer.serve()`` mounts the whole ``{run}/pack`` folder as static
+  files, so a lock file inside it would be served over http like a pack;
 - ``RepoBase.cleanup.run()`` removes every entry of the workspace the run did
   not touch, the lock file included, and a deleted lock file breaks the
   exclusion (see alasio.ext.file.filelock).
@@ -25,9 +25,10 @@ that do not meet.
 The lock is held once, by the entry point that runs the whole channel, from the
 clone to the last upload of the last remote:
 
-- ``PackRun.run_config()`` holds it across the generation and the publication;
-- ``PackServer.run_config()`` holds it across the generation when the generate
-  only entry runs on its own.
+- ``DeployServer.run_config()`` holds it around the whole of one config: the
+  generate, the publish and the retire of that config are one step inside it;
+- the steps it calls (``PackRun.run_config()``, ``ChannelUpload``,
+  ``UploadRun``) take none of their own.
 
 The three stages of a channel — generate, publish, retire — are one run under
 one lock: the entry point that chains them takes the lock once around the whole

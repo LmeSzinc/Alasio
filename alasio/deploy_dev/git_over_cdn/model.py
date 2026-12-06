@@ -34,7 +34,9 @@ from msgspec import Meta, Struct, field
 from typing_extensions import Annotated
 
 from alasio.deploy_dev.pack_server.gate import check_run_dir
-from alasio.deploy_dev.pack_server.model import ConfigError, LookbackConfig, RemoteConfig, RepoConfig
+from alasio.deploy_dev.pack_server.model import (
+    CONFIG_FOLDER, ConfigError, ConfigTypeField, LookbackConfig, RemoteConfig, RepoConfig, check_config_type
+)
 from alasio.ext import env
 from alasio.ext.file.yamlconfig import YamlConfig
 from alasio.ext.path.validate import validate_filename, validate_resolve_filepath
@@ -54,6 +56,7 @@ class GitOverCdnModel(Struct):
     An empty Publish map publishes nowhere: the run only generates the local
     workspace, and another machine publishes it, the same as --no-publish.
     """
+    Type: ConfigTypeField = 'git'
     Repo: RepoConfig = field(default_factory=RepoConfig)
     Lookback: LookbackConfig = field(default_factory=LookbackConfig)
     Publish: Annotated[Dict[str, RemoteConfig], Meta(extra={"help": [
@@ -110,8 +113,15 @@ class GitOverCdnConfig(YamlConfig):
     that does not exist is created from the model with the help comments, an
     invalid file is written back with them, see YamlConfig.
 
-    config/template.yaml is the template of a config file, written on the start
-    of the server, see write_template. It is not a config itself and is not run.
+    config/template_git.yaml is the template of a config file, written on the
+    start of the server, see write_template. It is not a config itself and is
+    not run, and the pack server writes template.yaml next to it without either
+    one overwriting the other. A config file declares ``Type: git``: the file
+    that does not is a pack config, and the pack server reads it, see
+    check_config_type.
+
+    The reader reads one file: the entry of the run directory lists the config
+    folder, reads the Type of each file, and names the ones this reader gets.
 
     Author, Repo, Remote and Branch must not be empty: every user of the config
     needs them, so the check lives here and the users do not check them again.
@@ -128,10 +138,15 @@ class GitOverCdnConfig(YamlConfig):
     """
 
     # folder of the config files, relative to the run directory
-    CONFIG_FOLDER = 'config'
+    CONFIG_FOLDER = CONFIG_FOLDER
 
-    # template of a config file, written on the start of the server
-    TEMPLATE_FILE = 'template.yaml'
+    # the Type the reader owns: a config file that does not declare it is
+    # refused before the model reads it, see check_config_type
+    TYPE = 'git'
+
+    # template of a config file, written on the start of the server. The pack
+    # server writes template.yaml, the two never overwrite each other
+    TEMPLATE_FILE = 'template_git.yaml'
 
     def __init__(self, file):
         """
@@ -140,8 +155,8 @@ class GitOverCdnConfig(YamlConfig):
                 'LmeSzinc_AzurLaneAutoScript_master.yaml'
 
         Raises:
-            ConfigError: If the file name is not usable, or Author, Repo,
-                Remote or Branch is empty
+            ConfigError: If the file name is not usable, the file declares
+                another Type, or Author, Repo, Remote or Branch is empty
         """
         check_run_dir()
         folder = env.PROJECT_ROOT.joinpath(self.CONFIG_FOLDER)
@@ -150,33 +165,16 @@ class GitOverCdnConfig(YamlConfig):
         except ValueError as e:
             raise ConfigError(f'Invalid config file name: {e}') from None
         super().__init__(file, model=GitOverCdnModel)
+        # before the first read of the data: the model would write the file
+        # back with its defaults, and a pack config read here would lose Env
+        # and the values the two models do not share
+        check_config_type(self.file, self.TYPE)
         self._check_repo()
-
-    @classmethod
-    def iter_files(cls):
-        """
-        Iter the config files of the run directory
-
-        The config files are the *.yaml files of the config folder, sorted by
-        name so a run follows the same order every time. The template is
-        skipped, it is the file the operator copies and fills, and a file that
-        is not a *.yaml file is not a config either, e.g. the tmp file of an
-        interrupted write (file.yaml.xxxxxxxx.tmp). A folder that does not
-        exist has no config.
-
-        Yields:
-            str: File name of a config in the config folder, e.g.
-                'LmeSzinc_AzurLaneAutoScript_master.yaml'
-        """
-        folder = env.PROJECT_ROOT.joinpath(cls.CONFIG_FOLDER)
-        for name in sorted(folder.iter_filenames(ext='.yaml')):
-            if name != cls.TEMPLATE_FILE:
-                yield name
 
     @classmethod
     def write_template(cls):
         """
-        Ensure config/template.yaml, the config of an empty repo, is up to date
+        Ensure config/template_git.yaml, the config of an empty repo, is up to date
 
         The template is built from GitOverCdnModel directly and written by
         YamlConfig, the file on the disk is not read: a missing or edited

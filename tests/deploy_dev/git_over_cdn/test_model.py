@@ -25,6 +25,7 @@ pytestmark = [
 FILE = 'LmeSzinc_AzurLaneAutoScript_master.yaml'
 
 VALID = """\
+Type: git
 Repo:
   Remote: https://github.com/LmeSzinc/AzurLaneAutoScript
   Author: LmeSzinc
@@ -148,6 +149,7 @@ INFO | Write config {file}
     def test_read_values(self, fs, run_dir):
         """The values of the file are read into the model, including the remotes."""
         fs.create_file(config_file(run_dir), contents="""\
+Type: git
 Repo:
   Remote: https://github.com/LmeSzinc/AzurLaneAutoScript
   Author: LmeSzinc
@@ -202,24 +204,28 @@ Publish:
 
     @pytest.mark.parametrize('empty, contents', [
         ('Empty Author', """\
+Type: git
 Repo:
   Remote: https://github.com/LmeSzinc/AzurLaneAutoScript
   Repo: AzurLaneAutoScript
   Branch: master
 """),
         ('Empty Repo name', """\
+Type: git
 Repo:
   Remote: https://github.com/LmeSzinc/AzurLaneAutoScript
   Author: LmeSzinc
   Branch: master
 """),
         ('Empty Remote', """\
+Type: git
 Repo:
   Author: LmeSzinc
   Repo: AzurLaneAutoScript
   Branch: master
 """),
         ('Empty Branch', """\
+Type: git
 Repo:
   Remote: https://github.com/LmeSzinc/AzurLaneAutoScript
   Author: LmeSzinc
@@ -236,6 +242,7 @@ Repo:
     def test_invalid_value_is_named_in_the_empty_field_error(self, fs, run_dir):
         """A broken value is reported with the empty field it fell back over."""
         fs.create_file(config_file(run_dir), contents="""\
+Type: git
 Repo:
   Remote: https://github.com/LmeSzinc/AzurLaneAutoScript
   Repo: AzurLaneAutoScript
@@ -285,13 +292,9 @@ INFO | Write config {file}
         # the second write finds the template up to date and leaves it alone
         assert GitOverCdnConfig.write_template() is False
 
-    def test_iter_files(self, fs, run_dir):
-        """Every yaml file of the config folder is a config, sorted, the template is not."""
-        fs.create_dir(f'{run_dir}/config')
-        for name in ('b_repo.yaml', 'a_repo.yaml', GitOverCdnConfig.TEMPLATE_FILE, 'notes.txt'):
-            fs.create_file(config_file(run_dir, name), contents=VALID)
-
-        assert list(GitOverCdnConfig.iter_files()) == ['a_repo.yaml', 'b_repo.yaml']
+    def test_iter_files_is_not_here(self):
+        """The reader reads one file: the entry of the run directory lists the folder."""
+        assert not hasattr(GitOverCdnConfig, 'iter_files')
 
     def test_file_outside_config_folder(self, fs, run_dir):
         """A path that escapes the config folder is refused."""
@@ -311,3 +314,50 @@ INFO | Write config {file}
         assert second.file == config_file(run_dir, other)
         assert first.data.Repo.Repo == 'AzurLaneAutoScript'
         assert second.data.Repo.Repo == 'StarRailCopilot'
+
+
+class TestConfigType:
+    """The Type field: which server owns a config file, read before any model."""
+
+    def test_the_model_declares_its_type(self):
+        """The default config of this server says so, and the template says so too."""
+        assert GitOverCdnModel().Type == 'git'
+        assert GitOverCdnConfig.TYPE == 'git'
+
+    def test_the_template_has_a_name_of_its_own(self):
+        """The two servers write two templates: neither overwrites the other."""
+        assert GitOverCdnConfig.TEMPLATE_FILE == 'template_git.yaml'
+
+    def test_a_file_without_the_key_is_refused(self, fs, run_dir):
+        """This server is new, its configs declare the Type; the message says how."""
+        content = VALID.replace('Type: git\n', '')
+        fs.create_file(config_file(run_dir), contents=content)
+        with pytest.raises(ConfigError, match='add "Type: git"') as e:
+            GitOverCdnConfig(FILE)
+        assert str(config_file(run_dir)) in str(e.value)
+        # the file is not a config of this server, so it is not written either
+        assert read_config(config_file(run_dir)) == yaml_loads(content.encode('utf-8'))
+
+    def test_a_pack_config_is_refused_and_not_rewritten(self, fs, run_dir):
+        """The pack config would lose Env and its own values if a model read it."""
+        content = VALID.replace('Type: git', 'Type: pack')
+        fs.create_file(config_file(run_dir), contents=content)
+        with pytest.raises(ConfigError, match='declares Type "pack"'):
+            GitOverCdnConfig(FILE)
+        with open(config_file(run_dir), encoding='utf-8') as f:
+            assert f.read() == content
+
+    def test_an_unknown_type_is_refused(self, fs, run_dir):
+        """A Type this server does not know names the value and the file."""
+        fs.create_file(config_file(run_dir), contents=VALID.replace('Type: git', 'Type: wheel'))
+        with pytest.raises(ConfigError, match="Unknown Type 'wheel'"):
+            GitOverCdnConfig(FILE)
+
+    def test_a_broken_file_is_not_rewritten(self, fs, run_dir):
+        """A file that cannot be read as yaml is reported, never repaired."""
+        content = 'Type: git\nLookback: [unclosed\n'
+        fs.create_file(config_file(run_dir), contents=content)
+        with pytest.raises(ConfigError, match='not readable yaml'):
+            GitOverCdnConfig(FILE)
+        with open(config_file(run_dir), encoding='utf-8') as f:
+            assert f.read() == content

@@ -13,7 +13,7 @@ The tests pin the literals and the agreement between the steps.
 
 import pytest
 
-from alasio.deploy_dev.pack_server import serve
+from alasio.deploy_dev import main as deploy_main
 from alasio.deploy_dev.pack_server.publish.common import BARRIER_KEY, MANIFEST_KEY
 from alasio.deploy_dev.pack_server.publish.upload import UploadRun
 from alasio.deploy_dev.pack_server.repo_base import PACK_FOLDER, PACKREPO_FOLDER
@@ -57,9 +57,9 @@ class TestTheStepsAgree:
 
     def test_the_server_serves_the_folder_the_generator_writes(self):
         """The url prefix of the files served is the folder name itself."""
-        assert serve.PACK_URL == f'/{PACK_FOLDER}'
+        assert deploy_main.PACK_URL == f'/{PACK_FOLDER}'
 
     def test_the_barrier_is_the_key_the_server_prints(self):
         """The url the server logs names the same barrier a client fetches."""
-        url = f'{serve.PACK_URL}/{CHANNEL}/{BARRIER_KEY}'
+        url = f'{deploy_main.PACK_URL}/{CHANNEL}/{BARRIER_KEY}'
         assert url.endswith(f'/{CHANNEL}/packrepo/latest.pack')
