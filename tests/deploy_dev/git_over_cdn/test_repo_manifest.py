@@ -131,9 +131,9 @@ def contract_file(base):
         base (GitOverCdnBase): Base of the repo
 
     Returns:
-        PathStr: {workspace}/{latest}/manifest.json
+        PathStr: {workspace}/manifest.json
     """
-    return base.manifest_file(base.latest_commit)
+    return base.manifest_file
 
 
 def write_manifest(base, latest):
@@ -170,7 +170,7 @@ class TestRun:
             'c2/info.json',
             LATEST_FILE,
         ]
-        assert 'c2/manifest.json' not in manifest.files
+        assert 'manifest.json' not in manifest.files
 
     def test_the_identity_of_the_generation(self, base):
         """The contract names the channel, the version and the barrier checksum."""
@@ -223,7 +223,7 @@ class TestRun:
         write_manifest(base, latest)
 
         assert base.touched() == {
-            'c2/c0.zip', 'c2/c1.zip', 'c2/info.json', 'c2/manifest.json'}
+            'c2/c0.zip', 'c2/c1.zip', 'c2/info.json', 'manifest.json'}
 
     def test_the_same_generation_writes_the_same_bytes(self, base):
         """A warm run keeps the file, and generated_at with it."""

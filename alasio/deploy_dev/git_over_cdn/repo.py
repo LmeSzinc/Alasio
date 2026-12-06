@@ -14,7 +14,7 @@ only when everything is on the disk.
     1. every pair of the window gets its update pack, kept when the zip on the
        disk proves itself or built by git (see repo_pack)
     2. {latest}/info.json, the audit summary of the version (see repo_latest)
-    3. {latest}/manifest.json, the contract of the generation, whose checksum is
+    3. manifest.json, the contract of the generation, whose checksum is
        the SHA-1 of the barrier bytes (see pack_server.manifest.ManifestWriter)
     4. latest.json, the barrier a client switches version at (see repo_latest)
     5. every file of the workspace the run did not touch is removed (see
@@ -147,7 +147,7 @@ class Repo:
         """
         Write the info, the manifest and the barrier, then clean by touch.
 
-        Order: {latest}/info.json -> {latest}/manifest.json -> latest.json ->
+        Order: {latest}/info.json -> manifest.json -> latest.json ->
         base.cleanup.run(). The manifest's checksum is the SHA-1 of the barrier
         bytes, so the manifest goes first; the barrier is the last file of the
         generation, so a client that reads a new commit finds the info, the
@@ -178,7 +178,7 @@ class Repo:
         logger.hr('Manifest', level=2)
         ManifestWriter(
             base,
-            file=base.manifest_file(base.latest_commit),
+            file=base.manifest_file,
             version=base.latest_commit,
             checksum=latest.checksum,
             barrier=latest.file,

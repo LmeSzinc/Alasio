@@ -9,7 +9,7 @@ the run directory:
 The workspace is a generation of update packs:
 
     latest.json                     the barrier a client switches version at
-    {latest}/manifest.json          the contract of the generation
+    manifest.json                   the contract of the generation
     {latest}/info.json              the audit summary, the client does not read it
     {latest}/{old}.zip              pack-{latest}.pack + pack-{latest}.idx
 
@@ -50,7 +50,7 @@ from datetime import datetime, timedelta
 
 from alasio.deploy_dev.pack_server.cleanup import WorkspaceCleanup
 from alasio.deploy_dev.pack_server.lookback import PackRepoLookback
-from alasio.deploy_dev.pack_server.manifest import split_paths
+from alasio.deploy_dev.pack_server.manifest import MANIFEST_FILE, split_paths
 from alasio.ext import env
 from alasio.ext.cache import cached_property
 from alasio.git.file.exception import ObjectBroken
@@ -327,17 +327,21 @@ class GitOverCdnBase:
         """
         return self.version_folder(self.latest_commit).joinpath(f'{old}.zip')
 
-    def manifest_file(self, version):
+    @cached_property
+    def manifest_file(self):
         """
-        The contract of one version of the workspace.
+        The contract of the generation of the workspace.
 
-        Args:
-            version (str): Version sha1
+        One file for the workspace, not one per version: the contract names the
+        files of the generation that is current, and a mirror replaces it when a
+        new generation lands. The key is the one the pack server publishes, so a
+        reader of a workspace finds the contract in one place whichever server
+        generated it.
 
         Returns:
-            PathStr: {workspace}/{version}/manifest.json
+            PathStr: {workspace}/manifest.json
         """
-        return self.version_folder(version).joinpath('manifest.json')
+        return self.workspace.joinpath(MANIFEST_FILE)
 
     def info_file(self, version):
         """

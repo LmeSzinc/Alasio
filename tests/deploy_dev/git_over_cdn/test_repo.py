@@ -185,7 +185,7 @@ class TestGeneration:
         assert base.window == [third, second]
         assert base.zip_file(second).exists()
         assert base.info_file(third).exists()
-        assert base.manifest_file(third).exists()
+        assert base.manifest_file.exists()
         assert base.workspace.joinpath('latest.json').exists()
         assert info.commit == third
 
@@ -196,7 +196,7 @@ class TestGeneration:
         gen.run()
         gen.commit()
 
-        manifest = Manifest.from_file(gen.base.manifest_file(third))
+        manifest = Manifest.from_file(gen.base.manifest_file)
         barrier = gen.base.workspace.joinpath('latest.json').atomic_read_bytes()
         assert manifest.channel == CHANNEL
         assert manifest.version == third
@@ -235,7 +235,7 @@ class TestGeneration:
         base = gen.base
         assert written == [
             str(base.info_file(third)),
-            str(base.manifest_file(third)),
+            str(base.manifest_file),
             str(base.workspace.joinpath('latest.json')),
         ]
 
@@ -351,7 +351,7 @@ class TestFailedCommit:
             gen.commit()
 
         assert not gen.base.workspace.joinpath('latest.json').exists()
-        assert not gen.base.manifest_file(third).exists()
+        assert not gen.base.manifest_file.exists()
 
 
 def _raise_on_run(error):

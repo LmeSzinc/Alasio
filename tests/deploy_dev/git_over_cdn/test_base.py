@@ -301,9 +301,9 @@ class TestPaths:
         assert base.zip_file('c0') == base.workspace.joinpath('c1').joinpath('c0.zip')
 
     def test_manifest_file(self, fs, base):
-        """The manifest of a generation belongs to the folder of that version."""
-        assert base.manifest_file('c0') == base.workspace.joinpath('c0').joinpath('manifest.json')
+        """The manifest names the generation of the workspace, whatever its version."""
+        assert base.manifest_file == base.workspace.joinpath('manifest.json')
 
     def test_info_file(self, fs, base):
-        """info.json is a file of the version folder, next to the manifest."""
+        """info.json is a file of the version folder, next to the zips."""
         assert base.info_file('c1') == base.workspace.joinpath('c1').joinpath('info.json')

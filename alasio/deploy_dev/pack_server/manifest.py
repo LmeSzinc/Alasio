@@ -464,10 +464,10 @@ class ManifestWriter:
 
     One class, two servers: pack_server writes {workspace}/manifest.json and
     {workspace}/.manifest.json, and its barrier is packrepo/latest.pack;
-    git-over-cdn writes {workspace}/{version}/manifest.json, keeps no local
-    record, and its barrier is latest.json. The rule of the published list is
-    the same in both and lives here: every published file of the touch record,
-    the barrier included, the contract itself never.
+    git-over-cdn writes {workspace}/manifest.json, keeps no local record, and its
+    barrier is latest.json. The rule of the published list is the same in both
+    and lives here: every published file of the touch record, the barrier
+    included, the contract itself never.
 
     The file, the version, the checksum and the barrier are arguments: the flow
     that owns the barrier step is the only one that knows them, and the record
