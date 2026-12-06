@@ -513,12 +513,37 @@ INFO | Packs of "Author_Repo_master" generated, latest=c3
         # the step hands the info out, repo_manifest names the version with it
         assert gen.latest.info == info
 
+    def test_latest_record_values(self, fs, run_dir):
+        """The record names the version, its checksum and the bytes it writes."""
+        gen = PackFlow(make_repo(VERSIONS))
+        gen.run()
+
+        latest = gen.latest
+        assert latest.version == 'c3'
+        assert latest.data == b'c3' + bytes.fromhex(latest.checksum)
+        assert RepoLatest.parse_data(latest.data) == latest.info
+
+    def test_latest_record_matches_a_copy(self, fs, run_dir):
+        """A copy of the barrier is compared by its values, not by its bytes."""
+        gen = PackFlow(make_repo(VERSIONS))
+        gen.run()
+        latest = gen.latest
+
+        assert latest.barrier_matches(latest.data)
+        assert not latest.barrier_matches(b'c2' + bytes.fromhex(latest.checksum))
+        assert not latest.barrier_matches(b'c3' + b'\x00' * 20)
+        # a file that cannot be read as a barrier is not this one
+        assert not latest.barrier_matches(b'c3')
+        assert not latest.barrier_matches(b'')
+
     def test_run_without_pack_fails(self, fs, run_dir):
         """The barrier is not written from packs that were not generated."""
         gen = PackFlow(make_repo(VERSIONS))
         with pytest.raises(RuntimeError, match='RepoPack.run\\(\\) must be called'):
             gen.latest.run()
-        assert gen.latest.info is None
+        # a record whose packs were not built has no values to hand out either
+        with pytest.raises(RuntimeError, match='RepoPack.run\\(\\) must be called'):
+            gen.latest.info
 
     def test_commit_requires_run(self, fs, run_dir):
         """commit() before run() cannot publish a stale or partial version."""

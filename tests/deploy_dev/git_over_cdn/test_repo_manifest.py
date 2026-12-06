@@ -150,9 +150,7 @@ def write_manifest(base, latest):
     return ManifestWriter(
         base,
         file=contract_file(base),
-        version=base.latest_commit,
-        checksum=latest.checksum,
-        barrier=latest.file,
+        latest=latest,
     ).run()
 
 

@@ -17,9 +17,10 @@ produces the same bytes and a run that changes nothing does not rewrite the
 file. A rewrite would refresh the mtime the remote retirement waits for, so run()
 writes the file only when the bytes on the disk differ.
 
-The content of the barrier is a value of the step, not a file it writes: info
-and data are cached on the instance, so the manifest can name the SHA-1 of the
-bytes before they are written, and run() writes those bytes and nothing else.
+The barrier is the LatestRecord of the generation: version, checksum and data
+are cached on the instance, so the manifest and the upload can name and spell
+the barrier before they read the file, and barrier_matches() compares a copy of
+a barrier with this one by the values its format carries.
 
 info.json is derived from the window and the disk, never from the state of the
 run: the same generation always writes the same bytes, and the kept/built
@@ -43,6 +44,7 @@ import os
 
 import msgspec
 
+from alasio.deploy_dev.pack_server.repo_latest import LatestRecord
 from alasio.ext.cache import cached_property
 from alasio.ext.file.jsonfile import json_dumps
 from alasio.ext.path.atomic import atomic_read_bytes, atomic_write
@@ -70,7 +72,7 @@ class LatestInfo(msgspec.Struct):
     time: str
 
 
-class RepoLatest:
+class RepoLatest(LatestRecord):
     """
     Write the files a client reads: info.json first, latest.json last.
 
@@ -108,7 +110,9 @@ class RepoLatest:
 
         The time is the commit time of the latest version, never the clock of
         the machine: the same commit always produces the same bytes, and a run
-        that changes nothing keeps the file it found.
+        that changes nothing keeps the file it found. The value is built from
+        the commit rather than parsed from data, so the two views never round
+        trip through the encoding.
 
         Returns:
             LatestInfo: Commit the barrier names and the time of that commit
@@ -117,6 +121,32 @@ class RepoLatest:
             ValueError: If the latest commit has no usable commit time
         """
         return LatestInfo(commit=self.base.latest_commit, time=self.base.latest_time)
+
+    @cached_property
+    def version(self):
+        """
+        The version a client switches to.
+
+        Returns:
+            str: Commit the barrier names
+        """
+        return self.info.commit
+
+    @classmethod
+    def parse_data(cls, data):
+        """
+        Read a latest.json file.
+
+        Args:
+            data (bytes): Content of the file
+
+        Returns:
+            LatestInfo: The commit and the time the file carries
+
+        Raises:
+            msgspec.DecodeError: If the content is not a latest.json file
+        """
+        return msgspec.json.decode(data, type=LatestInfo)
 
     @cached_property
     def data(self):

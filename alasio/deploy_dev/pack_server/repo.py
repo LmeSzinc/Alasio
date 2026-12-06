@@ -215,13 +215,10 @@ class Repo:
         # the cleanup it is the record of: the local half first, the published
         # contract last
         logger.hr('Manifest', level=2)
-        info = self.latest.info
         ManifestWriter(
             self.base,
             file=self.base.workspace.joinpath(MANIFEST_FILE),
-            version=info.version,
-            checksum=info.checksum,
-            barrier=self.latest.file,
+            latest=self.latest,
             local_file=self.base.workspace.joinpath(LOCAL_MANIFEST_FILE),
         ).run()
         logger.hr('Stale files', level=2)

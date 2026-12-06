@@ -179,9 +179,7 @@ class Repo:
         ManifestWriter(
             base,
             file=base.manifest_file,
-            version=base.latest_commit,
-            checksum=latest.checksum,
-            barrier=latest.file,
+            latest=latest,
         ).run()
         logger.hr('Latest info', level=2)
         latest.run()

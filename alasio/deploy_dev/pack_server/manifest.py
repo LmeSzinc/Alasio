@@ -52,9 +52,7 @@ Usage:
     ManifestWriter(
         base,
         file='{workspace}/manifest.json',
-        version='3f2b9c1d',
-        checksum='0a1b...',
-        barrier='{workspace}/packrepo/latest.pack',
+        latest=repo_latest,
         local_file='{workspace}/.manifest.json',
     ).run()
 """
@@ -469,11 +467,11 @@ class ManifestWriter:
     and lives here: every published file of the touch record, the barrier
     included, the contract itself never.
 
-    The file, the version, the checksum and the barrier are arguments: the flow
-    that owns the barrier step is the only one that knows them, and the record
-    must name exactly what that step published. The published and private
-    halves come from base.repo_manifest(), the same set the cleanup of the base
-    keeps, so the record and the cleanup cannot drift apart.
+    The file and the record are arguments: the flow that owns the barrier step
+    is the only one that knows them, and the record must name exactly what that
+    step published. The published and private halves come from
+    base.repo_manifest(), the same set the cleanup of the base keeps, so the
+    record and the cleanup cannot drift apart.
 
     Attributes:
         manifest (Manifest): The contract written by run(), None until then
@@ -481,27 +479,25 @@ class ManifestWriter:
             when the server keeps none or until run()
     """
 
-    def __init__(self, base, file, version, checksum, barrier, local_file=None):
+    def __init__(self, base, file, latest, local_file=None):
         """
         Args:
             base (RepoBase | GitOverCdnBase): The workspace, its touch record,
                 and the split of the run (repo_manifest())
             file (str | PathStr): The published contract, below the workspace
-            version (str): Version the barrier serves
-            checksum (str): Checksum the barrier carries
-            barrier (str | PathStr): The barrier of the generation, below the
-                workspace. Named by the contract whether or not the barrier
-                step has touched it yet: git-over-cdn writes the contract
-                before the barrier, pack_server after it
+            latest (LatestRecord): The barrier of the generation, a RepoLatest:
+                its version and checksum are the identity of the contract, and
+                its file is the barrier a mirror serves. Named by the contract
+                whether or not the barrier step has touched it yet:
+                git-over-cdn writes the contract before the barrier, pack_server
+                after it
             local_file (str | PathStr, optional): The local record, below the
                 workspace. None to keep no local record, the git-over-cdn case.
                 Defaults to None
         """
         self.base = base
         self.file = file
-        self.version = version
-        self.checksum = checksum
-        self.barrier = barrier
+        self.latest = latest
         self.local_file = local_file
         # the files written by run(), None until then
         self.manifest = None
@@ -532,7 +528,7 @@ class ManifestWriter:
         """
         workspace = self.base.workspace
         own = _relative_to(workspace, self.file)
-        barrier = _relative_to(workspace, self.barrier)
+        barrier = _relative_to(workspace, self.latest.file)
         if self.local_file is not None:
             _relative_to(workspace, self.local_file)
 
@@ -550,8 +546,8 @@ class ManifestWriter:
         if self.local_file is not None:
             local = LocalManifest.build(
                 channel=workspace.name,
-                version=self.version,
-                checksum=self.checksum,
+                version=self.latest.version,
+                checksum=self.latest.checksum,
                 private=private,
             )
             local_written = local.write(self.local_file)
@@ -560,8 +556,8 @@ class ManifestWriter:
 
         manifest = Manifest.build(
             channel=workspace.name,
-            version=self.version,
-            checksum=self.checksum,
+            version=self.latest.version,
+            checksum=self.latest.checksum,
             files=files,
         )
         written = manifest.write(self.file)

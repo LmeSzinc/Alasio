@@ -142,6 +142,27 @@ class TestContent:
         assert out.info is info
         assert out.data is data
 
+    def test_the_version_is_the_commit(self, base):
+        """The record names the version with the field a client switches at."""
+        assert RepoLatest(base).version == 'c2'
+
+    def test_parse_data_reads_a_copy(self, base):
+        """A copy of the barrier is read into the values it carries."""
+        assert RepoLatest.parse_data(BARRIER) == LatestInfo(commit='c2', time=TIME)
+
+    def test_barrier_matches_compares_values(self, base):
+        """A copy is compared by its values, not by its bytes."""
+        out = RepoLatest(base)
+
+        assert out.barrier_matches(BARRIER)
+        # another formatting of the same values is the same barrier
+        assert out.barrier_matches(b'{\n  "commit": "c2",\n  "time": "2020-09-13 12:26:40"\n}')
+        # another version or another time is not
+        assert not out.barrier_matches(b'{"commit":"c1","time":"2020-09-13 12:26:40"}')
+        assert not out.barrier_matches(b'{"commit":"c2","time":"2020-09-13 12:26:30"}')
+        # a file that cannot be read as a barrier is not this one
+        assert not out.barrier_matches(b'not json')
+
     def test_the_bytes_are_the_value_of_the_struct(self, base):
         """data is the encoding of info, and nothing else."""
         out = RepoLatest(base)
@@ -393,11 +414,11 @@ class TestOrder:
 
         assert not hasattr(out, 'cleanup')
 
-    def test_no_step_besides_run_and_write_info(self, base):
-        """The class has two steps: the content is a value, not a step of its own."""
+    def test_the_public_interface(self, base):
+        """Two steps, and the record interface both servers share."""
         steps = {
             name for name in dir(RepoLatest)
             if not name.startswith('_') and callable(getattr(RepoLatest, name))
         }
 
-        assert steps == {'run', 'write_info'}
+        assert steps == {'run', 'write_info', 'parse_data', 'barrier_matches'}

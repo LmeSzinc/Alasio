@@ -360,6 +360,15 @@ class _FakeBase:
         self.touched.append(file)
 
 
+class _FakeLatest:
+    """The part of RepoLatest the manifest step reads."""
+
+    def __init__(self, version, checksum, file):
+        self.version = version
+        self.checksum = checksum
+        self.file = file
+
+
 def write_pack_record(base, version, checksum):
     """
     Write the record of the pack server, wired the way Repo.commit() wires it.
@@ -375,9 +384,8 @@ def write_pack_record(base, version, checksum):
     return ManifestWriter(
         base,
         file=base.workspace.joinpath(MANIFEST_FILE),
-        version=version,
-        checksum=checksum,
-        barrier=base.workspace.joinpath('packrepo').joinpath('latest.pack'),
+        latest=_FakeLatest(
+            version, checksum, base.workspace.joinpath('packrepo').joinpath('latest.pack')),
         local_file=base.workspace.joinpath(LOCAL_MANIFEST_FILE),
     ).run()
 
@@ -427,16 +435,16 @@ class TestManifestWriter:
         base = _FakeBase('/run/pack/Author_Repo_master')
         file = base.workspace.joinpath(MANIFEST_FILE)
         barrier = base.workspace.joinpath('packrepo').joinpath('latest.pack')
+        latest = _FakeLatest('v1', 'c1', barrier)
         local_file = base.workspace.joinpath(LOCAL_MANIFEST_FILE)
         cases = [
-            dict(file='/other/manifest.json', barrier=barrier),
-            dict(file=file, barrier='/other/latest.pack'),
-            dict(file=file, barrier=barrier, local_file='/other/.manifest.json'),
+            dict(file='/other/manifest.json', latest=latest),
+            dict(file=file, latest=_FakeLatest('v1', 'c1', '/other/latest.pack')),
+            dict(file=file, latest=latest, local_file='/other/.manifest.json'),
         ]
         for paths in cases:
             with pytest.raises(ValueError, match='not a file below the workspace'):
-                ManifestWriter(
-                    base, version='v1', checksum='c1', **paths).run()
+                ManifestWriter(base, **paths).run()
         assert base.touched == []
 
     def test_the_barrier_is_named_before_it_is_touched(self, fs):
@@ -447,9 +455,7 @@ class TestManifestWriter:
         manifest = ManifestWriter(
             base,
             file=base.workspace.joinpath(MANIFEST_FILE),
-            version='v1',
-            checksum='c1',
-            barrier=barrier,
+            latest=_FakeLatest('v1', 'c1', barrier),
             local_file=base.workspace.joinpath(LOCAL_MANIFEST_FILE),
         ).run()
 

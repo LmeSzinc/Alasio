@@ -40,7 +40,75 @@ from alasio.logger import logger
 LATEST_FILE = 'latest.pack'
 
 
-class RepoLatest:
+class LatestRecord:
+    """
+    The barrier of one generation, the record a client switches version at.
+
+    The two servers write different formats: pack_server the version followed by
+    the checksum of its index pack, git-over-cdn a commit with its time. The
+    steps after the barrier read the record instead of the format: version and
+    checksum name the generation, data is the file a mirror serves, and
+    parse_data() reads a copy of a barrier back into the values it carries. The
+    manifest and the upload therefore never know which server wrote the bytes,
+    and a copy of a barrier is compared by its values, not by its encoding.
+
+    Attributes:
+        file (PathStr): The barrier of the workspace, a cached property of every
+            subclass
+        version (str): The version a client switches to
+        checksum (str): The digest that binds the barrier to its contract
+        data (bytes): Content of the barrier file
+        info (LatestInfo): The values data carries
+    """
+
+    @classmethod
+    def parse_data(cls, data):
+        """
+        Read the values of a barrier of this format.
+
+        Args:
+            data (bytes): Content of a barrier file
+
+        Returns:
+            LatestInfo: The values the bytes carry
+
+        Raises:
+            ValueError: If the bytes are not a barrier of this format
+        """
+        raise NotImplementedError
+
+    @cached_property
+    def info(self):
+        """
+        The values of the barrier of this generation.
+
+        Returns:
+            LatestInfo: What data carries
+        """
+        return self.parse_data(self.data)
+
+    def barrier_matches(self, data):
+        """
+        Whether a copy of a barrier is the barrier of this generation.
+
+        The values the format carries decide, never the bytes: the same version
+        written again by a run of the same generation is the same barrier. A
+        copy that cannot be read as a barrier of this format is not this one.
+
+        Args:
+            data (bytes): Content of the copy
+
+        Returns:
+            bool: True when the copy carries the values of this record
+        """
+        try:
+            return self.parse_data(data) == self.info
+        except ValueError:
+            # a truncated file, a JSON of another shape, another server's format
+            return False
+
+
+class RepoLatest(LatestRecord):
     """
     Publish the version of the repo tree, see the module docstring.
 
@@ -60,10 +128,6 @@ class RepoLatest:
         """
         self.base = base
         self.pack = pack
-        # the barrier of the last run(), the input of repo_manifest: the
-        # manifest names the version a client reads, without reading the file
-        # back. None until then.
-        self.info = None
 
     @cached_property
     def file(self):
@@ -75,6 +139,61 @@ class RepoLatest:
         """
         return self.base.packrepo_folder.joinpath(LATEST_FILE)
 
+    @cached_property
+    def data(self):
+        """
+        The bytes of the barrier: the version and the checksum of its index pack.
+
+        The pack of the run decides both values, so a run whose packs were not
+        generated has no barrier to write.
+
+        Returns:
+            bytes: Content of latest.pack
+
+        Raises:
+            RuntimeError: If the packs of the run were not generated
+        """
+        pack = self.pack.pack
+        if pack is None:
+            raise RuntimeError('RepoPack.run() must be called before RepoLatest.data')
+        return pack.latest_pack(self.pack.kept_checksum)
+
+    @classmethod
+    def parse_data(cls, data):
+        """
+        Read a latest.pack file.
+
+        Args:
+            data (bytes): Content of the file
+
+        Returns:
+            LatestInfo: The version and the checksum the file carries
+
+        Raises:
+            PackDecodeError: If the content is not a latest.pack file
+        """
+        return LatestInfo.parse(data)
+
+    @cached_property
+    def version(self):
+        """
+        The version a client switches to.
+
+        Returns:
+            str: The version latest.pack names
+        """
+        return self.info.version
+
+    @cached_property
+    def checksum(self):
+        """
+        The checksum that binds the barrier to the index pack of its version.
+
+        Returns:
+            str: Hex sha1 of the index pack of the version
+        """
+        return self.info.checksum
+
     def run(self):
         """
         Write latest.pack: the latest version and its index pack checksum.
@@ -83,11 +202,6 @@ class RepoLatest:
         the published version from. A run that kept the full pack of an earlier
         run passes the checksum of the kept file, see RepoPack.run().
 
-        The info of the file is read back from the bytes just written, not from
-        the encoder: latest_pack() takes its checksum from the encoder or from
-        the kept file, and the manifest of the run must name exactly what a
-        client reads.
-
         Returns:
             LatestInfo: The version and the index pack checksum the file carries
 
@@ -95,13 +209,9 @@ class RepoLatest:
             RuntimeError: If the repo tree packs were not generated
             OSError: If latest.pack cannot be written
         """
-        pack = self.pack.pack
-        if pack is None:
-            raise RuntimeError('RepoPack.run() must be called before RepoLatest.run()')
+        data = self.data
         file = self.file
-        data = pack.latest_pack(self.pack.kept_checksum)
         self.base.touch(file)
-        logger.info(f'Writing latest info: version={pack.current_version}, "{file}"')
+        logger.info(f'Writing latest info: version={self.version}, "{file}"')
         atomic_write(file, data)
-        self.info = LatestInfo.parse(data)
         return self.info

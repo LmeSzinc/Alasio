@@ -366,7 +366,7 @@ def _raise_on_run(error):
     """
 
     class FailingManifest:
-        def __init__(self, base, file, version, checksum, barrier, local_file=None):
+        def __init__(self, base, file, latest, local_file=None):
             pass
 
         def run(self):
