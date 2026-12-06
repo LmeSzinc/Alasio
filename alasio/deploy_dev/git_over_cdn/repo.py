@@ -178,7 +178,6 @@ class Repo:
         logger.hr('Manifest', level=2)
         ManifestWriter(
             base,
-            file=base.manifest_file,
             latest=latest,
         ).run()
         logger.hr('Latest info', level=2)

@@ -62,7 +62,7 @@ Usage:
 """
 
 from alasio.deploy_dev.pack_server.gate import check_run_dir
-from alasio.deploy_dev.pack_server.manifest import LOCAL_MANIFEST_FILE, MANIFEST_FILE, ManifestWriter
+from alasio.deploy_dev.pack_server.manifest import ManifestWriter
 from alasio.deploy_dev.pack_server.repo_base import RepoBase
 from alasio.deploy_dev.pack_server.repo_dep import RepoDep
 from alasio.deploy_dev.pack_server.repo_export import ReleaseExport
@@ -217,9 +217,7 @@ class Repo:
         logger.hr('Manifest', level=2)
         ManifestWriter(
             self.base,
-            file=self.base.workspace.joinpath(MANIFEST_FILE),
             latest=self.latest,
-            local_file=self.base.workspace.joinpath(LOCAL_MANIFEST_FILE),
         ).run()
         logger.hr('Stale files', level=2)
         self.base.cleanup.run()

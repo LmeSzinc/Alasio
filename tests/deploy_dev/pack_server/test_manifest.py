@@ -383,10 +383,8 @@ def write_pack_record(base, version, checksum):
     """
     return ManifestWriter(
         base,
-        file=base.workspace.joinpath(MANIFEST_FILE),
         latest=_FakeLatest(
             version, checksum, base.workspace.joinpath('packrepo').joinpath('latest.pack')),
-        local_file=base.workspace.joinpath(LOCAL_MANIFEST_FILE),
     ).run()
 
 
@@ -431,21 +429,25 @@ class TestManifestWriter:
         assert second.dump() == first.dump()
 
     def test_paths_must_be_below_the_workspace(self, fs):
-        """A contract, a barrier or a local record outside the workspace is refused."""
+        """A barrier outside the workspace is refused."""
         base = _FakeBase('/run/pack/Author_Repo_master')
-        file = base.workspace.joinpath(MANIFEST_FILE)
-        barrier = base.workspace.joinpath('packrepo').joinpath('latest.pack')
-        latest = _FakeLatest('v1', 'c1', barrier)
-        local_file = base.workspace.joinpath(LOCAL_MANIFEST_FILE)
-        cases = [
-            dict(file='/other/manifest.json', latest=latest),
-            dict(file=file, latest=_FakeLatest('v1', 'c1', '/other/latest.pack')),
-            dict(file=file, latest=latest, local_file='/other/.manifest.json'),
-        ]
-        for paths in cases:
-            with pytest.raises(ValueError, match='not a file below the workspace'):
-                ManifestWriter(base, **paths).run()
+
+        with pytest.raises(ValueError, match='not a file below the workspace'):
+            ManifestWriter(
+                base, latest=_FakeLatest('v1', 'c1', '/other/latest.pack')).run()
         assert base.touched == []
+
+    def test_the_files_of_the_record_are_fixed(self, fs):
+        """A writer takes no path for either file: both are the workspace's."""
+        base = _FakeBase('/run/pack/Author_Repo_master')
+
+        writer = ManifestWriter(
+            base,
+            latest=_FakeLatest('v1', 'c1', base.workspace.joinpath('latest.pack')),
+        )
+
+        assert writer.file == base.workspace.joinpath(MANIFEST_FILE)
+        assert writer.local_file == base.workspace.joinpath(LOCAL_MANIFEST_FILE)
 
     def test_the_barrier_is_named_before_it_is_touched(self, fs):
         """A barrier the run has not touched yet is still part of the contract."""
@@ -454,9 +456,7 @@ class TestManifestWriter:
 
         manifest = ManifestWriter(
             base,
-            file=base.workspace.joinpath(MANIFEST_FILE),
             latest=_FakeLatest('v1', 'c1', barrier),
-            local_file=base.workspace.joinpath(LOCAL_MANIFEST_FILE),
         ).run()
 
         assert manifest.files == ['latest.json', 'packrepo/latest.pack']

@@ -19,7 +19,7 @@ from alasio.deploy_dev.git_over_cdn.base import GitOverCdnBase
 from alasio.deploy_dev.git_over_cdn.model import GitOverCdnModel
 from alasio.deploy_dev.git_over_cdn.repo_latest import LATEST_FILE, RepoLatest
 from alasio.deploy_dev.pack_server import manifest as manifest_module
-from alasio.deploy_dev.pack_server.manifest import Manifest, ManifestWriter
+from alasio.deploy_dev.pack_server.manifest import LOCAL_MANIFEST_FILE, LocalManifest, Manifest, ManifestWriter
 from alasio.deploy_dev.pack_server.model import LookbackConfig, RepoConfig
 from alasio.ext.path.atomic import file_remove
 from alasio.git.mock.mock_repo import MockGitRepo
@@ -149,7 +149,6 @@ def write_manifest(base, latest):
     """
     return ManifestWriter(
         base,
-        file=contract_file(base),
         latest=latest,
     ).run()
 
@@ -169,6 +168,21 @@ class TestRun:
             LATEST_FILE,
         ]
         assert 'manifest.json' not in manifest.files
+
+    def test_the_local_record_of_the_generation(self, base):
+        """Both servers write both files of the record: here the private half is empty."""
+        put_zips(base)
+        latest = make_latest(base)
+
+        manifest = write_manifest(base, latest)
+
+        local = LocalManifest.from_file(base.workspace.joinpath(LOCAL_MANIFEST_FILE))
+        assert local.private == []
+        assert (local.channel, local.version, local.checksum) == (
+            manifest.channel, manifest.version, manifest.checksum)
+        # the published contract carries the published half only, so a mirror
+        # that serves the file as it is never sees the local record
+        assert b'"private"' not in base.workspace.joinpath('manifest.json').atomic_read_bytes()
 
     def test_the_identity_of_the_generation(self, base):
         """The contract names the channel, the version and the barrier checksum."""
@@ -221,7 +235,7 @@ class TestRun:
         write_manifest(base, latest)
 
         assert base.touched() == {
-            'c2/c0.zip', 'c2/c1.zip', 'c2/info.json', 'manifest.json'}
+            'c2/c0.zip', 'c2/c1.zip', 'c2/info.json', 'manifest.json', '.manifest.json'}
 
     def test_the_same_generation_writes_the_same_bytes(self, base):
         """A warm run keeps the file, and generated_at with it."""

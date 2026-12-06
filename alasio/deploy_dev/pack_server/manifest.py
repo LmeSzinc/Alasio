@@ -42,18 +42,17 @@ audit value, no decision is taken from it.
 
 The record is written by ManifestWriter, the step shared by the two servers
 (pack_server and git-over-cdn): it takes the split from the base, names the
-published files and the barrier, writes the local record when the server keeps
-one, and touches every file it writes. Each server supplies the file, the
-version, the checksum and the barrier; the rule of the lists lives here once.
+published files and the barrier, and writes both files of the record, so a
+workspace of either server carries a manifest.json and a .manifest.json. Each
+server supplies the file of the contract and its barrier; the rule of the lists
+lives here once.
 
 Usage:
     from alasio.deploy_dev.pack_server.manifest import ManifestWriter
 
     ManifestWriter(
         base,
-        file='{workspace}/manifest.json',
         latest=repo_latest,
-        local_file='{workspace}/.manifest.json',
     ).run()
 """
 
@@ -457,48 +456,57 @@ def _relative_to(workspace, file):
 
 class ManifestWriter:
     """
-    Write the record of one generation: the published contract, and the local
-    record when the server keeps one.
+    Write the record of one generation: {workspace}/manifest.json and
+    {workspace}/.manifest.json, both of them, for both servers.
 
-    One class, two servers: pack_server writes {workspace}/manifest.json and
-    {workspace}/.manifest.json, and its barrier is packrepo/latest.pack;
-    git-over-cdn writes {workspace}/manifest.json, keeps no local record, and its
-    barrier is latest.json. The rule of the published list is the same in both
-    and lives here: every published file of the touch record, the barrier
-    included, the contract itself never.
+    The shape of a record is fixed, so the writer takes no path for it:
+    pack_server's barrier is packrepo/latest.pack and git-over-cdn's is
+    latest.json, but the two files that name the generation are the same two in
+    both workspaces.
 
-    The file and the record are arguments: the flow that owns the barrier step
-    is the only one that knows them, and the record must name exactly what that
-    step published. The published and private halves come from
+    - manifest.json is the published contract: the files a mirror serves, the
+      barrier included, the contract itself never;
+    - .manifest.json is the local record: the files of the workspace that stay
+      off the mirror, e.g. the wheel cache of pack_server. A server without such
+      a file writes an empty list, which is the honest answer: this generation
+      keeps nothing back.
+
+    The dot name makes the local record private, and split_paths() drops both
+    files from the published half, so a mirror never receives the local record.
+
+    The barrier is the one argument besides the workspace: the flow that owns
+    that step is the only one that knows it, and the record must name exactly
+    the barrier it published. The published and private halves come from
     base.repo_manifest(), the same set the cleanup of the base keeps, so the
     record and the cleanup cannot drift apart.
 
     Attributes:
+        file (PathStr): The published contract, {workspace}/manifest.json
+        local_file (PathStr): The local record, {workspace}/.manifest.json
         manifest (Manifest): The contract written by run(), None until then
         local_manifest (LocalManifest): The local record written by run(), None
-            when the server keeps none or until run()
+            until then
     """
 
-    def __init__(self, base, file, latest, local_file=None):
+    def __init__(self, base, latest):
         """
         Args:
             base (RepoBase | GitOverCdnBase): The workspace, its touch record,
                 and the split of the run (repo_manifest())
-            file (str | PathStr): The published contract, below the workspace
             latest (LatestRecord): The barrier of the generation, a RepoLatest:
                 its version and checksum are the identity of the contract, and
                 its file is the barrier a mirror serves. Named by the contract
                 whether or not the barrier step has touched it yet:
                 git-over-cdn writes the contract before the barrier, pack_server
                 after it
-            local_file (str | PathStr, optional): The local record, below the
-                workspace. None to keep no local record, the git-over-cdn case.
-                Defaults to None
         """
         self.base = base
-        self.file = file
         self.latest = latest
-        self.local_file = local_file
+        # both files of the record are fixed: the names are the ones
+        # split_paths() drops from the published half, and the workspace is the
+        # one place a reader of either server looks for them
+        self.file = base.workspace.joinpath(MANIFEST_FILE)
+        self.local_file = base.workspace.joinpath(LOCAL_MANIFEST_FILE)
         # the files written by run(), None until then
         self.manifest = None
         self.local_manifest = None
@@ -522,37 +530,35 @@ class ManifestWriter:
             Manifest: The published contract written
 
         Raises:
-            ValueError: If the contract, the barrier or the local record is not
-                below the workspace
+            ValueError: If the barrier is not below the workspace
             OSError: If a file cannot be written
         """
         workspace = self.base.workspace
-        own = _relative_to(workspace, self.file)
         barrier = _relative_to(workspace, self.latest.file)
-        if self.local_file is not None:
-            _relative_to(workspace, self.local_file)
 
         published, private = self.base.repo_manifest()
         # the contract never names itself: it is the record of the generation,
-        # not a file of it
-        files = [path for path in published if path != own]
+        # not a file of it. split_paths() already keeps both record files out of
+        # the published half, and this line is the same invariant where the
+        # contract is built
+        files = [path for path in published if path != MANIFEST_FILE]
         # the barrier is named whether or not its step touched it yet: a client
         # of the generation must find it, and its bytes are what the checksum
         # names
         if barrier not in files:
             files.append(barrier)
 
-        local = None
-        if self.local_file is not None:
-            local = LocalManifest.build(
-                channel=workspace.name,
-                version=self.latest.version,
-                checksum=self.latest.checksum,
-                private=private,
-            )
-            local_written = local.write(self.local_file)
-            self.base.touch(self.local_file)
-            self.local_manifest = local
+        # the local record first, the published contract last: the file a
+        # mirror serves is the last file of the record to land on the disk
+        local = LocalManifest.build(
+            channel=workspace.name,
+            version=self.latest.version,
+            checksum=self.latest.checksum,
+            private=private,
+        )
+        local_written = local.write(self.local_file)
+        self.base.touch(self.local_file)
+        self.local_manifest = local
 
         manifest = Manifest.build(
             channel=workspace.name,
@@ -564,15 +570,13 @@ class ManifestWriter:
         self.base.touch(self.file)
         self.manifest = manifest
 
-        private_count = f', {len(local.private)} private' if local is not None else ''
         logger.info(
             f'Manifest of "{workspace.name}": version={manifest.version}, '
-            f'{len(manifest.files)} files{private_count}')
-        if local is not None:
-            if local_written:
-                logger.info(f'Write local manifest: "{self.local_file}"')
-            else:
-                logger.info(f'Local manifest exists, skipped: "{self.local_file}"')
+            f'{len(manifest.files)} files, {len(local.private)} private')
+        if local_written:
+            logger.info(f'Write local manifest: "{self.local_file}"')
+        else:
+            logger.info(f'Local manifest exists, skipped: "{self.local_file}"')
         if written:
             logger.info(f'Write manifest: "{self.file}"')
         else:

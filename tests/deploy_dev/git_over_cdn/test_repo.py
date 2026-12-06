@@ -23,7 +23,7 @@ from alasio.deploy_dev.git_over_cdn import repo as module
 from alasio.deploy_dev.git_over_cdn.model import GitOverCdnModel
 from alasio.deploy_dev.git_over_cdn.pack_git import GitPackTool
 from alasio.deploy_dev.git_over_cdn.repo import Repo
-from alasio.deploy_dev.pack_server.manifest import Manifest
+from alasio.deploy_dev.pack_server.manifest import LOCAL_MANIFEST_FILE, Manifest
 from alasio.deploy_dev.pack_server.model import LookbackConfig, RepoConfig
 from alasio.ext import env
 from alasio.ext.concurrent.cmd import CmdlineError, run_cmd
@@ -235,6 +235,7 @@ class TestGeneration:
         base = gen.base
         assert written == [
             str(base.info_file(third)),
+            str(base.workspace.joinpath(LOCAL_MANIFEST_FILE)),
             str(base.manifest_file),
             str(base.workspace.joinpath('latest.json')),
         ]
@@ -366,7 +367,7 @@ def _raise_on_run(error):
     """
 
     class FailingManifest:
-        def __init__(self, base, file, latest, local_file=None):
+        def __init__(self, base, latest):
             pass
 
         def run(self):
