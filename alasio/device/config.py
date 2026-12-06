@@ -27,6 +27,9 @@ class DeviceConfig(Generic[T]):
         self.config = None
         self.config_name = ''
 
+        # Attributes are declared statically so type inference can find them,
+        # consistency with `device_model` is covered by tests.
+
         # Group `Emulator`
         self.Emulator_Serial = 'auto'
         self.Emulator_ScreenshotMethod = 'auto'  # auto, ADB, ADB_nc, uiautomator2, aScreenCap, aScreenCap_nc,
@@ -39,8 +42,8 @@ class DeviceConfig(Generic[T]):
         self.EmulatorInfo_Emulator = 'auto'  # auto, NoxPlayer, NoxPlayer64, BlueStacks4, BlueStacks5,
         # BlueStacks4HyperV, BlueStacks5HyperV, LDPlayer3, LDPlayer4, LDPlayer9, MuMuPlayer, MuMuPlayerX,
         # MuMuPlayer12, MEmuPlayer
-        self.EmulatorInfo_Name = None
-        self.EmulatorInfo_Path = None
+        self.EmulatorInfo_Name = ''
+        self.EmulatorInfo_Path = ''
 
         # Group `Error`
         self.Error_HandleError = True
@@ -85,6 +88,8 @@ class DeviceConfig(Generic[T]):
     @cached_property
     def _device_bind_keys(self):
         """
+        Map every `Group_Arg` attribute to its `(group, arg)` pair.
+
         Returns:
             dict[str, tuple[str, str]]:
         """

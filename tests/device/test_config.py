@@ -2,14 +2,17 @@ import threading
 
 import msgspec
 
+import alasio.config.alasio.device_model as device_model
 from alasio.config.base import BatchSetContext, TemporaryContext
 from alasio.device.config import DeviceConfig
 from alasio.logger import logger
 
+# Groups that `DeviceConfig` flattens into `Group_Arg` attributes
+BIND_GROUPS = ('Emulator', 'EmulatorInfo', 'Error', 'Optimization')
+
 
 class EmulatorGroup(msgspec.Struct):
     Serial: str = 'auto'
-    PackageName: str = 'auto'
     ScreenshotMethod: str = 'auto'
     ControlMethod: str = 'auto'
     ScreenshotDedithering: bool = False
@@ -37,6 +40,14 @@ class OptimizationGroup(msgspec.Struct):
 
 
 class MockConfig:
+    """
+    Fixture for DeviceConfig forwarding semantics.
+
+    Fields here are not required to match `device_model`; the consistency
+    between `DeviceConfig` and the real model is covered by
+    `TestModelConsistency`.
+    """
+
     def __init__(self):
         self.config_name = 'template'
         self.Emulator = EmulatorGroup(
@@ -96,6 +107,47 @@ class MockConfig:
 
     def temporary(self, **kwargs):
         return TemporaryContext(self, **kwargs)
+
+
+class TestModelConsistency:
+    """
+    `DeviceConfig` declares attributes statically; these cases pin them to the
+    real device model so drift fails the test suite instead of staying silent.
+    """
+
+    def test_bind_keys_match_model_fields(self):
+        """
+        Every bound key maps to a model field, and every model field is bound.
+        """
+        bind_keys = DeviceConfig()._device_bind_keys
+        expected = {
+            (group, field)
+            for group in BIND_GROUPS
+            for field in getattr(device_model, group).__struct_fields__
+        }
+        assert set(bind_keys.values()) == expected
+        for group, field in expected:
+            assert bind_keys[f'{group}_{field}'] == (group, field)
+
+    def test_bind_defaults_match_model_defaults(self):
+        """
+        A bare construction uses the default values declared in the model.
+        """
+        device_config = DeviceConfig()
+        for group in BIND_GROUPS:
+            group_cls = getattr(device_model, group)
+            defaults = group_cls()
+            for field in group_cls.__struct_fields__:
+                name = f'{group}_{field}'
+                assert getattr(device_config, name) == getattr(defaults, field)
+
+    def test_emulator_info_string_defaults(self):
+        """
+        Name and Path default to empty strings, not None.
+        """
+        device_config = DeviceConfig()
+        assert device_config.EmulatorInfo_Name == ''
+        assert device_config.EmulatorInfo_Path == ''
 
 
 class TestDeviceConfig:
