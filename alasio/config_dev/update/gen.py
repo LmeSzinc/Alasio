@@ -1,0 +1,193 @@
+import ast
+import re
+
+import msgspec
+
+from alasio.config.entry.model import UpdateFuncRef
+from alasio.config_dev.gen.gen_cross import CrossNavGenerator
+from alasio.config_dev.parse.base import DefinitionError
+from alasio.config_dev.update.discover import discover_versions
+from alasio.ext.cache import cached_property
+from alasio.ext.file.jsonfile import NoIndent
+from alasio.ext.path.atomic import atomic_read_text
+from alasio.ext.path.calc import subpath_to, to_posix
+
+# Only a module-level function of a version file whose name starts with this
+# prefix is an update function, every other function of the file is ignored.
+UPDATE_FUNC_PREFIX = 'update_'
+# An argument is named after the storage key of the row it receives: the task
+# owning the group, then the group name, joined by "_":
+#
+#     def update_emotion(Main_Emotion: dict, Main_Fleet: dict) -> None:
+#         Main_Emotion['EnabledInFleet'] = Main_Emotion.get('Enable') and ...
+#
+# The name is the whole declaration: no default value, no import, no second
+# place to keep in sync. The annotation stays `dict`, so the body and the type
+# inference see a row.
+RE_ARG_KEY = re.compile(r'^([A-Z][A-Za-z0-9]*)_([A-Z][A-Za-z0-9]*)$')
+
+
+def _error(msg, file, func='', arg=''):
+    """
+    Build a DefinitionError pointing at the function or argument of a file.
+    """
+    keys = [name for name in (func, arg) if name]
+    return DefinitionError(msg, file=file, keys=keys)
+
+
+def _parse_args(node, file):
+    """
+    Parse the arguments of an update function.
+
+    Every argument is `Task_Group: dict`, the name is the storage key of the row
+    the runner passes it.
+
+    Args:
+        node (ast.FunctionDef): Update function
+        file (str): Version file, for the error message
+
+    Returns:
+        dict[str, tuple[str, str]]: key: argument name, value: (task, group)
+
+    Raises:
+        DefinitionError: The signature does not follow the contract
+    """
+    func = node.name
+    args = node.args
+    if args.posonlyargs:
+        raise _error(f'Update function "{func}" must not have positional-only arguments', file, func)
+    if args.vararg:
+        raise _error(f'Update function "{func}" must not have *args', file, func)
+    if args.kwarg:
+        raise _error(f'Update function "{func}" must not have **kwargs', file, func)
+    if args.kwonlyargs:
+        raise _error(f'Update function "{func}" must not have keyword-only arguments', file, func)
+
+    parsed = {}
+    for arg in args.args:
+        annotation = arg.annotation
+        if not (isinstance(annotation, ast.Name) and annotation.id == 'dict'):
+            raise _error(
+                f'Argument "{arg.arg}" of "{func}" must be annotated as dict', file, func, arg.arg)
+        match = RE_ARG_KEY.match(arg.arg)
+        if match is None:
+            raise _error(
+                f'Argument "{arg.arg}" of "{func}" must be named after its row as "Task_Group"',
+                file, func, arg.arg)
+        parsed[arg.arg] = match.groups()
+    return parsed
+
+
+def parse_update_funcs(source, file=''):
+    """
+    Parse the update functions of a version file.
+
+    Only a module-level function whose name starts with `update_` is an update
+    function, every other function of the file is ignored.
+
+    Args:
+        source (str): Python source of the version file
+        file (str): Version file, for the error message
+
+    Returns:
+        list[UpdateFuncRef]: Update functions, in source order
+
+    Raises:
+        DefinitionError: The source does not parse or a function breaks the contract
+    """
+    try:
+        tree = ast.parse(source)
+    except SyntaxError as e:
+        raise DefinitionError(f'SyntaxError in update file: {e}', file=file) from None
+
+    out = []
+    seen = set()
+    for node in tree.body:
+        if isinstance(node, ast.AsyncFunctionDef) and node.name.startswith(UPDATE_FUNC_PREFIX):
+            # an async function is not an update function down the line, it would
+            # be missing from the index and the version would advance with no change
+            raise _error(f'Update function "{node.name}" must not be async', file, node.name)
+        if not isinstance(node, ast.FunctionDef):
+            continue
+        if not node.name.startswith(UPDATE_FUNC_PREFIX):
+            continue
+        if node.name in seen:
+            raise _error(f'Duplicate update function "{node.name}"', file, node.name)
+        seen.add(node.name)
+        out.append(UpdateFuncRef(name=node.name, args=_parse_args(node, file)))
+    return out
+
+
+def _validate_args(func, intask_group, file):
+    """
+    Check that every argument names a group its task declares.
+
+    The argument name is the storage key of the row, and a row is stored under
+    the task declaring the group: a group borrowed from another task lives under
+    the task owning it, so naming it with the borrowing task would write a row
+    no one reads.
+
+    Args:
+        func (UpdateFuncRef): Update function
+        intask_group (dict[str, set[str]]): key: task name, value: the groups
+            the task declares, library groups included
+        file (str): Version file, for the error message
+
+    Raises:
+        DefinitionError: The pair is not a group declared by the task
+    """
+    for arg_name, (task, group) in func.args.items():
+        if group not in intask_group.get(task, ()):
+            raise _error(
+                f'Argument "{arg_name}" of "{func.name}" refers to "{task}.{group}", '
+                f'which is not a group of the task', file, func.name, arg_name)
+
+
+class GenUpdateIndex(CrossNavGenerator):
+    """Generator for update.index.json."""
+
+    @cached_property
+    def update_folder(self):
+        return self.path_config.joinpath('_update')
+
+    @cached_property
+    def update_index_file(self):
+        return self.path_config.joinpath('_index/update.index.json')
+
+    @cached_property
+    def update_index_data(self):
+        """
+        data of update.index.json, empty when the mod has no update rule.
+
+        The chain is discovered and validated first, then every version file is
+        parsed for its update functions. The file of an entry is relative to the
+        config folder, the way the runtime resolves it.
+
+        Returns:
+            dict[str, dict]: key: version as a decimal string, value:
+                {'file': str, 'func': list[NoIndent]}
+
+        Raises:
+            DefinitionError: The chain is broken, or a version file breaks the contract
+        """
+        intask_group = self.dict_intask_group
+        _target, steps = discover_versions(self.update_folder)
+        out = {}
+        for step in steps:
+            file = subpath_to(step.file, to_posix(self.path_config))
+            if file is None:
+                raise DefinitionError(
+                    f'Update file is not inside the config folder: "{step.file}"', file=step.file)
+            try:
+                source = atomic_read_text(step.file)
+            except (OSError, UnicodeDecodeError) as e:
+                raise DefinitionError(f'Cannot read update file: {e}', file=step.file) from None
+            funcs = parse_update_funcs(source, file=step.file)
+            for func in funcs:
+                _validate_args(func, intask_group, step.file)
+            # one line per function, the way task.index.json keeps a group row
+            out[str(step.version)] = {
+                'file': file,
+                'func': [NoIndent(msgspec.to_builtins(func)) for func in funcs],
+            }
+        return out

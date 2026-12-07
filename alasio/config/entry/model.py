@@ -67,6 +67,33 @@ class ModelTaskRef(Struct):
 # key: {task_name}
 MODEL_TASK_INDEX = Dict[str, ModelTaskRef]
 
+
+class UpdateFuncRef(Struct):
+    """
+    {"name": "update_xxx", "args": {"emotion": ["Main", "Emotion"]}}
+
+    name: an update function of a version file, named with the "update_" prefix
+    args: key: argument name, free to choose
+        value: (task, group), the storage key of the row passed to that argument
+    """
+    name: str
+    args: Dict[str, Tuple[str, str]]
+
+
+class UpdateFileRef(Struct):
+    """
+    {"file": "_update/v1.py", "func": [UpdateFuncRef]}
+
+    file: path of the version file, relative to the config folder of the mod
+    """
+    file: str
+    func: List[UpdateFuncRef]
+
+
+# update.index.json
+# key: {version} as a decimal string, the keys of a json object are strings
+MODEL_UPDATE_INDEX = Dict[str, UpdateFileRef]
+
 # {nav}_config.json:
 #   {card_name}.{arg_name}.{attr}
 # {nav}_i18n.json:
@@ -96,6 +123,10 @@ class DecoderCache(metaclass=Singleton):
     @cached_property
     def MODEL_TASK_INDEX(self):
         return MsgpackDecoder(MODEL_TASK_INDEX)
+
+    @cached_property
+    def MODEL_UPDATE_INDEX(self):
+        return MsgpackDecoder(MODEL_UPDATE_INDEX)
 
     @cached_property
     def MODEL_DICT_DEPTH2_ANY(self):

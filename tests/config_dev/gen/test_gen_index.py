@@ -77,6 +77,71 @@ class TestValidateTaskIndex:
         gen.validate_task_index()
 
 
+class TestUpdateIndex:
+    """
+    update.index.json is built from `_update` and validated before any write.
+    """
+
+    @staticmethod
+    def build(fs):
+        """A mod with one task and one group, the update folder left to the test"""
+        entry = make_entry(fs)
+        folder = nav_dir(fs, 'main')
+        fs.create_file(joinpath(folder, 'main.args.yaml'), contents='Campaign:\n  args:\n    Name: main\n')
+        fs.create_file(joinpath(folder, 'main.tasks.yaml'), contents='Farming:\n  groups:\n    Campaign:\n')
+        return IndexGenerator(entry)
+
+    def test_written(self, fs):
+        gen = self.build(fs)
+        fs.create_file(
+            joinpath(gen.path_config, '_update/v1.py'),
+            contents='def update_campaign(Farming_Campaign: dict) -> None:\n    pass\n')
+
+        gen._generate()
+
+        assert gen.update_index_file.atomic_read_text() == """\
+{
+  "1": {
+    "file": "_update/v1.py",
+    "func": [
+      {"name": "update_campaign", "args": {"Farming_Campaign": ["Farming", "Campaign"]}}
+    ]
+  }
+}"""
+
+    def test_not_written_without_a_rule(self, fs):
+        gen = self.build(fs)
+
+        gen._generate()
+
+        assert not gen.update_index_file.exists()
+
+    def test_stale_file_is_removed(self, fs):
+        gen = self.build(fs)
+        fs.create_file(gen.update_index_file, contents='{"1": {"file": "_update/v1.py", "func": []}}')
+
+        gen._generate()
+
+        assert not gen.update_index_file.exists()
+
+    def test_a_broken_chain_is_rejected_before_any_file_is_written(self, fs):
+        gen = self.build(fs)
+        for version in (1, 3):
+            fs.create_file(
+                joinpath(gen.path_config, f'_update/v{version}.py'),
+                contents=f'def update_{version}() -> None:\n    pass\n')
+
+        with pytest.raises(DefinitionError) as excinfo:
+            gen._generate()
+
+        assert 'missing "v2.py"' in excinfo.value.msg
+        # nothing of the generation landed, the update folder is checked first
+        assert not gen.model_index_file.exists()
+        assert not gen.task_index_file.exists()
+        assert not gen.config_index_file.exists()
+        assert not gen.update_index_file.exists()
+
+
 class TestModelIndex:
     def test_written_without_any_task(self, fs):
         """A mod without a task still gets the plan of its model files."""

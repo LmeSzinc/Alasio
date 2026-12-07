@@ -1,0 +1,222 @@
+import pytest
+
+from alasio.config_dev.parse.base import DefinitionError
+from alasio.config_dev.update.gen import GenUpdateIndex, parse_update_funcs
+from alasio.ext.file.jsonfile import json_dumps_custom_indent
+from alasio.testing.filesystem import fs  # noqa: F401
+from tests.config_dev.gen.helpers import make_cross
+
+NAVS = {
+    'main': """\
+Campaign:
+  args:
+    Name: main
+StopCondition:
+  args:
+    Count: 1
+""",
+    'gems': """\
+GemsCampaign:
+  parent: Campaign
+  args:
+    Name: gems
+""",
+}
+
+TASKS = {
+    'main': """\
+Farming:
+  groups:
+    Campaign:
+    StopCondition:
+""",
+    'gems': """\
+GemsFarming:
+  groups:
+    GemsCampaign:
+""",
+}
+
+SOURCE = """\
+def update_farming(Farming_Campaign: dict, Farming_StopCondition: dict) -> None:
+    Farming_Campaign['Name'] = 'x'
+    Farming_StopCondition.pop('Count', None)
+
+
+def helper(value):
+    return value
+"""
+
+
+class TestParseUpdateFuncs:
+    """
+    Only `update_*` functions are update functions, an argument is named after
+    the row it receives.
+    """
+
+    def test_update_functions_only(self):
+        funcs = parse_update_funcs(SOURCE, file='v1.py')
+        assert [func.name for func in funcs] == ['update_farming']
+
+    def test_args_mapping(self):
+        funcs = parse_update_funcs(SOURCE, file='v1.py')
+        assert funcs[0].args == {'Farming_Campaign': ('Farming', 'Campaign'),
+                                 'Farming_StopCondition': ('Farming', 'StopCondition')}
+
+    def test_function_without_args(self):
+        funcs = parse_update_funcs('def update_nothing() -> None:\n    pass\n', file='v1.py')
+        assert funcs[0].args == {}
+
+    @pytest.mark.parametrize('source, message', [
+        (
+            "def update_x(Main_Emotion: dict, /) -> None:\n    pass\n",
+            'must not have positional-only arguments',
+        ),
+        (
+            'def update_x(*args) -> None:\n    pass\n',
+            'must not have *args',
+        ),
+        (
+            'def update_x(**kwargs) -> None:\n    pass\n',
+            'must not have **kwargs',
+        ),
+        (
+            "def update_x(*, Main_Emotion: dict) -> None:\n    pass\n",
+            'must not have keyword-only arguments',
+        ),
+        (
+            "def update_x(Main_Emotion) -> None:\n    pass\n",
+            'must be annotated as dict',
+        ),
+        (
+            "def update_x(Main_Emotion: str) -> None:\n    pass\n",
+            'must be annotated as dict',
+        ),
+        (
+            "def update_x(emotion: dict) -> None:\n    pass\n",
+            'must be named after its row as "Task_Group"',
+        ),
+        (
+            "def update_x(main_Emotion: dict) -> None:\n    pass\n",
+            'must be named after its row as "Task_Group"',
+        ),
+        (
+            "def update_x(Main_Emotion_Extra: dict) -> None:\n    pass\n",
+            'must be named after its row as "Task_Group"',
+        ),
+        (
+            "async def update_x(Main_Emotion: dict) -> None:\n    pass\n",
+            'must not be async',
+        ),
+        (
+            "def update_x(Main_Emotion: dict) -> None:\n    pass\n"
+            "def update_x(Main_Fleet: dict) -> None:\n    pass\n",
+            'Duplicate update function "update_x"',
+        ),
+        (
+            'def update_x(:\n',
+            'SyntaxError in update file',
+        ),
+    ])
+    def test_invalid_function_is_reported(self, source, message):
+        with pytest.raises(DefinitionError) as excinfo:
+            parse_update_funcs(source, file='v1.py')
+        error = excinfo.value
+        assert message in error.msg
+        assert error.file == 'v1.py'
+
+    def test_the_error_points_at_the_argument(self):
+        with pytest.raises(DefinitionError) as excinfo:
+            parse_update_funcs("def update_x(emotion: dict) -> None:\n    pass\n", file='v1.py')
+        assert excinfo.value.keys == ['update_x', 'emotion']
+
+    def test_a_function_outside_the_prefix_is_ignored(self):
+        funcs = parse_update_funcs(
+            'def helper(value):\n    return value\n'
+            'def updatex(not_a_row) -> str:\n    return ""\n',
+            file='v1.py')
+        assert funcs == []
+
+
+class TestGenUpdateIndex:
+    """
+    update.index.json is built from the `_update` folder of the mod.
+    """
+
+    @pytest.fixture
+    def gen(self, fs):
+        return make_cross(fs, NAVS, TASKS, GenUpdateIndex)
+
+    def write(self, fs, gen, version, source=SOURCE):
+        fs.create_file(f'{gen.update_folder}/v{version}.py', contents=source)
+
+    def render(self, gen):
+        return json_dumps_custom_indent(gen.update_index_data).decode()
+
+    def test_no_update_folder(self, fs, gen):
+        assert gen.update_index_data == {}
+
+    def test_one_version(self, fs, gen):
+        self.write(fs, gen, 1)
+        assert self.render(gen) == """\
+{
+  "1": {
+    "file": "_update/v1.py",
+    "func": [
+      {"name": "update_farming", "args": {"Farming_Campaign": ["Farming", "Campaign"], "Farming_StopCondition": ["Farming", "StopCondition"]}}
+    ]
+  }
+}"""
+
+    def test_two_versions(self, fs, gen):
+        self.write(fs, gen, 1)
+        self.write(fs, gen, 2, source="""\
+def update_gems(GemsFarming_GemsCampaign: dict) -> None:
+    GemsFarming_GemsCampaign['Name'] = 'y'
+""")
+        assert self.render(gen) == """\
+{
+  "1": {
+    "file": "_update/v1.py",
+    "func": [
+      {"name": "update_farming", "args": {"Farming_Campaign": ["Farming", "Campaign"], "Farming_StopCondition": ["Farming", "StopCondition"]}}
+    ]
+  },
+  "2": {
+    "file": "_update/v2.py",
+    "func": [
+      {"name": "update_gems", "args": {"GemsFarming_GemsCampaign": ["GemsFarming", "GemsCampaign"]}}
+    ]
+  }
+}"""
+
+    def test_a_version_file_without_update_function(self, fs, gen):
+        self.write(fs, gen, 1, source='def helper(value):\n    return value\n')
+        assert self.render(gen) == """\
+{
+  "1": {
+    "file": "_update/v1.py",
+    "func": []
+  }
+}"""
+
+    def test_a_broken_chain_is_rejected(self, fs, gen):
+        self.write(fs, gen, 1)
+        self.write(fs, gen, 3)
+        with pytest.raises(DefinitionError) as excinfo:
+            _ = gen.update_index_data
+        assert 'missing "v2.py"' in excinfo.value.msg
+
+    @pytest.mark.parametrize('arg, pair', [
+        # no task declares the group
+        ('Farming_Unknown', 'Farming.Unknown'),
+        # GemsCampaign is declared by GemsFarming, a row named here is never read
+        ('Farming_GemsCampaign', 'Farming.GemsCampaign'),
+    ])
+    def test_a_row_the_task_does_not_declare_is_rejected(self, fs, gen, arg, pair):
+        self.write(fs, gen, 1, source=f'def update_x({arg}: dict) -> None:\n    pass\n')
+        with pytest.raises(DefinitionError) as excinfo:
+            _ = gen.update_index_data
+        assert excinfo.value.msg == (
+            f'Argument "{arg}" of "update_x" refers to "{pair}", '
+            f'which is not a group of the task')

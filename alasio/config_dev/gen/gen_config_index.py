@@ -10,7 +10,7 @@ from alasio.config_dev.gen.gen_config import ConfigGenerator
 from alasio.config_dev.gen.gen_cross import CrossNavGenerator
 from alasio.config_dev.parse.base import DefinitionError
 from alasio.ext.cache import cached_property
-from alasio.ext.deep import deep_iter, deep_iter_depth2
+from alasio.ext.deep import deep_iter
 from alasio.ext.file.jsonfile import NoIndent, json_dumps_custom_indent
 from alasio.ext.path.calc import to_posix
 
@@ -44,45 +44,6 @@ class GenConfigIndex(CrossNavGenerator):
     @cached_property
     def config_index_file(self):
         return self.path_config.joinpath('_index/config.index.json')
-
-    @cached_property
-    def dict_intask_group(self):
-        """
-        The groups of each task, read from the groups bound to the task itself.
-
-        A plain dict, not a defaultdict: a caller that looks up a task which is
-        not in the mod must get a KeyError it can report, instead of an empty
-        set that reads as a task without groups.
-
-        Returns:
-            dict[str, set[str]]:
-                key: task_name
-                value: A set of group name in task
-        """
-
-        def iter_model_data():
-            if self.alasio:
-                yield from deep_iter_depth2(self.alasio.model_data)
-            yield from deep_iter_depth2(self.model_data)
-
-        out = {}
-        for task_name, group_name, ref in iter_model_data():
-            # drop _global_bind
-            if task_name.startswith('_'):
-                continue
-            # the task exists even when every group of it comes from another
-            # task: a task without own group is an empty set, not an unknown task
-            group_set = out.setdefault(task_name, set())
-            try:
-                task = ref['task']
-            except KeyError:
-                # this shouldn't happen, because ref is generated
-                raise DefinitionError(f'Group ref of {task_name}.{group_name} does not have "task": {ref}')
-            if task_name != task:
-                # skip cross task ref
-                continue
-            group_set.add(group_name)
-        return out
 
     def _regroup_intask_group(self, all_task_groups, current_task=''):
         """

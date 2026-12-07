@@ -7,7 +7,8 @@ from msgspec.json import decode as json_decode
 from alasio.config.const import Const
 from alasio.config.entry.mod_entry import ALASIO_CONFIG, ModEntry
 from alasio.config.entry.model import (
-    DECODER_CACHE, JSON_PACK_CACHE, MOD_JSON_CACHE, MODEL_CONFIG_INDEX, MODEL_MODEL_INDEX, MODEL_TASK_INDEX
+    DECODER_CACHE, JSON_PACK_CACHE, MOD_JSON_CACHE, MODEL_CONFIG_INDEX, MODEL_MODEL_INDEX, MODEL_TASK_INDEX,
+    MODEL_UPDATE_INDEX
 )
 from alasio.ext import env
 from alasio.ext.cache import cached_property
@@ -109,6 +110,19 @@ class ModBase:
         """
         file = self.path_config.joinpath('_index/task.index.json')
         decoder = DECODER_CACHE.MODEL_TASK_INDEX
+        return MOD_JSON_CACHE.get(file, decoder=decoder)
+
+    def update_index_data(self) -> MODEL_UPDATE_INDEX:
+        """
+        Read _index/update.index.json, the config update chain of the mod.
+
+        Returns:
+            dict[int, UpdateFileRef]:
+                key: version
+                value: the version file and its update functions
+        """
+        file = self.path_config.joinpath('_index/update.index.json')
+        decoder = DECODER_CACHE.MODEL_UPDATE_INDEX
         return MOD_JSON_CACHE.get(file, decoder=decoder)
 
     def model_index_data(self) -> MODEL_MODEL_INDEX:
