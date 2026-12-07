@@ -15,13 +15,12 @@ except NameError:  # python 3.8 / 3.9
     from exceptiongroup import BaseExceptionGroup
 
 from alasio.deploy_dev.pack_server.manifest import MANIFEST_FILE
-from alasio.deploy_dev.pack_server.repo_base import PACKREPO_FOLDER
-from alasio.deploy_dev.pack_server.repo_latest import LATEST_FILE
 
-# the relative key of the published contract and of the barrier, inside a
-# workspace. The uploader writes the barrier last but one, the contract last.
+# the relative key of the published contract inside a workspace. The uploader
+# writes the contract last, after the barrier its record names: the barrier key
+# is not a constant here, because the two servers name it differently (see
+# latest.LocalGeneration.barrier_key)
 MANIFEST_KEY = MANIFEST_FILE
-BARRIER_KEY = f'{PACKREPO_FOLDER}/{LATEST_FILE}'
 
 # the transfers (and local reads) one channel runs at once. A cap of the tool
 # rather than of the config: past it the queue only moves into the connection
@@ -43,19 +42,6 @@ CONTENT_TYPES = {
 }
 
 DEFAULT_CONTENT_TYPE = 'application/octet-stream'
-
-# the cache policy of an immutable file, and of one that must be read back. A
-# pack of a version never changes, so it is cached for a year; the manifest and
-# the barrier name the current generation, so a cached copy would pin a client
-# to a version the server no longer serves
-IMMUTABLE_CACHE = 'public, max-age=31536000, immutable'
-NO_CACHE = 'no-cache'
-
-# the suffixes that are never cached, whatever their name. A '.json' or an
-# '.html' file of a workspace names a generation (the manifest, a page of the
-# wheel index); a pack is content, even the one the barrier sits in, because the
-# barrier is matched by its key above
-NO_CACHE_SUFFIXES = ('.json', '.html')
 
 
 class PublishError(Exception):
@@ -128,41 +114,6 @@ def content_type(relative):
     """
     suffix = '.' + relative.rpartition('.')[2].lower() if '.' in relative.rpartition('/')[2] else ''
     return CONTENT_TYPES.get(suffix, DEFAULT_CONTENT_TYPE)
-
-
-def is_no_cache(relative):
-    """
-    Whether a file must not be cached by a client or a CDN.
-
-    The manifest, the barrier and the html index name the current generation: a
-    cached copy would keep a client on a version that is no longer served, or
-    hide a new one for the lifetime of the cache.
-
-    Args:
-        relative (str): '/'-separated key relative to the workspace
-
-    Returns:
-        bool: True when the file is served with no-cache
-    """
-    if relative in (MANIFEST_KEY, BARRIER_KEY):
-        return True
-    name = relative.rpartition('/')[2]
-    suffix = '.' + name.rpartition('.')[2].lower() if '.' in name else ''
-    return suffix in NO_CACHE_SUFFIXES
-
-
-def cache_control(relative):
-    """
-    The Cache-Control a mirror serves a file with.
-
-    Args:
-        relative (str): '/'-separated key relative to the workspace
-
-    Returns:
-        str: 'no-cache' for the files that name a generation, an immutable
-            policy for the content of one
-    """
-    return NO_CACHE if is_no_cache(relative) else IMMUTABLE_CACHE
 
 
 def ancestor_folders(relative):

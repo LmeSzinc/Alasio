@@ -79,6 +79,10 @@ class Repo:
         self.repo = repo
         self.config = config
         self.tool = tool
+        # the barrier of the generation, built here like every other step of
+        # the flow: nothing of it is read until a step asks, and the record a
+        # publication of this run hands to the upload is this object
+        self.latest = RepoLatest(self.base)
         # whether run() completed, the precondition of commit(): a failed run
         # must not publish a version whose artifacts are incomplete
         self._generated = False
@@ -169,7 +173,7 @@ class Repo:
         if not self._generated:
             raise RuntimeError('Repo.run() must be called before Repo.commit()')
         base = self.base
-        latest = RepoLatest(base)
+        latest = self.latest
         logger.hr('Version info', level=2)
         latest.write_info()
         # the contract of the generation, before the barrier it names: the

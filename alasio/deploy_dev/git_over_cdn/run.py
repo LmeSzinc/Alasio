@@ -1,6 +1,6 @@
 """
 One config of the git-over-cdn server: generate its generation, from the clone
-to the barrier a client switches version at.
+to the barrier a client switches version at, then publish it.
 
 One config generates one workspace, the folder of the repo in the pack folder of
 the run directory:
@@ -18,16 +18,16 @@ The steps are the ones of the modules below:
 3. `Repo` builds every zip of the window, then writes info.json, the manifest,
    and latest.json, the publication barrier, and removes the files the window
    no longer serves (see repo.py)
+4. `GenerationRun` mirrors the generation to every remote of the config (see
+   pack_server.publish.upload): content, then the barrier, then the contract,
+   and the generation the mirror no longer serves is retired after its grace
 
 The lock of the channel is held by the caller, around `run_config()`: a
 publication of the same workspace must never read it halfway through a run, see
 pack_server.publish.lock.
 
-The publication of a git generation is not implemented yet. A config with an
-empty Publish map publishes nowhere, and its run is the generation alone, which
-is the documented behavior of the field; a config that declares a remote is
-refused with a message that says so, instead of reporting a success the server
-did not achieve.
+An empty Publish map publishes nowhere: the run only generates the local
+workspace, and another machine publishes it, the same as --no-publish.
 
 Usage:
     from alasio.deploy_dev.git_over_cdn.model import GitOverCdnConfig
@@ -44,14 +44,14 @@ the config it already read.
 import trio
 
 from alasio.deploy_dev.git_over_cdn.repo import Repo
-from alasio.deploy_dev.pack_server.model import ConfigError
 from alasio.deploy_dev.pack_server.pack_repo import PackRepo
+from alasio.deploy_dev.pack_server.publish.upload import GenerationRun
 from alasio.logger import logger
 
 
 class GitOverCdnRun:
     """
-    Generate the workspace of one git config.
+    Generate and publish the workspace of one git config.
 
     The entry of the run directory picks and reads the config, takes the lock of
     its channel and calls `run_config()`: a run does not list the config folder,
@@ -70,12 +70,12 @@ class GitOverCdnRun:
                 lifetime belongs to the caller. Defaults to None: every store
                 creates its own
         """
-        # kept for the publication step, which is not implemented yet
         self.client = client
 
     async def run_config(self, config, dry_run=False):
         """
-        Generate the workspace of one config whose channel lock is held.
+        Generate the workspace of one config whose channel lock is held, then
+        publish it.
 
         The config is read by the caller. The lock of the channel is held by
         the caller too, around this call.
@@ -89,25 +89,24 @@ class GitOverCdnRun:
                 run
 
         Raises:
-            ConfigError: If the config declares a remote: the publication of a
-                git generation is not implemented yet
             GitPackError: If git fails on a pair of the window
             PackNotSelfContained: If git answers a thin pack
             PackBroken: If the pack bytes are not a readable pack
+            PublishRunError: If at least one remote failed
         """
-        if config.data.Publish:
-            # generating a workspace that cannot reach its mirror and reporting
-            # success would hide the gap: the config is refused instead
-            remotes = ', '.join(sorted(config.data.Publish))
-            raise ConfigError(
-                f'The publication of a git-over-cdn config is not implemented yet, '
-                f'the run can only generate the workspace: remove Publish to run it, '
-                f'remotes="{remotes}", file="{config.file}"')
         logger.hr('Generate', level=1)
         if dry_run:
             logger.info(f'Config "{config.file}": dry run, the generation is skipped')
             return None
-        return await trio.to_thread.run_sync(_generate, config)
+        gen = await trio.to_thread.run_sync(_generate, config)
+        # the record of the generation is the input of the publication: the
+        # barrier names both the key a client reads and the identity the
+        # contract must carry
+        await GenerationRun(
+            gen.base.workspace, config.data.Publish, gen.latest,
+            client=self.client, source=config.file,
+        ).run(dry_run=False)
+        return gen.latest.info
 
 
 def _generate(config):
@@ -119,7 +118,7 @@ def _generate(config):
         config (GitOverCdnConfig): The config of the repo
 
     Returns:
-        LatestInfo: The version the barrier now names
+        Repo: The generation, its latest is the record of the barrier
 
     Raises:
         RunDirError: If env.PROJECT_ROOT is not a run directory
@@ -130,4 +129,5 @@ def _generate(config):
     repo = PackRepo(config.data).run()
     gen = Repo(repo, config.data)
     gen.run()
-    return gen.commit()
+    gen.commit()
+    return gen

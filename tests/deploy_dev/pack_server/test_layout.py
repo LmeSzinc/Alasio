@@ -14,11 +14,13 @@ The tests pin the literals and the agreement between the steps.
 import pytest
 
 from alasio.deploy_dev import main as deploy_main
-from alasio.deploy_dev.pack_server.publish.common import BARRIER_KEY, MANIFEST_KEY
+from alasio.deploy_dev.pack_server.publish.common import MANIFEST_KEY
+from alasio.deploy_dev.pack_server.publish.local import LocalGeneration
 from alasio.deploy_dev.pack_server.publish.upload import UploadRun
 from alasio.deploy_dev.pack_server.repo_base import PACK_FOLDER, PACKREPO_FOLDER
-from alasio.deploy_dev.pack_server.repo_latest import LATEST_FILE
+from alasio.deploy_dev.pack_server.repo_latest import LATEST_FILE, RepoLatestBase
 from alasio.ext import env
+from alasio.ext.path import PathStr
 from alasio.testing.filesystem import fs  # noqa: F401
 from tests.deploy_dev.pack_server.publish.conftest import CHANNEL, write_config
 
@@ -36,9 +38,13 @@ class TestWireFormat:
         assert PACKREPO_FOLDER == 'packrepo'
         assert LATEST_FILE == 'latest.pack'
 
-    def test_the_keys_of_a_workspace(self):
+    def test_the_keys_of_a_workspace(self, fs, run_dir):
         """A client fetches the barrier and the contract by these keys."""
-        assert BARRIER_KEY == 'packrepo/latest.pack'
+        workspace = PathStr.new(env.PROJECT_ROOT).joinpath(PACK_FOLDER).joinpath(CHANNEL)
+        latest = RepoLatestBase(workspace.joinpath(PACKREPO_FOLDER).joinpath(LATEST_FILE))
+        local = LocalGeneration(workspace, latest)
+
+        assert local.barrier_key == 'packrepo/latest.pack'
         assert MANIFEST_KEY == 'manifest.json'
 
 
@@ -61,5 +67,5 @@ class TestTheStepsAgree:
 
     def test_the_barrier_is_the_key_the_server_prints(self):
         """The url the server logs names the same barrier a client fetches."""
-        url = f'{deploy_main.PACK_URL}/{CHANNEL}/{BARRIER_KEY}'
+        url = f'{deploy_main.PACK_URL}/{CHANNEL}/packrepo/latest.pack'
         assert url.endswith(f'/{CHANNEL}/packrepo/latest.pack')

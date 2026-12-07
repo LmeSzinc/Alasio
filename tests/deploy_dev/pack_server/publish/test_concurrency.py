@@ -19,13 +19,13 @@ import pytest
 import trio
 
 from alasio.deploy_dev.pack_server.publish.channel import STATUS_OK, ChannelUpload
-from alasio.deploy_dev.pack_server.publish.common import BARRIER_KEY, MANIFEST_KEY, MAX_CONCURRENCY
+from alasio.deploy_dev.pack_server.publish.common import MANIFEST_KEY, MAX_CONCURRENCY
 from alasio.deploy_dev.pack_server.publish.local import LocalGeneration
 from alasio.ext.path import PathStr
 from alasio.logger import logger
 from alasio.testing.filesystem import fs  # noqa: F401
 from tests.deploy_dev.pack_server.publish.conftest import (
-    CHANNEL, REMOTE_PREFIX, age_objects, fill, make_remote, make_store
+    BARRIER_KEY, CHANNEL, REMOTE_PREFIX, age_objects, fill, make_remote, make_store
 )
 
 pytestmark = [
@@ -102,7 +102,7 @@ class TestUploadConcurrency:
         store = make_store(remote, CHANNEL, credentials_env)
         stats = count_in_flight(store, 'put')
         upload = ChannelUpload(
-            LocalGeneration(workspace.workspace, MAX_CONCURRENCY), store,
+            LocalGeneration(workspace.workspace, workspace.latest, MAX_CONCURRENCY), store,
             remote_name='cos-main', concurrency=MAX_CONCURRENCY)
         try:
             result = await upload.run()
@@ -120,10 +120,10 @@ class TestUploadConcurrency:
         store = make_store(remote, CHANNEL, credentials_env)
         try:
             assert ChannelUpload(
-                LocalGeneration(workspace.workspace, MAX_CONCURRENCY), store, concurrency=64
+                LocalGeneration(workspace.workspace, workspace.latest, MAX_CONCURRENCY), store, concurrency=64
             ).concurrency == MAX_CONCURRENCY
             assert ChannelUpload(
-                LocalGeneration(workspace.workspace, MAX_CONCURRENCY), store, concurrency=0
+                LocalGeneration(workspace.workspace, workspace.latest, MAX_CONCURRENCY), store, concurrency=0
             ).concurrency == 1
         finally:
             await store.aclose()
@@ -141,7 +141,7 @@ class TestUploadConcurrency:
         """
         remote = make_remote()
         store = make_store(remote, CHANNEL, credentials_env)
-        local = LocalGeneration(workspace.workspace)
+        local = LocalGeneration(workspace.workspace, workspace.latest)
         upload = ChannelUpload(local, store, remote_name='cos-main')
         listing_started = trio.Event()
         read_started = trio.Event()
@@ -186,7 +186,7 @@ class TestRetireConcurrency:
         """
         store = make_store(make_remote(), CHANNEL, credentials_env)
         upload = ChannelUpload(
-            LocalGeneration(workspace.workspace, MAX_CONCURRENCY), store,
+            LocalGeneration(workspace.workspace, workspace.latest, MAX_CONCURRENCY), store,
             remote_name='cos-main', concurrency=MAX_CONCURRENCY)
         try:
             with logger.mock_capture_writer() as capture:
@@ -210,7 +210,7 @@ class TestRetireConcurrency:
         store = make_store(make_remote(), CHANNEL, credentials_env)
         stats = count_in_flight(store, 'delete')
         upload = ChannelUpload(
-            LocalGeneration(workspace.workspace, MAX_CONCURRENCY), store,
+            LocalGeneration(workspace.workspace, workspace.latest, MAX_CONCURRENCY), store,
             remote_name='cos-main', concurrency=MAX_CONCURRENCY)
         try:
             result = await upload.run()
@@ -245,7 +245,7 @@ class TestLocalIo:
             return real_open(*args, **kwargs)
 
         monkeypatch.setattr(builtins, 'open', spy)
-        item = await LocalGeneration(workspace.workspace)._read(
+        item = await LocalGeneration(workspace.workspace, workspace.latest)._read(
             'packrepo/aaaaaaaa/full.pack')
 
         assert item.size > 0
@@ -269,7 +269,7 @@ class TestLocalIo:
             opened.append(PathStr.new(str(file)).name)
             return real_open(file, *args, **kwargs)
 
-        local = LocalGeneration(workspace.workspace)
+        local = LocalGeneration(workspace.workspace, workspace.latest)
         # the record is read before the spy: the test is about the files of the
         # generation, not about the two files that name it
         await local.prepare()

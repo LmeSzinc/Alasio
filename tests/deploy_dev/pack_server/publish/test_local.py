@@ -16,13 +16,14 @@ import trio
 
 import alasio.deploy_dev.pack_server.publish.local as local_module
 from alasio.deploy_dev.pack_server.publish.channel import STATUS_OK, STATUS_SKIPPED, ChannelUpload
-from alasio.deploy_dev.pack_server.publish.common import BARRIER_KEY, MANIFEST_KEY, SkipChannel
+from alasio.deploy_dev.pack_server.publish.common import MANIFEST_KEY, SkipChannel
 from alasio.deploy_dev.pack_server.publish.local import LocalGeneration
 from alasio.deploy_dev.pack_server.publish.upload import UploadRun
+from alasio.deploy_dev.pack_server.repo_latest import RepoLatestBase
 from alasio.ext.path import PathStr
 from alasio.testing.filesystem import fs  # noqa: F401
 from tests.deploy_dev.pack_server.publish.conftest import (
-    CHANNEL, REMOTE, make_model, make_remote, make_store, write_config
+    BARRIER_KEY, CHANNEL, REMOTE, make_model, make_remote, make_store, write_config
 )
 
 pytestmark = [
@@ -83,13 +84,40 @@ def count_digests(monkeypatch):
     return calls
 
 
+class TestBarrierKey:
+    """The key of the barrier is the one the record of the generation names."""
+
+    def test_the_record_of_the_workspace(self, workspace):
+        """The record a publication is handed names the barrier of the workspace."""
+        local = LocalGeneration(workspace.workspace, workspace.latest)
+
+        assert local.barrier_key == workspace.barrier_key
+        assert isinstance(local.latest, RepoLatestBase)
+
+    def test_a_record_of_another_layout(self, workspace):
+        """A record whose barrier lives elsewhere names its own key."""
+        latest = RepoLatestBase(workspace.workspace.joinpath('latest.json'))
+
+        local = LocalGeneration(workspace.workspace, latest=latest)
+
+        assert local.barrier_key == 'latest.json'
+
+    def test_a_barrier_outside_the_workspace_is_refused(self, workspace):
+        """A '..' segment is not a key of the workspace, even with its prefix."""
+        latest = RepoLatestBase(workspace.workspace.joinpath('..').joinpath('latest.json'))
+        local = LocalGeneration(workspace.workspace, latest=latest)
+
+        with pytest.raises(ValueError, match='not a file of the workspace'):
+            local.barrier_key
+
+
 class TestLocalGeneration:
     """One instance is a snapshot: it reads and digests each file once."""
 
     @pytest.mark.trio
     async def test_warmup_reads_the_whole_generation(self, workspace):
         """Every published file and the contract are readable in the block."""
-        local = LocalGeneration(workspace.workspace)
+        local = LocalGeneration(workspace.workspace, workspace.latest)
         async with warming(local):
             expected = dict(workspace.files)
             expected[BARRIER_KEY] = (
@@ -118,7 +146,7 @@ class TestLocalGeneration:
             return await real(path)
 
         monkeypatch.setattr(local_module, 'md5_local', spy)
-        local = LocalGeneration(workspace.workspace)
+        local = LocalGeneration(workspace.workspace, workspace.latest)
         async with warming(local):
             assert reads == []
             assert (await local.item(BARRIER_KEY)).relative == BARRIER_KEY
@@ -134,7 +162,7 @@ class TestLocalGeneration:
         list.
         """
         reads = []
-        local = LocalGeneration(workspace.workspace, concurrency=1)
+        local = LocalGeneration(workspace.workspace, workspace.latest, concurrency=1)
         real = local._read
 
         async def spy(relative):
@@ -158,7 +186,7 @@ class TestLocalGeneration:
     async def test_warmup_is_idempotent(self, workspace, monkeypatch):
         """A second mirror warms the same generation up without reading again."""
         calls = count_digests(monkeypatch)
-        local = LocalGeneration(workspace.workspace)
+        local = LocalGeneration(workspace.workspace, workspace.latest)
         async with warming(local):
             for relative in ALL_FILES:
                 await local.item(relative)
@@ -179,7 +207,7 @@ class TestLocalGeneration:
         calls = count_digests(monkeypatch)
         # one reader: the block fails after the head of the queue is read, so the
         # rest of the queue is still unread when the run is cancelled
-        local = LocalGeneration(workspace.workspace, concurrency=1)
+        local = LocalGeneration(workspace.workspace, workspace.latest, concurrency=1)
 
         class Boom(Exception):
             pass
@@ -204,7 +232,7 @@ class TestLocalGeneration:
         reader at the same time: awaiting the wheel does not wait for the pack,
         which is what the concurrency of the reads buys.
         """
-        local = LocalGeneration(workspace.workspace, concurrency=2)
+        local = LocalGeneration(workspace.workspace, workspace.latest, concurrency=2)
         real = local_module.md5_local
         reading = trio.Event()
         release = trio.Event()
@@ -227,7 +255,7 @@ class TestLocalGeneration:
     async def test_a_missing_file_fails_its_waiter_only(self, workspace):
         """One file that is gone is a skip of that file, not of the generation."""
         workspace.remove(WHEEL)
-        local = LocalGeneration(workspace.workspace)
+        local = LocalGeneration(workspace.workspace, workspace.latest)
         async with warming(local):
             with pytest.raises(SkipChannel) as caught:
                 await local.item(WHEEL)
@@ -241,7 +269,7 @@ class TestLocalGeneration:
         Both lists come from the manifest, so a key that one has and the other
         does not is a bug of the flow: it must not be silently read here.
         """
-        local = LocalGeneration(workspace.workspace)
+        local = LocalGeneration(workspace.workspace, workspace.latest)
         async with warming(local):
             with pytest.raises(KeyError):
                 await local.item('wheel/not/in/the/manifest.whl')
@@ -257,7 +285,7 @@ class TestLocalGeneration:
         workspace.remove('manifest.json')
         store = make_store(make_remote(), CHANNEL, credentials_env)
         upload = ChannelUpload(
-            LocalGeneration(workspace.workspace), store, remote_name=REMOTE)
+            LocalGeneration(workspace.workspace, workspace.latest), store, remote_name=REMOTE)
         try:
             result = await upload.run()
         finally:
@@ -269,7 +297,7 @@ class TestLocalGeneration:
     async def test_a_missing_manifest_is_a_skip(self, workspace):
         """The guard runs once per instance and refuses a broken generation."""
         workspace.remove('manifest.json')
-        local = LocalGeneration(workspace.workspace)
+        local = LocalGeneration(workspace.workspace, workspace.latest)
         with pytest.raises(SkipChannel) as caught:
             async with warming(local):
                 pass
@@ -284,7 +312,7 @@ class TestLocalGeneration:
         backwards, and the first `item()` of the caller would wait for the whole
         disk instead of for the first file.
         """
-        local = LocalGeneration(workspace.workspace, concurrency=1)
+        local = LocalGeneration(workspace.workspace, workspace.latest, concurrency=1)
         real = local._read
         order = []
 
@@ -335,7 +363,7 @@ class TestOncePerChannel:
     async def test_a_channel_shares_the_generation_it_is_given(self, workspace,
                                                                credentials_env):
         """A channel publishes the generation it was handed, it does not read one."""
-        local = LocalGeneration(workspace.workspace)
+        local = LocalGeneration(workspace.workspace, workspace.latest)
         store = make_store(make_remote(), CHANNEL, credentials_env)
         try:
             result = await ChannelUpload(local, store, remote_name=REMOTE).run()

@@ -30,15 +30,13 @@ from collections import deque
 import msgspec
 import trio
 
-from alasio.deploy.pack.server_file import LatestInfo
 from alasio.deploy_dev.pack_server.manifest import MANIFEST_FILE, Manifest
-from alasio.deploy_dev.pack_server.publish.common import (
-    BARRIER_KEY, MANIFEST_KEY, MAX_CONCURRENCY, PublishError, SkipChannel
-)
+from alasio.deploy_dev.pack_server.publish.common import MANIFEST_KEY, MAX_CONCURRENCY, PublishError, SkipChannel
 from alasio.deploy_dev.store import md5_local
-from alasio.ext.cache import cached_property_async_trio_lock
+from alasio.ext.cache import cached_property, cached_property_async_trio_lock
 from alasio.ext.path import PathStr
 from alasio.ext.path.atomic import atomic_read_bytes
+from alasio.ext.path.calc import subpath_to, to_posix
 from alasio.ext.path.validate import validate_filepath
 
 
@@ -109,18 +107,54 @@ class LocalGeneration:
         concurrency (int): Files read at once, 1 to MAX_CONCURRENCY
     """
 
-    def __init__(self, workspace, concurrency=MAX_CONCURRENCY):
+    def __init__(self, workspace, latest, concurrency=MAX_CONCURRENCY):
         """
         Args:
             workspace (str): Absolute path of the workspace
+            latest (LatestRecord): The barrier of the generation this run
+                publishes, a RepoLatest: its file names the barrier key, and
+                its version and checksum are the identity the contract must
+                carry. There is no default: a workspace does not name its own
+                record, the step that generated it does
             concurrency (int): Files read at once, 1 to MAX_CONCURRENCY
         """
         self.workspace = PathStr.new(workspace)
         self.concurrency = max(1, min(int(concurrency), MAX_CONCURRENCY))
+        self.latest = latest
         self._slots = {}
         # the files the running warmup has to read, in queue order, see
         # prepare() and warmup()
         self._pending = deque()
+
+    @cached_property
+    def barrier_key(self):
+        """
+        The key of the barrier, relative to the workspace.
+
+        The barrier is the one record a client switches a version at, and its
+        key is named by the record of the generation: 'packrepo/latest.pack' for
+        the pack server, 'latest.json' for git-over-cdn.
+
+        Returns:
+            str: '/'-separated key relative to the workspace
+
+        Raises:
+            ValueError: If the barrier is not a file below the workspace
+        """
+        relative = subpath_to(to_posix(str(self.latest.file)), to_posix(str(self.workspace)))
+        if not relative:
+            raise ValueError(
+                f'The barrier "{self.latest.file}" is not a file below the '
+                f'workspace "{self.workspace}"')
+        try:
+            validate_filepath(relative)
+        except ValueError as e:
+            # a '..' segment resolves outside the workspace even though the
+            # prefix matches: the key of a record is a file of the tree
+            raise ValueError(
+                f'The barrier "{self.latest.file}" is not a file of the '
+                f'workspace "{self.workspace}": {e}') from None
+        return relative
 
     @cached_property_async_trio_lock
     async def record(self):
@@ -141,8 +175,7 @@ class LocalGeneration:
         """
         try:
             manifest_data, barrier_data = await trio.to_thread.run_sync(
-                _read_pair, self.workspace.joinpath(MANIFEST_FILE),
-                self.workspace.joinpath(BARRIER_KEY))
+                _read_pair, self.workspace.joinpath(MANIFEST_FILE), self.latest.file)
         except OSError as e:
             # _read_pair answers None for a file that is not there, so this is a
             # file that exists and cannot be read: a permission, a folder where
@@ -152,27 +185,27 @@ class LocalGeneration:
         if manifest_data is None:
             raise SkipChannel(f'{MANIFEST_FILE} is not there yet')
         if barrier_data is None:
-            raise SkipChannel(f'{BARRIER_KEY} is not there yet')
+            raise SkipChannel(f'{self.barrier_key} is not there yet')
 
         try:
             manifest = Manifest.decode(manifest_data)
         except msgspec.DecodeError as e:
             raise SkipChannel(f'{MANIFEST_FILE} is not a manifest: {e}') from None
-        try:
-            barrier = LatestInfo.parse(barrier_data)
-        except Exception as e:  # noqa: BLE001 - PackDecodeError and friends
-            raise SkipChannel(f'{BARRIER_KEY} is not readable: {e}') from None
 
         if manifest.channel != self.workspace.name:
             raise SkipChannel(
                 f'{MANIFEST_FILE} names channel "{manifest.channel}", '
                 f'the folder is "{self.workspace.name}"')
-        if (manifest.version, manifest.checksum) != (barrier.version, barrier.checksum):
+        if not self.latest.barrier_matches(barrier_data):
+            raise SkipChannel(
+                f'{MANIFEST_FILE} and {self.barrier_key} are not one generation: '
+                f'the barrier is not the one the record would write')
+        if (manifest.version, manifest.checksum) != (self.latest.version, self.latest.checksum):
             raise SkipChannel(
                 f'{MANIFEST_FILE} is version {manifest.version}/{manifest.checksum[:12]}, '
-                f'{BARRIER_KEY} is {barrier.version}/{barrier.checksum[:12]}')
-        if BARRIER_KEY not in manifest.files:
-            raise SkipChannel(f'{BARRIER_KEY} is not one of the published files')
+                f'{self.barrier_key} is {self.latest.version}/{self.latest.checksum[:12]}')
+        if self.barrier_key not in manifest.files:
+            raise SkipChannel(f'{self.barrier_key} is not one of the published files')
         if str(MANIFEST_FILE) in manifest.files:
             raise SkipChannel(f'{MANIFEST_FILE} lists itself as a published file')
         seen = set()

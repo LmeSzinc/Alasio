@@ -48,8 +48,8 @@ from alasio.base.pretty import pretty_size
 from alasio.deploy_dev.pack_server.manifest import Manifest
 from alasio.deploy_dev.pack_server.model import ConfigError
 from alasio.deploy_dev.pack_server.publish.common import (
-    BARRIER_KEY, MANIFEST_KEY, MAX_CONCURRENCY, MD5_HEX, IncompleteStore, PublishError, SkipChannel, cache_control,
-    content_type, find_skip, first_failure, require_capabilities
+    MANIFEST_KEY, MAX_CONCURRENCY, MD5_HEX, IncompleteStore, PublishError, SkipChannel, content_type, find_skip,
+    first_failure, require_capabilities
 )
 from alasio.deploy_dev.pack_server.publish.retire import DeletePlan, SkipRetire, build_delete_plan
 from alasio.deploy_dev.store import BucketNotFound, ObjectNotFound, StoreError
@@ -214,7 +214,7 @@ class ChannelUpload:
     the generation once.
 
     Usage:
-        local = LocalGeneration(workspace)
+        local = LocalGeneration(workspace, latest)
         upload = ChannelUpload(local, store, remote_name='cos-main', grace=3600)
         result = await upload.run()
     """
@@ -480,7 +480,6 @@ class ChannelUpload:
             info = await self.store.put(
                 item.relative, item.file, item.size, item.md5,
                 content_type=content_type(item.relative),
-                cache_control=cache_control(item.relative),
             )
         if not await self._verify(info, item, number):
             raise PublishError(
@@ -673,7 +672,7 @@ class ChannelUpload:
             # The state of the contract is kept: it tells whether the mirror
             # still serves the generation of this run, which decides whether
             # the previous contract has to be read at all
-            barrier_item = await self.local.item(BARRIER_KEY)
+            barrier_item = await self.local.item(self.local.barrier_key)
             contract_item = await self.local.item(MANIFEST_KEY)
             barrier_outcome = compare(barrier_item, await self._resolve(barrier_item))
             contract_state = await self._resolve(contract_item)
@@ -681,7 +680,8 @@ class ChannelUpload:
             write_barrier = barrier_outcome == COMPARE_UPLOAD
             write_contract = contract_outcome == COMPARE_UPLOAD
 
-            content = [relative for relative in manifest.files if relative != BARRIER_KEY]
+            content = [
+                relative for relative in manifest.files if relative != self.local.barrier_key]
             previous = await self._previous_files(
                 listing, contract_state, contract_item, manifest)
             retire = self._retire_plan(manifest, listing, previous)
@@ -846,6 +846,7 @@ class ChannelUpload:
         try:
             plan = build_delete_plan(
                 manifest.files, previous, listing, self.grace, listing.server_date,
+                barrier_key=self.local.barrier_key,
                 capabilities_dirs=self.store.CAPABILITIES.dirs)
         except SkipRetire as e:
             # a mirror whose records do not name one generation is not one this

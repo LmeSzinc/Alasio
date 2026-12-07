@@ -55,7 +55,7 @@ from typing import List
 
 import msgspec
 
-from alasio.deploy_dev.pack_server.publish.common import BARRIER_KEY, MANIFEST_KEY, ancestor_folders
+from alasio.deploy_dev.pack_server.publish.common import MANIFEST_KEY, ancestor_folders
 
 
 class SkipRetire(Exception):
@@ -88,7 +88,7 @@ class DeletePlan(msgspec.Struct):
 
 def build_delete_plan(
         files, previous_files, listing, grace, now,
-        capabilities_dirs=False,
+        barrier_key, capabilities_dirs=False,
 ):
     """
     Decide what a retire round removes.
@@ -105,6 +105,11 @@ def build_delete_plan(
         grace (int): Seconds a generation must have stopped being the current one
             before its keys are deleted
         now (float): The clock of the server, `listing.server_date`
+        barrier_key (str): Key of the barrier of the generation, relative to the
+            workspace, e.g. 'packrepo/latest.pack' or 'latest.json'. The caller
+            takes it from the record of the generation (see
+            local.LocalGeneration.barrier_key): this module does not name the
+            barrier of any server
         capabilities_dirs (bool): True when the store has collections to remove.
             Defaults to False
 
@@ -118,9 +123,9 @@ def build_delete_plan(
             workspace was wiped, or the file list of the generation being served
             is unknown
     """
-    barrier = listing.objects.get(BARRIER_KEY)
+    barrier = listing.objects.get(barrier_key)
     if barrier is None:
-        raise SkipRetire(f'{BARRIER_KEY} is not in the listing of the mirror')
+        raise SkipRetire(f'{barrier_key} is not in the listing of the mirror')
     contract = listing.objects.get(MANIFEST_KEY)
     if contract is None:
         raise SkipRetire(f'{MANIFEST_KEY} is not in the listing of the mirror')
@@ -133,7 +138,7 @@ def build_delete_plan(
         # file list nobody has. Nothing may go until a run publishes the two
         # together again
         raise SkipRetire(
-            f'{BARRIER_KEY} of the mirror was written after {MANIFEST_KEY}, so the '
+            f'{barrier_key} of the mirror was written after {MANIFEST_KEY}, so the '
             f'generation being served is not the one the contract names')
 
     keep = set(files) | set(previous_files) | {MANIFEST_KEY}

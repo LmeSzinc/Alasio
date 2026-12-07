@@ -33,7 +33,8 @@ Usage:
 
 from alasio.deploy.pack.server_file import LatestInfo
 from alasio.ext.cache import cached_property
-from alasio.ext.path.atomic import atomic_write
+from alasio.ext.path import PathStr
+from alasio.ext.path.atomic import atomic_read_bytes, atomic_write
 from alasio.logger import logger
 
 # the name of the barrier in the packrepo folder of the workspace
@@ -53,8 +54,7 @@ class LatestRecord:
     and a copy of a barrier is compared by its values, not by its encoding.
 
     Attributes:
-        file (PathStr): The barrier of the workspace, a cached property of every
-            subclass
+        file (PathStr): The barrier of the workspace, a value of every subclass
         version (str): The version a client switches to
         checksum (str): The digest that binds the barrier to its contract
         data (bytes): Content of the barrier file
@@ -108,55 +108,39 @@ class LatestRecord:
             return False
 
 
-class RepoLatest(LatestRecord):
+class RepoLatestBase(LatestRecord):
     """
-    Publish the version of the repo tree, see the module docstring.
+    A barrier of the pack server, read from the file a workspace holds.
 
-    Usage:
-        latest = RepoLatest(base, pack)
-        latest.run()
-        latest.info   # the version and checksum the file carries
-        latest.file   # the file that was written
+    The format is the version followed by the twenty byte checksum of its index
+    pack, so the two facts a contract pairs with are fields of the parsed file.
+    A publication reads the record of the generation instead of its generator:
+    this class is that record, and RepoLatest overrides data with the bytes a
+    run generates and then writes.
+
+    Attributes:
+        file (PathStr): The barrier the workspace holds
     """
 
-    def __init__(self, base, pack):
+    def __init__(self, file):
         """
         Args:
-            base (RepoBase): Workspace and declarations of the repo
-            pack (RepoPack): The repo tree packs of the run after its run(),
-                its pack is the version to publish
+            file (str | PathStr): Path of latest.pack, below the workspace
         """
-        self.base = base
-        self.pack = pack
-
-    @cached_property
-    def file(self):
-        """
-        The barrier of the workspace: {workspace}/packrepo/latest.pack
-
-        Returns:
-            PathStr: Absolute path of the file
-        """
-        return self.base.packrepo_folder.joinpath(LATEST_FILE)
+        self.file = PathStr.new(file)
 
     @cached_property
     def data(self):
         """
-        The bytes of the barrier: the version and the checksum of its index pack.
-
-        The pack of the run decides both values, so a run whose packs were not
-        generated has no barrier to write.
+        The bytes of the barrier, as the workspace holds them.
 
         Returns:
             bytes: Content of latest.pack
 
         Raises:
-            RuntimeError: If the packs of the run were not generated
+            FileNotFoundError: If the workspace holds no barrier
         """
-        pack = self.pack.pack
-        if pack is None:
-            raise RuntimeError('RepoPack.run() must be called before RepoLatest.data')
-        return pack.latest_pack(self.pack.kept_checksum)
+        return atomic_read_bytes(self.file)
 
     @classmethod
     def parse_data(cls, data):
@@ -193,6 +177,48 @@ class RepoLatest(LatestRecord):
             str: Hex sha1 of the index pack of the version
         """
         return self.info.checksum
+
+
+class RepoLatest(RepoLatestBase):
+    """
+    Publish the version of the repo tree, see the module docstring.
+
+    Usage:
+        latest = RepoLatest(base, pack)
+        latest.run()
+        latest.info   # the version and checksum the file carries
+        latest.file   # the file that was written
+    """
+
+    def __init__(self, base, pack):
+        """
+        Args:
+            base (RepoBase): Workspace and declarations of the repo
+            pack (RepoPack): The repo tree packs of the run after its run(),
+                its pack is the version to publish
+        """
+        super().__init__(base.packrepo_folder.joinpath(LATEST_FILE))
+        self.base = base
+        self.pack = pack
+
+    @cached_property
+    def data(self):
+        """
+        The bytes of the barrier: the version and the checksum of its index pack.
+
+        The pack of the run decides both values, so a run whose packs were not
+        generated has no barrier to write.
+
+        Returns:
+            bytes: Content of latest.pack
+
+        Raises:
+            RuntimeError: If the packs of the run were not generated
+        """
+        pack = self.pack.pack
+        if pack is None:
+            raise RuntimeError('RepoPack.run() must be called before RepoLatest.data')
+        return pack.latest_pack(self.pack.kept_checksum)
 
     def run(self):
         """

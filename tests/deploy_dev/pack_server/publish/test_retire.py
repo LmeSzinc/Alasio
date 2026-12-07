@@ -9,9 +9,10 @@ which is where the order of a run and the requests it costs are asserted.
 
 import pytest
 
-from alasio.deploy_dev.pack_server.publish.common import BARRIER_KEY, MANIFEST_KEY
+from alasio.deploy_dev.pack_server.publish.common import MANIFEST_KEY
 from alasio.deploy_dev.pack_server.publish.retire import DeletePlan, SkipRetire, build_delete_plan
 from alasio.deploy_dev.store import ObjectInfo, ObjectListing
+from tests.deploy_dev.pack_server.publish.conftest import BARRIER_KEY
 
 # the clock of the tests: any fixed second works, the decision only ever looks at
 # differences
@@ -86,7 +87,7 @@ def plan_of(files, previous_files, listing, grace=GRACE):
     Returns:
         DeletePlan: What the round would remove
     """
-    return build_delete_plan(files, previous_files, listing, grace, NOW)
+    return build_delete_plan(files, previous_files, listing, grace, NOW, BARRIER_KEY)
 
 
 class TestSkip:
@@ -186,6 +187,48 @@ class TestTheClock:
         assert plan.keys == []
 
 
+class TestAnotherBarrierKey:
+    """The barrier of a server whose key is not the one of the pack server."""
+
+    GIT_BARRIER = 'latest.json'
+
+    def test_a_mirror_of_another_barrier(self):
+        """The key of the record decides which object is the barrier."""
+        objects = {
+            'aaaaaaaa/c0.zip': info(10, NOW - GRACE * 2),
+            '00000000/c0.zip': info(10, NOW - GRACE * 3),
+            self.GIT_BARRIER: info(60, NOW - GRACE * 2),
+            MANIFEST_KEY: info(80, NOW - GRACE * 2),
+        }
+        listing = ObjectListing(objects=objects, server_date=NOW)
+
+        plan = build_delete_plan(
+            ['bbbbbbbb/c0.zip', self.GIT_BARRIER],
+            ['aaaaaaaa/c0.zip', self.GIT_BARRIER],
+            listing, GRACE, NOW, barrier_key=self.GIT_BARRIER)
+
+        # the generation the mirror served stays, the one before it goes
+        assert plan.keys == ['00000000/c0.zip']
+
+    def test_the_missing_barrier_is_named(self):
+        """A mirror without the barrier of this record is refused by its key."""
+        listing = ObjectListing(objects={MANIFEST_KEY: info(80, NOW)}, server_date=NOW)
+
+        with pytest.raises(SkipRetire, match=self.GIT_BARRIER):
+            build_delete_plan(
+                [self.GIT_BARRIER], [self.GIT_BARRIER], listing, GRACE, NOW,
+                barrier_key=self.GIT_BARRIER)
+
+    def test_the_barrier_of_another_layout_is_not_the_barrier(self):
+        """A pack mirror is not one a git record may retire from."""
+        listing = mirror('aaaaaaaa', contract_age=GRACE * 2)
+
+        with pytest.raises(SkipRetire, match=self.GIT_BARRIER):
+            build_delete_plan(
+                files_of('bbbbbbbb'), files_of('aaaaaaaa'), listing, GRACE, NOW,
+                barrier_key=self.GIT_BARRIER)
+
+
 class TestKeep:
     """The keys both contracts serve are never candidates."""
 
@@ -229,7 +272,7 @@ class TestKeep:
         })
         plan = build_delete_plan(
             files_of('bbbbbbbb') + ['wheel/msgspec/0.22.0/msgspec-0.22.0-py3-none-any.whl'],
-            files_of('bbbbbbbb'), listing, GRACE, NOW, capabilities_dirs=True)
+            files_of('bbbbbbbb'), listing, GRACE, NOW, BARRIER_KEY, capabilities_dirs=True)
         assert set(plan.folders) == {'packrepo/aaaaaaaa', 'wheel/msgspec/0.21.0'}
 
     def test_a_store_without_folders_has_no_folders_to_remove(self):

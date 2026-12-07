@@ -103,6 +103,32 @@ class RepoLatest(LatestRecord):
         """
         return self.base.workspace.joinpath(LATEST_FILE)
 
+    @classmethod
+    def parse_data(cls, data):
+        """
+        Read a latest.json file.
+
+        Args:
+            data (bytes): Content of the file
+
+        Returns:
+            LatestInfo: The commit and the time the file carries
+
+        Raises:
+            msgspec.DecodeError: If the content is not a latest.json file
+        """
+        return msgspec.json.decode(data, type=LatestInfo)
+
+    @cached_property
+    def version(self):
+        """
+        The version a client switches to.
+
+        Returns:
+            str: Commit the barrier names
+        """
+        return self.info.commit
+
     @cached_property
     def info(self):
         """
@@ -121,32 +147,6 @@ class RepoLatest(LatestRecord):
             ValueError: If the latest commit has no usable commit time
         """
         return LatestInfo(commit=self.base.latest_commit, time=self.base.latest_time)
-
-    @cached_property
-    def version(self):
-        """
-        The version a client switches to.
-
-        Returns:
-            str: Commit the barrier names
-        """
-        return self.info.commit
-
-    @classmethod
-    def parse_data(cls, data):
-        """
-        Read a latest.json file.
-
-        Args:
-            data (bytes): Content of the file
-
-        Returns:
-            LatestInfo: The commit and the time the file carries
-
-        Raises:
-            msgspec.DecodeError: If the content is not a latest.json file
-        """
-        return msgspec.json.decode(data, type=LatestInfo)
 
     @cached_property
     def data(self):

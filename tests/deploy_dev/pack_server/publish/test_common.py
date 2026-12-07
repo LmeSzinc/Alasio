@@ -1,17 +1,15 @@
 """
-The headers a mirror serves a key with, and the keys that are never cached.
+The headers a mirror serves a key with.
 
-The two decisions are pure functions of the key, so they are tested without a
-store: a mirror that served the manifest with a year of cache would keep a
-client on a version the server no longer has, and one that served a pack as
-text/html would be read by a browser instead of a program.
+The decision is a pure function of the key, so it is tested without a store: a
+store that served a pack as text/html would be read by a browser instead of a
+program. The cache policy is not decided here: an object is stored as it is, and
+what a CDN caches is the concern of the mirror.
 """
 
 import pytest
 
-from alasio.deploy_dev.pack_server.publish.common import (
-    BARRIER_KEY, DEFAULT_CONTENT_TYPE, IMMUTABLE_CACHE, MANIFEST_KEY, NO_CACHE, cache_control, content_type, is_no_cache
-)
+from alasio.deploy_dev.pack_server.publish.common import DEFAULT_CONTENT_TYPE, content_type
 
 pytestmark = [
     pytest.mark.parallel,
@@ -38,28 +36,3 @@ class TestContentType:
     def test_the_suffix_decides(self, relative, expected):
         """Every branch of the table, and the fallback for a name without one."""
         assert content_type(relative) == expected
-
-
-class TestCacheControl:
-    """Which keys a client or a CDN must not cache."""
-
-    @pytest.mark.parametrize('relative, immutable', [
-        # the two files that name a generation
-        (MANIFEST_KEY, False),
-        (BARRIER_KEY, False),
-        # a page of the wheel index names the current versions as well
-        ('wheel/index.html', False),
-        ('packdep/index.json', False),
-        # the content of a generation never changes
-        ('packrepo/aaaaaaaa/full.pack', True),
-        ('wheel/x/1.0/x.whl', True),
-        ('notes.txt', True),
-        ('style.css', True),
-        # the dotted folder of the cache and a name without a suffix
-        ('.wheel_cache/httpx/0.28.1/httpx-0.28.1.whl', True),
-        ('README', True),
-    ])
-    def test_the_generation_files_are_never_cached(self, relative, immutable):
-        """A key that names a version is revalidated, the content is immutable."""
-        assert is_no_cache(relative) is not immutable
-        assert cache_control(relative) == (IMMUTABLE_CACHE if immutable else NO_CACHE)

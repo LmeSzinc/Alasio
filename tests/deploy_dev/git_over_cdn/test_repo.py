@@ -23,6 +23,7 @@ from alasio.deploy_dev.git_over_cdn import repo as module
 from alasio.deploy_dev.git_over_cdn.model import GitOverCdnModel
 from alasio.deploy_dev.git_over_cdn.pack_git import GitPackTool
 from alasio.deploy_dev.git_over_cdn.repo import Repo
+from alasio.deploy_dev.git_over_cdn.repo_latest import RepoLatest
 from alasio.deploy_dev.pack_server.manifest import LOCAL_MANIFEST_FILE, Manifest
 from alasio.deploy_dev.pack_server.model import LookbackConfig, RepoConfig
 from alasio.ext import env
@@ -172,6 +173,14 @@ def repository(monkeypatch):
 
 
 class TestGeneration:
+    def test_the_record_is_a_step_of_the_flow(self, repository):
+        """The barrier exists before the first step, like every other step."""
+        repo, first, second, third = repository
+        gen = make_gen(repo)
+
+        assert isinstance(gen.latest, RepoLatest)
+        assert gen.latest is gen.latest
+
     def test_the_shape_of_a_generation(self, repository):
         """The workspace holds the barrier, the contract, the info and one zip."""
         repo, first, second, third = repository

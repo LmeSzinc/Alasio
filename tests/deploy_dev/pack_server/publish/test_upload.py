@@ -20,9 +20,7 @@ from alasio.deploy_dev.pack_server.publish.channel import (
     COMPARE_SAME, COMPARE_UPLOAD, SIZE_COLUMN, SOURCE_ABSENT, SOURCE_HEAD, SOURCE_LIST, STATUS_DRY_RUN, STATUS_FAILED,
     STATUS_OK, STATUS_SKIPPED, ChannelUpload, RemoteState, compare
 )
-from alasio.deploy_dev.pack_server.publish.common import (
-    BARRIER_KEY, MANIFEST_KEY, IncompleteStore, PublishError, PublishRunError
-)
+from alasio.deploy_dev.pack_server.publish.common import MANIFEST_KEY, IncompleteStore, PublishError, PublishRunError
 from alasio.deploy_dev.pack_server.publish.local import LocalGeneration, UploadItem
 from alasio.deploy_dev.pack_server.publish.upload import UploadRun
 from alasio.deploy_dev.store import Capabilities, ObjectInfo, ObjectListing
@@ -30,8 +28,8 @@ from alasio.ext.path import PathStr
 from alasio.logger import logger
 from alasio.testing.filesystem import fs  # noqa: F401
 from tests.deploy_dev.pack_server.publish.conftest import (
-    BROKEN_VALUE_CONFIG, CHANNEL, REMOTE, REMOTE_PREFIX, age_objects, make_model, make_remote, make_store, write_config,
-    write_text_config
+    BARRIER_KEY, BROKEN_VALUE_CONFIG, CHANNEL, REMOTE, REMOTE_PREFIX, age_objects, make_model, make_remote, make_store,
+    write_config, write_text_config
 )
 
 # every test drives an in-process store over the fake filesystem: no port, no
@@ -133,7 +131,7 @@ def make_upload(generation, store, remote_name='cos-main', concurrency=1, local=
     Returns:
         ChannelUpload: The upload, ready to run
     """
-    local = local or LocalGeneration(generation.workspace, concurrency)
+    local = local or LocalGeneration(generation.workspace, generation.latest, concurrency)
     return ChannelUpload(
         local, store, remote_name=remote_name, concurrency=concurrency, grace=grace)
 
@@ -336,7 +334,7 @@ class TestGrace:
         try:
             with pytest.raises(ValueError, match='grace must be > 0'):
                 ChannelUpload(
-                    LocalGeneration(workspace.workspace), store,
+                    LocalGeneration(workspace.workspace, workspace.latest), store,
                     remote_name='cos-main', grace=grace)
         finally:
             await store.aclose()
@@ -601,7 +599,10 @@ class TestGuards:
         finally:
             await store.aclose()
         assert result.status == STATUS_SKIPPED
-        assert 'is not readable' in result.reason
+        # the record cannot read the copy, so the two records are not one
+        # generation: the message names both keys
+        assert 'are not one generation' in result.reason
+        assert BARRIER_KEY in result.reason
         assert keys_of(credentials_env) == []
 
     @pytest.mark.trio
@@ -750,7 +751,7 @@ class TestUpload:
         assert data_of(credentials_env, MANIFEST_KEY) == (
             workspace.path(MANIFEST_KEY).atomic_read_bytes())
         assert data_of(credentials_env, BARRIER_KEY) == (
-            workspace.path(BARRIER_KEY).atomic_read_bytes())
+            workspace.latest.file.atomic_read_bytes())
 
     @pytest.mark.trio
     async def test_second_upload_writes_nothing(self, workspace, credentials_env):
@@ -823,7 +824,7 @@ class TestUpload:
 
     @pytest.mark.trio
     async def test_headers_per_path(self, workspace, credentials_env):
-        """The barrier and the contract are no-cache, the content is immutable."""
+        """The content type is decided per suffix, and no cache policy is set."""
         remote = make_remote()
         store = make_store(remote, CHANNEL, credentials_env)
         try:
@@ -831,13 +832,16 @@ class TestUpload:
         finally:
             await store.aclose()
         manifest = credentials_env.objects[f'{PREFIX}{MANIFEST_KEY}']
-        assert manifest.cache_control == 'no-cache'
         assert manifest.content_type == 'application/json; charset=utf-8'
         barrier = credentials_env.objects[f'{PREFIX}{BARRIER_KEY}']
-        assert barrier.cache_control == 'no-cache'
+        assert barrier.content_type == 'application/octet-stream'
         pack = credentials_env.objects[f'{PREFIX}packrepo/aaaaaaaa/full.pack']
-        assert pack.cache_control == 'public, max-age=31536000, immutable'
         assert pack.content_type == 'application/octet-stream'
+        # the uploader stores the object as it is: what a CDN caches is the
+        # concern of the mirror, and the flow never reads a cache header back
+        assert manifest.cache_control is None
+        assert barrier.cache_control is None
+        assert pack.cache_control is None
 
 
 class TestDryRun:
@@ -1462,7 +1466,7 @@ class TestRecord:
         first attempt would be refused by every later mirror sharing the same
         `LocalGeneration`.
         """
-        local = LocalGeneration(workspace.workspace, concurrency=1)
+        local = LocalGeneration(workspace.workspace, workspace.latest, concurrency=1)
         store = make_store(make_remote(), CHANNEL, credentials_env)
         workspace.remove(MANIFEST_KEY)
         try:

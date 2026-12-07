@@ -24,10 +24,13 @@ import pytest
 from alasio.deploy_dev.pack_server.manifest import MANIFEST_FILE, Manifest
 from alasio.deploy_dev.pack_server.model import CosRemote, PackRepoConfig, PackRepoModel, RepoConfig
 from alasio.deploy_dev.pack_server.publish.drivers import create_store
+from alasio.deploy_dev.pack_server.repo_base import PACKREPO_FOLDER
+from alasio.deploy_dev.pack_server.repo_latest import LATEST_FILE, RepoLatestBase
 from alasio.ext import env
 from alasio.ext.file.yamlconfig import YamlConfig
 from alasio.ext.path import PathStr
 from alasio.ext.path.atomic import atomic_write
+from alasio.ext.path.calc import subpath_to, to_posix
 from alasio.testing.filesystem import fs  # noqa: F401
 from tests.deploy_dev.pack_server.conftest import use_memory_lock
 from tests.deploy_dev.store.cos.fake_cos import FakeCos
@@ -41,6 +44,12 @@ REGION = 'ap-shanghai'
 ENDPOINT = 'http://fake-cos.local:9000'
 # the prefix of the remote inside the bucket
 REMOTE_PREFIX = 'pack'
+
+# the key of the barrier of the pack server, relative to a workspace. The flow
+# takes it from the record of the generation (LocalGeneration.barrier_key); the
+# fixtures of this package write the workspace by hand, so they build that key
+# from the two names the generator writes the barrier under
+BARRIER_KEY = f'{PACKREPO_FOLDER}/{LATEST_FILE}'
 
 # the repo of the config: the workspace is {Author}_{Repo}_{Branch}
 AUTHOR = 'LmeSzinc'
@@ -304,6 +313,27 @@ class Generation:
             path = path.joinpath(part)
         return path
 
+    @property
+    def latest(self):
+        """
+        The record of the barrier this helper wrote.
+
+        Returns:
+            RepoLatestBase: A record whose file is the barrier of the workspace
+        """
+        return RepoLatestBase(self.path(BARRIER_KEY))
+
+    @property
+    def barrier_key(self):
+        """
+        The key of the barrier, as the record of the generation names it.
+
+        Returns:
+            str: '/'-separated key relative to the workspace
+        """
+        latest = self.latest
+        return subpath_to(to_posix(str(latest.file)), to_posix(str(self.workspace)))
+
     def _write(self, relative, data):
         """
         Write a file, creating its folders.
@@ -373,7 +403,7 @@ async def fill(workspace, service, remote=None, concurrency=1):
     from alasio.deploy_dev.pack_server.publish.local import LocalGeneration
     remote = remote or make_remote()
     store = make_store(remote, CHANNEL, service)
-    local = LocalGeneration(workspace.workspace, concurrency)
+    local = LocalGeneration(workspace.workspace, workspace.latest, concurrency)
     await ChannelUpload(local, store, remote_name='cos-main', concurrency=concurrency).run()
     return store
 
