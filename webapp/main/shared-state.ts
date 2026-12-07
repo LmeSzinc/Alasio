@@ -141,7 +141,7 @@ function syncState() {
 }
 
 function notifyRenderer() {
-  if (mainWindow) {
+  if (mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.webContents.send(IPC_SHARED_STATE_UPDATE, state);
   }
 }

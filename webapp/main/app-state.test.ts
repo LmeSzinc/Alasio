@@ -220,18 +220,21 @@ describe("TestSystemThemeListener", () => {
   });
 
   it("does not loop on its own assignment", async () => {
-    // deriveDisplay assigns themeSource, which emits 'updated' on a change.
-    // The listener re-derives only for 'system', and a same-value assignment
-    // emits nothing, so the recursion stops after one extra pass.
+    // On macOS (Electron 22), assigning nativeTheme.themeSource = 'system' can
+    // re-emit 'updated' even when it was already 'system'. AppState skips
+    // redundant same-value assignments, so an OS 'updated' event performs no
+    // themeSource write and does not re-notify when displayTheme is unchanged.
     const { appState } = await loadAppState(true);
     appState.configTheme = "system";
     appState.init();
+    const seen: string[] = [];
+    appState.onChange(() => seen.push(appState.displayTheme));
 
     stubState.calls.length = 0;
     nativeThemeStub.emitUpdated();
 
-    // one derive pass: one assignment (a no-op, so no further event) and one read
-    expect(stubState.calls.filter((c) => c.startsWith("set themeSource="))).toHaveLength(1);
+    expect(stubState.calls.filter((c) => c.startsWith("set themeSource="))).toHaveLength(0);
     expect(stubState.calls.filter((c) => c === "get shouldUseDarkColors")).toHaveLength(1);
+    expect(seen).toEqual([]);
   });
 });
