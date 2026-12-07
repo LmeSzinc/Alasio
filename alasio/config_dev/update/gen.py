@@ -165,7 +165,7 @@ class GenUpdateIndex(CrossNavGenerator):
 
         Returns:
             dict[str, dict]: key: version as a decimal string, value:
-                {'file': str, 'func': list[NoIndent]}
+                {'file': str, 'func': NoIndent | list[NoIndent]}
 
         Raises:
             DefinitionError: The chain is broken, or a version file breaks the contract
@@ -185,9 +185,13 @@ class GenUpdateIndex(CrossNavGenerator):
             funcs = parse_update_funcs(source, file=step.file)
             for func in funcs:
                 _validate_args(func, intask_group, step.file)
-            # one line per function, the way task.index.json keeps a group row
+            # one line per function, the way task.index.json keeps a group row;
+            # a single function needs no list of its own, it reads better inline
+            func_data = [NoIndent(msgspec.to_builtins(func)) for func in funcs]
+            if len(func_data) == 1:
+                func_data = NoIndent(func_data)
             out[str(step.version)] = {
                 'file': file,
-                'func': [NoIndent(msgspec.to_builtins(func)) for func in funcs],
+                'func': func_data,
             }
         return out

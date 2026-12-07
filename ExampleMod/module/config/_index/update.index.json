@@ -1,0 +1,20 @@
+{
+  "1": {
+    "file": "_update/v1.py",
+    "func": [{"name": "update_main_emotion", "args": {"Main_Emotion": ["Main", "Emotion"]}}]
+  },
+  "2": {
+    "file": "_update/v2.py",
+    "func": [
+      {"name": "update_opsi_general", "args": {"OpsiGeneral_OpsiGeneral": ["OpsiGeneral", "OpsiGeneral"]}},
+      {"name": "update_main_stop_condition", "args": {"Main_StopCondition": ["Main", "StopCondition"]}}
+    ]
+  },
+  "3": {
+    "file": "_update/v3.py",
+    "func": [
+      {"name": "update_main_submarine", "args": {"Main_Submarine": ["Main", "Submarine"]}},
+      {"name": "update_main_enemy_priority", "args": {"Main_EnemyPriority": ["Main", "EnemyPriority"]}}
+    ]
+  }
+}

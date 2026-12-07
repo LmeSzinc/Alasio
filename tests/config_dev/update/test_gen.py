@@ -156,14 +156,31 @@ class TestGenUpdateIndex:
     def test_no_update_folder(self, fs, gen):
         assert gen.update_index_data == {}
 
-    def test_one_version(self, fs, gen):
+    def test_one_version_one_function_is_inline(self, fs, gen):
+        """A version with a single function keeps it on the line of the key"""
         self.write(fs, gen, 1)
         assert self.render(gen) == """\
 {
   "1": {
     "file": "_update/v1.py",
+    "func": [{"name": "update_farming", "args": {"Farming_Campaign": ["Farming", "Campaign"], "Farming_StopCondition": ["Farming", "StopCondition"]}}]
+  }
+}"""
+
+    def test_two_functions_keep_one_line_each(self, fs, gen):
+        """A version with several functions lists them one per line"""
+        self.write(fs, gen, 1, source=SOURCE + """\
+
+def update_stop(Farming_StopCondition: dict) -> None:
+    Farming_StopCondition['Count'] = 0
+""")
+        assert self.render(gen) == """\
+{
+  "1": {
+    "file": "_update/v1.py",
     "func": [
-      {"name": "update_farming", "args": {"Farming_Campaign": ["Farming", "Campaign"], "Farming_StopCondition": ["Farming", "StopCondition"]}}
+      {"name": "update_farming", "args": {"Farming_Campaign": ["Farming", "Campaign"], "Farming_StopCondition": ["Farming", "StopCondition"]}},
+      {"name": "update_stop", "args": {"Farming_StopCondition": ["Farming", "StopCondition"]}}
     ]
   }
 }"""
@@ -178,15 +195,11 @@ def update_gems(GemsFarming_GemsCampaign: dict) -> None:
 {
   "1": {
     "file": "_update/v1.py",
-    "func": [
-      {"name": "update_farming", "args": {"Farming_Campaign": ["Farming", "Campaign"], "Farming_StopCondition": ["Farming", "StopCondition"]}}
-    ]
+    "func": [{"name": "update_farming", "args": {"Farming_Campaign": ["Farming", "Campaign"], "Farming_StopCondition": ["Farming", "StopCondition"]}}]
   },
   "2": {
     "file": "_update/v2.py",
-    "func": [
-      {"name": "update_gems", "args": {"GemsFarming_GemsCampaign": ["GemsFarming", "GemsCampaign"]}}
-    ]
+    "func": [{"name": "update_gems", "args": {"GemsFarming_GemsCampaign": ["GemsFarming", "GemsCampaign"]}}]
   }
 }"""
 

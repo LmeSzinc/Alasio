@@ -1,0 +1,42 @@
+"""Bring two values of old configs back into the range the model accepts."""
+
+
+def _clamp(value, low, high):
+    """
+    Unrelated helper, not an update function: it does not start with "update_",
+    so the config generator ignores it.
+
+    Args:
+        value (int | float): Value to clamp
+        low (int | float): Lower bound
+        high (int | float): Upper bound
+
+    Returns:
+        int | float: The value, clamped into the bounds
+    """
+    return max(low, min(high, value))
+
+
+def update_opsi_general(OpsiGeneral_OpsiGeneral: dict) -> None:
+    """
+    OilLimit used to accept any non-negative value, the model now requires the
+    500~20000 of the range of the arg. An old 0 would be reset to the default on
+    read, a value in the new range is kept as it is.
+
+    Args:
+        OpsiGeneral_OpsiGeneral (dict): Stored row of OpsiGeneral.OpsiGeneral
+    """
+    if 'OilLimit' in OpsiGeneral_OpsiGeneral:
+        OpsiGeneral_OpsiGeneral['OilLimit'] = _clamp(OpsiGeneral_OpsiGeneral['OilLimit'], 500, 20000)
+
+
+def update_main_stop_condition(Main_StopCondition: dict) -> None:
+    """
+    RunCount = -1 used to mean "run until the oil runs out", the field counts
+    runs now and never holds a negative number.
+
+    Args:
+        Main_StopCondition (dict): Stored row of Main.StopCondition
+    """
+    if Main_StopCondition.get('RunCount', 0) < 0:
+        Main_StopCondition['RunCount'] = 0

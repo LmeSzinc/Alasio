@@ -103,9 +103,7 @@ class TestUpdateIndex:
 {
   "1": {
     "file": "_update/v1.py",
-    "func": [
-      {"name": "update_campaign", "args": {"Farming_Campaign": ["Farming", "Campaign"]}}
-    ]
+    "func": [{"name": "update_campaign", "args": {"Farming_Campaign": ["Farming", "Campaign"]}}]
   }
 }"""
 
