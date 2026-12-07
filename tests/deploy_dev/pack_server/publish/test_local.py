@@ -19,7 +19,7 @@ from alasio.deploy_dev.pack_server.publish.channel import STATUS_OK, STATUS_SKIP
 from alasio.deploy_dev.pack_server.publish.common import MANIFEST_KEY, SkipChannel
 from alasio.deploy_dev.pack_server.publish.local import LocalGeneration
 from alasio.deploy_dev.pack_server.publish.upload import UploadRun
-from alasio.deploy_dev.pack_server.repo_latest import RepoLatestBase
+from alasio.deploy_dev.pack_server.repo_latest import RepoLatest
 from alasio.ext.path import PathStr
 from alasio.testing.filesystem import fs  # noqa: F401
 from tests.deploy_dev.pack_server.publish.conftest import (
@@ -92,11 +92,11 @@ class TestBarrierKey:
         local = LocalGeneration(workspace.workspace, workspace.latest)
 
         assert local.barrier_key == workspace.barrier_key
-        assert isinstance(local.latest, RepoLatestBase)
+        assert isinstance(local.latest, RepoLatest)
 
     def test_a_record_of_another_layout(self, workspace):
         """A record whose barrier lives elsewhere names its own key."""
-        latest = RepoLatestBase(workspace.workspace.joinpath('latest.json'))
+        latest = RepoLatest(workspace.workspace.joinpath('latest.json'))
 
         local = LocalGeneration(workspace.workspace, latest=latest)
 
@@ -104,7 +104,7 @@ class TestBarrierKey:
 
     def test_a_barrier_outside_the_workspace_is_refused(self, workspace):
         """A '..' segment is not a key of the workspace, even with its prefix."""
-        latest = RepoLatestBase(workspace.workspace.joinpath('..').joinpath('latest.json'))
+        latest = RepoLatest(workspace.workspace.joinpath('..').joinpath('latest.json'))
         local = LocalGeneration(workspace.workspace, latest=latest)
 
         with pytest.raises(ValueError, match='not a file of the workspace'):

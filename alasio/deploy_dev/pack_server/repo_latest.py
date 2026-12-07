@@ -108,39 +108,43 @@ class LatestRecord:
             return False
 
 
-class RepoLatestBase(LatestRecord):
+class RepoLatest(LatestRecord):
     """
-    A barrier of the pack server, read from the file a workspace holds.
+    latest.pack, the barrier a client switches version at.
 
-    The format is the version followed by the twenty byte checksum of its index
-    pack, so the two facts a contract pairs with are fields of the parsed file.
-    A publication reads the record of the generation instead of its generator:
-    this class is that record, and RepoLatest overrides data with the bytes a
-    run generates and then writes.
+    One format, one class, two sources of the same bytes: the generation this
+    run makes (`pack` given, run() writes the file) and the generation a
+    workspace holds (only the file given, the bytes are read back). A
+    publication of a generation another machine made needs the second; the flow
+    of this machine needs the first, and both answer the same version and
+    checksum because those are fields of the parsed file.
 
     Attributes:
-        file (PathStr): The barrier the workspace holds
+        file (PathStr): The barrier of the workspace
+        pack (RepoPack): The repo tree packs of the generation, None for a
+            record read back from the disk
     """
 
-    def __init__(self, file):
+    def __init__(self, source, pack=None):
         """
         Args:
-            file (str | PathStr): Path of latest.pack, below the workspace
+            source (RepoBase | str | PathStr): The base of the generation this
+                run makes, whose packrepo folder holds the barrier; or the path
+                of a barrier a workspace holds, which is read back
+            pack (RepoPack, optional): The repo tree packs of the run after its
+                run(), its pack is the version to publish. None for a record
+                read back from the disk. Defaults to None
         """
-        self.file = PathStr.new(file)
-
-    @cached_property
-    def data(self):
-        """
-        The bytes of the barrier, as the workspace holds them.
-
-        Returns:
-            bytes: Content of latest.pack
-
-        Raises:
-            FileNotFoundError: If the workspace holds no barrier
-        """
-        return atomic_read_bytes(self.file)
+        if isinstance(source, str):
+            # a barrier read back from a workspace: a publication of a
+            # generation another machine made, which needs no generator
+            self.file = PathStr.new(source)
+            self.base = None
+            self.pack = None
+        else:
+            self.base = source
+            self.file = source.packrepo_folder.joinpath(LATEST_FILE)
+            self.pack = pack
 
     @classmethod
     def parse_data(cls, data):
@@ -157,6 +161,30 @@ class RepoLatestBase(LatestRecord):
             PackDecodeError: If the content is not a latest.pack file
         """
         return LatestInfo.parse(data)
+
+    @cached_property
+    def data(self):
+        """
+        The bytes of the barrier.
+
+        The pack of the run decides both values when there is one, so a run
+        whose packs were not generated has no barrier to write; a record read
+        back from the disk answers the bytes the workspace holds.
+
+        Returns:
+            bytes: Content of latest.pack
+
+        Raises:
+            RuntimeError: If the packs of the run were not generated
+            FileNotFoundError: If the workspace holds no barrier, for a record
+                read back from the disk
+        """
+        if self.pack is None:
+            return atomic_read_bytes(self.file)
+        pack = self.pack.pack
+        if pack is None:
+            raise RuntimeError('RepoPack.run() must be called before RepoLatest.data')
+        return pack.latest_pack(self.pack.kept_checksum)
 
     @cached_property
     def version(self):
@@ -178,48 +206,6 @@ class RepoLatestBase(LatestRecord):
         """
         return self.info.checksum
 
-
-class RepoLatest(RepoLatestBase):
-    """
-    Publish the version of the repo tree, see the module docstring.
-
-    Usage:
-        latest = RepoLatest(base, pack)
-        latest.run()
-        latest.info   # the version and checksum the file carries
-        latest.file   # the file that was written
-    """
-
-    def __init__(self, base, pack):
-        """
-        Args:
-            base (RepoBase): Workspace and declarations of the repo
-            pack (RepoPack): The repo tree packs of the run after its run(),
-                its pack is the version to publish
-        """
-        super().__init__(base.packrepo_folder.joinpath(LATEST_FILE))
-        self.base = base
-        self.pack = pack
-
-    @cached_property
-    def data(self):
-        """
-        The bytes of the barrier: the version and the checksum of its index pack.
-
-        The pack of the run decides both values, so a run whose packs were not
-        generated has no barrier to write.
-
-        Returns:
-            bytes: Content of latest.pack
-
-        Raises:
-            RuntimeError: If the packs of the run were not generated
-        """
-        pack = self.pack.pack
-        if pack is None:
-            raise RuntimeError('RepoPack.run() must be called before RepoLatest.data')
-        return pack.latest_pack(self.pack.kept_checksum)
-
     def run(self):
         """
         Write latest.pack: the latest version and its index pack checksum.
@@ -232,9 +218,14 @@ class RepoLatest(RepoLatestBase):
             LatestInfo: The version and the index pack checksum the file carries
 
         Raises:
-            RuntimeError: If the repo tree packs were not generated
+            RuntimeError: If the record was read back from the disk, or the repo
+                tree packs were not generated
             OSError: If latest.pack cannot be written
         """
+        if self.pack is None:
+            raise RuntimeError(
+                f'"{self.file}" has no generation to write: the record was read '
+                f'back from the disk, or built without the RepoPack of a run')
         data = self.data
         file = self.file
         self.base.touch(file)

@@ -47,6 +47,7 @@ import msgspec
 from alasio.deploy_dev.pack_server.repo_latest import LatestRecord
 from alasio.ext.cache import cached_property
 from alasio.ext.file.jsonfile import json_dumps
+from alasio.ext.path import PathStr
 from alasio.ext.path.atomic import atomic_read_bytes, atomic_write
 from alasio.ext.path.calc import subpath_to, to_posix
 from alasio.logger import logger
@@ -74,7 +75,13 @@ class LatestInfo(msgspec.Struct):
 
 class RepoLatest(LatestRecord):
     """
-    Write the files a client reads: info.json first, latest.json last.
+    latest.json, the barrier a client switches version at.
+
+    One format, one class, two sources of the same bytes: the generation this
+    run makes (`base` given, the values come from its latest commit, and run()
+    writes the file) and the generation a workspace holds (only the file given,
+    the bytes are read back). A publication of a generation another machine made
+    needs the second, and it must not clone the repo to read a few bytes.
 
     The barrier is the last file of a generation: every zip and the manifest are
     on the disk before it is written, so a client that reads a new commit always
@@ -82,26 +89,29 @@ class RepoLatest(LatestRecord):
     differ, which keeps the mtime the remote grace is measured from.
 
     Attributes:
-        info (LatestInfo): The content of the barrier, computed once
-        data (bytes): The exact bytes run() writes, computed once
+        file (PathStr): The barrier of the workspace
+        base (GitOverCdnBase): The workspace and the version of the generation,
+            None for a record read back from the disk
     """
 
-    def __init__(self, base):
+    def __init__(self, source):
         """
         Args:
-            base (GitOverCdnBase): Workspace and version to publish
+            source (GitOverCdnBase | str | PathStr): The base of the generation
+                this run makes, whose latest commit is the version and whose
+                workspace holds the barrier; or the path of a barrier a
+                workspace holds, which is read back
         """
-        self.base = base
-
-    @cached_property
-    def file(self):
-        """
-        The barrier of the workspace.
-
-        Returns:
-            PathStr: {workspace}/latest.json
-        """
-        return self.base.workspace.joinpath(LATEST_FILE)
+        if isinstance(source, str):
+            # a barrier read back from a workspace: a publication of a
+            # generation another machine made, which needs no clone
+            self.file = PathStr.new(source)
+            self.base = None
+        else:
+            # the generation this run makes: nothing of it is read until a step
+            # asks, so building the record costs nothing
+            self.base = source
+            self.file = source.workspace.joinpath(LATEST_FILE)
 
     @classmethod
     def parse_data(cls, data):
@@ -120,6 +130,53 @@ class RepoLatest(LatestRecord):
         return msgspec.json.decode(data, type=LatestInfo)
 
     @cached_property
+    def info(self):
+        """
+        The content of the barrier.
+
+        The time is the commit time of the latest version, never the clock of
+        the machine: the same commit always produces the same bytes, and a run
+        that changes nothing keeps the file it found. The value is built from
+        the commit rather than parsed from data, so the two views never round
+        trip through the encoding; a record read back from the disk parses the
+        bytes it holds.
+
+        Returns:
+            LatestInfo: Commit the barrier names and the time of that commit
+
+        Raises:
+            ValueError: If the latest commit has no usable commit time
+            msgspec.DecodeError: If the file is not a latest.json file, for a
+                record read back from the disk
+        """
+        if self.base is None:
+            return self.parse_data(self.data)
+        return LatestInfo(commit=self.base.latest_commit, time=self.base.latest_time)
+
+    @cached_property
+    def data(self):
+        """
+        The exact bytes of the barrier.
+
+        The contract names the SHA-1 of these bytes and run() writes these
+        bytes, so the barrier and the checksum of it are one value by
+        construction: there is no second encoding to drift from this one. The
+        encoding is deterministic — the fields in the order of LatestInfo, and
+        the time from the commit — so the same version always gives the same
+        bytes. A record read back from the disk answers the bytes it holds.
+
+        Returns:
+            bytes: Content of latest.json
+
+        Raises:
+            FileNotFoundError: If the workspace holds no barrier, for a record
+                read back from the disk
+        """
+        if self.base is None:
+            return atomic_read_bytes(self.file)
+        return msgspec.json.encode(self.info)
+
+    @cached_property
     def version(self):
         """
         The version a client switches to.
@@ -130,52 +187,12 @@ class RepoLatest(LatestRecord):
         return self.info.commit
 
     @cached_property
-    def info(self):
-        """
-        The content of the barrier, computed once for the run.
-
-        The time is the commit time of the latest version, never the clock of
-        the machine: the same commit always produces the same bytes, and a run
-        that changes nothing keeps the file it found. The value is built from
-        the commit rather than parsed from data, so the two views never round
-        trip through the encoding.
-
-        Returns:
-            LatestInfo: Commit the barrier names and the time of that commit
-
-        Raises:
-            ValueError: If the latest commit has no usable commit time
-        """
-        return LatestInfo(commit=self.base.latest_commit, time=self.base.latest_time)
-
-    @cached_property
-    def data(self):
-        """
-        The exact bytes of the barrier, computed once for the run.
-
-        The manifest names the SHA-1 of these bytes and run() writes these
-        bytes, so the barrier and the checksum of it are one value by
-        construction: there is no second encoding to drift from this one. The
-        encoding is deterministic — the fields in the order of LatestInfo, and
-        the time from the commit — so the same version always gives the same
-        bytes.
-
-        Returns:
-            bytes: Content of latest.json
-        """
-        return msgspec.json.encode(self.info)
-
-    @cached_property
     def checksum(self):
         """
-        The SHA-1 of the barrier bytes, the checksum the manifest carries.
-
-        The digest is taken from data, the exact bytes run() writes, so the
-        contract attests the barrier that will land on the disk and not a
-        second encoding of the same values.
+        The checksum that binds the barrier to its contract.
 
         Returns:
-            str: Lowercase hex digest of data
+            str: Lowercase hex sha1 of the barrier bytes
         """
         return hashlib.sha1(self.data).hexdigest()
 

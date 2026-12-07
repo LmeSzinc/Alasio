@@ -21,7 +21,7 @@ from alasio.deploy_dev.pack_server.publish.common import PublishError, PublishRu
 from alasio.deploy_dev.pack_server.publish.drivers import create_store
 from alasio.deploy_dev.pack_server.publish.local import LocalGeneration
 from alasio.deploy_dev.pack_server.repo_base import PACK_FOLDER, PACKREPO_FOLDER
-from alasio.deploy_dev.pack_server.repo_latest import LATEST_FILE, RepoLatestBase
+from alasio.deploy_dev.pack_server.repo_latest import LATEST_FILE, RepoLatest
 from alasio.ext import env
 from alasio.ext.path import PathStr
 from alasio.logger import logger
@@ -207,7 +207,7 @@ class UploadRun(GenerationRun):
             config (PackRepoConfig): The config of the repo to publish
             latest (LatestRecord, optional): The record of the generation that
                 just ran. None to read the barrier the workspace holds, see
-                RepoLatestBase. Defaults to None
+                RepoLatest. Defaults to None
             client (httpx2.AsyncClient): Client the stores send their requests
                 with. Defaults to None: every store creates its own
             concurrency (int): Overrides the config value. Defaults to None
@@ -221,7 +221,7 @@ class UploadRun(GenerationRun):
             # publishing a workspace does not need its generator: the barrier
             # the workspace holds is the record of its generation, and the only
             # default a record of this server ever has
-            latest = RepoLatestBase(
+            latest = RepoLatest(
                 workspace.joinpath(PACKREPO_FOLDER).joinpath(LATEST_FILE))
         super().__init__(
             workspace, config.data.Publish, latest,

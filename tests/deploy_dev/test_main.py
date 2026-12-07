@@ -20,7 +20,7 @@ import alasio.deploy_dev.main as main_module
 from alasio.deploy_dev.git_over_cdn.model import GitOverCdnConfig
 from alasio.deploy_dev.main import DeployServer, RunError
 from alasio.deploy_dev.pack_server.gate import RunDirError, check_run_dir
-from alasio.deploy_dev.pack_server.model import ConfigError, PackRepoConfig
+from alasio.deploy_dev.pack_server.model import STEP_GENERATE, STEP_UPLOAD, ConfigError, PackRepoConfig, RunSteps
 from alasio.deploy_dev.pack_server.publish.lock import ChannelLock
 from alasio.ext import env
 from alasio.ext.path import PathStr
@@ -161,11 +161,11 @@ def fake_run(calls, fail=()):
         def __init__(self, client=None):
             self.client = client
 
-        async def run_config(self, config, dry_run=False):
+        async def run_config(self, config, steps=None):
             name = config.data.Repo.Repo
             if name in fail:
                 raise RuntimeError(f'fake failure of "{name}"')
-            calls.append((config.data.Type, name, dry_run))
+            calls.append((config.data.Type, name, steps))
             return f'result {name}'
 
     return FakeRun
@@ -395,7 +395,7 @@ class TestRunConfig:
             def __init__(self, client=None):
                 pass
 
-            async def run_config(self, config, dry_run=False):
+            async def run_config(self, config, steps=None):
                 held.append(ChannelLock('LmeSzinc_AzurLaneAutoScript_master').is_locked)
                 return 'done'
 
@@ -449,8 +449,8 @@ class TestRun:
         with logger.mock_capture_writer() as capture:
             results = _run(DeployServer().run())
         assert calls == [
-            ('pack', 'AzurLaneAutoScript', False),
-            ('git', 'StarRailCopilot', False),
+            ('pack', 'AzurLaneAutoScript', None),
+            ('git', 'StarRailCopilot', None),
         ]
         assert results == ['result AzurLaneAutoScript', 'result StarRailCopilot']
         log = capture.concat()
@@ -507,7 +507,7 @@ class TestRun:
                 self.client = client
                 built.append(self)
 
-            async def run_config(self, config, dry_run=False):
+            async def run_config(self, config, steps=None):
                 served.append(self)
                 return 'done'
 
@@ -541,7 +541,7 @@ class TestRun:
             def __init__(self, client=None):
                 pass
 
-            async def run_config(self, config, dry_run=False):
+            async def run_config(self, config, steps=None):
                 raise ConfigError('Empty Author')
 
         monkeypatch.setitem(main_module.SERVERS, 'pack', (PackRepoConfig, Broken))
@@ -559,8 +559,8 @@ class TestRun:
         calls = []
         use_servers(monkeypatch, calls)
         with logger.mock_capture_writer():
-            _run(DeployServer().run(dry_run=True))
-        assert calls == [('pack', 'AzurLaneAutoScript', True)]
+            _run(DeployServer().run(steps=RunSteps(dry_run=STEP_UPLOAD)))
+        assert calls == [('pack', 'AzurLaneAutoScript', RunSteps(dry_run=STEP_UPLOAD))]
 
     def test_the_templates_of_both_servers(self, fs, run_dir, monkeypatch):
         """Both templates are written, and the second run leaves them alone."""
@@ -687,8 +687,8 @@ def stub_server(monkeypatch, error=None, calls=None):
     calls = [] if calls is None else calls
 
     class FakeServer:
-        async def run(self, files=None, dry_run=False):
-            calls.append(('run', files, dry_run))
+        async def run(self, files=None, steps=None):
+            calls.append(('run', files, steps))
             if error is not None:
                 raise error
 
@@ -797,7 +797,7 @@ class TestCliRoot:
         """A usable root reaches the run of the configs."""
         calls = stub_server(monkeypatch)
         assert run_cli(monkeypatch, ['--root', str(root)]) is None
-        assert calls == [('run', None, False)]
+        assert calls == [('run', None, RunSteps())]
 
     def test_the_root_is_set_before_the_first_log(self, root, monkeypatch):
         """--root is set before the first log: the log file of the process is
@@ -805,7 +805,7 @@ class TestCliRoot:
         calls = stub_server(monkeypatch)
         with logger.mock_capture_writer() as capture:
             assert run_cli(monkeypatch, ['--root', str(root)]) is None
-        assert calls == [('run', None, False)]
+        assert calls == [('run', None, RunSteps())]
         # the first line of the log is the start header of the run, written
         # after env.PROJECT_ROOT was set
         assert 'INFO | START' in capture.concat()
@@ -839,16 +839,51 @@ class TestCliArguments:
     """The arguments of the two commands."""
 
     def test_the_dry_run_reaches_the_run(self, root, monkeypatch):
-        """--dry-run asks the run for its plan."""
+        """--dry-run names the step it plans."""
         calls = stub_server(monkeypatch)
-        assert run_cli(monkeypatch, ['--dry-run']) is None
-        assert calls == [('run', None, True)]
+        assert run_cli(monkeypatch, ['--dry-run=generate']) is None
+        assert calls == [('run', None, RunSteps(dry_run=STEP_GENERATE))]
+
+    def test_the_dry_run_of_the_other_step(self, root, monkeypatch):
+        """The upload is the other step a plan may name."""
+        calls = stub_server(monkeypatch)
+        assert run_cli(monkeypatch, ['--dry-run=upload']) is None
+        assert calls == [('run', None, RunSteps(dry_run=STEP_UPLOAD))]
+
+    def test_a_dry_run_without_a_step(self, root, monkeypatch):
+        """There is no plan of the whole flow: the two steps read different worlds."""
+        calls = stub_server(monkeypatch)
+        assert run_cli(monkeypatch, ['--dry-run']) == 2
+        assert run_cli(monkeypatch, ['--dry-run=all']) == 2
+        assert calls == []
+
+    def test_the_action_of_one_step(self, root, monkeypatch):
+        """--action runs the step it names, and only that one."""
+        calls = stub_server(monkeypatch)
+        assert run_cli(monkeypatch, ['--action=generate']) is None
+        assert calls == [('run', None, RunSteps(action=STEP_GENERATE))]
+        calls.clear()
+        assert run_cli(monkeypatch, ['--action=upload']) is None
+        assert calls == [('run', None, RunSteps(action=STEP_UPLOAD))]
+
+    def test_an_action_and_a_dry_run_are_exclusive(self, root, monkeypatch):
+        """One run either runs a step or plans one, never both."""
+        calls = stub_server(monkeypatch)
+        assert run_cli(monkeypatch, ['--action=generate', '--dry-run']) == 2
+        assert run_cli(monkeypatch, ['--action=upload', '--dry-run=upload']) == 2
+        assert calls == []
+
+    def test_an_unknown_action_or_dry_run(self, root, monkeypatch):
+        """A value outside the steps is a usage error."""
+        stub_server(monkeypatch)
+        assert run_cli(monkeypatch, ['--action=publish']) == 2
+        assert run_cli(monkeypatch, ['--dry-run=publish']) == 2
 
     def test_the_run_command(self, root, monkeypatch):
         """run is the default command, and it can be named."""
         calls = stub_server(monkeypatch)
         assert run_cli(monkeypatch, ['run']) is None
-        assert calls == [('run', None, False)]
+        assert calls == [('run', None, RunSteps())]
 
     def test_the_serve_command(self, root, monkeypatch):
         """serve binds the host and the port of the command line."""
@@ -868,7 +903,8 @@ class TestCliArguments:
         assert run_cli(monkeypatch, ['--nope']) == 2
 
     def test_the_arguments_of_the_other_command(self, root, monkeypatch):
-        """--port is not an argument of run, --dry-run is not one of serve."""
+        """--port is not an argument of run, --dry-run and --action are not of serve."""
         stub_server(monkeypatch)
         assert run_cli(monkeypatch, ['--port', '8000']) == 2
         assert run_cli(monkeypatch, ['serve', '--dry-run']) == 2
+        assert run_cli(monkeypatch, ['serve', '--action=upload']) == 2

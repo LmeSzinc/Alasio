@@ -61,12 +61,13 @@ Usage:
     gen.commit()
 """
 
+from alasio.deploy.pack.server_file import LatestInfo
 from alasio.deploy_dev.pack_server.gate import check_run_dir
 from alasio.deploy_dev.pack_server.manifest import ManifestWriter
 from alasio.deploy_dev.pack_server.repo_base import RepoBase
 from alasio.deploy_dev.pack_server.repo_dep import RepoDep
 from alasio.deploy_dev.pack_server.repo_export import ReleaseExport
-from alasio.deploy_dev.pack_server.repo_latest import RepoLatest
+from alasio.deploy_dev.pack_server.repo_latest import LATEST_FILE, RepoLatest
 from alasio.deploy_dev.pack_server.repo_pack import RepoPack
 from alasio.deploy_dev.pack_server.repo_pypi import RepoPypi
 from alasio.deploy_dev.pack_server.repo_wheel import RepoWheel
@@ -179,6 +180,52 @@ class Repo:
         logger.hr('Release export', level=2)
         self.export.run()
         self._generated = True
+
+    def plan(self):
+        """
+        Report what run() would find on the disk, and write nothing.
+
+        The window comes from the clone (the caller cloned it), and the rest is
+        the state of the workspace: which version folders exist, and which
+        version the barrier names. The cost of a run is not reported: the
+        wheels, the dependency packs and the release trees are fetched and
+        built by run() itself, so a plan that named their cost would either
+        fetch them or guess.
+
+        Returns:
+            dict: {'latest': str, 'window': int, 'present': int, 'barrier': str}
+                with the barrier '' when the workspace holds none
+
+        Raises:
+            RunDirError: If env.PROJECT_ROOT is not a run directory
+        """
+        check_run_dir()
+        base = self.base
+        latest = base.latest_commit
+        lookback = base.lookback_commit
+        window = [latest, *lookback]
+        present = [commit for commit in window if base.packrepo_folder.joinpath(commit).isdir()]
+        barrier = ''
+        file = base.packrepo_folder.joinpath(LATEST_FILE)
+        try:
+            barrier = LatestInfo.parse(file.atomic_read_bytes()).version
+        except FileNotFoundError:
+            logger.info('Barrier of the workspace: none, the run publishes the first version')
+        else:
+            logger.info(f'Barrier of the workspace: {barrier}')
+        logger.info(
+            f'Plan of "{base.workspace.name}": latest={latest}, {len(window)} versions, '
+            f'{len(present)} version folders on the disk')
+        logger.info(
+            'Not planned: the wheels, the dependency packs and the release trees. '
+            'They are fetched and built by the run itself, and their cost is only '
+            'known once they are')
+        return {
+            'latest': latest,
+            'window': len(window),
+            'present': len(present),
+            'barrier': barrier,
+        }
 
     def commit(self):
         """

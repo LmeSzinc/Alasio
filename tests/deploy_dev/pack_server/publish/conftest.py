@@ -25,7 +25,7 @@ from alasio.deploy_dev.pack_server.manifest import MANIFEST_FILE, Manifest
 from alasio.deploy_dev.pack_server.model import CosRemote, PackRepoConfig, PackRepoModel, RepoConfig
 from alasio.deploy_dev.pack_server.publish.drivers import create_store
 from alasio.deploy_dev.pack_server.repo_base import PACKREPO_FOLDER
-from alasio.deploy_dev.pack_server.repo_latest import LATEST_FILE, RepoLatestBase
+from alasio.deploy_dev.pack_server.repo_latest import LATEST_FILE, RepoLatest
 from alasio.ext import env
 from alasio.ext.file.yamlconfig import YamlConfig
 from alasio.ext.path import PathStr
@@ -319,9 +319,9 @@ class Generation:
         The record of the barrier this helper wrote.
 
         Returns:
-            RepoLatestBase: A record whose file is the barrier of the workspace
+            RepoLatest: A record whose file is the barrier of the workspace
         """
-        return RepoLatestBase(self.path(BARRIER_KEY))
+        return RepoLatest(self.path(BARRIER_KEY))
 
     @property
     def barrier_key(self):

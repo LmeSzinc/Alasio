@@ -18,7 +18,7 @@ from alasio.deploy_dev.pack_server.publish.common import MANIFEST_KEY
 from alasio.deploy_dev.pack_server.publish.local import LocalGeneration
 from alasio.deploy_dev.pack_server.publish.upload import UploadRun
 from alasio.deploy_dev.pack_server.repo_base import PACK_FOLDER, PACKREPO_FOLDER
-from alasio.deploy_dev.pack_server.repo_latest import LATEST_FILE, RepoLatestBase
+from alasio.deploy_dev.pack_server.repo_latest import LATEST_FILE, RepoLatest
 from alasio.ext import env
 from alasio.ext.path import PathStr
 from alasio.testing.filesystem import fs  # noqa: F401
@@ -41,7 +41,7 @@ class TestWireFormat:
     def test_the_keys_of_a_workspace(self, fs, run_dir):
         """A client fetches the barrier and the contract by these keys."""
         workspace = PathStr.new(env.PROJECT_ROOT).joinpath(PACK_FOLDER).joinpath(CHANNEL)
-        latest = RepoLatestBase(workspace.joinpath(PACKREPO_FOLDER).joinpath(LATEST_FILE))
+        latest = RepoLatest(workspace.joinpath(PACKREPO_FOLDER).joinpath(LATEST_FILE))
         local = LocalGeneration(workspace, latest)
 
         assert local.barrier_key == 'packrepo/latest.pack'

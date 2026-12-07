@@ -27,6 +27,105 @@ ConfigType = Literal['pack', 'git']
 # it is in here, and a test pins this tuple to the Literal above
 CONFIG_TYPES = ('pack', 'git')
 
+# the two steps of a run of one config, in the order a run does them: the
+# workspace is generated, then its generation is published. `--action` runs one
+# of them alone, `--dry-run` plans one of them alone. There is no "plan both":
+# the upload reads the workspace as it is on the disk, and a generation plan is
+# a generation that has not happened yet, so a plan of the two together would
+# describe a state that never exists
+STEP_GENERATE = 'generate'
+STEP_UPLOAD = 'upload'
+STEPS = (STEP_GENERATE, STEP_UPLOAD)
+
+
+class RunSteps:
+    """
+    What one run of a config does: which step runs, or which step only plans.
+
+    The two steps are independent on purpose: a workspace can be generated
+    without publishing it, and a generation can be published by a machine that
+    did not generate it (see publish.upload.GenerationRun). The plan of a step
+    reads its inputs and writes nothing, the run of one writes.
+
+    The two arguments are exclusive: `--action` runs a step for real, `--dry_run`
+    only plans it, and asking for both in the same run is a mistake of the
+    caller, refused here rather than interpreted. A plan names one step as well:
+    the upload reads the workspace the disk holds, so a plan of an upload over a
+    generation that is only planned would report a generation that does not
+    exist.
+
+    Attributes:
+        action (str): '' for both steps, or the one step that runs
+        dry_run (str): '' for no plan, or the one step that only plans
+    """
+
+    def __init__(self, action='', dry_run=''):
+        """
+        Args:
+            action (str): '' for both steps, or one of STEPS. Defaults to ''
+            dry_run (str): '' for no plan, or one of STEPS. Defaults to ''
+
+        Raises:
+            ValueError: If a value is unknown, or both are set
+        """
+        if action and action not in STEPS:
+            raise ValueError(f'Unknown action "{action}", expected one of {STEPS}')
+        if dry_run and dry_run not in STEPS:
+            raise ValueError(f'Unknown dry run "{dry_run}", expected one of {STEPS}')
+        if action and dry_run:
+            raise ValueError(
+                f'--action "{action}" runs a step and --dry-run "{dry_run}" plans one: '
+                f'one run does one of the two')
+        self.action = action
+        self.dry_run = dry_run
+
+    def __repr__(self):
+        return f'<RunSteps action={self.action!r} dry_run={self.dry_run!r}>'
+
+    def __eq__(self, other):
+        if not isinstance(other, RunSteps):
+            return NotImplemented
+        return (self.action, self.dry_run) == (other.action, other.dry_run)
+
+    def runs(self, step):
+        """
+        Whether a step does its work in this run.
+
+        Args:
+            step (str): STEP_GENERATE or STEP_UPLOAD
+
+        Returns:
+            bool: True when the step runs for real
+        """
+        if self.dry_run:
+            return False
+        return self.action in ('', step)
+
+    def plans(self, step):
+        """
+        Whether a step only reports what it would do.
+
+        Args:
+            step (str): STEP_GENERATE or STEP_UPLOAD
+
+        Returns:
+            bool: True when the step plans
+        """
+        return self.dry_run == step
+
+    def skips(self, step):
+        """
+        Whether a step is left out of this run entirely.
+
+        Args:
+            step (str): STEP_GENERATE or STEP_UPLOAD
+
+        Returns:
+            bool: True when the step neither runs nor plans
+        """
+        return not self.runs(step) and not self.plans(step)
+
+
 # the Type field of the two config models. The text is declared once, so the
 # help comments of the two templates say the same thing
 ConfigTypeField = Annotated[ConfigType, Meta(extra={"help": [

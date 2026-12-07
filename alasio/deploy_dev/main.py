@@ -52,7 +52,7 @@ from alasio.deploy_dev.git_over_cdn.repo_latest import LATEST_FILE as GIT_LATEST
 from alasio.deploy_dev.git_over_cdn.run import GitOverCdnRun
 from alasio.deploy_dev.pack_server.gate import RunDirError, check_run_dir
 from alasio.deploy_dev.pack_server.model import (
-    CONFIG_FOLDER, TEMPLATE_PREFIX, ConfigError, PackRepoConfig, read_config_type
+    CONFIG_FOLDER, STEPS, TEMPLATE_PREFIX, ConfigError, PackRepoConfig, RunSteps, read_config_type
 )
 from alasio.deploy_dev.pack_server.publish.lock import ChannelLock
 from alasio.deploy_dev.pack_server.repo_base import PACK_FOLDER, PACKREPO_FOLDER
@@ -340,7 +340,7 @@ class DeployServer:
             raise ConfigError(f'Unknown config Type "{kind}"') from None
         return run_class
 
-    async def run_config(self, file, kind, config, dry_run=False):
+    async def run_config(self, file, kind, config, steps=None):
         """
         Run one config on the run of its Type, under the lock of its channel.
 
@@ -356,12 +356,13 @@ class DeployServer:
             kind (str): 'pack' or 'git', the Type the file declares
             config (PackRepoConfig | GitOverCdnConfig): The reader of the file,
                 already read by configs
-            dry_run (bool): Generate nothing, print the plan. Defaults to False
+            steps (RunSteps): Which steps run, which only plan. Defaults to
+                None, every step runs
 
         Returns:
             LatestInfo | list[UploadResult] | None: What the run returns: the
                 barrier of a git config, the publication results of a pack
-                config, None on a dry run
+                config, None when the steps of the call returned nothing
 
         Raises:
             ChannelBusy: If another run holds the lock of the channel
@@ -371,7 +372,7 @@ class DeployServer:
         runner = self.runner_class(kind)(client=self.client)
         workspace = config.data.workspace_name
         async with ChannelLock(workspace).alocked():
-            return await runner.run_config(config, dry_run=dry_run)
+            return await runner.run_config(config, steps=steps)
 
     @staticmethod
     def write_template():
@@ -386,7 +387,7 @@ class DeployServer:
         PackRepoConfig.write_template()
         GitOverCdnConfig.write_template()
 
-    async def run(self, files=None, dry_run=False):
+    async def run(self, files=None, steps=None):
         """
         Run every config of the run directory, on the run of its Type.
 
@@ -403,7 +404,8 @@ class DeployServer:
         Args:
             files (Iterable[str]): Config files of the call, None for every
                 config of the run directory. Defaults to None
-            dry_run (bool): Generate nothing, publish nothing. Defaults to False
+            steps (RunSteps): Which steps run, which only plan. Defaults to
+                None, every step runs
 
         Returns:
             list: What each config returned, in the order of the run
@@ -439,7 +441,7 @@ class DeployServer:
             with logger.log_file(config_log_name(file)):
                 logger.hr(f'Running {kind} config "{file}"', level=0)
                 try:
-                    results.append(await self.run_config(file, kind, config, dry_run=dry_run))
+                    results.append(await self.run_config(file, kind, config, steps=steps))
                 except ConfigError:
                     # a value the operator has to edit: the other configs are not
                     # run, a retry would fail on the same line
@@ -538,8 +540,15 @@ def build_parser():
         help='run directory, default to env.PROJECT_ROOT',
     )
     parser.add_argument(
-        '--dry-run', action='store_true',
-        help='generate nothing and upload nothing, print the plan of every config',
+        '--action', choices=STEPS, default='',
+        help="run one step alone: 'generate' writes the workspace, 'upload' publishes "
+             'the generation the workspace holds. Without it both steps run',
+    )
+    parser.add_argument(
+        '--dry-run', default='', choices=STEPS,
+        help="plan one step instead of running it, and write nothing: 'generate' reports "
+             "what the workspace would become, 'upload' what the mirror would receive from "
+             'the workspace on the disk',
     )
     parser.add_argument(
         '--host', default=None,
@@ -560,7 +569,7 @@ def parse_args(argv=None):
         argv (list[str]): Arguments of the call, sys.argv[1:] by default
 
     Returns:
-        argparse.Namespace: command, root, dry_run, host and port
+        argparse.Namespace: command, root, steps, host and port
 
     Raises:
         SystemExit: If the arguments are invalid
@@ -570,11 +579,18 @@ def parse_args(argv=None):
     if args.command == 'run':
         if args.host is not None or args.port is not None:
             parser.error('--host and --port are the arguments of serve')
+        if args.action and args.dry_run:
+            parser.error(
+                f'--action {args.action} runs a step and --dry-run {args.dry_run} plans '
+                f'one: one run does one of the two')
         args.host = SERVE_HOST
         args.port = SERVE_PORT
+        args.steps = RunSteps(action=args.action, dry_run=args.dry_run)
     else:
         if args.dry_run:
             parser.error('--dry-run is the argument of run')
+        if args.action:
+            parser.error('--action is the argument of run')
         args.host = SERVE_HOST if args.host is None else args.host
         args.port = SERVE_PORT if args.port is None else args.port
     return args
@@ -619,7 +635,7 @@ def main(argv=None):
             raise SystemExit(2) from None
         return
     try:
-        trio.run(functools.partial(server.run, dry_run=args.dry_run))
+        trio.run(functools.partial(server.run, steps=args.steps))
     except ConfigError as e:
         # a value the operator has to edit: no retry can fix it
         logger.error(stringify_event(e))

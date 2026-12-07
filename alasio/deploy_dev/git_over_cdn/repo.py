@@ -147,6 +147,44 @@ class Repo:
         RepoPack(self.base, self._pack_tool()).run()
         self._generated = True
 
+    def plan(self):
+        """
+        Report what run() would keep and build, and write nothing.
+
+        The clone is an input, so this reads it (the caller cloned it) and the
+        answer is exact for the packs of the version pairs: kept() is the same
+        check run() makes, on the same zip, so the two cannot disagree. Nothing
+        under the workspace is written and no git command builds a pack.
+
+        Returns:
+            tuple[list[str], list[str]]: (kept, missing) old versions of the
+                window, newest first
+
+        Raises:
+            RunDirError: If env.PROJECT_ROOT is not a run directory
+            GitPackError: If git fails on a pair
+        """
+        check_run_dir()
+        base = self.base
+        latest = base.latest_commit
+        lookback = base.lookback_commit
+        pack = RepoPack(base, self._pack_tool())
+        logger.info(
+            f'Plan of update packs for "{base.workspace.name}": '
+            f'{len(lookback)} versions, latest={latest}')
+        kept = []
+        missing = []
+        for index, old in enumerate(lookback, start=1):
+            exists = pack.kept(old)
+            (kept if exists else missing).append(old)
+            logger.info(
+                f'[{index}/{len(lookback)}] '
+                f'{"Kept" if exists else "Build"}: {old}')
+        logger.info(
+            f'Plan of update packs for "{base.workspace.name}": '
+            f'{len(kept)} kept, {len(missing)} to build')
+        return kept, missing
+
     def commit(self):
         """
         Write the info, the manifest and the barrier, then clean by touch.

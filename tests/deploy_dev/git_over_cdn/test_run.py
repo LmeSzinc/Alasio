@@ -21,7 +21,7 @@ import trio
 import alasio.deploy_dev.git_over_cdn.run as git_run
 from alasio.deploy_dev.git_over_cdn.model import GitOverCdnConfig
 from alasio.deploy_dev.git_over_cdn.run import GitOverCdnRun
-from alasio.deploy_dev.pack_server.model import ConfigError
+from alasio.deploy_dev.pack_server.model import STEP_GENERATE, STEP_UPLOAD, ConfigError, RunSteps
 from alasio.ext import env
 from alasio.logger import logger
 
@@ -139,14 +139,19 @@ def stub_generate(monkeypatch, calls):
     """
 
     def fake(config):
-        calls.append(config)
+        calls.append(('generate', config))
 
         return SimpleNamespace(
             base=SimpleNamespace(workspace=env.PROJECT_ROOT.joinpath('pack').joinpath(CHANNEL)),
             latest=SimpleNamespace(info=INFO),
         )
 
+    def plan(config):
+        calls.append(('plan', config))
+        return [], []
+
     monkeypatch.setattr(git_run, '_generate', fake)
+    monkeypatch.setattr(git_run, '_plan', plan)
     return calls
 
 
@@ -166,26 +171,6 @@ def run(awaitable):
 class TestRunConfig:
     """Generate one config, from the object the caller read."""
 
-    def test_a_config_is_generated_then_published(self, fs, run_dir, monkeypatch, fake_run):
-        """The record of the generation reaches the publication of the config."""
-        write_config(run_dir, config_content(REMOTES))
-        calls = stub_generate(monkeypatch, [])
-        config = read_config(run_dir)
-        client = object()
-
-        result = run(GitOverCdnRun(client=client).run_config(config))
-
-        assert result == INFO
-        assert calls == [config]
-        assert len(fake_run) == 1
-        publication = fake_run[0]
-        assert publication.workspace == env.PROJECT_ROOT.joinpath('pack').joinpath(CHANNEL)
-        assert publication.remotes == config.data.Publish
-        assert publication.latest.info == INFO
-        assert publication.client is client
-        assert publication.source == config.file
-        assert publication.dry_runs == [False]
-
     def test_a_config_that_publishes_nowhere(self, fs, run_dir, monkeypatch, fake_run):
         """An empty Publish map is generation and a publication of nothing."""
         write_config(run_dir, config_content())
@@ -193,20 +178,22 @@ class TestRunConfig:
         config = read_config(run_dir)
 
         assert run(GitOverCdnRun().run_config(config)) == INFO
-        assert calls == [config]
+        assert calls == [('generate', config)]
         assert fake_run[0].remotes == {}
         assert fake_run[0].dry_runs == [False]
 
-    def test_a_dry_run_generates_nothing(self, fs, run_dir, monkeypatch, fake_run):
-        """A dry run prints the plan and leaves the workspace alone."""
+    def test_a_plan_of_an_upload_without_a_generation(self, fs, run_dir, monkeypatch, fake_run):
+        """A planned upload of a workspace that has no barrier is skipped, not failed."""
         write_config(run_dir, config_content(REMOTES))
         calls = stub_generate(monkeypatch, [])
         config = read_config(run_dir)
         with logger.mock_capture_writer() as capture:
-            assert run(GitOverCdnRun().run_config(config, dry_run=True)) is None
+            result = run(GitOverCdnRun().run_config(
+                config, steps=RunSteps(dry_run=STEP_UPLOAD)))
+        assert result is None
         assert calls == []
         assert fake_run == []
-        assert 'dry run, the generation is skipped' in capture.concat()
+        assert 'the workspace holds no barrier, the upload is skipped' in capture.concat()
 
     def test_a_pack_config_is_refused(self, fs, run_dir, monkeypatch):
         """A file that does not declare this Type is not read by this reader."""
@@ -220,3 +207,123 @@ class TestRunConfig:
         """The entry of the run directory lists the config folder; the run takes one config."""
         assert not hasattr(GitOverCdnRun, 'iter_config')
         assert not hasattr(GitOverCdnRun, 'run')
+
+
+def write_barrier(workspace):
+    """
+    Write the barrier of a generation that an earlier run made.
+
+    Args:
+        workspace (str): Folder of the workspace
+    """
+    workspace.makedirs(exist_ok=True)
+    workspace.joinpath('latest.json').atomic_write(
+        b'{"commit":"c2","time":"2020-09-13 12:26:40"}')
+
+
+class TestTheFiveRuns:
+    """The five things one call can be, each with the whole log it writes.
+
+    The generation and the publication are stubbed, so the log is the one the
+    run adds around them: each step of the publication writes its own lines
+    (see pack_server/publish).
+    """
+
+    def test_the_whole_flow(self, fs, run_dir, monkeypatch, fake_run):
+        """No argument: the generation, then the publication of its record."""
+        write_config(run_dir, config_content(REMOTES))
+        calls = stub_generate(monkeypatch, [])
+        config = read_config(run_dir)
+        client = object()
+        with logger.mock_capture_writer() as capture:
+            result = run(GitOverCdnRun(client=client).run_config(config))
+        assert calls == [('generate', config)]
+        assert capture.concat() == """\
+============================================= GENERATE =============================================
+INFO | GENERATE
+"""
+        assert result == INFO
+        assert len(fake_run) == 1
+        publication = fake_run[0]
+        assert publication.workspace == env.PROJECT_ROOT.joinpath('pack').joinpath(CHANNEL)
+        assert publication.remotes == config.data.Publish
+        assert publication.latest.info == INFO
+        assert publication.client is client
+        assert publication.source == config.file
+        assert publication.dry_runs == [False]
+
+    def test_the_generation_alone(self, fs, run_dir, monkeypatch, fake_run):
+        """--action=generate writes the workspace, and publishes nothing."""
+        write_config(run_dir, config_content(REMOTES))
+        calls = stub_generate(monkeypatch, [])
+        config = read_config(run_dir)
+        with logger.mock_capture_writer() as capture:
+            result = run(GitOverCdnRun().run_config(
+                config, steps=RunSteps(action=STEP_GENERATE)))
+        assert calls == [('generate', config)]
+        assert capture.concat() == f"""\
+============================================= GENERATE =============================================
+INFO | GENERATE
+INFO | Config "{config.file}": the upload is skipped
+"""
+        assert result == INFO
+        assert fake_run == []
+
+    def test_the_upload_alone(self, fs, run_dir, monkeypatch, fake_run):
+        """--action=upload publishes the workspace the disk holds, and generates nothing."""
+        write_config(run_dir, config_content(REMOTES))
+        workspace = env.PROJECT_ROOT.joinpath('pack').joinpath(CHANNEL)
+        write_barrier(workspace)
+        calls = stub_generate(monkeypatch, [])
+        config = read_config(run_dir)
+        with logger.mock_capture_writer() as capture:
+            result = run(GitOverCdnRun().run_config(
+                config, steps=RunSteps(action=STEP_UPLOAD)))
+        assert calls == []
+        assert capture.concat() == f"""\
+INFO | Config "{config.file}": the generation is skipped
+"""
+        assert result.commit == 'c2'
+        assert len(fake_run) == 1
+        assert fake_run[0].workspace == workspace
+        assert fake_run[0].latest.version == 'c2'
+        assert fake_run[0].dry_runs == [False]
+
+    def test_the_plan_of_the_generation(self, fs, run_dir, monkeypatch, fake_run):
+        """--dry-run=generate reports the generation, and writes nothing."""
+        write_config(run_dir, config_content(REMOTES))
+        calls = stub_generate(monkeypatch, [])
+        config = read_config(run_dir)
+        with logger.mock_capture_writer() as capture:
+            result = run(GitOverCdnRun().run_config(
+                config, steps=RunSteps(dry_run=STEP_GENERATE)))
+        assert calls == [('plan', config)]
+        assert capture.concat() == f"""\
+============================================= GENERATE =============================================
+INFO | GENERATE
+INFO | Config "{config.file}": the generation is planned, nothing is written
+INFO | Config "{config.file}": the upload is skipped
+"""
+        assert result is None
+        assert fake_run == []
+
+    def test_the_plan_of_the_upload(self, fs, run_dir, monkeypatch, fake_run):
+        """--dry-run=upload reports the publication, and sends nothing."""
+        write_config(run_dir, config_content(REMOTES))
+        workspace = env.PROJECT_ROOT.joinpath('pack').joinpath(CHANNEL)
+        write_barrier(workspace)
+        calls = stub_generate(monkeypatch, [])
+        config = read_config(run_dir)
+        with logger.mock_capture_writer() as capture:
+            result = run(GitOverCdnRun().run_config(
+                config, steps=RunSteps(dry_run=STEP_UPLOAD)))
+        assert calls == []
+        assert capture.concat() == f"""\
+INFO | Config "{config.file}": the generation is skipped
+INFO | Config "{config.file}": the upload is planned, nothing is written
+"""
+        assert result.commit == 'c2'
+        assert len(fake_run) == 1
+        assert fake_run[0].workspace == workspace
+        assert fake_run[0].latest.version == 'c2'
+        assert fake_run[0].dry_runs == [True]

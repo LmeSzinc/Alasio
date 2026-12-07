@@ -1,5 +1,5 @@
 """
-One config of the pack server: generate its packs, then publish them.
+One config of the pack server: generate its workspace, then publish it.
 
 This module knows nothing about the config folder: the entry of the run
 directory lists it, reads each file into a `PackRepoConfig` and hands one config
@@ -10,14 +10,14 @@ on the Type filter.
 The two halves are independent steps: the generation writes the workspace and
 `UploadRun` mirrors it, and running them apart is how a generation ends up on
 the disk but not on the mirror, or how an operator publishes a workspace a
-generator is still writing. `PackRun` chains them, for one config:
+generator is still writing. `RunSteps` says which of them this call does:
 
     config    ->  PackRepoConfig              # read by the caller
     clone     ->  PackRepo
     generate  ->  Repo.run() + Repo.commit()   # writes latest.pack last
     publish   ->  UploadRun.run()              # mirrors the workspace
 
-The two halves hold the exclusive lock of the channel for the whole of them: a
+Both halves hold the exclusive lock of the channel for the whole of them: a
 second run of the same channel is refused (ChannelBusy) instead of reading a
 workspace halfway through its replacement, see publish/lock.py. The lock is
 taken by the caller, around `run_config()`.
@@ -42,7 +42,7 @@ from datetime import datetime
 
 import trio
 
-from alasio.deploy_dev.pack_server.model import require_valid
+from alasio.deploy_dev.pack_server.model import STEP_GENERATE, STEP_UPLOAD, RunSteps, require_valid
 from alasio.deploy_dev.pack_server.pack_repo import PackRepo
 from alasio.deploy_dev.pack_server.publish.upload import UploadRun
 from alasio.deploy_dev.pack_server.repo import Repo
@@ -93,9 +93,9 @@ class PackRun:
         """
         self.client = client
 
-    async def run_config(self, config, remotes=None, dry_run=False):
+    async def run_config(self, config, remotes=None, steps=None):
         """
-        Generate the workspace of one config, then publish it.
+        Do the steps of one config that this call asks for.
 
         The config is read by the caller: the entry of the run directory lists
         the config folder, reads each file once and hands the object over. The
@@ -104,34 +104,80 @@ class PackRun:
         of the same channel must neither generate it halfway through the upload
         nor upload it halfway through the generation, see publish/lock.py.
 
-        The generation runs in a worker thread: it is a long chain of git,
-        subprocess and file IO, and the event loop of the publication has
-        nothing to do while it runs.
+        Each step runs in a worker thread: it is a long chain of git, subprocess
+        and file IO, and the event loop of the publication has nothing to do
+        while it runs.
 
         Args:
             config (PackRepoConfig): The config of the repo, already read
             remotes (Iterable[str]): Remote names of the call, None for every
                 remote of the config. Defaults to None
-            dry_run (bool): Generate nothing, print the publication plan.
-                Defaults to False
+            steps (RunSteps): Which steps run, which only plan. Defaults to
+                None, every step runs
 
         Returns:
-            list[UploadResult]: The publication result of every remote
+            list[UploadResult] | None: The publication result of every remote,
+                None when the upload step was not run
 
         Raises:
             ConfigError: If the config or a remote is not usable
             PublishRunError: If at least one remote failed
             ValueError: If the config cannot be packed
         """
+        steps = steps or RunSteps()
         # the run must not publish the defaults a typo fell back to
         require_valid(config)
+        latest = await self._generate(config, steps)
+        return await self._upload(config, remotes, steps, latest)
+
+    async def _generate(self, config, steps):
+        """
+        Do the generate step of one config, or its plan.
+
+        Args:
+            config (PackRepoConfig): The config of the repo
+            steps (RunSteps): Which steps run, which only plan
+
+        Returns:
+            RepoLatest | None: The record of the generation this call made, None
+                when the step did not run
+        """
+        if steps.plans(STEP_GENERATE):
+            logger.hr('Generate', level=1)
+            logger.info(f'Config "{config.file}": the generation is planned, nothing is written')
+            await trio.to_thread.run_sync(_plan, config)
+            return None
+        if steps.skips(STEP_GENERATE):
+            logger.info(f'Config "{config.file}": the generation is skipped')
+            return None
         logger.hr('Generate', level=1)
-        if dry_run:
-            logger.info(f'Config "{config.file}": dry run, the generation is skipped')
-        else:
-            await trio.to_thread.run_sync(_generate, config)
-        return await UploadRun(config, client=self.client).run(
-            remotes=remotes, dry_run=dry_run)
+        gen = await trio.to_thread.run_sync(_generate, config)
+        return gen.latest
+
+    async def _upload(self, config, remotes, steps, latest):
+        """
+        Do the upload step of one config, or its plan.
+
+        Args:
+            config (PackRepoConfig): The config of the repo
+            remotes (Iterable[str]): Remote names of the call
+            steps (RunSteps): Which steps run, which only plan
+            latest (RepoLatest | None): The record of the generation of this
+                call, None when the step did not run: the upload then reads the
+                barrier the workspace holds
+
+        Returns:
+            list[UploadResult] | None: The result of every remote, None when the
+                step was not asked for
+        """
+        if steps.skips(STEP_UPLOAD):
+            logger.info(f'Config "{config.file}": the upload is skipped')
+            return None
+        plan = steps.plans(STEP_UPLOAD)
+        if plan:
+            logger.info(f'Config "{config.file}": the upload is planned, nothing is written')
+        return await UploadRun(config, latest=latest, client=self.client).run(
+            remotes=remotes, dry_run=plan)
 
 
 def _generate(config):
@@ -140,6 +186,9 @@ def _generate(config):
 
     Args:
         config (PackRepoConfig): The config of the repo
+
+    Returns:
+        Repo: The generation, its latest is the record of the barrier
 
     Raises:
         ValueError: If the repo of the config cannot be packed
@@ -151,3 +200,21 @@ def _generate(config):
     # generation whose barrier is written, and the leftover files of the
     # previous version stay on the disk until it is
     gen.commit()
+    return gen
+
+
+def _plan(config):
+    """
+    Report what the generation of one config would do, and write nothing.
+
+    Args:
+        config (PackRepoConfig): The config of the repo
+
+    Returns:
+        dict: What Repo.plan() reports
+
+    Raises:
+        ValueError: If the repo of the config cannot be read
+    """
+    repo = PackRepo(config.data).run()
+    return Repo(repo, config.data).plan()

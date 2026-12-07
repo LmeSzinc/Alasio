@@ -14,7 +14,8 @@ from msgspecerror import ErrorType
 from alasio.deploy_dev.pack_server import model
 from alasio.deploy_dev.pack_server.gate import RunDirError, check_run_dir
 from alasio.deploy_dev.pack_server.model import (
-    ConfigError, EnvConfig, LookbackConfig, PackRepoConfig, PackRepoModel, RepoConfig
+    STEP_GENERATE, STEP_UPLOAD, STEPS, ConfigError, EnvConfig, LookbackConfig, PackRepoConfig, PackRepoModel,
+    RepoConfig, RunSteps
 )
 from alasio.ext import env
 from alasio.ext.file.yamlconfig import ANY_KEY, build_help_map
@@ -619,6 +620,75 @@ def read_text(file):
     """
     with open(file, encoding='utf-8') as f:
         return f.read()
+
+
+class TestRunSteps:
+    """Which steps a call runs, which it plans, which it leaves out."""
+
+    def test_no_argument_runs_both_steps(self):
+        """The plain run is the whole flow."""
+        steps = RunSteps()
+
+        assert [steps.runs(step) for step in STEPS] == [True, True]
+        assert [steps.plans(step) for step in STEPS] == [False, False]
+        assert [steps.skips(step) for step in STEPS] == [False, False]
+
+    @pytest.mark.parametrize('action, runs', [
+        (STEP_GENERATE, [True, False]),
+        (STEP_UPLOAD, [False, True]),
+    ])
+    def test_an_action_runs_one_step(self, action, runs):
+        """--action runs the step it names and leaves the other one out."""
+        steps = RunSteps(action=action)
+
+        assert [steps.runs(step) for step in STEPS] == runs
+        assert [steps.plans(step) for step in STEPS] == [False, False]
+        assert [steps.skips(step) for step in STEPS] == [not run for run in runs]
+
+    @pytest.mark.parametrize('dry_run, plans', [
+        (STEP_GENERATE, [True, False]),
+        (STEP_UPLOAD, [False, True]),
+    ])
+    def test_a_dry_run_plans_one_step(self, dry_run, plans):
+        """--dry-run plans the step it names, and runs none of them.
+
+        There is no plan of both steps: the upload reads the workspace the disk
+        holds, and a planned generation is a workspace that does not exist yet.
+        """
+        steps = RunSteps(dry_run=dry_run)
+
+        assert [steps.runs(step) for step in STEPS] == [False, False]
+        assert [steps.plans(step) for step in STEPS] == plans
+        assert [steps.skips(step) for step in STEPS] == [not plan for plan in plans]
+
+    def test_a_plan_names_one_step(self):
+        """A plan that names no step, or both, is not a state a run can have."""
+        for dry_run in ('all', 'both', 'generate,upload'):
+            with pytest.raises(ValueError, match='Unknown dry run'):
+                RunSteps(dry_run=dry_run)
+
+    def test_an_action_and_a_dry_run_are_exclusive(self):
+        """A call either runs a step or plans one."""
+        with pytest.raises(ValueError, match='one run does one of the two'):
+            RunSteps(action=STEP_GENERATE, dry_run=STEP_GENERATE)
+
+    @pytest.mark.parametrize('field, value', [
+        ('action', 'publish'),
+        ('action', 'all'),
+        ('dry_run', 'publish'),
+        ('dry_run', 'run'),
+    ])
+    def test_an_unknown_value(self, field, value):
+        """A value outside the steps is a mistake of the caller."""
+        with pytest.raises(ValueError, match='Unknown'):
+            RunSteps(**{field: value})
+
+    def test_the_two_values_are_equal_when_they_name_the_same_work(self):
+        """The CLI compares parsed values, so equality is on the two fields."""
+        assert RunSteps() == RunSteps(action='', dry_run='')
+        assert RunSteps(action=STEP_GENERATE) == RunSteps(action=STEP_GENERATE)
+        assert RunSteps(action=STEP_GENERATE) != RunSteps(action=STEP_UPLOAD)
+        assert RunSteps() != 'run'
 
 
 class TestConfigType:
