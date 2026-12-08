@@ -415,10 +415,10 @@ class TestOrder:
         assert not hasattr(out, 'cleanup')
 
     def test_the_public_interface(self, base):
-        """Two steps, and the record interface both servers share."""
+        """Two steps, the bytes of the info, and the record interface both servers share."""
         steps = {
             name for name in dir(RepoLatest)
             if not name.startswith('_') and callable(getattr(RepoLatest, name))
         }
 
-        assert steps == {'run', 'write_info', 'parse_data', 'barrier_matches'}
+        assert steps == {'run', 'write_info', 'info_data', 'parse_data', 'barrier_matches'}

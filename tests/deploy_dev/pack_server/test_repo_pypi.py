@@ -406,7 +406,12 @@ class TestFlow:
             'c3': requirement('httpx==0.28.1', f'{PROVIDED_URL}/') + LIBRARY_REQUIREMENT,
         }
         with logger.mock_capture_writer() as capture:
-            run_commit(make_provided_repo(requirements), make_config(), mirror.client)
+            gen = RepoFlow(make_provided_repo(requirements), make_config(), client=mirror.client)
+            gen.run()
+            # the generation log belongs to the steps of the flow, this test is
+            # about the index and the removal of the name that left the set
+            capture.clear()
+            gen.commit()
 
         assert not join_path(run_dir, WHEEL_ROOT, 'msgspec').exists()
         assert page_file(run_dir, 'httpx', 'index.html').isfile()
@@ -414,8 +419,39 @@ class TestFlow:
         page = page_file(run_dir, 'index.html').atomic_read_text()
         assert 'msgspec' not in page
         assert 'httpx/0.28.1/' in page
-        assert (f'INFO | Removing stale file: '
-                f'"{page_file(run_dir, "msgspec", "index.html")}"\n') in capture.concat()
+        # the report names every entry relative to the workspace, the key of the
+        # object a mirror would hold, never an absolute path of the machine; the
+        # name that left the set loses its wheels, its cache and its page
+        assert capture.concat() == f"""\
+-------------------------------------------- PIP INDEX ---------------------------------------------
+INFO | PIP INDEX
+INFO | Publishing the pip index pages of "Author_Repo_master": httpx
+INFO | Page exists, skipped: "{page_file(run_dir, 'httpx', 'index.html')}"
+INFO | Write page: "{page_file(run_dir, 'index.html')}"
+INFO | Write page: "{page_file(run_dir, 'flat.html')}"
+------------------------------------------- LATEST PACK --------------------------------------------
+INFO | LATEST PACK
+INFO | Writing latest info: version=c3, "{join_path(run_dir, WORKSPACE, 'packrepo', 'latest.pack')}"
+--------------------------------------------- MANIFEST ---------------------------------------------
+INFO | MANIFEST
+INFO | Manifest of "Author_Repo_master": version=c3, 9 files, 20 private
+INFO | Write local manifest: "{join_path(run_dir, WORKSPACE, '.manifest.json')}"
+INFO | Write manifest: "{join_path(run_dir, WORKSPACE, 'manifest.json')}"
+------------------------------------------- STALE FILES --------------------------------------------
+INFO | STALE FILES
+INFO |   DELETE 1/10  420.00B .wheel_cache/msgspec/0.22.0/index.html
+INFO |   DELETE 2/10   58.00B .wheel_cache/msgspec/0.22.0/msgspec-0.22.0-cp38-cp38-manylinux_2_17_x86_64.whl
+INFO |   DELETE 3/10   46.00B .wheel_cache/msgspec/0.22.0/msgspec-0.22.0-cp38-cp38-win_amd64.whl
+INFO |   DELETE 4/10   58.00B wheel/msgspec/0.22.0/msgspec-0.22.0-cp38-cp38-manylinux_2_17_x86_64.whl
+INFO |   DELETE 5/10   46.00B wheel/msgspec/0.22.0/msgspec-0.22.0-cp38-cp38-win_amd64.whl
+INFO |   DELETE 6/10          .wheel_cache/msgspec/0.22.0  folder
+INFO |   DELETE 7/10          wheel/msgspec/0.22.0  folder
+INFO |   DELETE 8/10  612.00B wheel/msgspec/index.html
+INFO |   DELETE 9/10          .wheel_cache/msgspec  folder
+INFO |   DELETE 10/10          wheel/msgspec  folder
+INFO | Cleaned up "Author_Repo_master": 31 files kept, 10 removed
+INFO | Repo "Author_Repo_master" committed
+"""
 
     def test_no_page_after_the_set_is_empty(self, fs, run_dir, mirror):
         """A version that provides nothing leaves no page of the previous one."""

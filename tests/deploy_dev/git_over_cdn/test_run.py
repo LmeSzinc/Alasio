@@ -8,6 +8,12 @@ object the caller read. The publication itself is tested with a fake store in
 pack_server/publish, against both records; here the question is only whether the
 record of this generation reaches it.
 
+The steps are stubbed for the tests that decide whether a record reaches the
+publication. The matrix of `--action` / `--dry-run` (TestTheFiveRuns) is the one
+place where a whole log is asserted: only the clone is replaced, so the
+generation is the flow of Repo over the mock repo, the publication is the real
+one over the fake COS service, and its transfers are one at a time.
+
 The config folder is listed by the entry of the run directory, not here, and the
 lock of the channel is held by the entry too: see tests/deploy_dev/test_main.py.
 """
@@ -19,11 +25,25 @@ import pytest
 import trio
 
 import alasio.deploy_dev.git_over_cdn.run as git_run
-from alasio.deploy_dev.git_over_cdn.model import GitOverCdnConfig
+from alasio.deploy_dev.git_over_cdn.model import GitOverCdnConfig, GitOverCdnModel
+from alasio.deploy_dev.git_over_cdn.repo import Repo
+from alasio.deploy_dev.git_over_cdn.repo_latest import LATEST_FILE, LatestInfo, RepoLatest
 from alasio.deploy_dev.git_over_cdn.run import GitOverCdnRun
-from alasio.deploy_dev.pack_server.model import STEP_GENERATE, STEP_UPLOAD, ConfigError, RunSteps
+from alasio.deploy_dev.pack_server.model import (
+    STEP_GENERATE, STEP_UPLOAD, ConfigError, LookbackConfig, RepoConfig, RunSteps
+)
 from alasio.ext import env
+from alasio.ext.file.yamlconfig import YamlConfig
+from alasio.git.mock.mock_repo import MockGitRepo
 from alasio.logger import logger
+from tests.deploy_dev.git_over_cdn.test_repo_pack import FixedTool, make_pair
+from tests.deploy_dev.pack_server.publish import conftest as publish_fixtures
+from tests.deploy_dev.pack_server.publish.conftest import REMOTE, make_remote
+
+# the fixtures of the fake service belong to the publish package of the pack
+# server: the store is layout-agnostic, so they serve this flow as they are
+credentials_env = publish_fixtures.credentials_env
+fake_cos = publish_fixtures.fake_cos
 
 pytestmark = [
     pytest.mark.parallel,
@@ -32,8 +52,9 @@ pytestmark = [
 FILE = 'LmeSzinc_AzurLaneAutoScript_master.yaml'
 CHANNEL = 'LmeSzinc_AzurLaneAutoScript_master'
 
-# the value a record of a fake generation answers
-INFO = 'info of the generation'
+# the value the barrier of a fake generation carries
+COMMIT = 'c2'
+INFO = LatestInfo(commit=COMMIT, time='2020-09-13 12:26:40')
 
 
 def config_content(remotes=''):
@@ -63,6 +84,43 @@ Publish:
     Bucket: alasio-1250000000
     Region: ap-guangzhou
 """
+
+# committer time of the mock commits of the whole-flow test, 2020-09-13 12:26:40
+COMMIT_TIME = 1600000000
+
+
+def make_mock_repo():
+    """
+    Build a mock repo of two commits on master, c1 is the latest.
+
+    Returns:
+        MockGitRepo: The repo
+    """
+    repo = MockGitRepo()
+    parent = None
+    for index in range(2):
+        sha1 = f'c{index}'
+        repo.register_commit(
+            sha1, parents=[parent] if parent is not None else None,
+            author_time=COMMIT_TIME - 20 + index * 10, author_tz=0)
+        parent = sha1
+    repo.register_branch('master', parent)
+    repo.register_head(parent)
+    return repo
+
+
+def write_model_config(run_dir, model, name=FILE):
+    """
+    Write the config of a run from the model, the way the entry reads it.
+
+    Args:
+        run_dir (str): Run directory
+        model (GitOverCdnModel): The config to write
+        name (str): File name in the config folder. Defaults to FILE
+    """
+    folder = f'{run_dir}/config'
+    os.makedirs(folder, exist_ok=True)
+    YamlConfig(f'{folder}/{name}', model=GitOverCdnModel).write_data(model)
 
 
 def write_config(run_dir, content, name=FILE):
@@ -126,9 +184,25 @@ def fake_run(monkeypatch):
     return FakeRun.calls
 
 
+def write_barrier(workspace):
+    """
+    Write the barrier of a generation that an earlier run made.
+
+    Args:
+        workspace (str | PathStr): Folder of the workspace
+    """
+    workspace.makedirs(exist_ok=True)
+    workspace.joinpath(LATEST_FILE).atomic_write(
+        b'{"commit":"c2","time":"2020-09-13 12:26:40"}')
+
+
 def stub_generate(monkeypatch, calls):
     """
-    Replace the generation of a config with one that answers a fake generation.
+    Replace the generation of a config with one that writes a fixed generation.
+
+    The stub writes the barrier of a version, the one file the run reads of a
+    generation it made itself, and answers the record of it: the record a real
+    generation hands over is the same object, read back from the same file.
 
     Args:
         monkeypatch (pytest.MonkeyPatch): The fixture of the test
@@ -140,10 +214,12 @@ def stub_generate(monkeypatch, calls):
 
     def fake(config):
         calls.append(('generate', config))
+        workspace = env.PROJECT_ROOT.joinpath('pack').joinpath(CHANNEL)
+        write_barrier(workspace)
 
         return SimpleNamespace(
-            base=SimpleNamespace(workspace=env.PROJECT_ROOT.joinpath('pack').joinpath(CHANNEL)),
-            latest=SimpleNamespace(info=INFO),
+            base=SimpleNamespace(workspace=workspace),
+            latest=RepoLatest(workspace.joinpath(LATEST_FILE)),
         )
 
     def plan(config):
@@ -193,7 +269,11 @@ class TestRunConfig:
         assert result is None
         assert calls == []
         assert fake_run == []
-        assert 'the workspace holds no barrier, the upload is skipped' in capture.concat()
+        assert capture.concat() == f"""\
+INFO | Config "{config.file}": the generation is skipped
+INFO | Config "{config.file}": the upload is planned, nothing is written
+WARNING | Config "{config.file}": the workspace holds no barrier, the upload is skipped
+"""
 
     def test_a_pack_config_is_refused(self, fs, run_dir, monkeypatch):
         """A file that does not declare this Type is not read by this reader."""
@@ -209,121 +289,245 @@ class TestRunConfig:
         assert not hasattr(GitOverCdnRun, 'run')
 
 
-def write_barrier(workspace):
+def model_of():
     """
-    Write the barrier of a generation that an earlier run made.
+    The config of the whole-flow tests: the mock repo, one lookback version.
+
+    The publication runs one transfer in flight, so the lines of its report come
+    in the order of the manifest and a whole log can be asserted line by line.
+
+    Returns:
+        GitOverCdnModel: The config
+    """
+    return GitOverCdnModel(
+        Repo=RepoConfig(
+            Remote='https://github.com/LmeSzinc/AzurLaneAutoScript',
+            Author='LmeSzinc', Repo='AzurLaneAutoScript', Branch='master'),
+        Lookback=LookbackConfig(MaxCommitCount=2, MaxCommitDay=0, MaxTagCount=0, MaxTagDay=0),
+        Publish={REMOTE: make_remote(Concurrency=1)},
+    )
+
+
+def workspace_of():
+    """
+    The workspace of the config of the tests: {run directory}/pack/{channel}
+
+    Returns:
+        PathStr: Absolute path of the folder
+    """
+    return env.PROJECT_ROOT.joinpath('pack').joinpath(CHANNEL)
+
+
+def real_generation(monkeypatch):
+    """
+    Replace the clone with the mock repo, and keep both steps of it real.
+
+    The clone is the one step a test cannot run, it reaches the network: the
+    generation of the config is then the flow of Repo over the mock repo, and
+    its plan is the plan of the same flow, so the log of a run is the log of
+    the real thing. The pack bytes are fixed, so a whole log is stable.
 
     Args:
-        workspace (str): Folder of the workspace
+        monkeypatch (pytest.MonkeyPatch): The fixture of the test
     """
-    workspace.makedirs(exist_ok=True)
-    workspace.joinpath('latest.json').atomic_write(
-        b'{"commit":"c2","time":"2020-09-13 12:26:40"}')
+
+    def generate(config):
+        gen = Repo(make_mock_repo(), config.data, tool=FixedTool(*make_pair()))
+        gen.run()
+        gen.commit()
+        return gen
+
+    def plan(config):
+        return Repo(make_mock_repo(), config.data, tool=FixedTool(*make_pair())).plan()
+
+    monkeypatch.setattr(git_run, '_generate', generate)
+    monkeypatch.setattr(git_run, '_plan', plan)
+
+
+def generate_workspace(config):
+    """
+    Write the generation of the config before the call under test.
+
+    Args:
+        config (GitOverCdnConfig): The config of the repo
+
+    Returns:
+        Repo: The flow that ran
+    """
+    gen = Repo(make_mock_repo(), config.data, tool=FixedTool(*make_pair()))
+    gen.run()
+    gen.commit()
+    return gen
+
+
+def generation_log(config, workspace):
+    """
+    The log of one generation, the whole flow of Repo.
+
+    Args:
+        config (GitOverCdnConfig): The config the run read
+        workspace (PathStr): Folder of the workspace
+
+    Returns:
+        str: The log, one line per file the flow writes
+    """
+    return f"""\
+============================================= GENERATE =============================================
+INFO | GENERATE
+------------------------------------------- UPDATE PACKS -------------------------------------------
+INFO | UPDATE PACKS
+INFO | Generating update packs of "{CHANNEL}": 1 versions, latest=c1
+INFO |   BUILD 1/1          c1/c0.zip
+INFO | Writing update pack: c0 -> c1, "{workspace}/c1/c0.zip"
+INFO | Update packs of "{CHANNEL}" generated: 1 versions, 0 kept, 1 built, latest=c1
+------------------------------------------- VERSION INFO -------------------------------------------
+INFO | VERSION INFO
+INFO | Writing version info of "{CHANNEL}": 1 update packs, "{workspace}/c1/info.json"
+--------------------------------------------- MANIFEST ---------------------------------------------
+INFO | MANIFEST
+INFO | Manifest of "{CHANNEL}": version=c1, 3 files, 0 private
+INFO | Write local manifest: "{workspace}/.manifest.json"
+INFO | Write manifest: "{workspace}/manifest.json"
+------------------------------------------- LATEST INFO --------------------------------------------
+INFO | LATEST INFO
+INFO | Writing latest info: commit=c1, "{workspace}/latest.json"
+------------------------------------------- STALE FILES --------------------------------------------
+INFO | STALE FILES
+INFO | Cleaned up "{CHANNEL}": 5 files kept, 0 removed
+INFO | Repo "{CHANNEL}" committed
+INFO | Config "{config.file}": the generation is done, version=c1
+"""
+
+
+def generation_plan_log(config, workspace):
+    """
+    The log of one plan of a generation, the whole plan of Repo.
+
+    Args:
+        config (GitOverCdnConfig): The config the run read
+        workspace (PathStr): Folder of the workspace
+
+    Returns:
+        str: The log, one line per entry the plan names
+    """
+    return f"""\
+============================================= GENERATE =============================================
+INFO | GENERATE
+INFO | Config "{config.file}": the generation is planned, nothing is written
+------------------------------------------- UPDATE PACKS -------------------------------------------
+INFO | UPDATE PACKS
+INFO | Plan of update packs for "{CHANNEL}": 1 versions, latest=c1
+INFO |   BUILD 1/1          c1/c0.zip
+INFO | Plan of update packs for "{CHANNEL}": 0 kept, 1 to build
+--------------------------------------------- RECORDS ----------------------------------------------
+INFO | RECORDS
+INFO |   WOULD WRITE 1/4          c1/info.json
+INFO |   WOULD WRITE 2/4          .manifest.json  local
+INFO |   WOULD WRITE 3/4          manifest.json
+INFO |   WOULD WRITE 4/4          latest.json  barrier
+------------------------------------------- STALE FILES --------------------------------------------
+INFO | STALE FILES
+INFO | Plan of stale files for "{CHANNEL}": nothing to remove
+"""
+
+
+def upload_log():
+    """
+    The log of one publication, the real flow over the fake COS service.
+
+    Returns:
+        str: The log, one line per key the mirror receives
+    """
+    return f"""\
+============================================== UPLOAD ==============================================
+INFO | UPLOAD
+---------------------- PUBLISH LMESZINC_AZURLANEAUTOSCRIPT_MASTER -> COS-MAIN ----------------------
+INFO | PUBLISH LMESZINC_AZURLANEAUTOSCRIPT_MASTER -> COS-MAIN
+INFO |   PUT 1/4  341.00B c1/c0.zip
+INFO |   PUT 2/4  114.00B c1/info.json
+INFO | [cos-main] {CHANNEL}: version=c1 4 to upload (747.00B), 0 unchanged, 0 to retire (0.00B)
+INFO |   PUT 3/4   44.00B latest.json  barrier
+INFO |   PUT 4/4  248.00B manifest.json  manifest
+"""
 
 
 class TestTheFiveRuns:
     """The five things one call can be, each with the whole log it writes.
 
-    The generation and the publication are stubbed, so the log is the one the
-    run adds around them: each step of the publication writes its own lines
-    (see pack_server/publish).
+    Only the clone is replaced: the generation is the flow of Repo over the mock
+    repo, and the publication is the real one over the fake COS service, one
+    transfer in flight, so the lines of the log come in the order of the
+    manifest and a whole log can be asserted line by line.
     """
 
-    def test_the_whole_flow(self, fs, run_dir, monkeypatch, fake_run):
+    @pytest.mark.trio
+    async def test_the_whole_flow(self, fs, run_dir, credentials_env, monkeypatch):
         """No argument: the generation, then the publication of its record."""
-        write_config(run_dir, config_content(REMOTES))
-        calls = stub_generate(monkeypatch, [])
+        write_model_config(run_dir, model_of())
         config = read_config(run_dir)
-        client = object()
+        real_generation(monkeypatch)
         with logger.mock_capture_writer() as capture:
-            result = run(GitOverCdnRun(client=client).run_config(config))
-        assert calls == [('generate', config)]
-        assert capture.concat() == """\
-============================================= GENERATE =============================================
-INFO | GENERATE
-"""
-        assert result == INFO
-        assert len(fake_run) == 1
-        publication = fake_run[0]
-        assert publication.workspace == env.PROJECT_ROOT.joinpath('pack').joinpath(CHANNEL)
-        assert publication.remotes == config.data.Publish
-        assert publication.latest.info == INFO
-        assert publication.client is client
-        assert publication.source == config.file
-        assert publication.dry_runs == [False]
+            result = await GitOverCdnRun(client=credentials_env.client()).run_config(config)
+        assert capture.concat() == generation_log(config, workspace_of()) + upload_log()
+        assert result == LatestInfo(commit='c1', time='2020-09-13 12:26:30')
 
-    def test_the_generation_alone(self, fs, run_dir, monkeypatch, fake_run):
+    @pytest.mark.trio
+    async def test_the_generation_alone(self, fs, run_dir, credentials_env, monkeypatch):
         """--action=generate writes the workspace, and publishes nothing."""
-        write_config(run_dir, config_content(REMOTES))
-        calls = stub_generate(monkeypatch, [])
+        write_model_config(run_dir, model_of())
         config = read_config(run_dir)
+        real_generation(monkeypatch)
         with logger.mock_capture_writer() as capture:
-            result = run(GitOverCdnRun().run_config(
-                config, steps=RunSteps(action=STEP_GENERATE)))
-        assert calls == [('generate', config)]
-        assert capture.concat() == f"""\
-============================================= GENERATE =============================================
-INFO | GENERATE
-INFO | Config "{config.file}": the upload is skipped
-"""
-        assert result == INFO
-        assert fake_run == []
+            result = await GitOverCdnRun(client=credentials_env.client()).run_config(
+                config, steps=RunSteps(action=STEP_GENERATE))
+        assert capture.concat() == (
+            generation_log(config, workspace_of())
+            + f'INFO | Config "{config.file}": the upload is skipped\n')
+        assert result == LatestInfo(commit='c1', time='2020-09-13 12:26:30')
+        assert credentials_env.objects == {}
 
-    def test_the_upload_alone(self, fs, run_dir, monkeypatch, fake_run):
+    @pytest.mark.trio
+    async def test_the_upload_alone(self, fs, run_dir, credentials_env, monkeypatch):
         """--action=upload publishes the workspace the disk holds, and generates nothing."""
-        write_config(run_dir, config_content(REMOTES))
-        workspace = env.PROJECT_ROOT.joinpath('pack').joinpath(CHANNEL)
-        write_barrier(workspace)
-        calls = stub_generate(monkeypatch, [])
+        write_model_config(run_dir, model_of())
         config = read_config(run_dir)
+        await trio.to_thread.run_sync(generate_workspace, config)
+        real_generation(monkeypatch)
         with logger.mock_capture_writer() as capture:
-            result = run(GitOverCdnRun().run_config(
-                config, steps=RunSteps(action=STEP_UPLOAD)))
-        assert calls == []
-        assert capture.concat() == f"""\
-INFO | Config "{config.file}": the generation is skipped
-"""
-        assert result.commit == 'c2'
-        assert len(fake_run) == 1
-        assert fake_run[0].workspace == workspace
-        assert fake_run[0].latest.version == 'c2'
-        assert fake_run[0].dry_runs == [False]
+            result = await GitOverCdnRun(client=credentials_env.client()).run_config(
+                config, steps=RunSteps(action=STEP_UPLOAD))
+        assert capture.concat() == (
+            f'INFO | Config "{config.file}": the generation is skipped\n' + upload_log())
+        assert result.commit == 'c1'
 
-    def test_the_plan_of_the_generation(self, fs, run_dir, monkeypatch, fake_run):
+    @pytest.mark.trio
+    async def test_the_plan_of_the_generation(self, fs, run_dir, credentials_env, monkeypatch):
         """--dry-run=generate reports the generation, and writes nothing."""
-        write_config(run_dir, config_content(REMOTES))
-        calls = stub_generate(monkeypatch, [])
+        write_model_config(run_dir, model_of())
         config = read_config(run_dir)
+        real_generation(monkeypatch)
         with logger.mock_capture_writer() as capture:
-            result = run(GitOverCdnRun().run_config(
-                config, steps=RunSteps(dry_run=STEP_GENERATE)))
-        assert calls == [('plan', config)]
-        assert capture.concat() == f"""\
-============================================= GENERATE =============================================
-INFO | GENERATE
-INFO | Config "{config.file}": the generation is planned, nothing is written
-INFO | Config "{config.file}": the upload is skipped
-"""
+            result = await GitOverCdnRun(client=credentials_env.client()).run_config(
+                config, steps=RunSteps(dry_run=STEP_GENERATE))
+        assert capture.concat() == (
+            generation_plan_log(config, workspace_of())
+            + f'INFO | Config "{config.file}": the upload is skipped\n')
         assert result is None
-        assert fake_run == []
+        assert credentials_env.objects == {}
 
-    def test_the_plan_of_the_upload(self, fs, run_dir, monkeypatch, fake_run):
+    @pytest.mark.trio
+    async def test_the_plan_of_the_upload(self, fs, run_dir, credentials_env, monkeypatch):
         """--dry-run=upload reports the publication, and sends nothing."""
-        write_config(run_dir, config_content(REMOTES))
-        workspace = env.PROJECT_ROOT.joinpath('pack').joinpath(CHANNEL)
-        write_barrier(workspace)
-        calls = stub_generate(monkeypatch, [])
+        write_model_config(run_dir, model_of())
         config = read_config(run_dir)
+        await trio.to_thread.run_sync(generate_workspace, config)
+        real_generation(monkeypatch)
         with logger.mock_capture_writer() as capture:
-            result = run(GitOverCdnRun().run_config(
-                config, steps=RunSteps(dry_run=STEP_UPLOAD)))
-        assert calls == []
-        assert capture.concat() == f"""\
-INFO | Config "{config.file}": the generation is skipped
-INFO | Config "{config.file}": the upload is planned, nothing is written
-"""
-        assert result.commit == 'c2'
-        assert len(fake_run) == 1
-        assert fake_run[0].workspace == workspace
-        assert fake_run[0].latest.version == 'c2'
-        assert fake_run[0].dry_runs == [True]
+            result = await GitOverCdnRun(client=credentials_env.client()).run_config(
+                config, steps=RunSteps(dry_run=STEP_UPLOAD))
+        assert capture.concat() == (
+            f'INFO | Config "{config.file}": the generation is skipped\n'
+            f'INFO | Config "{config.file}": the upload is planned, nothing is written\n'
+            + upload_log())
+        assert result.commit == 'c1'
+        assert credentials_env.objects == {}

@@ -19,6 +19,7 @@ Usage:
 import os
 
 from alasio.deploy.simple_pip.cleanup_folder import CleanupByPreserved
+from alasio.deploy_dev.pack_server import progress
 from alasio.ext.path import PathStr
 from alasio.ext.path.atomic import file_remove, folder_rmtree_empty
 from alasio.ext.path.calc import subpath_to, to_posix
@@ -152,13 +153,16 @@ class WorkspaceCleanup:
         cleaner.register_preserved_folder(blocked)
         cleaner.register_preserved(
             {self.workspace.joinpath(path) for path in self._touched})
-        removed = 0
-        failed = 0
         # the answer is the deepest first, a file before its folder: the
         # removal runs in its order, a folder that still holds a file is kept
-        for path, is_dir in cleaner.get_cleanup_entries():
-            logger.info(f'Removing stale {"folder" if is_dir else "file"}: "{path}"')
-            if _remove_stale_entry(path, is_dir):
+        entries = list(cleaner.get_cleanup_entries())
+        report_removal(self.workspace, entries)
+        removed = 0
+        failed = 0
+        # a file before its folder: the removal runs in the order of the
+        # report, and a folder that still holds a file is kept
+        for path, is_dir in entries:
+            if _remove_stale_entry(self.workspace, path, is_dir):
                 removed += 1
             else:
                 failed += 1
@@ -170,8 +174,76 @@ class WorkspaceCleanup:
         logger.info(summary)
         return removed
 
+    def plan(self):
+        """
+        The entries run() would remove, without removing anything.
 
-def _remove_stale_entry(path, is_dir):
+        The walk and the rule are the ones of run(), so the plan of a run cannot
+        name a different set: only the removal is left out. It writes nothing,
+        and a folder it could not list is reported the way run() reports it, as
+        a warning, and preserved with its content.
+
+        Returns:
+            list[tuple[str, bool]]: (absolute path, is_dir), deepest first
+        """
+        return list(self._entries())
+
+    def _entries(self):
+        """
+        The entries of the cleanup, deepest first.
+
+        Returns:
+            list[tuple[str, bool]]: (absolute path, is_dir), the files before
+                the folders that hold them
+        """
+        cleaner = CleanupByPreserved()
+        # the tree first, then what the run preserves, see CleanupByPreserved:
+        # a preserved path drops the registered entries of its own name
+        files, folders, blocked = _read_tree(self.workspace)
+        cleaner.register_file(files)
+        cleaner.register_folder(folders)
+        # a folder the walk could not list is preserved with its content: the
+        # cleanup knows nothing about what it holds, and a folder that can not
+        # be read is not a folder the run stopped using
+        cleaner.register_preserved_folder(blocked)
+        cleaner.register_preserved(
+            {self.workspace.joinpath(path) for path in self._touched})
+        return list(cleaner.get_cleanup_entries())
+
+
+def report_removal(workspace, entries, dry_run=False):
+    """
+    Log the entries of a removal, one line of the progress report each.
+
+    The line is the one the publication writes for the keys it retires, so a
+    run and its plan read the same way, and the local removal reads like the
+    remote one: `DELETE 3/12  1.20MB c1/stale.zip`, `WOULD DELETE` for a plan.
+    A folder is the removal of the whole subtree, and carries no size: the size
+    of a subtree is the sum of its files, which this line does not walk.
+
+    Args:
+        workspace (str | PathStr): Folder the keys are relative to
+        entries (Iterable[tuple[str, bool]]): (absolute path, is_dir), the
+            order WorkspaceCleanup answers
+        dry_run (bool): Report the removal without doing it. Defaults to False
+    """
+    action = 'WOULD DELETE' if dry_run else 'DELETE'
+    entries = list(entries)
+    total = len(entries)
+    for index, (path, is_dir) in enumerate(entries, start=1):
+        size = None
+        if not is_dir:
+            try:
+                size = os.stat(path).st_size
+            except OSError:
+                # the entry went away between the plan and this line
+                size = None
+        progress.step(
+            action, progress.key_of(workspace, path), size,
+            note='folder' if is_dir else '', number=index, total=total)
+
+
+def _remove_stale_entry(workspace, path, is_dir):
     """
     Remove one entry of the cleanup plan, without raising.
 
@@ -191,6 +263,8 @@ def _remove_stale_entry(path, is_dir):
     remove — so the entry is looked up once after a `False`.
 
     Args:
+        workspace (str | PathStr): Folder the entry is relative to, the key a
+            message names it by
         path (str): Absolute path of the entry
         is_dir (bool): True to remove an empty folder, False for a file
 
@@ -199,6 +273,7 @@ def _remove_stale_entry(path, is_dir):
             is logged as a warning and left to the next run
     """
     kind = 'folder' if is_dir else 'file'
+    key = progress.key_of(workspace, path)
     try:
         if is_dir:
             removed = folder_rmtree_empty(path)
@@ -211,7 +286,7 @@ def _remove_stale_entry(path, is_dir):
     except OSError as e:
         # a file a process of Windows still holds open, a folder that does not
         # allow the removal, a broken mount
-        logger.warning(f'Failed to remove stale {kind} "{path}": {e}')
+        logger.warning(f'Failed to remove stale {kind} "{key}": {e}')
         return False
     if removed:
         return True
@@ -220,7 +295,7 @@ def _remove_stale_entry(path, is_dir):
     # folder a concurrent writer filled, a removal the filesystem refused)
     if _is_missing(path):
         return True
-    logger.warning(f'Failed to remove stale {kind} "{path}"')
+    logger.warning(f'Failed to remove stale {kind} "{key}"')
     return False
 
 
@@ -288,7 +363,8 @@ def _read_tree(root):
             # removed if the removal left it empty
             continue
         except OSError as e:
-            logger.warning(f'Failed to list the folder of the workspace "{folder}": {e}')
+            logger.warning(
+                f'Failed to list the folder of the workspace "{progress.key_of(root, folder)}": {e}')
             blocked.append(folder.replace(os.sep, '/'))
             continue
         # os.scandir() holds an OS level directory handle, close it before the

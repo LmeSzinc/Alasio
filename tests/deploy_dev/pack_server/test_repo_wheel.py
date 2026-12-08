@@ -405,8 +405,22 @@ INFO | Wheel exists, skipped: "{published_folder(run_dir, 'msgspec', '0.22.0')}/
         with logger.mock_capture_writer() as capture:
             WheelFlow(repo, client=mirror.client).generate()
 
-        assert (f'INFO | Copy wheel: "{cache_folder(run_dir, "msgspec", "0.22.0")}/'
-                f'{MSGS_WHEELS[0]}" -> "{file}"\n' in capture.concat())
+        # the wheels of the cache are complete, the publication of the one the
+        # disk lost is the only copy of the run. The publication of a version
+        # runs its files concurrently, so the lines are pinned as a set
+        cache = cache_folder(run_dir, 'msgspec', '0.22.0')
+        published = published_folder(run_dir, 'msgspec', '0.22.0')
+        assert sorted(capture.concat().splitlines()) == sorted([
+            'INFO | No pack_deps declared by module/config/_index/mod_entry.yaml at c3, '
+            'no dependency pack is built',
+            'INFO | [1/1] Fetching wheels of "msgspec==0.22.0", index="http://provided.example/simple"',
+            f'INFO | Wheel exists, skipped: "{join_path(cache, MSGS_WHEELS[0])}"',
+            f'INFO | Wheel exists, skipped: "{join_path(cache, MSGS_WHEELS[1])}"',
+            'INFO | [1/1] Publishing wheels of "msgspec==0.22.0"',
+            f'INFO | Copy wheel: "{join_path(cache, MSGS_WHEELS[0])}" -> '
+            f'"{join_path(published, MSGS_WHEELS[0])}"',
+            f'INFO | Wheel exists, skipped: "{join_path(published, MSGS_WHEELS[1])}"',
+        ])
         assert file.atomic_read_bytes() == cache_folder(
             run_dir, 'msgspec', '0.22.0').joinpath(MSGS_WHEELS[0]).atomic_read_bytes()
 
@@ -422,8 +436,22 @@ INFO | Wheel exists, skipped: "{published_folder(run_dir, 'msgspec', '0.22.0')}/
         with logger.mock_capture_writer() as capture:
             WheelFlow(repo, client=mirror.client).generate()
 
-        assert (f'INFO | Copy wheel: "{cache_folder(run_dir, "msgspec", "0.22.0")}/'
-                f'{MSGS_WHEELS[1]}" -> "{file}"\n' in capture.concat())
+        # the cache is complete, and the publication replaces the one file that
+        # does not match the cache. The publication runs its files concurrently,
+        # so the lines are pinned as a set
+        cache = cache_folder(run_dir, 'msgspec', '0.22.0')
+        published = published_folder(run_dir, 'msgspec', '0.22.0')
+        assert sorted(capture.concat().splitlines()) == sorted([
+            'INFO | No pack_deps declared by module/config/_index/mod_entry.yaml at c3, '
+            'no dependency pack is built',
+            'INFO | [1/1] Fetching wheels of "msgspec==0.22.0", index="http://provided.example/simple"',
+            f'INFO | Wheel exists, skipped: "{join_path(cache, MSGS_WHEELS[0])}"',
+            f'INFO | Wheel exists, skipped: "{join_path(cache, MSGS_WHEELS[1])}"',
+            'INFO | [1/1] Publishing wheels of "msgspec==0.22.0"',
+            f'INFO | Copy wheel: "{join_path(cache, MSGS_WHEELS[1])}" -> '
+            f'"{join_path(published, MSGS_WHEELS[1])}"',
+            f'INFO | Wheel exists, skipped: "{join_path(published, MSGS_WHEELS[0])}"',
+        ])
         assert file.atomic_read_bytes() == content
 
     def test_the_wheels_are_synced_at_once(self, fs, run_dir, mirror, monkeypatch):

@@ -41,14 +41,18 @@ Usage:
     gen.commit()     # info, manifest, barrier and the cleanup
 """
 
+import os
+
 from alasio.deploy_dev.git_over_cdn.base import GitOverCdnBase
 from alasio.deploy_dev.git_over_cdn.pack_git import GitPackTool
 from alasio.deploy_dev.git_over_cdn.repo_latest import RepoLatest
 from alasio.deploy_dev.git_over_cdn.repo_pack import RepoPack
+from alasio.deploy_dev.pack_server.cleanup import report_removal
 from alasio.deploy_dev.pack_server.gate import check_run_dir
 from alasio.deploy_dev.pack_server.manifest import ManifestWriter
+from alasio.deploy_dev.pack_server.progress import key_of, step
 from alasio.ext.cache import cached_property
-from alasio.ext.path.atomic import atomic_failure_cleanup
+from alasio.ext.path.atomic import atomic_failure_cleanup, atomic_read_bytes
 from alasio.logger import logger
 
 
@@ -144,17 +148,20 @@ class Repo:
         # the tmp files of an interrupted run are ours to clean up, the real
         # files of the previous run keep serving the clients
         atomic_failure_cleanup(self.base.workspace, recursive=True)
+        logger.hr('Update packs', level=2)
         RepoPack(self.base, self._pack_tool()).run()
         self._generated = True
 
     def plan(self):
         """
-        Report what run() would keep and build, and write nothing.
+        Report what run() would keep, build, write and remove, and write nothing.
 
         The clone is an input, so this reads it (the caller cloned it) and the
         answer is exact for the packs of the version pairs: kept() is the same
-        check run() makes, on the same zip, so the two cannot disagree. Nothing
-        under the workspace is written and no git command builds a pack.
+        check run() makes, on the same zip, so the two cannot disagree. The
+        files the commit step would write are declared through base.touch() in
+        memory only, and the tree of the workspace is walked, never written: the
+        cleanup of the base answers the set run() would keep.
 
         Returns:
             tuple[list[str], list[str]]: (kept, missing) old versions of the
@@ -166,24 +173,84 @@ class Repo:
         """
         check_run_dir()
         base = self.base
-        latest = base.latest_commit
-        lookback = base.lookback_commit
-        pack = RepoPack(base, self._pack_tool())
-        logger.info(
-            f'Plan of update packs for "{base.workspace.name}": '
-            f'{len(lookback)} versions, latest={latest}')
-        kept = []
-        missing = []
-        for index, old in enumerate(lookback, start=1):
-            exists = pack.kept(old)
-            (kept if exists else missing).append(old)
-            logger.info(
-                f'[{index}/{len(lookback)}] '
-                f'{"Kept" if exists else "Build"}: {old}')
-        logger.info(
-            f'Plan of update packs for "{base.workspace.name}": '
-            f'{len(kept)} kept, {len(missing)} to build')
+        logger.hr('Update packs', level=2)
+        kept, missing = RepoPack(base, self._pack_tool()).plan()
+        # every pair of the window leaves its zip in place, kept or rebuilt:
+        # a run clears the touched record only when a rebuild fails, and the
+        # plan speaks of the generation run() would leave behind
+        for old in base.lookback_commit:
+            base.touch(base.zip_file(old))
+        logger.hr('Records', level=2)
+        self._plan_records()
+        logger.hr('Stale files', level=2)
+        self._plan_stale()
         return kept, missing
+
+    def _plan_records(self):
+        """
+        Log the records commit() would leave, and which of them it writes.
+
+        The bytes are the ones the writers would put in the file: the info and
+        the barrier are built without writing, and the two manifests compare
+        their own content with the file on the disk (see ManifestBase.outcome).
+        A record of an unchanged generation is therefore reported as SAME, and
+        the plan never announces a write that commit() would skip.
+
+        A SAME line carries the size of the file the disk holds, a WRITE line
+        none: the size of a file that is about to be replaced is the one the
+        write makes, and a plan that measured it would be reporting its own
+        output.
+
+        The files are declared through base.touch(), in memory only: the record
+        of the base is what the cleanup reads, so a plan that did not declare
+        them would report the records of a warm workspace as stale.
+        """
+        base = self.base
+        latest = self.latest
+        info = base.info_file(base.latest_commit)
+        # the contract names the info of the version, and ManifestWriter reads
+        # the published set from the record of the base: declare it first
+        base.touch(info)
+        writer = ManifestWriter(base, latest=latest)
+        local, manifest = writer.build()
+        try:
+            info_data = latest.info_data()
+        except FileNotFoundError:
+            # a zip of the window is not on the disk yet: run() builds it, and
+            # the size the info carries is only known then
+            info_data = None
+        _, local_changed = local.outcome(writer.local_file)
+        _, manifest_changed = manifest.outcome(writer.file)
+        barrier_data = latest.data
+        records = [
+            (info, info_data is None or _current(info) != info_data, ''),
+            (writer.local_file, local_changed, 'local'),
+            (writer.file, manifest_changed, ''),
+            (latest.file, _current(latest.file) != barrier_data, 'barrier'),
+        ]
+        total = len(records)
+        for index, (file, changed, note) in enumerate(records, start=1):
+            base.touch(file)
+            size = None
+            if not changed:
+                try:
+                    size = os.stat(file).st_size
+                except OSError:
+                    # the file went away between the check and this line
+                    size = None
+            step(
+                'WOULD WRITE' if changed else 'SAME', key_of(base.workspace, file), size,
+                note=note, number=index, total=total)
+
+    def _plan_stale(self):
+        """
+        Log what the cleanup of commit() would remove, and remove nothing.
+        """
+        base = self.base
+        entries = base.cleanup.plan()
+        report_removal(base.workspace, entries, dry_run=True)
+        found = f'{len(entries)} to remove' if entries else 'nothing to remove'
+        logger.info(f'Plan of stale files for "{base.workspace.name}": {found}')
 
     def commit(self):
         """
@@ -229,3 +296,19 @@ class Repo:
         self._generated = False
         logger.info(f'Repo "{base.workspace.name}" committed')
         return latest.info
+
+
+def _current(file):
+    """
+    The bytes a file holds, None when there is no such file.
+
+    Args:
+        file (str | PathStr): Path of the file
+
+    Returns:
+        bytes: Content of the file, None when it does not exist
+    """
+    try:
+        return atomic_read_bytes(file)
+    except FileNotFoundError:
+        return None

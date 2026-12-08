@@ -363,8 +363,10 @@ class TestStopCommit:
         lookback = PackRepoLookback(repo, _make_config(stop_commit='ff00'))
         with logger.mock_capture_writer() as capture:
             assert lookback.lookback_commit == ['c1', 'c0']
-        assert 'does not exist' in capture.concat()
-        assert 'the lookback has no bound' in capture.concat()
+        assert capture.concat() == f"""\
+WARNING | PackRepoLookback: object ff00 does not exist, repo={repo.path}
+WARNING | PackRepoLookback: StopCommit ff00 is not a commit of the repo, the lookback has no bound, repo={repo.path}
+"""
 
     def test_stop_time(self):
         """The bound is the committer time of the commit, 0 for no bound."""

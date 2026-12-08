@@ -152,6 +152,10 @@ class PackRun:
             return None
         logger.hr('Generate', level=1)
         gen = await trio.to_thread.run_sync(_generate, config)
+        # the one line the run adds about the step itself: the flow of the
+        # generation logs its own sections (see repo), and a run that ends here
+        # still says which version it published
+        logger.info(f'Config "{config.file}": the generation is done, version={gen.latest.version}')
         return gen.latest
 
     async def _upload(self, config, remotes, steps, latest):

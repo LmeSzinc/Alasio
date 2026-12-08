@@ -183,28 +183,33 @@ class Repo:
 
     def plan(self):
         """
-        Report what run() would find on the disk, and write nothing.
+        Report what run() would keep and write, and write nothing.
 
-        The window comes from the clone (the caller cloned it), and the rest is
-        the state of the workspace: which version folders exist, and which
-        version the barrier names. The cost of a run is not reported: the
-        wheels, the dependency packs and the release trees are fetched and
-        built by run() itself, so a plan that named their cost would either
-        fetch them or guess.
+        The steps are the ones of run(), in the same order and with the same
+        checks: the sections are named after them, and every pack they handle is
+        one line. A file the run would keep reads as it does in a run, a file it
+        would write reads `Would write ...`: the plan of a step is the report of
+        the step, not a summary of it.
+
+        The wheels, the pip index pages and the release trees are the one
+        exception: their input is fetched while the run goes, so a plan that
+        named them would download them or guess. The sections say so.
 
         Returns:
-            dict: {'latest': str, 'window': int, 'present': int, 'barrier': str}
-                with the barrier '' when the workspace holds none
+            dict: {'latest': str, 'window': int, 'kept': int, 'missing': int,
+                'barrier': str}, with the barrier '' when the workspace holds none
 
         Raises:
             RunDirError: If env.PROJECT_ROOT is not a run directory
+            ValueError: If a pack path exists but is not a file
         """
         check_run_dir()
         base = self.base
         latest = base.latest_commit
         lookback = base.lookback_commit
         window = [latest, *lookback]
-        present = [commit for commit in window if base.packrepo_folder.joinpath(commit).isdir()]
+
+        logger.hr('Workspace', level=2)
         barrier = ''
         file = base.packrepo_folder.joinpath(LATEST_FILE)
         try:
@@ -213,17 +218,25 @@ class Repo:
             logger.info('Barrier of the workspace: none, the run publishes the first version')
         else:
             logger.info(f'Barrier of the workspace: {barrier}')
+
+        logger.hr('Wheels', level=2)
         logger.info(
-            f'Plan of "{base.workspace.name}": latest={latest}, {len(window)} versions, '
-            f'{len(present)} version folders on the disk')
+            'Wheels not planned: the pins are fetched while the run goes, and a plan '
+            'that named them would download them or guess')
+        logger.hr('Dependency packs', level=2)
+        published, pending = self.dep.plan()
+        logger.hr('Packs', level=2)
+        kept, missing = self.pack.plan(published=published, pending=pending)
+        logger.hr('Release export', level=2)
         logger.info(
-            'Not planned: the wheels, the dependency packs and the release trees. '
-            'They are fetched and built by the run itself, and their cost is only '
-            'known once they are')
+            'Release trees not planned: they are unpacked from the wheels the run '
+            'fetches, and a plan that named them would download them or guess')
+
         return {
             'latest': latest,
             'window': len(window),
-            'present': len(present),
+            'kept': len(kept),
+            'missing': len(missing),
             'barrier': barrier,
         }
 

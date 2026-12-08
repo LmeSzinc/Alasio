@@ -424,8 +424,11 @@ class TestManifestWriter:
             second = write_pack_record(base, '3f2b9c1d', checksum)
 
         log = capture.concat()
-        assert 'Local manifest exists, skipped' in log
-        assert 'Manifest exists, skipped' in log
+        assert log == f"""\
+INFO | Manifest of "Author_Repo_master": version=3f2b9c1d, 1 files, 1 private
+INFO | Local manifest exists, skipped: "{base.workspace.joinpath('.manifest.json')}"
+INFO | Manifest exists, skipped: "{base.workspace.joinpath('manifest.json')}"
+"""
         assert second.dump() == first.dump()
 
     def test_paths_must_be_below_the_workspace(self, fs):

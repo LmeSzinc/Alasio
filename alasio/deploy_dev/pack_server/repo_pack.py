@@ -142,6 +142,96 @@ class RepoPack:
         self.kept_checksum = kept_checksum
         logger.info(f'Packs of "{self.base.workspace.name}" generated, latest={latest}')
 
+    def plan(self, published=None, pending=()):
+        """
+        Report every pack of the version, and write nothing.
+
+        The decision is the one run() makes, on the same files and with the
+        same check: kept_pack reads the identity of a pack from the pack itself,
+        and the generated file record it compares is the one run() expects
+        (see _expected_packdep). A pack of another version, of another format,
+        or a file that cannot be read as a pack is therefore reported as
+        written, not as kept.
+
+        The snapshot of the dependencies is an input of the version besides the
+        commit: when a channel of the run has no target full pack, the run
+        builds it, and the record of the version is only known then. Every pack
+        of the version is reported as written in that case, and the note says
+        which channels are pending (see repo_dep.RepoDep.plan).
+
+        Args:
+            published (dict[str, tuple[str, str]]): The snapshot of the
+                channels whose target full pack is on the disk, the answer of
+                RepoDep.plan(). Defaults to None, no channel
+            pending (Iterable[str]): Names of the channels whose target full
+                pack would be written, the answer of RepoDep.plan(). Defaults
+                to (), every channel is on the disk
+
+        Returns:
+            tuple[list[str], list[str]]: (kept, missing) '/'-separated paths of
+                the files that are on the disk and of the files a run would
+                write, relative to the workspace
+        """
+        self.pack = None
+        self.kept_checksum = None
+        latest = self.base.latest_commit
+        lookback = self.base.lookback_commit
+        total = len(lookback)
+        logger.info(
+            f'Plan of the packs of "{self.base.workspace.name}": '
+            f'{total + 1} versions, latest={latest}')
+
+        # the pack of the latest version is the input of every kept check, the
+        # same way run() builds it once and shares it
+        self.dep.published = {} if published is None else published
+        pack = PackFull(self.base.repo, latest, dep_gen=self.dep)
+        pending = list(pending)
+        if pending:
+            # a run writes the snapshot from the packs it builds, so every pack
+            # of the version that carries it is written again
+            logger.info(
+                f'The dependency snapshot is not final, the channels '
+                f'{", ".join(pending)} have no target full pack on the disk: '
+                f'every pack of the version is planned as written')
+            expected = None
+            unknown = True
+        else:
+            expected = self._expected_packdep(pack)
+            unknown = False
+
+        kept = []
+        missing = []
+        written = 0
+        file = self.full_pack_file
+        identity = None if unknown else kept_pack(
+            file, pack.pack_version, pack.current_version, '', expected=expected)
+        if identity is None:
+            logger.info(f'Would write full pack: "{file}"')
+            missing.append(str(file))
+            written += 1
+        else:
+            logger.info(f'Full pack exists, skipped: "{file}"')
+            kept.append(str(file))
+
+        for index, old in enumerate(lookback, start=1):
+            file = self.version_folder.joinpath(f'update_{old}.pack')
+            identity = None if unknown else kept_pack(
+                file, pack.pack_version, pack.current_version, old, expected=expected)
+            if identity is not None:
+                logger.info(f'[{index}/{total}] Update pack exists, skipped: "{file}"')
+                kept.append(str(file))
+                continue
+            logger.info(f'[{index}/{total}] Would pack update pack from {old}')
+            logger.info(
+                f'Would write update pack: {old} -> {pack.current_version}, "{file}"')
+            missing.append(str(file))
+            written += 1
+
+        logger.info(
+            f'Plan of the packs of "{self.base.workspace.name}": '
+            f'{len(kept)} kept, {written} to write')
+        return kept, missing
+
     def _expected_packdep(self, pack):
         """
         The generated file record a kept pack must carry.

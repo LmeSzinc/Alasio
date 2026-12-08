@@ -32,7 +32,10 @@ Usage:
     RepoPack(base, tool).run()
 """
 
+import os
+
 from alasio.deploy_dev.git_over_cdn.pack_zip import PackCheckError, PackIdxZipReader, PackIdxZipWriter
+from alasio.deploy_dev.pack_server.progress import key_of, step
 from alasio.git.file.exception import PackBroken
 from alasio.git.file.packscan import pack_is_of_pair
 from alasio.logger import logger
@@ -159,9 +162,9 @@ class RepoPack:
 
         The window comes from base.lookback_commit; every old version gets its
         zip, and every zip is touched, so the set of the run is exactly
-        base.touched(). A pair whose zip passes kept() is not built, and is
-        logged as such; a built zip is logged with its position in the window,
-        so the progress of a run with many versions is visible.
+        base.touched(). A pair whose zip passes kept() is not built, and both
+        decisions are logged as one line each, numbered against the window: the
+        progress of a run with many versions is visible while it runs.
 
         Returns:
             None
@@ -177,12 +180,72 @@ class RepoPack:
         logger.info(
             f'Generating update packs of "{self.base.workspace.name}": '
             f'{total} versions, latest={latest}')
+        kept = 0
+        built = 0
         for index, old in enumerate(lookback, start=1):
             if self.kept(old):
-                logger.info(f'[{index}/{total}] Update pack exists, skipped: {old}')
+                self._report('SAME', old, index, total)
+                kept += 1
                 continue
-            logger.info(f'[{index}/{total}] Packing update pack from {old}')
+            self._report('BUILD', old, index, total)
             self.build(old)
+            built += 1
         logger.info(
             f'Update packs of "{self.base.workspace.name}" generated: '
-            f'{total} versions, latest={latest}')
+            f'{total} versions, {kept} kept, {built} built, latest={latest}')
+
+    def plan(self):
+        """
+        Report what run() would keep and build, and build nothing.
+
+        The decision is the one of run(), made by the same check on the same
+        files: a pair whose zip proves itself is reported as SAME with its size
+        on the disk, a pair run() would build as BUILD with no size yet. The
+        zips that are on the disk are touched, as run() touches them, so the
+        cleanup of the base answers what a run would keep.
+
+        Returns:
+            tuple[list[str], list[str]]: (kept, missing) old versions of the
+                window, newest first
+        """
+        lookback = self.base.lookback_commit
+        total = len(lookback)
+        logger.info(
+            f'Plan of update packs for "{self.base.workspace.name}": '
+            f'{total} versions, latest={self.base.latest_commit}')
+        kept = []
+        missing = []
+        for index, old in enumerate(lookback, start=1):
+            exists = self.kept(old)
+            (kept if exists else missing).append(old)
+            self._report('SAME' if exists else 'BUILD', old, index, total)
+        logger.info(
+            f'Plan of update packs for "{self.base.workspace.name}": '
+            f'{len(kept)} kept, {len(missing)} to build')
+        return kept, missing
+
+    def _report(self, action, old, number, total):
+        """
+        Log one pair of the window as a line of the progress report.
+
+        A zip on the disk is reported with its size, the size a client
+        downloads; a zip that is about to be built has none yet, and the column
+        stays empty so the keys of the report line up.
+
+        Args:
+            action (str): 'SAME' for a zip kept, 'BUILD' for one to build
+            old (str): Old version sha1
+            number (int): Position of the pair in the window
+            total (int): Number of pairs of the window
+        """
+        file = self.base.zip_file(old)
+        size = None
+        if action == 'SAME':
+            try:
+                size = os.stat(file).st_size
+            except OSError:
+                # the zip vanished between its proof and this line: the report
+                # says nothing about a size it does not have, and the cleanup
+                # of the run keeps the path either way
+                size = None
+        step(action, key_of(self.base.workspace, file), size, number=number, total=total)

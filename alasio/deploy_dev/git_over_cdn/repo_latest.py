@@ -196,12 +196,11 @@ class RepoLatest(LatestRecord):
         """
         return hashlib.sha1(self.data).hexdigest()
 
-    def write_info(self):
+    def info_data(self):
         """
-        Write {version}/info.json, the record of the artifacts of this version.
+        The bytes of {version}/info.json, the record write_info() writes.
 
-        The client never reads it (it asks latest.json, then one zip), so the
-        schema is ours: {'latest': sha, 'packs': [{old, file, size}]}. It is
+        The schema is ours: {'latest': sha, 'packs': [{old, file, size}]}. It is
         derived from the window and the disk, never from an in-memory record of
         the run, so a warm run and a clean one write the same bytes. The size is
         os.stat of the zip, an audit value that takes part in no decision.
@@ -212,19 +211,12 @@ class RepoLatest(LatestRecord):
         differs between a warm run and a cold one and would make the file, and
         therefore its upload, differ every time.
 
-        A file that already holds these bytes is left as it is, so a run that
-        changes nothing does not rewrite it. It is touched after the write, or
-        after the existing bytes are found current: the touch declares a file
-        that is on the disk, and a write that fails leaves nothing declared.
-        Without the touch a second run that kept every zip would remove the info
-        of its own generation.
-
         Returns:
-            PathStr: The file written or kept
+            bytes: Content of the file
 
         Raises:
-            OSError: If a file cannot be written, or a zip the window names is
-                not on the disk (RepoPack.run() was not called)
+            FileNotFoundError: If a zip the window names is not on the disk
+                (RepoPack.run() was not called, or a run would build it)
         """
         latest = self.base.latest_commit
         workspace = self.base.workspace
@@ -238,16 +230,38 @@ class RepoLatest(LatestRecord):
                     f'The update pack of "{old}" is not on the disk of "{workspace.name}": "{zip_file}"') from e
             relative = subpath_to(to_posix(str(zip_file)), to_posix(str(workspace)))
             packs.append({'old': old, 'file': relative, 'size': size})
+        return json_dumps({'latest': latest, 'packs': packs})
 
+    def write_info(self):
+        """
+        Write {version}/info.json, the record of the artifacts of this version.
+
+        The bytes are the ones of info_data(). A file that already holds them is
+        left as it is, so a run that changes nothing does not rewrite it. It is
+        touched after the write, or after the existing bytes are found current:
+        the touch declares a file that is on the disk, and a write that fails
+        leaves nothing declared. Without the touch a second run that kept every
+        zip would remove the info of its own generation.
+
+        Returns:
+            PathStr: The file written or kept
+
+        Raises:
+            OSError: If a file cannot be written, or a zip the window names is
+                not on the disk (RepoPack.run() was not called)
+        """
+        latest = self.base.latest_commit
+        workspace = self.base.workspace
+        data = self.info_data()
         file = self.base.info_file(latest)
-        data = json_dumps({'latest': latest, 'packs': packs})
         try:
             current = atomic_read_bytes(file)
         except FileNotFoundError:
             current = None
         if current != data:
             logger.info(
-                f'Writing version info of "{workspace.name}": {len(packs)} update packs, "{file}"')
+                f'Writing version info of "{workspace.name}": '
+                f'{len(self.base.lookback_commit)} update packs, "{file}"')
             atomic_write(file, data)
         # written, or found current: either way the file is on the disk now
         self.base.touch(file)

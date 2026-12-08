@@ -265,6 +265,30 @@ class ManifestBase(msgspec.Struct):
         """
         return cls.decode(atomic_read_bytes(file))
 
+    def outcome(self, file):
+        """
+        What write() would do to one path: the bytes it would leave, and whether
+        the file changes.
+
+        The file on the disk is the base of the write only when it names the
+        same generation, see keep_from: the answer here is the one write() acts
+        on, so a plan that reports it cannot disagree with the write it plans.
+
+        Args:
+            file (str): Path of the manifest
+
+        Returns:
+            tuple[bytes, bool]: Content the file would hold, and True when
+                write() would replace the file
+        """
+        try:
+            current = atomic_read_bytes(file)
+        except FileNotFoundError:
+            current = None
+        self.keep_from(current)
+        data = self.dump()
+        return data, current != data
+
     def write(self, file):
         """
         Write the manifest to a file, unless the file already holds it.
@@ -281,13 +305,8 @@ class ManifestBase(msgspec.Struct):
             bool: True when the file was written, False when it already held
                 this manifest
         """
-        try:
-            current = atomic_read_bytes(file)
-        except FileNotFoundError:
-            current = None
-        self.keep_from(current)
-        data = self.dump()
-        if current == data:
+        data, written = self.outcome(file)
+        if not written:
             return False
         atomic_write(file, data)
         return True
@@ -511,9 +530,9 @@ class ManifestWriter:
         self.manifest = None
         self.local_manifest = None
 
-    def run(self):
+    def build(self):
         """
-        Write the record of the run.
+        Build the two records of the run, and write nothing.
 
         The published list is the one of base.repo_manifest(), the same set the
         cleanup of the run keeps: every published file, the barrier included,
@@ -521,17 +540,12 @@ class ManifestWriter:
         step has touched it yet, so the contract of a generation is complete
         the moment it lands.
 
-        The local record goes first, the published contract last: the file a
-        mirror serves is the last file of the record to land on the disk. Every
-        file written is touched, so the cleanup of the base keeps it whether
-        the write changed the file or found it current.
-
         Returns:
-            Manifest: The published contract written
+            tuple[LocalManifest, Manifest]: The local record and the published
+                contract, in the order run() writes them
 
         Raises:
             ValueError: If the barrier is not below the workspace
-            OSError: If a file cannot be written
         """
         workspace = self.base.workspace
         barrier = _relative_to(workspace, self.latest.file)
@@ -548,24 +562,42 @@ class ManifestWriter:
         if barrier not in files:
             files.append(barrier)
 
-        # the local record first, the published contract last: the file a
-        # mirror serves is the last file of the record to land on the disk
         local = LocalManifest.build(
             channel=workspace.name,
             version=self.latest.version,
             checksum=self.latest.checksum,
             private=private,
         )
-        local_written = local.write(self.local_file)
-        self.base.touch(self.local_file)
-        self.local_manifest = local
-
         manifest = Manifest.build(
             channel=workspace.name,
             version=self.latest.version,
             checksum=self.latest.checksum,
             files=files,
         )
+        return local, manifest
+
+    def run(self):
+        """
+        Write the record of the run.
+
+        The local record goes first, the published contract last: the file a
+        mirror serves is the last file of the record to land on the disk. Every
+        file written is touched, so the cleanup of the base keeps it whether
+        the write changed the file or found it current.
+
+        Returns:
+            Manifest: The published contract written
+
+        Raises:
+            ValueError: If the barrier is not below the workspace
+            OSError: If a file cannot be written
+        """
+        workspace = self.base.workspace
+        local, manifest = self.build()
+        local_written = local.write(self.local_file)
+        self.base.touch(self.local_file)
+        self.local_manifest = local
+
         written = manifest.write(self.file)
         self.base.touch(self.file)
         self.manifest = manifest

@@ -137,15 +137,15 @@ class TestRun:
         assert not workspace.joinpath('c0').exists()
         assert not workspace.joinpath('notes.txt').exists()
 
-        log = capture.concat()
-        for removed_path in (
-            workspace.joinpath('c0').joinpath('old.zip'),
-            workspace.joinpath('c1').joinpath('stale.zip'),
-            workspace.joinpath('notes.txt'),
-        ):
-            assert f'INFO | Removing stale file: "{removed_path}"\n' in log
-        assert f'INFO | Removing stale folder: "{workspace.joinpath("c0")}"\n' in log
-        assert 'INFO | Cleaned up "workspace": 2 files kept, 4 removed\n' in log
+        # the removal is a progress report: one numbered line per entry, the key
+        # relative to the workspace, the size of a file and the folder mark
+        assert capture.concat() == """\
+INFO |   DELETE 1/4    1.00B c0/old.zip
+INFO |   DELETE 2/4    1.00B c1/stale.zip
+INFO |   DELETE 3/4          c0  folder
+INFO |   DELETE 4/4    1.00B notes.txt
+INFO | Cleaned up "workspace": 2 files kept, 4 removed
+"""
 
     def test_nothing_touched_removes_the_tree(self, fs, workspace):
         """A run that declares nothing keeps nothing of the workspace."""
@@ -158,7 +158,16 @@ class TestRun:
         assert not workspace.joinpath('c0').exists()
         assert not workspace.joinpath('c1').exists()
         assert not workspace.joinpath('notes.txt').exists()
-        assert 'INFO | Cleaned up "workspace": 0 files kept, 7 removed\n' in capture.concat()
+        assert capture.concat() == """\
+INFO |   DELETE 1/7    1.00B c0/old.zip
+INFO |   DELETE 2/7    1.00B c1/keep.zip
+INFO |   DELETE 3/7    1.00B c1/stale.zip
+INFO |   DELETE 4/7          c0  folder
+INFO |   DELETE 5/7          c1  folder
+INFO |   DELETE 6/7    1.00B latest.json
+INFO |   DELETE 7/7    1.00B notes.txt
+INFO | Cleaned up "workspace": 0 files kept, 7 removed
+"""
 
     def test_missing_workspace_removes_nothing(self, fs, run_dir):
         """A workspace that does not exist yet is an empty tree, not an error."""
@@ -166,7 +175,7 @@ class TestRun:
         with logger.mock_capture_writer() as capture:
             removed = WorkspaceCleanup(workspace).run()
         assert removed == 0
-        assert 'INFO | Cleaned up "missing": 0 files kept, 0 removed\n' in capture.concat()
+        assert capture.concat() == 'INFO | Cleaned up "missing": 0 files kept, 0 removed\n'
 
     def test_removal_is_best_effort(self, fs, workspace, monkeypatch):
         """A file the filesystem refuses to remove is logged and left, run() returns."""
@@ -186,10 +195,20 @@ class TestRun:
             removed = WorkspaceCleanup(workspace).run()
 
         log = capture.concat()
-        assert f'WARNING | Failed to remove stale file "{stale}"\n' in log
-        assert (
-            'INFO | Cleaned up "workspace": 0 files kept, 6 removed, 1 left to the next run\n'
-            in log)
+        # the removal is the one report of the run: the entries in the order the
+        # removal walked them, then the one it could not remove, named by its key
+        # of the workspace and left to the next run
+        assert log == """\
+INFO |   DELETE 1/7    1.00B c0/old.zip
+INFO |   DELETE 2/7    1.00B c1/keep.zip
+INFO |   DELETE 3/7    1.00B c1/stale.zip
+INFO |   DELETE 4/7          c0  folder
+INFO |   DELETE 5/7          c1  folder
+INFO |   DELETE 6/7    1.00B latest.json
+INFO |   DELETE 7/7    1.00B notes.txt
+WARNING | Failed to remove stale file "notes.txt"
+INFO | Cleaned up "workspace": 0 files kept, 6 removed, 1 left to the next run
+"""
         assert stale.isfile()
         # the two folders are removed: every other file left them empty
         assert not workspace.joinpath('c0').exists()

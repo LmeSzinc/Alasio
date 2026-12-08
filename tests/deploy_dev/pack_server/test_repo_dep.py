@@ -495,8 +495,32 @@ class TestPacks:
             gen.run()
 
         log = capture.concat()
-        assert 'INFO | [1/2] Building dependency packs of "httpx": 3 versions, target=0.28.1\n' in log
-        assert 'INFO | [2/2] Building dependency packs of "demo": 1 versions, target=1.0\n' in log
+        # one section per channel of the entry, in the order the entry names them
+        httpx = cache_folder(run_dir, 'httpx', '0.28.1')
+        demo = cache_folder(run_dir, 'demo', '1.0')
+        assert log == f"""\
+INFO | Using pack_deps of module/config/_index/mod_entry.yaml at c3: httpx, demo
+INFO | [1/4] Fetching wheel of "httpx==0.28.1", index="http://mirror", role=target
+INFO | Download index page: "http://mirror/httpx/"
+INFO | Download wheel: "http://mirror/packages/httpx-0.28.1-py3-none-any.whl" -> "{httpx}/httpx-0.28.1-py3-none-any.whl"
+INFO | [2/4] Fetching wheel of "httpx==0.27.8", index="http://mirror", role=historical
+INFO | Download index page: "http://mirror/httpx/"
+INFO | Download wheel: "http://mirror/packages/httpx-0.27.8-py3-none-any.whl" -> "{cache_folder(run_dir, 'httpx', '0.27.8')}/httpx-0.27.8-py3-none-any.whl"
+INFO | [3/4] Fetching wheel of "httpx==0.27.7", index="http://mirror", role=historical
+INFO | Download index page: "http://mirror/httpx/"
+INFO | Download wheel: "http://mirror/packages/httpx-0.27.7-py3-none-any.whl" -> "{cache_folder(run_dir, 'httpx', '0.27.7')}/httpx-0.27.7-py3-none-any.whl"
+INFO | [4/4] Fetching wheel of "demo==1.0", index="http://mirror", role=target
+INFO | Download index page: "http://mirror/demo/"
+INFO | Download wheel: "http://mirror/packages/demo-1.0-py3-none-any.whl" -> "{demo}/demo-1.0-py3-none-any.whl"
+INFO | Generating the dependency packs of "Author_Repo_master": 2 dependencies, 4 versions
+INFO | [1/2] Building dependency packs of "httpx": 3 versions, target=0.28.1
+INFO | Writing full pack: "{channel_folder(run_dir, 'httpx')}/0.28.1/full.pack"
+INFO | Writing update pack: 0.27.8 -> 0.28.1, "{channel_folder(run_dir, 'httpx')}/0.28.1/update_0.27.8.pack"
+INFO | Writing update pack: 0.27.7 -> 0.28.1, "{channel_folder(run_dir, 'httpx')}/0.28.1/update_0.27.7.pack"
+INFO | [2/2] Building dependency packs of "demo": 1 versions, target=1.0
+INFO | Writing full pack: "{channel_folder(run_dir, 'demo')}/1.0/full.pack"
+INFO | Dependency packs of "Author_Repo_master" generated
+"""
         assert list(gen.dep.published) == ['httpx', 'demo']
         assert pack_file(run_dir, '0.28.1', 'full.pack').isfile()
         assert join_path(channel_folder(run_dir, 'demo'), '1.0', 'full.pack').isfile()
@@ -630,10 +654,26 @@ INFO | Dependency packs of "Author_Repo_master" generated
         with logger.mock_capture_writer() as capture:
             DepFlow(repo, client=mirror.client).run()
 
-        assert (
-            f'WARNING | Failed to read the existing pack, writing it again: '
-            f'Failed to read the pack: not a pack file: b\'NOPE\', "{file}"\n'
-        ) in capture.concat()
+        # every wheel is in the cache, and the one pack that cannot be read is
+        # written again: the report names both decisions
+        channel = channel_folder(run_dir, 'httpx')
+        assert capture.concat() == f"""\
+INFO | Using pack_deps of module/config/_index/mod_entry.yaml at c3: httpx
+INFO | [1/3] Fetching wheel of "httpx==0.28.1", index="http://mirror", role=target
+INFO | Wheel exists, skipped: "{cache_folder(run_dir, 'httpx', '0.28.1')}/httpx-0.28.1-py3-none-any.whl"
+INFO | [2/3] Fetching wheel of "httpx==0.27.8", index="http://mirror", role=historical
+INFO | Wheel exists, skipped: "{cache_folder(run_dir, 'httpx', '0.27.8')}/httpx-0.27.8-py3-none-any.whl"
+INFO | [3/3] Fetching wheel of "httpx==0.27.7", index="http://mirror", role=historical
+INFO | Wheel exists, skipped: "{cache_folder(run_dir, 'httpx', '0.27.7')}/httpx-0.27.7-py3-none-any.whl"
+INFO | Generating the dependency packs of "Author_Repo_master": 1 dependencies, 3 versions
+INFO | [1/1] Building dependency packs of "httpx": 3 versions, target=0.28.1
+INFO | Full pack exists, skipped: "{channel}/0.28.1/full.pack"
+INFO | Update pack exists, skipped: "{channel}/0.28.1/update_0.27.8.pack"
+WARNING | Failed to read the existing pack, writing it again: \
+Failed to read the pack: not a pack file: b'NOPE', "{file}"
+INFO | Writing update pack: 0.27.7 -> 0.28.1, "{file}"
+INFO | Dependency packs of "Author_Repo_master" generated
+"""
         decoder = PackDecodeBase(file_read_bytes(file))
         decoder.validate()
         assert decoder.old_version == '0.27.7'
@@ -649,8 +689,25 @@ INFO | Dependency packs of "Author_Repo_master" generated
         with logger.mock_capture_writer() as capture:
             DepFlow(repo, client=mirror.client).run()
 
-        assert (f'WARNING | Existing pack is not the pack of this version, writing it again: '
-                f'"{file}"\n' in capture.concat())
+        # the full pack of the channel is the pack of another version, so it is
+        # written again; the two update packs are already the packs of this one
+        channel = channel_folder(run_dir, 'httpx')
+        assert capture.concat() == f"""\
+INFO | Using pack_deps of module/config/_index/mod_entry.yaml at c3: httpx
+INFO | [1/3] Fetching wheel of "httpx==0.28.1", index="http://mirror", role=target
+INFO | Wheel exists, skipped: "{cache_folder(run_dir, 'httpx', '0.28.1')}/httpx-0.28.1-py3-none-any.whl"
+INFO | [2/3] Fetching wheel of "httpx==0.27.8", index="http://mirror", role=historical
+INFO | Wheel exists, skipped: "{cache_folder(run_dir, 'httpx', '0.27.8')}/httpx-0.27.8-py3-none-any.whl"
+INFO | [3/3] Fetching wheel of "httpx==0.27.7", index="http://mirror", role=historical
+INFO | Wheel exists, skipped: "{cache_folder(run_dir, 'httpx', '0.27.7')}/httpx-0.27.7-py3-none-any.whl"
+INFO | Generating the dependency packs of "Author_Repo_master": 1 dependencies, 3 versions
+INFO | [1/1] Building dependency packs of "httpx": 3 versions, target=0.28.1
+WARNING | Existing pack is not the pack of this version, writing it again: "{file}"
+INFO | Writing full pack: "{file}"
+INFO | Update pack exists, skipped: "{channel}/0.28.1/update_0.27.8.pack"
+INFO | Update pack exists, skipped: "{channel}/0.28.1/update_0.27.7.pack"
+INFO | Dependency packs of "Author_Repo_master" generated
+"""
         decoder = PackDecodeBase(file_read_bytes(file))
         decoder.validate()
         assert decoder.old_version == ''
@@ -681,3 +738,56 @@ the dependency is left out of packdep: Packdep name is not PEP 503 normalized: '
 """
         assert dep.published == {}
         assert join_path(folder, '1.0', 'full.pack').isfile()
+
+
+class TestPlan:
+    """The report of the step: every pack of every channel, kept or to be written."""
+
+    def test_a_cold_channel(self, fs, run_dir, mirror):
+        """A channel with nothing on the disk is planned as written, one line a pack."""
+        register_wheels(mirror)
+        dep = DepFlow(make_repo(), client=mirror.client).dep
+
+        with logger.mock_capture_writer() as capture:
+            published, pending = dep.plan()
+
+        channel = channel_folder(run_dir, 'httpx')
+        assert published == {}
+        assert pending == ['httpx']
+        assert capture.concat() == f"""\
+INFO | Using pack_deps of module/config/_index/mod_entry.yaml at c3: httpx
+INFO | Plan of the dependency packs of "Author_Repo_master": 1 dependencies, 3 versions
+INFO | [1/1] Dependency packs of "httpx": 3 versions, target=0.28.1
+INFO | Would write full pack: "{channel}/0.28.1/full.pack"
+INFO | Would write update pack: 0.27.8 -> 0.28.1, "{channel}/0.28.1/update_0.27.8.pack"
+INFO | Would write update pack: 0.27.7 -> 0.28.1, "{channel}/0.28.1/update_0.27.7.pack"
+INFO | Plan of the dependency packs of "Author_Repo_master": 0 kept, 1 to write
+"""
+        # no wheel is fetched and no page is read: the plan reads the pins and
+        # the packs on the disk
+        assert mirror.requests == []
+
+    def test_a_warm_channel(self, fs, run_dir, mirror):
+        """A channel of the run before is planned as kept, and its snapshot is known."""
+        register_wheels(mirror)
+        flow = DepFlow(make_repo(), client=mirror.client)
+        flow.run()
+        requests = list(mirror.requests)
+
+        with logger.mock_capture_writer() as capture:
+            published, pending = flow.dep.plan()
+
+        channel = channel_folder(run_dir, 'httpx')
+        assert pending == []
+        assert list(published) == ['httpx']
+        # the pins of the entry were read by the run of the test: the plan finds
+        # them cached and does not report them a second time
+        assert capture.concat() == f"""\
+INFO | Plan of the dependency packs of "Author_Repo_master": 1 dependencies, 3 versions
+INFO | [1/1] Dependency packs of "httpx": 3 versions, target=0.28.1
+INFO | Full pack exists, skipped: "{channel}/0.28.1/full.pack"
+INFO | Update pack exists, skipped: "{channel}/0.28.1/update_0.27.8.pack"
+INFO | Update pack exists, skipped: "{channel}/0.28.1/update_0.27.7.pack"
+INFO | Plan of the dependency packs of "Author_Repo_master": 1 kept, 0 to write
+"""
+        assert mirror.requests == requests

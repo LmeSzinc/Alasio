@@ -8,23 +8,27 @@ real history is used once: a repository built by git, packed by git, then read
 back and compared with the range git says the pack must hold.
 """
 import hashlib
+import os
 import secrets
 import struct
 import zipfile
 
 import pytest
 
+from alasio.base.pretty import pretty_size
 from alasio.deploy_dev.git_over_cdn.base import GitOverCdnBase
 from alasio.deploy_dev.git_over_cdn.model import GitOverCdnModel
 from alasio.deploy_dev.git_over_cdn.pack_git import GitPackError, GitPackTool
 from alasio.deploy_dev.git_over_cdn.repo_pack import RepoPack
 from alasio.deploy_dev.pack_server.model import LookbackConfig, RepoConfig
+from alasio.deploy_dev.pack_server.progress import SIZE_COLUMN
 from alasio.ext import env
 from alasio.ext.concurrent.cmd import CmdlineError, run_cmd
 from alasio.ext.path import PathStr
 from alasio.git.mock.mock_repo import MockGitRepo
 from alasio.git.repo import GitRepo
 from alasio.git.stage.genidx import GenIdx
+from alasio.logger import logger
 from alasio.testing import git_server
 from alasio.testing.filesystem import fs  # noqa: F401
 
@@ -267,6 +271,81 @@ class TestRun:
         assert result is None
         assert tool.calls == []
         assert base.touched() == set()
+
+
+class TestPlan:
+    def test_a_cold_workspace(self, repository):
+        """Every pair of the window is one BUILD line, numbered against the window."""
+        base, repo, (first, second, third) = repository
+
+        with logger.mock_capture_writer() as capture:
+            kept, missing = RepoPack(base, GitPackTool(repo.path)).plan()
+
+        assert (kept, missing) == ([], [second, first])
+        assert capture.concat() == f"""\
+INFO | Plan of update packs for "LmeSzinc_AzurLaneAutoScript_master": 2 versions, latest={third}
+INFO |   BUILD 1/2          {third}/{second}.zip
+INFO |   BUILD 2/2          {third}/{first}.zip
+INFO | Plan of update packs for "LmeSzinc_AzurLaneAutoScript_master": 0 kept, 2 to build
+"""
+        assert base.touched() == set()
+
+    def test_a_warm_workspace(self, repository):
+        """A zip the run would keep is one SAME line, with the size a client downloads."""
+        base, repo, (first, second, third) = repository
+        tool = GitPackTool(repo.path)
+        RepoPack(base, tool).run()
+        sizes = [pretty_size(os.stat(base.zip_file(old)).st_size).rjust(SIZE_COLUMN)
+                 for old in (second, first)]
+
+        with logger.mock_capture_writer() as capture:
+            kept, missing = RepoPack(base, tool).plan()
+
+        assert (kept, missing) == ([second, first], [])
+        assert capture.concat() == f"""\
+INFO | Plan of update packs for "LmeSzinc_AzurLaneAutoScript_master": 2 versions, latest={third}
+INFO |   SAME 1/2 {sizes[0]} {third}/{second}.zip
+INFO |   SAME 2/2 {sizes[1]} {third}/{first}.zip
+INFO | Plan of update packs for "LmeSzinc_AzurLaneAutoScript_master": 2 kept, 0 to build
+"""
+        # a zip the plan keeps is a file of the generation the run would leave
+        assert base.touched() == {f'{third}/{second}.zip', f'{third}/{first}.zip'}
+
+    def test_one_zip_of_the_window_missing(self, repository):
+        """The pairs are decided one by one, a kept one does not hide a missing one."""
+        base, repo, (first, second, third) = repository
+        tool = GitPackTool(repo.path)
+        RepoPack(base, tool).build(second)
+        size = pretty_size(os.stat(base.zip_file(second)).st_size).rjust(SIZE_COLUMN)
+
+        with logger.mock_capture_writer() as capture:
+            kept, missing = RepoPack(base, tool).plan()
+
+        assert (kept, missing) == ([second], [first])
+        assert capture.concat() == f"""\
+INFO | Plan of update packs for "LmeSzinc_AzurLaneAutoScript_master": 2 versions, latest={third}
+INFO |   SAME 1/2 {size} {third}/{second}.zip
+INFO |   BUILD 2/2          {third}/{first}.zip
+INFO | Plan of update packs for "LmeSzinc_AzurLaneAutoScript_master": 1 kept, 1 to build
+"""
+
+    def test_a_run_reports_the_same_decision(self, repository):
+        """run() and plan() log the same line for the same pair, the format is one."""
+        base, repo, (first, second, third) = repository
+        tool = GitPackTool(repo.path)
+        RepoPack(base, tool).build(second)
+        size = pretty_size(os.stat(base.zip_file(second)).st_size).rjust(SIZE_COLUMN)
+
+        with logger.mock_capture_writer() as capture:
+            RepoPack(base, tool).run()
+
+        assert capture.concat() == f"""\
+INFO | Generating update packs of "LmeSzinc_AzurLaneAutoScript_master": 2 versions, latest={third}
+INFO |   SAME 1/2 {size} {third}/{second}.zip
+INFO |   BUILD 2/2          {third}/{first}.zip
+INFO | Writing update pack: {first} -> {third}, "{base.zip_file(first)}"
+INFO | Update packs of "LmeSzinc_AzurLaneAutoScript_master" generated: 2 versions, 1 kept, 1 built, latest={third}
+"""
 
 
 def require_git():

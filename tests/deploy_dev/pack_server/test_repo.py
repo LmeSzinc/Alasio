@@ -375,6 +375,61 @@ def run_commit(repo, config, client):
     return gen
 
 
+def commit_log(capture, repo, config, client):
+    """
+    Run a Repo and leave the capture holding the log of its commit alone.
+
+    The generation logs a section per step of the flow, tested with the step;
+    a test about the record or the removal asserts the log of the commit.
+
+    Args:
+        capture (CaptureWriter): The capture of the test
+        repo (MockGitRepo): Repository of the run
+        config (PackRepoModel): Config of the run
+        client (httpx2.AsyncClient): Client of the fetch steps
+
+    Returns:
+        Repo: The flow that ran
+    """
+    gen = Repo(repo, config, client=client)
+    gen.run()
+    capture.clear()
+    gen.commit()
+    return gen
+
+
+def commit_header(run_dir):
+    """
+    The lines a commit logs before the removal report.
+
+    Every commit writes the pages of the index, the barrier and the two files of
+    the record in the same order, so a test of the removal asserts these lines
+    once and writes its own report after them.
+
+    Args:
+        run_dir (PathStr): Run directory of the test
+
+    Returns:
+        str: The log lines, each with its newline
+    """
+    workspace = join_path(run_dir, WORKSPACE)
+    return (
+        '-------------------------------------------- PIP INDEX ---------------------------------------------\n'
+        'INFO | PIP INDEX\n'
+        'INFO | No provided dependency of "Author_Repo_master", no pip index page is written\n'
+        '------------------------------------------- LATEST PACK --------------------------------------------\n'
+        'INFO | LATEST PACK\n'
+        f'INFO | Writing latest info: version=c3, "{join_path(workspace, "packrepo", "latest.pack")}"\n'
+        '--------------------------------------------- MANIFEST ---------------------------------------------\n'
+        'INFO | MANIFEST\n'
+        'INFO | Manifest of "Author_Repo_master": version=c3, 8 files, 33 private\n'
+        f'INFO | Write local manifest: "{join_path(workspace, ".manifest.json")}"\n'
+        f'INFO | Write manifest: "{join_path(workspace, "manifest.json")}"\n'
+        '------------------------------------------- STALE FILES --------------------------------------------\n'
+        'INFO | STALE FILES\n'
+    )
+
+
 def read_tree(root):
     """
     Read a folder of the test as {relative path: content}.
@@ -830,23 +885,44 @@ class TestCleanup:
             fs.create_file(file, contents=b'stale')
 
         with logger.mock_capture_writer() as capture:
-            run_commit(make_repo(), make_config(), mirror.client)
+            gen = Repo(make_repo(), make_config(), client=mirror.client)
+            gen.run()
+            # the generation log belongs to the steps of the flow, this test is
+            # about what the commit keeps and removes
+            capture.clear()
+            gen.commit()
 
-        log = capture.concat()
-        # a folder with no file of the run is removed as a whole, the files of
-        # a version that slid out of the window are not walked one by one
-        folders = (
-            join_path(run_dir, WORKSPACE, '.wheel_cache', 'httpx', '0.26.0'),
-            join_path(run_dir, WORKSPACE, '.wheel_cache', 'demo'),
-            join_path(run_dir, DEP_FOLDER, '0.26.0'),
-            repo_file(run_dir, 'c2'),
-        )
-        for folder in folders:
-            assert f'INFO | Removing stale folder: "{folder}"\n' in log
-        assert (f'INFO | Removing stale file: '
-                f'"{join_path(run_dir, DEP_FOLDER, "0.28.1", "update_0.26.0.pack")}"\n' in log)
-        assert stale[-1].name == 'notes.txt'
-        assert f'INFO | Removing stale file: "{stale[-1]}"\n' in log
+        # the report names every entry relative to the workspace, the key of the
+        # object a mirror would hold, never an absolute path of the machine; a
+        # folder that holds no file of the run goes as a whole, it is not walked
+        assert capture.concat() == f"""\
+-------------------------------------------- PIP INDEX ---------------------------------------------
+INFO | PIP INDEX
+INFO | No provided dependency of "Author_Repo_master", no pip index page is written
+------------------------------------------- LATEST PACK --------------------------------------------
+INFO | LATEST PACK
+INFO | Writing latest info: version=c3, "{repo_file(run_dir, 'latest.pack')}"
+--------------------------------------------- MANIFEST ---------------------------------------------
+INFO | MANIFEST
+INFO | Manifest of "Author_Repo_master": version=c3, 8 files, 33 private
+INFO | Write local manifest: "{join_path(run_dir, WORKSPACE, '.manifest.json')}"
+INFO | Write manifest: "{join_path(run_dir, WORKSPACE, 'manifest.json')}"
+------------------------------------------- STALE FILES --------------------------------------------
+INFO | STALE FILES
+INFO |   DELETE 1/11    5.00B .wheel_cache/demo/1.0/demo-1.0-py3-none-any.whl
+INFO |   DELETE 2/11    5.00B .wheel_cache/httpx/0.26.0/index.html
+INFO |   DELETE 3/11    5.00B packdep/httpx/0.26.0/full.pack
+INFO |   DELETE 4/11    5.00B packdep/httpx/0.28.1/update_0.26.0.pack
+INFO |   DELETE 5/11          .wheel_cache/demo/1.0  folder
+INFO |   DELETE 6/11          .wheel_cache/httpx/0.26.0  folder
+INFO |   DELETE 7/11          packdep/httpx/0.26.0  folder
+INFO |   DELETE 8/11    5.00B packrepo/c2/full.pack
+INFO |   DELETE 9/11          .wheel_cache/demo  folder
+INFO |   DELETE 10/11          packrepo/c2  folder
+INFO |   DELETE 11/11    5.00B notes.txt
+INFO | Cleaned up "Author_Repo_master": 43 files kept, 11 removed
+INFO | Repo "Author_Repo_master" committed
+"""
         for file in stale:
             assert not file.exists()
         # the files of the run are the manifest
@@ -860,7 +936,6 @@ class TestCleanup:
         # the folders the removal left empty are gone
         assert not join_path(run_dir, WORKSPACE, '.wheel_cache', 'demo').exists()
         assert not join_path(run_dir, WORKSPACE, 'packdep', 'httpx', '0.26.0').exists()
-        assert f'INFO | Cleaned up "Author_Repo_master":' in log
 
     def test_stale_file_in_the_cache_folder_removed(self, fs, run_dir, mirror):
         """A file an earlier run left in a cache folder goes, the files of the run stay."""
@@ -904,11 +979,17 @@ class TestCleanup:
 
         monkeypatch.setattr(cleanup, 'file_remove', fail)
         with logger.mock_capture_writer() as capture:
-            run_commit(make_repo(), make_config(), mirror.client)
+            commit_log(capture, make_repo(), make_config(), mirror.client)
 
         log = capture.concat()
-        assert f'WARNING | Failed to remove stale file "{stale}"\n' in log
-        assert 'left to the next run' in log
+        assert log == commit_header(run_dir) + """\
+INFO |   DELETE 1/2    5.00B packdep/httpx/0.26.0/full.pack
+INFO |   DELETE 2/2          packdep/httpx/0.26.0  folder
+WARNING | Failed to remove stale file "packdep/httpx/0.26.0/full.pack"
+WARNING | Failed to remove stale folder "packdep/httpx/0.26.0"
+INFO | Cleaned up "Author_Repo_master": 43 files kept, 0 removed, 2 left to the next run
+INFO | Repo "Author_Repo_master" committed
+"""
         assert stale.isfile()
         # the version is published all the same: the cleanup runs after the
         # barrier and never fails the run
@@ -935,14 +1016,19 @@ class TestCleanup:
 
         monkeypatch.setattr(cleanup, 'file_remove', locked)
         with logger.mock_capture_writer() as capture:
-            gen = Repo(make_repo(), make_config(), client=mirror.client)
-            gen.run()
             # no PermissionError escapes the commit
-            gen.commit()
+            commit_log(capture, make_repo(), make_config(), mirror.client)
 
         log = capture.concat()
-        assert (f'WARNING | Failed to remove stale file "{stale}": '
-                f"[Errno 13] The process cannot access the file: '{stale}'\n") in log
+        assert log == commit_header(run_dir) + f"""\
+INFO |   DELETE 1/2    5.00B packdep/httpx/0.26.0/full.pack
+INFO |   DELETE 2/2          packdep/httpx/0.26.0  folder
+WARNING | Failed to remove stale file "packdep/httpx/0.26.0/full.pack": \
+[Errno 13] The process cannot access the file: '{stale}'
+WARNING | Failed to remove stale folder "packdep/httpx/0.26.0"
+INFO | Cleaned up "Author_Repo_master": 43 files kept, 0 removed, 2 left to the next run
+INFO | Repo "Author_Repo_master" committed
+"""
         assert stale.isfile()
         # the publication is complete: the barrier and the manifest name the
         # version of this run
@@ -965,9 +1051,16 @@ class TestCleanup:
 
         monkeypatch.setattr(cleanup, 'folder_rmtree_empty', locked)
         with logger.mock_capture_writer() as capture:
-            run_commit(make_repo(), make_config(), mirror.client)
+            commit_log(capture, make_repo(), make_config(), mirror.client)
 
-        assert f'WARNING | Failed to remove stale folder "{stale}": ' in capture.concat()
+        assert capture.concat() == commit_header(run_dir) + f"""\
+INFO |   DELETE 1/2    5.00B packrepo/c2/full.pack
+INFO |   DELETE 2/2          packrepo/c2  folder
+WARNING | Failed to remove stale folder "packrepo/c2": \
+[Errno 13] The process cannot access the file: '{stale}'
+INFO | Cleaned up "Author_Repo_master": 43 files kept, 1 removed, 1 left to the next run
+INFO | Repo "Author_Repo_master" committed
+"""
         assert stale.isdir()
         assert repo_file(run_dir, 'latest.pack').isfile()
 
@@ -994,11 +1087,17 @@ class TestCleanup:
 
         monkeypatch.setattr(cleanup, 'file_remove', raced)
         with logger.mock_capture_writer() as capture:
-            run_commit(make_repo(), make_config(), mirror.client)
+            commit_log(capture, make_repo(), make_config(), mirror.client)
 
         log = capture.concat()
-        assert 'Failed to remove stale' not in log
-        assert 'left to the next run' not in log
+        # the entry another process removed first is gone, not a failed removal:
+        # the report is the one of a complete run
+        assert log == commit_header(run_dir) + """\
+INFO |   DELETE 1/2    5.00B packdep/httpx/0.26.0/full.pack
+INFO |   DELETE 2/2          packdep/httpx/0.26.0  folder
+INFO | Cleaned up "Author_Repo_master": 43 files kept, 2 removed
+INFO | Repo "Author_Repo_master" committed
+"""
         assert not stale.exists()
 
     def test_unlistable_folder_is_kept_whole(self, fs, run_dir, mirror, monkeypatch):
@@ -1024,14 +1123,21 @@ class TestCleanup:
 
         monkeypatch.setattr(os, 'scandir', denied)
         with logger.mock_capture_writer() as capture:
-            run_commit(make_repo(), make_config(), mirror.client)
+            commit_log(capture, make_repo(), make_config(), mirror.client)
 
         log = capture.concat()
-        assert f'WARNING | Failed to list the folder of the workspace "{blocked}"' in log
-        # the unknown folder keeps its content, and nothing of it is planned
+        # the folder the walk cannot list keeps its content and is not planned:
+        # the report names the warning and the entries of the other folders
+        assert log == commit_header(run_dir) + f"""\
+WARNING | Failed to list the folder of the workspace "packrepo/c2": \
+[Errno 13] Access is denied: '{blocked}'
+INFO |   DELETE 1/2    5.00B packdep/httpx/0.26.0/full.pack
+INFO |   DELETE 2/2          packdep/httpx/0.26.0  folder
+INFO | Cleaned up "Author_Repo_master": 43 files kept, 2 removed
+INFO | Repo "Author_Repo_master" committed
+"""
         assert join_path(blocked, 'full.pack').isfile()
         assert join_path(blocked, 'notes.bin').isfile()
-        assert f'Removing stale folder: "{blocked}"' not in log
         # the walk went on: the stale file of another folder is removed
         assert not stale_file.exists()
         # and the publication is complete
@@ -1046,13 +1152,29 @@ class TestCleanup:
         run_commit(repo, config, mirror.client)
 
         with logger.mock_capture_writer() as capture:
-            run_commit(repo, config, mirror.client)
+            commit_log(capture, repo, config, mirror.client)
 
         log = capture.concat()
-        assert 'INFO | Cleaned up "Author_Repo_master": ' in log
-        assert ', 0 removed' in log
-        assert 'Failed to remove stale' not in log
-        assert 'left to the next run' not in log
+        # a second commit over the workspace of the first one: the records are
+        # current, so both manifests are reported as kept, and nothing is removed
+        workspace = join_path(run_dir, WORKSPACE)
+        assert log == f"""\
+-------------------------------------------- PIP INDEX ---------------------------------------------
+INFO | PIP INDEX
+INFO | No provided dependency of "Author_Repo_master", no pip index page is written
+------------------------------------------- LATEST PACK --------------------------------------------
+INFO | LATEST PACK
+INFO | Writing latest info: version=c3, "{join_path(workspace, 'packrepo', 'latest.pack')}"
+--------------------------------------------- MANIFEST ---------------------------------------------
+INFO | MANIFEST
+INFO | Manifest of "Author_Repo_master": version=c3, 8 files, 33 private
+INFO | Local manifest exists, skipped: "{join_path(workspace, '.manifest.json')}"
+INFO | Manifest exists, skipped: "{join_path(workspace, 'manifest.json')}"
+------------------------------------------- STALE FILES --------------------------------------------
+INFO | STALE FILES
+INFO | Cleaned up "Author_Repo_master": 43 files kept, 0 removed
+INFO | Repo "Author_Repo_master" committed
+"""
 
     def test_cache_survives_a_new_commit(self, fs, run_dir, mirror):
         """The cache of the window is kept across commits, the wheels are not fetched again."""
@@ -1223,12 +1345,13 @@ class TestManifest:
         """The two files are files of the run, the cleanup of the version keeps them."""
         register_wheels(mirror)
         with logger.mock_capture_writer() as capture:
-            run_commit(make_repo(), make_config(), mirror.client)
-        log = capture.concat()
-        assert 'INFO | Manifest of "Author_Repo_master": version=' in log
-        assert 'INFO | Write local manifest: ' in log
-        assert 'INFO | Write manifest: ' in log
-        assert f'INFO | Cleaned up "Author_Repo_master":' in log
+            commit_log(capture, make_repo(), make_config(), mirror.client)
+        # the record of the generation is written, then the removal reports that
+        # nothing of the run was stale
+        assert capture.concat() == commit_header(run_dir) + """\
+INFO | Cleaned up "Author_Repo_master": 43 files kept, 0 removed
+INFO | Repo "Author_Repo_master" committed
+"""
         assert self.manifest_file(run_dir).isfile()
         assert self.local_manifest_file(run_dir).isfile()
 
@@ -1243,11 +1366,27 @@ class TestManifest:
         generated_at = Manifest.from_file(files[0]).generated_at
 
         with logger.mock_capture_writer() as capture:
-            run_commit(repo, config, mirror.client)
+            commit_log(capture, repo, config, mirror.client)
 
-        log = capture.concat()
-        assert 'INFO | Local manifest exists, skipped' in log
-        assert 'INFO | Manifest exists, skipped' in log
+        # both files name the generation of the run before, so neither is written
+        workspace = join_path(run_dir, WORKSPACE)
+        assert capture.concat() == f"""\
+-------------------------------------------- PIP INDEX ---------------------------------------------
+INFO | PIP INDEX
+INFO | No provided dependency of "Author_Repo_master", no pip index page is written
+------------------------------------------- LATEST PACK --------------------------------------------
+INFO | LATEST PACK
+INFO | Writing latest info: version=c3, "{join_path(workspace, 'packrepo', 'latest.pack')}"
+--------------------------------------------- MANIFEST ---------------------------------------------
+INFO | MANIFEST
+INFO | Manifest of "Author_Repo_master": version=c3, 8 files, 33 private
+INFO | Local manifest exists, skipped: "{join_path(workspace, '.manifest.json')}"
+INFO | Manifest exists, skipped: "{join_path(workspace, 'manifest.json')}"
+------------------------------------------- STALE FILES --------------------------------------------
+INFO | STALE FILES
+INFO | Cleaned up "Author_Repo_master": 43 files kept, 0 removed
+INFO | Repo "Author_Repo_master" committed
+"""
         assert [file.atomic_read_bytes() for file in files] == first
         assert Manifest.from_file(files[0]).generated_at == generated_at
 
@@ -1265,3 +1404,249 @@ class TestManifest:
         assert not [path for path in local.private if '/0.26.0/' in path]
         # the cache of the version of the window stays
         assert cache_file(run_dir, '0.28.1').isfile()
+
+
+class TestGenerationLog:
+    """The log of a whole generation: one section per step, one line per file."""
+
+    def test_the_log_of_a_cold_run(self, fs, run_dir, mirror):
+        """Every step of the run writes its section, and every pack its own line."""
+        register_wheels(mirror)
+
+        with logger.mock_capture_writer() as capture:
+            Repo(make_repo(), make_config(), client=mirror.client).run()
+
+        workspace = join_path(run_dir, WORKSPACE)
+        repo_root = join_path(workspace, '.repo')
+        dep_root = join_path(workspace, '.dep')
+        alasio_dep = join_path(workspace, 'packdep', 'alasio', '2.0.3')
+        httpx_dep = join_path(workspace, 'packdep', 'httpx', '0.28.1')
+        assert capture.concat() == f"""\
+---------------------------------------------- WHEELS ----------------------------------------------
+INFO | WHEELS
+INFO | Using pack_deps of module/config/_index/mod_entry.yaml at c3: httpx, alasio
+----------------------------------------- DEPENDENCY PACKS -----------------------------------------
+INFO | DEPENDENCY PACKS
+INFO | [1/4] Fetching wheel of "httpx==0.28.1", index="http://mirror", role=target
+INFO | Download index page: "http://mirror/httpx/"
+INFO | Download wheel: "http://mirror/packages/httpx-0.28.1-py3-none-any.whl" -> "{cache_file(run_dir, '0.28.1')}"
+INFO | [2/4] Fetching wheel of "httpx==0.27.8", index="http://mirror", role=historical
+INFO | Download index page: "http://mirror/httpx/"
+INFO | Download wheel: "http://mirror/packages/httpx-0.27.8-py3-none-any.whl" -> "{cache_file(run_dir, '0.27.8')}"
+INFO | [3/4] Fetching wheel of "httpx==0.27.7", index="http://mirror", role=historical
+INFO | Download index page: "http://mirror/httpx/"
+INFO | Download wheel: "http://mirror/packages/httpx-0.27.7-py3-none-any.whl" -> "{cache_file(run_dir, '0.27.7')}"
+INFO | [4/4] Fetching wheel of "alasio==2.0.3", index="http://mirror", role=target
+INFO | Download index page: "http://mirror/alasio/"
+INFO | Download wheel: "http://mirror/packages/alasio-2.0.3-py3-none-any.whl" -> "{cache_file(run_dir, '2.0.3', 'alasio')}"
+INFO | Generating the dependency packs of "Author_Repo_master": 2 dependencies, 4 versions
+INFO | [1/2] Building dependency packs of "httpx": 3 versions, target=0.28.1
+INFO | Writing full pack: "{pack_file(run_dir, '0.28.1', 'full.pack')}"
+INFO | Writing update pack: 0.27.8 -> 0.28.1, "{pack_file(run_dir, '0.28.1', 'update_0.27.8.pack')}"
+INFO | Writing update pack: 0.27.7 -> 0.28.1, "{pack_file(run_dir, '0.28.1', 'update_0.27.7.pack')}"
+INFO | [2/2] Building dependency packs of "alasio": 1 versions, target=2.0.3
+INFO | Writing full pack: "{join_path(alasio_dep, 'full.pack')}"
+INFO | Dependency packs of "Author_Repo_master" generated
+---------------------------------------------- PACKS -----------------------------------------------
+INFO | PACKS
+INFO | Generating packs of "Author_Repo_master": 3 versions, latest=c3
+INFO | Writing full pack: "{repo_file(run_dir, 'c3', 'full.pack')}"
+INFO | [1/2] Packing update pack from c2
+INFO | Writing update pack: c2 -> c3, "{repo_file(run_dir, 'c3', 'update_c2.pack')}"
+INFO | [2/2] Packing update pack from c1
+INFO | Writing update pack: c1 -> c3, "{repo_file(run_dir, 'c3', 'update_c1.pack')}"
+INFO | Packs of "Author_Repo_master" generated, latest=c3
+------------------------------------------ RELEASE EXPORT ------------------------------------------
+INFO | RELEASE EXPORT
+INFO | Exporting the release trees of "Author_Repo_master": version=c3
+INFO | Unpacking the tree of c3 to "{repo_root}"
+INFO | Unpacking data to "{repo_root}"
+INFO | Replacing files to "{repo_root}"
+INFO | Unpack done
+INFO | Touched 6 release files of "{repo_root}"
+INFO | Unpacking 2 dependencies of "Author_Repo_master" to "{dep_root}"
+INFO | [1/2] Unpacking "httpx==0.28.1" to "{dep_root}"
+INFO | Unpacking data to "{dep_root}", name="httpx"
+INFO | Replacing files to "{dep_root}", name="httpx"
+INFO | Unpack done
+INFO | Touched 9 release files of "{dep_root}"
+INFO | [2/2] Unpacking "alasio==2.0.3" to "{dep_root}"
+INFO | Unpacking data to "{dep_root}", name="alasio"
+INFO | Replacing files to "{dep_root}", name="alasio"
+INFO | Unpack done
+INFO | Touched 8 release files of "{dep_root}"
+INFO | Copy deploy config: "{join_path(repo_root, 'config', 'deploy.template.yaml')}" -> \
+"{join_path(repo_root, 'config', 'deploy.yaml')}"
+INFO | Copy app asar: "{join_path(dep_root, 'alasio', 'deploy_data', 'webapp', 'app.asar')}" -> \
+"{join_path(repo_root, 'resources', 'app.asar')}"
+"""
+        # every pack named in the log is on the disk: the lines are the run
+        assert join_path(httpx_dep, 'full.pack').isfile()
+        assert join_path(httpx_dep, 'update_0.27.7.pack').isfile()
+        assert join_path(alasio_dep, 'full.pack').isfile()
+        assert repo_file(run_dir, 'c3', 'update_c1.pack').isfile()
+
+    def test_the_log_of_a_warm_run(self, fs, run_dir, mirror):
+        """A run over the generation of the run before keeps every file, line by line."""
+        register_wheels(mirror)
+        repo = make_repo()
+        config = make_config()
+        run_commit(repo, config, mirror.client)
+
+        with logger.mock_capture_writer() as capture:
+            Repo(repo, config, client=mirror.client).run()
+
+        workspace = join_path(run_dir, WORKSPACE)
+        repo_root = join_path(workspace, '.repo')
+        dep_root = join_path(workspace, '.dep')
+        httpx_dep = join_path(workspace, 'packdep', 'httpx', '0.28.1')
+        alasio_dep = join_path(workspace, 'packdep', 'alasio', '2.0.3')
+        packs = join_path(workspace, 'packrepo', 'c3')
+        assert capture.concat() == f"""\
+---------------------------------------------- WHEELS ----------------------------------------------
+INFO | WHEELS
+INFO | Using pack_deps of module/config/_index/mod_entry.yaml at c3: httpx, alasio
+----------------------------------------- DEPENDENCY PACKS -----------------------------------------
+INFO | DEPENDENCY PACKS
+INFO | [1/4] Fetching wheel of "httpx==0.28.1", index="http://mirror", role=target
+INFO | Wheel exists, skipped: "{cache_file(run_dir, '0.28.1')}"
+INFO | [2/4] Fetching wheel of "httpx==0.27.8", index="http://mirror", role=historical
+INFO | Wheel exists, skipped: "{cache_file(run_dir, '0.27.8')}"
+INFO | [3/4] Fetching wheel of "httpx==0.27.7", index="http://mirror", role=historical
+INFO | Wheel exists, skipped: "{cache_file(run_dir, '0.27.7')}"
+INFO | [4/4] Fetching wheel of "alasio==2.0.3", index="http://mirror", role=target
+INFO | Wheel exists, skipped: "{cache_file(run_dir, '2.0.3', 'alasio')}"
+INFO | Generating the dependency packs of "Author_Repo_master": 2 dependencies, 4 versions
+INFO | [1/2] Building dependency packs of "httpx": 3 versions, target=0.28.1
+INFO | Full pack exists, skipped: "{join_path(httpx_dep, 'full.pack')}"
+INFO | Update pack exists, skipped: "{join_path(httpx_dep, 'update_0.27.8.pack')}"
+INFO | Update pack exists, skipped: "{join_path(httpx_dep, 'update_0.27.7.pack')}"
+INFO | [2/2] Building dependency packs of "alasio": 1 versions, target=2.0.3
+INFO | Full pack exists, skipped: "{join_path(alasio_dep, 'full.pack')}"
+INFO | Dependency packs of "Author_Repo_master" generated
+---------------------------------------------- PACKS -----------------------------------------------
+INFO | PACKS
+INFO | Generating packs of "Author_Repo_master": 3 versions, latest=c3
+INFO | Full pack exists, skipped: "{join_path(packs, 'full.pack')}"
+INFO | [1/2] Update pack exists, skipped: "{join_path(packs, 'update_c2.pack')}"
+INFO | [2/2] Update pack exists, skipped: "{join_path(packs, 'update_c1.pack')}"
+INFO | Packs of "Author_Repo_master" generated, latest=c3
+------------------------------------------ RELEASE EXPORT ------------------------------------------
+INFO | RELEASE EXPORT
+INFO | Exporting the release trees of "Author_Repo_master": version=c3
+INFO | Unpacking the tree of c3 to "{repo_root}"
+INFO | Unpacking data to "{repo_root}"
+INFO | Replacing files to "{repo_root}"
+INFO | Unpack done
+INFO | Touched 6 release files of "{repo_root}"
+INFO | Unpacking 2 dependencies of "Author_Repo_master" to "{dep_root}"
+INFO | [1/2] Unpacking "httpx==0.28.1" to "{dep_root}"
+INFO | Unpacking data to "{dep_root}", name="httpx"
+INFO | Replacing files to "{dep_root}", name="httpx"
+INFO | Unpack done
+INFO | Touched 9 release files of "{dep_root}"
+INFO | [2/2] Unpacking "alasio==2.0.3" to "{dep_root}"
+INFO | Unpacking data to "{dep_root}", name="alasio"
+INFO | Replacing files to "{dep_root}", name="alasio"
+INFO | Unpack done
+INFO | Touched 8 release files of "{dep_root}"
+INFO | Deploy config exists, skipped: "{join_path(repo_root, 'config', 'deploy.yaml')}"
+INFO | App asar exists, skipped: "{join_path(repo_root, 'resources', 'app.asar')}"
+"""
+
+    def test_the_log_of_the_plan_of_a_cold_run(self, fs, run_dir, mirror):
+        """A plan of an empty workspace writes no file and says which one a run would."""
+        register_wheels(mirror)
+
+        with logger.mock_capture_writer() as capture:
+            plan = Repo(make_repo(), make_config(), client=mirror.client).plan()
+
+        workspace = join_path(run_dir, WORKSPACE)
+        httpx_dep = join_path(workspace, 'packdep', 'httpx', '0.28.1')
+        alasio_dep = join_path(workspace, 'packdep', 'alasio', '2.0.3')
+        packs = join_path(workspace, 'packrepo', 'c3')
+        assert capture.concat() == f"""\
+-------------------------------------------- WORKSPACE ---------------------------------------------
+INFO | WORKSPACE
+INFO | Barrier of the workspace: none, the run publishes the first version
+---------------------------------------------- WHEELS ----------------------------------------------
+INFO | WHEELS
+INFO | Wheels not planned: the pins are fetched while the run goes, and a plan that named them would download them or guess
+----------------------------------------- DEPENDENCY PACKS -----------------------------------------
+INFO | DEPENDENCY PACKS
+INFO | Using pack_deps of module/config/_index/mod_entry.yaml at c3: httpx, alasio
+INFO | Plan of the dependency packs of "Author_Repo_master": 2 dependencies, 4 versions
+INFO | [1/2] Dependency packs of "httpx": 3 versions, target=0.28.1
+INFO | Would write full pack: "{join_path(httpx_dep, 'full.pack')}"
+INFO | Would write update pack: 0.27.8 -> 0.28.1, "{join_path(httpx_dep, 'update_0.27.8.pack')}"
+INFO | Would write update pack: 0.27.7 -> 0.28.1, "{join_path(httpx_dep, 'update_0.27.7.pack')}"
+INFO | [2/2] Dependency packs of "alasio": 1 versions, target=2.0.3
+INFO | Would write full pack: "{join_path(alasio_dep, 'full.pack')}"
+INFO | Plan of the dependency packs of "Author_Repo_master": 0 kept, 2 to write
+---------------------------------------------- PACKS -----------------------------------------------
+INFO | PACKS
+INFO | Plan of the packs of "Author_Repo_master": 3 versions, latest=c3
+INFO | The dependency snapshot is not final, the channels httpx, alasio have no target \
+full pack on the disk: every pack of the version is planned as written
+INFO | Would write full pack: "{join_path(packs, 'full.pack')}"
+INFO | [1/2] Would pack update pack from c2
+INFO | Would write update pack: c2 -> c3, "{join_path(packs, 'update_c2.pack')}"
+INFO | [2/2] Would pack update pack from c1
+INFO | Would write update pack: c1 -> c3, "{join_path(packs, 'update_c1.pack')}"
+INFO | Plan of the packs of "Author_Repo_master": 0 kept, 3 to write
+------------------------------------------ RELEASE EXPORT ------------------------------------------
+INFO | RELEASE EXPORT
+INFO | Release trees not planned: they are unpacked from the wheels the run fetches, and a plan \
+that named them would download them or guess
+"""
+        assert plan == {
+            'latest': 'c3', 'window': 3, 'kept': 0, 'missing': 3, 'barrier': ''}
+        # the plan of an empty workspace writes nothing, not even a version folder
+        assert not packs.exists()
+
+    def test_the_log_of_the_plan_of_a_warm_run(self, fs, run_dir, mirror):
+        """A plan over the generation of the run before keeps every pack."""
+        register_wheels(mirror)
+        repo = make_repo()
+        config = make_config()
+        run_commit(repo, config, mirror.client)
+
+        with logger.mock_capture_writer() as capture:
+            plan = Repo(repo, config, client=mirror.client).plan()
+
+        workspace = join_path(run_dir, WORKSPACE)
+        httpx_dep = join_path(workspace, 'packdep', 'httpx', '0.28.1')
+        alasio_dep = join_path(workspace, 'packdep', 'alasio', '2.0.3')
+        packs = join_path(workspace, 'packrepo', 'c3')
+        assert capture.concat() == f"""\
+-------------------------------------------- WORKSPACE ---------------------------------------------
+INFO | WORKSPACE
+INFO | Barrier of the workspace: c3
+---------------------------------------------- WHEELS ----------------------------------------------
+INFO | WHEELS
+INFO | Wheels not planned: the pins are fetched while the run goes, and a plan that named them would download them or guess
+----------------------------------------- DEPENDENCY PACKS -----------------------------------------
+INFO | DEPENDENCY PACKS
+INFO | Using pack_deps of module/config/_index/mod_entry.yaml at c3: httpx, alasio
+INFO | Plan of the dependency packs of "Author_Repo_master": 2 dependencies, 4 versions
+INFO | [1/2] Dependency packs of "httpx": 3 versions, target=0.28.1
+INFO | Full pack exists, skipped: "{join_path(httpx_dep, 'full.pack')}"
+INFO | Update pack exists, skipped: "{join_path(httpx_dep, 'update_0.27.8.pack')}"
+INFO | Update pack exists, skipped: "{join_path(httpx_dep, 'update_0.27.7.pack')}"
+INFO | [2/2] Dependency packs of "alasio": 1 versions, target=2.0.3
+INFO | Full pack exists, skipped: "{join_path(alasio_dep, 'full.pack')}"
+INFO | Plan of the dependency packs of "Author_Repo_master": 2 kept, 0 to write
+---------------------------------------------- PACKS -----------------------------------------------
+INFO | PACKS
+INFO | Plan of the packs of "Author_Repo_master": 3 versions, latest=c3
+INFO | Full pack exists, skipped: "{join_path(packs, 'full.pack')}"
+INFO | [1/2] Update pack exists, skipped: "{join_path(packs, 'update_c2.pack')}"
+INFO | [2/2] Update pack exists, skipped: "{join_path(packs, 'update_c1.pack')}"
+INFO | Plan of the packs of "Author_Repo_master": 3 kept, 0 to write
+------------------------------------------ RELEASE EXPORT ------------------------------------------
+INFO | RELEASE EXPORT
+INFO | Release trees not planned: they are unpacked from the wheels the run fetches, and a plan \
+that named them would download them or guess
+"""
+        assert plan == {
+            'latest': 'c3', 'window': 3, 'kept': 3, 'missing': 0, 'barrier': 'c3'}

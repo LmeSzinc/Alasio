@@ -161,38 +161,38 @@ class TestRemoveStaleEntry:
 
     def test_file_removed(self, fs):
         fs.create_file('/data/stale.pack', contents=b'x')
-        assert _remove_stale_entry('/data/stale.pack', is_dir=False) is True
+        assert _remove_stale_entry('/data', '/data/stale.pack', is_dir=False) is True
         assert not os.path.exists('/data/stale.pack')
 
     def test_folder_removed(self, fs):
         fs.create_dir('/data/folder')
-        assert _remove_stale_entry('/data/folder', is_dir=True) is True
+        assert _remove_stale_entry('/data', '/data/folder', is_dir=True) is True
         assert not os.path.exists('/data/folder')
 
     def test_file_gone_before_the_removal(self, fs):
         """A file another process removed first is not a failure."""
-        assert _remove_stale_entry('/data/stale.pack', is_dir=False) is True
+        assert _remove_stale_entry('/data', '/data/stale.pack', is_dir=False) is True
 
     def test_folder_gone_before_the_removal(self, fs):
-        assert _remove_stale_entry('/data/folder', is_dir=True) is True
+        assert _remove_stale_entry('/data', '/data/folder', is_dir=True) is True
 
     def test_file_still_there(self, fs, monkeypatch):
         """A removal that answers False with the path still there is a failure."""
         fs.create_file('/data/stale.pack', contents=b'x')
         monkeypatch.setattr(cleanup, 'file_remove', lambda file: False)
         with logger.mock_capture_writer() as capture:
-            assert _remove_stale_entry('/data/stale.pack', is_dir=False) is False
-        assert capture.concat() == f"""\
-WARNING | Failed to remove stale file "/data/stale.pack"
+            assert _remove_stale_entry('/data', '/data/stale.pack', is_dir=False) is False
+        assert capture.concat() == """\
+WARNING | Failed to remove stale file "stale.pack"
 """
 
     def test_folder_not_empty(self, fs):
         """A folder a concurrent writer filled after the scan is kept, with a warning."""
         fs.create_file('/data/folder/inner.pack', contents=b'x')
         with logger.mock_capture_writer() as capture:
-            assert _remove_stale_entry('/data/folder', is_dir=True) is False
-        assert capture.concat() == f"""\
-WARNING | Failed to remove stale folder "/data/folder"
+            assert _remove_stale_entry('/data', '/data/folder', is_dir=True) is False
+        assert capture.concat() == """\
+WARNING | Failed to remove stale folder "folder"
 """
         assert os.path.isdir('/data/folder')
 
@@ -205,9 +205,9 @@ WARNING | Failed to remove stale folder "/data/folder"
 
         monkeypatch.setattr(cleanup, 'file_remove', locked)
         with logger.mock_capture_writer() as capture:
-            assert _remove_stale_entry('/data/stale.pack', is_dir=False) is False
+            assert _remove_stale_entry('/data', '/data/stale.pack', is_dir=False) is False
         assert capture.concat() == f"""\
-WARNING | Failed to remove stale file "/data/stale.pack": \
+WARNING | Failed to remove stale file "stale.pack": \
 [Errno 13] The process cannot access the file: '/data/stale.pack'
 """
         assert os.path.exists('/data/stale.pack')
@@ -221,9 +221,9 @@ WARNING | Failed to remove stale file "/data/stale.pack": \
 
         monkeypatch.setattr(cleanup, 'folder_rmtree_empty', locked)
         with logger.mock_capture_writer() as capture:
-            assert _remove_stale_entry('/data/folder', is_dir=True) is False
+            assert _remove_stale_entry('/data', '/data/folder', is_dir=True) is False
         assert capture.concat() == f"""\
-WARNING | Failed to remove stale folder "/data/folder": \
+WARNING | Failed to remove stale folder "folder": \
 [Errno 5] Input/output error: '/data/folder'
 """
 
@@ -236,7 +236,7 @@ WARNING | Failed to remove stale folder "/data/folder": \
 
         monkeypatch.setattr(cleanup, 'file_remove', vanished)
         with logger.mock_capture_writer() as capture:
-            assert _remove_stale_entry('/data/stale.pack', is_dir=False) is True
+            assert _remove_stale_entry('/data', '/data/stale.pack', is_dir=False) is True
         assert capture.concat() == ''
 
 
@@ -397,6 +397,6 @@ class TestReadTree:
         assert sorted(folders) == sorted([locked, data.joinpath('other')])
         assert blocked == [locked]
         assert capture.concat() == f"""\
-WARNING | Failed to list the folder of the workspace "{locked}": \
+WARNING | Failed to list the folder of the workspace "locked": \
 [Errno 13] Access is denied: '{locked}'
 """

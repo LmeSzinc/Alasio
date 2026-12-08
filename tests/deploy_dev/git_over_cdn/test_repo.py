@@ -14,11 +14,13 @@ in-memory filesystem: the clone is on the disk, and the fake filesystem would
 hide it from the reader of the refs.
 """
 import hashlib
+import os
 import secrets
 import tempfile
 
 import pytest
 
+from alasio.base.pretty import pretty_size
 from alasio.deploy_dev.git_over_cdn import repo as module
 from alasio.deploy_dev.git_over_cdn.model import GitOverCdnModel
 from alasio.deploy_dev.git_over_cdn.pack_git import GitPackTool
@@ -26,11 +28,13 @@ from alasio.deploy_dev.git_over_cdn.repo import Repo
 from alasio.deploy_dev.git_over_cdn.repo_latest import RepoLatest
 from alasio.deploy_dev.pack_server.manifest import LOCAL_MANIFEST_FILE, Manifest
 from alasio.deploy_dev.pack_server.model import LookbackConfig, RepoConfig
+from alasio.deploy_dev.pack_server.progress import SIZE_COLUMN
 from alasio.ext import env
 from alasio.ext.concurrent.cmd import CmdlineError, run_cmd
 from alasio.ext.path import PathStr
 from alasio.ext.path.atomic import file_remove
 from alasio.git.repo import GitRepo
+from alasio.logger import logger
 from alasio.testing import git_server
 from tests.deploy_dev.git_over_cdn.conftest import verify_generation
 
@@ -325,6 +329,123 @@ class TestRerun:
         assert tool.calls == [(fourth, third)]
         assert base.zip_file(third).exists()
         assert not base.version_folder(third).exists()
+
+
+class TestPlan:
+    def test_the_plan_of_a_cold_workspace(self, repository):
+        """A workspace with nothing on it plans one build and four records, and writes nothing."""
+        repo, first, second, third = repository
+        gen = make_gen(repo)
+
+        with logger.mock_capture_writer() as capture:
+            kept, missing = gen.plan()
+
+        assert (kept, missing) == ([], [second])
+        assert capture.concat() == f"""\
+------------------------------------------- UPDATE PACKS -------------------------------------------
+INFO | UPDATE PACKS
+INFO | Plan of update packs for "{CHANNEL}": 1 versions, latest={third}
+INFO |   BUILD 1/1          {third}/{second}.zip
+INFO | Plan of update packs for "{CHANNEL}": 0 kept, 1 to build
+--------------------------------------------- RECORDS ----------------------------------------------
+INFO | RECORDS
+INFO |   WOULD WRITE 1/4          {third}/info.json
+INFO |   WOULD WRITE 2/4          .manifest.json  local
+INFO |   WOULD WRITE 3/4          manifest.json
+INFO |   WOULD WRITE 4/4          latest.json  barrier
+------------------------------------------- STALE FILES --------------------------------------------
+INFO | STALE FILES
+INFO | Plan of stale files for "{CHANNEL}": nothing to remove
+"""
+        assert not gen.base.workspace.exists()
+
+    def test_the_plan_of_a_warm_workspace(self, repository):
+        """Every record of an unchanged generation is SAME, sized by the file on the disk."""
+        repo, first, second, third = repository
+        first_gen = make_gen(repo)
+        first_gen.run()
+        first_gen.commit()
+        workspace = first_gen.base.workspace
+        sizes = {
+            name: pretty_size(os.stat(workspace.joinpath(name)).st_size).rjust(SIZE_COLUMN)
+            for name in (f'{third}/info.json', '.manifest.json', 'manifest.json', 'latest.json')
+        }
+        zip_size = pretty_size(os.stat(first_gen.base.zip_file(second)).st_size).rjust(SIZE_COLUMN)
+
+        with logger.mock_capture_writer() as capture:
+            kept, missing = make_gen(repo).plan()
+
+        assert (kept, missing) == ([second], [])
+        assert capture.concat() == f"""\
+------------------------------------------- UPDATE PACKS -------------------------------------------
+INFO | UPDATE PACKS
+INFO | Plan of update packs for "{CHANNEL}": 1 versions, latest={third}
+INFO |   SAME 1/1 {zip_size} {third}/{second}.zip
+INFO | Plan of update packs for "{CHANNEL}": 1 kept, 0 to build
+--------------------------------------------- RECORDS ----------------------------------------------
+INFO | RECORDS
+INFO |   SAME 1/4 {sizes[f'{third}/info.json']} {third}/info.json
+INFO |   SAME 2/4 {sizes['.manifest.json']} .manifest.json  local
+INFO |   SAME 3/4 {sizes['manifest.json']} manifest.json
+INFO |   SAME 4/4 {sizes['latest.json']} latest.json  barrier
+------------------------------------------- STALE FILES --------------------------------------------
+INFO | STALE FILES
+INFO | Plan of stale files for "{CHANNEL}": nothing to remove
+"""
+
+    def test_the_plan_of_a_new_commit(self, repository):
+        """The pair of the new version is built, and the old generation is listed for removal."""
+        repo, first, second, third = repository
+        first_gen = make_gen(repo)
+        first_gen.run()
+        first_gen.commit()
+        fourth = repo.commit({'a.txt': b'fourth\n'}, parent=third)
+        repo.update_ref('refs/heads/master', fourth)
+        workspace = first_gen.base.workspace
+        zip_size = pretty_size(os.stat(first_gen.base.zip_file(second)).st_size).rjust(SIZE_COLUMN)
+        info_size = pretty_size(
+            os.stat(workspace.joinpath(third).joinpath('info.json')).st_size).rjust(SIZE_COLUMN)
+
+        with logger.mock_capture_writer() as capture:
+            kept, missing = make_gen(repo).plan()
+
+        assert (kept, missing) == ([], [third])
+        assert capture.concat() == f"""\
+------------------------------------------- UPDATE PACKS -------------------------------------------
+INFO | UPDATE PACKS
+INFO | Plan of update packs for "{CHANNEL}": 1 versions, latest={fourth}
+INFO |   BUILD 1/1          {fourth}/{third}.zip
+INFO | Plan of update packs for "{CHANNEL}": 0 kept, 1 to build
+--------------------------------------------- RECORDS ----------------------------------------------
+INFO | RECORDS
+INFO |   WOULD WRITE 1/4          {fourth}/info.json
+INFO |   WOULD WRITE 2/4          .manifest.json  local
+INFO |   WOULD WRITE 3/4          manifest.json
+INFO |   WOULD WRITE 4/4          latest.json  barrier
+------------------------------------------- STALE FILES --------------------------------------------
+INFO | STALE FILES
+INFO |   WOULD DELETE 1/3 {zip_size} {third}/{second}.zip
+INFO |   WOULD DELETE 2/3 {info_size} {third}/info.json
+INFO |   WOULD DELETE 3/3          {third}  folder
+INFO | Plan of stale files for "{CHANNEL}": 3 to remove
+"""
+
+    def test_the_cleanup_of_a_run_removes_the_planned_entries(self, repository):
+        """The plan of the stale files is the set the next commit removes."""
+        repo, first, second, third = repository
+        first_gen = make_gen(repo)
+        first_gen.run()
+        first_gen.commit()
+        fourth = repo.commit({'a.txt': b'fourth\n'}, parent=third)
+        repo.update_ref('refs/heads/master', fourth)
+        second_gen = make_gen(repo)
+        planned = [path for path, _ in second_gen.base.cleanup.plan()]
+
+        second_gen.run()
+        second_gen.commit()
+
+        assert planned
+        assert [path for path, _ in second_gen.base.cleanup.plan()] == []
 
 
 class TestFailedCommit:

@@ -45,6 +45,7 @@ except NameError:  # python 3.8 / 3.9
     from exceptiongroup import BaseExceptionGroup
 
 from alasio.base.pretty import pretty_size
+from alasio.deploy_dev.pack_server import progress
 from alasio.deploy_dev.pack_server.manifest import Manifest
 from alasio.deploy_dev.pack_server.model import ConfigError
 from alasio.deploy_dev.pack_server.publish.common import (
@@ -76,10 +77,6 @@ SOURCE_ABSENT = 'absent'
 # the outcome of comparing one local file with what the mirror reports
 COMPARE_UPLOAD = 'upload'
 COMPARE_SAME = 'same'
-
-# the width of the size column of a progress line: '1023.99MB' is the widest
-# a pack reaches, and a shorter size is padded to keep the keys aligned
-SIZE_COLUMN = 8
 
 
 class UploadResult(msgspec.Struct):
@@ -269,14 +266,8 @@ class ChannelUpload:
         """
         Log one request or one decision, as a line of a progress report.
 
-        A request is logged before it is sent: a transfer of hundreds of
-        megabytes shows up while it is in flight instead of after it, and a run
-        that fails still shows what it was doing. The numbering is against the
-        count the run announced, so the last entry of a run reads `n/n`.
-
-        The size is a column of its own, wide enough for the largest unit a
-        pack reaches, so the keys of a report read as a column instead of
-        starting after a size of a different length.
+        The line is the one of progress.step, numbered against the count the
+        run announced, so the last entry of a run reads `n/n`.
 
         Args:
             action (str): 'SAME', 'PUT', 'HEAD' or 'DELETE'
@@ -289,15 +280,7 @@ class ChannelUpload:
                 outside the count, e.g. a HEAD of the barrier before the total
                 is known. Defaults to None
         """
-        if number is None:
-            head = action
-        else:
-            head = f'{action} {number}/{self.total}'
-        # a line without a size keeps the column, or its key would start left
-        # of the keys above and below it
-        column = pretty_size(size).rjust(SIZE_COLUMN) if size is not None else ' ' * SIZE_COLUMN
-        suffix = f'  {note}' if note else ''
-        logger.info(f'  {head} {column} {relative}{suffix}')
+        progress.step(action, relative, size, note=note, number=number, total=self.total)
 
     def _etag_md5(self, info):
         """

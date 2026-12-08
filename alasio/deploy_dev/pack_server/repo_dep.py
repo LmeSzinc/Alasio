@@ -123,6 +123,103 @@ class RepoDep:
         # on the disk
         logger.info(f'Dependency packs of "{self.base.workspace.name}" generated')
 
+    def plan(self):
+        """
+        Report every pack of every dependency, and write nothing.
+
+        The decision is the one run() makes, on the same files: the identity of
+        a pack is read from the pack itself (kept_pack), so a pack of another
+        version, of another format, or a file that cannot be read as a pack is
+        reported as written, and a pack the disk proves is reported as kept.
+
+        The wheels are not fetched and no index page is read: the versions of a
+        channel come from the pins of the entry, and the identity of a pack is
+        read from the file. The index checksum of a target full pack that would
+        be written is only known once it is built, so that channel is left out
+        of the snapshot this plan answers, see the returned names.
+
+        Returns:
+            tuple[dict[str, tuple[str, str]], list[str]]: (published, pending):
+                the snapshot of the channels whose target full pack is on the
+                disk, and the names of the channels whose target full pack
+                would be written by a run
+        """
+        self.published = {}
+        pending = []
+        deps = [info for info in self.base.deps.values() if info.pack_dep]
+        if not deps:
+            logger.info(f'No dependency to build of "{self.base.workspace.name}", skipped')
+            return self.published, pending
+
+        versions = sum(len(info.versions) for info in deps)
+        logger.info(
+            f'Plan of the dependency packs of "{self.base.workspace.name}": '
+            f'{len(deps)} dependencies, {versions} versions')
+        total = len(deps)
+        for index, info in enumerate(deps, start=1):
+            logger.info(
+                f'[{index}/{total}] Dependency packs of "{info.name}": '
+                f'{len(info.versions)} versions, target={info.latest.version}')
+            if not self._plan_dep_packs(info):
+                pending.append(info.name)
+
+        logger.info(
+            f'Plan of the dependency packs of "{self.base.workspace.name}": '
+            f'{len(self.published)} kept, {len(pending)} to write')
+        return self.published, pending
+
+    def _plan_dep_packs(self, info):
+        """
+        Report the packs of one dependency, in the order run() writes them.
+
+        The order is the one of _write_dep_packs: the full pack of the target,
+        then the update pack of every other version. The channel leaves the
+        snapshot when its name or its version is not packdep-safe, the way
+        _write_dep_packs leaves it out.
+
+        Args:
+            info (DepBuildInfo): The dependency and its versions
+
+        Returns:
+            bool: True when the target full pack is on the disk and the channel
+                is part of the snapshot of the run
+        """
+        name = info.name
+        target = info.latest
+        folder = self.base.packdep_folder.joinpath(name).joinpath(target.version)
+
+        file = folder.joinpath(FULL_PACK_FILE)
+        identity = kept_pack(file, PackWheel.PACK_VERSION, target.version, '')
+        if identity is None:
+            logger.info(f'Would write full pack: "{file}"')
+            target_checksum = None
+        else:
+            logger.info(f'Full pack exists, skipped: "{file}"')
+            target_checksum = identity.index_checksum
+
+        try:
+            validate_packdep_name(name)
+            validate_filename(target.version)
+        except ValueError as e:
+            logger.warning(
+                f'The channel of "{name}=={target.version}" has no packdep-safe name or '
+                f'version, the dependency is left out of packdep: {e}')
+            target_checksum = None
+
+        for version in info.lookbacks:
+            file = folder.joinpath(f'update_{version}.pack')
+            identity = kept_pack(file, PackWheel.PACK_VERSION, target.version, version)
+            if identity is not None:
+                logger.info(f'Update pack exists, skipped: "{file}"')
+                continue
+            logger.info(
+                f'Would write update pack: {version} -> {target.version}, "{file}"')
+
+        if target_checksum is None:
+            return False
+        self.published[name] = (target.version, target_checksum)
+        return True
+
     async def _fetch(self, deps):
         """
         Download the pure python wheel of every version of the window.

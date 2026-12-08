@@ -16,9 +16,10 @@ import pytest
 
 from alasio.base.pretty import pretty_size
 from alasio.deploy_dev.pack_server.model import ConfigError, PackRepoConfig
+from alasio.deploy_dev.pack_server.progress import SIZE_COLUMN
 from alasio.deploy_dev.pack_server.publish.channel import (
-    COMPARE_SAME, COMPARE_UPLOAD, SIZE_COLUMN, SOURCE_ABSENT, SOURCE_HEAD, SOURCE_LIST, STATUS_DRY_RUN, STATUS_FAILED,
-    STATUS_OK, STATUS_SKIPPED, ChannelUpload, RemoteState, compare
+    COMPARE_SAME, COMPARE_UPLOAD, SOURCE_ABSENT, SOURCE_HEAD, SOURCE_LIST, STATUS_DRY_RUN, STATUS_FAILED, STATUS_OK,
+    STATUS_SKIPPED, ChannelUpload, RemoteState, compare
 )
 from alasio.deploy_dev.pack_server.publish.common import MANIFEST_KEY, IncompleteStore, PublishError, PublishRunError
 from alasio.deploy_dev.pack_server.publish.local import LocalGeneration, UploadItem
