@@ -1,3 +1,4 @@
+import errno
 import os
 import random
 import stat
@@ -140,6 +141,25 @@ def is_folder(file):
     except OSError:
         # missing, a parent that is not a folder, a path that cannot be read
         return False
+
+
+def _raise_is_a_directory(file):
+    """
+    Raise IsADirectoryError when a refused open() was caused by a folder
+
+    Windows reports the open() of a folder with the same PermissionError as the
+    open() of a file another process holds, so a retry loop can not tell a
+    permanent failure from a transient lock. POSIX names the folder in the
+    failure itself, so only the Windows branch of a retry calls this.
+
+    Args:
+        file (str): Path the refused open() was made on
+
+    Raises:
+        IsADirectoryError: If the path is a folder
+    """
+    if is_folder(file):
+        raise IsADirectoryError(errno.EISDIR, 'Is a directory', file) from None
 
 
 def file_replace(path_from, path_to):
@@ -586,6 +606,9 @@ def atomic_read_text(file, encoding='utf-8', errors='strict'):
     """
     Atomic file read with minimal IO operation
 
+    A path that holds a folder answers IsADirectoryError on the first attempt,
+    it is never retried as if a file lock held it.
+
     Args:
         file (str): Source file path
         encoding (str): Text encoding. Defaults to 'utf-8'.
@@ -594,6 +617,9 @@ def atomic_read_text(file, encoding='utf-8', errors='strict'):
 
     Returns:
         str: File content
+
+    Raises:
+        IsADirectoryError: If the path is a folder
     """
     if IS_WINDOWS:
         # PermissionError on Windows if another process is replacing
@@ -603,6 +629,10 @@ def atomic_read_text(file, encoding='utf-8', errors='strict'):
                 return file_read_text(file, encoding=encoding, errors=errors)
             except PermissionError as e:
                 last_error = e
+                # a folder never becomes openable, the attempts after this one
+                # would only repeat the same lookup for the same answer
+                if attempt == 0:
+                    _raise_is_a_directory(file)
                 delay = windows_attempt_delay(attempt)
                 time.sleep(delay)
                 continue
@@ -626,6 +656,9 @@ def atomic_read_text_stream(file, encoding='utf-8', errors='strict', chunk_size=
 
     Yields:
         str: Generator yielding file content chunks
+
+    Raises:
+        IsADirectoryError: If the path is a folder
     """
     if IS_WINDOWS:
         # PermissionError on Windows if another process is replacing
@@ -636,6 +669,10 @@ def atomic_read_text_stream(file, encoding='utf-8', errors='strict', chunk_size=
                 return
             except PermissionError as e:
                 last_error = e
+                # a folder never becomes openable, the attempts after this one
+                # would only repeat the same lookup for the same answer
+                if attempt == 0:
+                    _raise_is_a_directory(file)
                 delay = windows_attempt_delay(attempt)
                 time.sleep(delay)
                 continue
@@ -651,11 +688,17 @@ def atomic_read_bytes(file):
     """
     Atomic file read with minimal IO operation
 
+    A path that holds a folder answers IsADirectoryError on the first attempt,
+    it is never retried as if a file lock held it.
+
     Args:
         file (str): Source file path
 
     Returns:
         bytes: File content
+
+    Raises:
+        IsADirectoryError: If the path is a folder
     """
     if IS_WINDOWS:
         # PermissionError on Windows if another process is replacing
@@ -665,6 +708,10 @@ def atomic_read_bytes(file):
                 return file_read_bytes(file)
             except PermissionError as e:
                 last_error = e
+                # a folder never becomes openable, the attempts after this one
+                # would only repeat the same lookup for the same answer
+                if attempt == 0:
+                    _raise_is_a_directory(file)
                 delay = windows_attempt_delay(attempt)
                 time.sleep(delay)
                 continue
@@ -685,6 +732,9 @@ def atomic_read_bytes_stream(file, chunk_size=CHUNK_SIZE):
 
     Yields:
         bytes: Generator yielding file content chunks
+
+    Raises:
+        IsADirectoryError: If the path is a folder
     """
     if IS_WINDOWS:
         # PermissionError on Windows if another process is replacing
@@ -695,6 +745,10 @@ def atomic_read_bytes_stream(file, chunk_size=CHUNK_SIZE):
                 return
             except PermissionError as e:
                 last_error = e
+                # a folder never becomes openable, the attempts after this one
+                # would only repeat the same lookup for the same answer
+                if attempt == 0:
+                    _raise_is_a_directory(file)
                 delay = windows_attempt_delay(attempt)
                 time.sleep(delay)
                 continue
@@ -716,6 +770,9 @@ def atomic_read_bytes_into(file, buffer):
 
     Yields:
         int: Length read
+
+    Raises:
+        IsADirectoryError: If the path is a folder
     """
     if IS_WINDOWS:
         # PermissionError on Windows if another process is replacing
@@ -726,6 +783,10 @@ def atomic_read_bytes_into(file, buffer):
                 return
             except PermissionError as e:
                 last_error = e
+                # a folder never becomes openable, the attempts after this one
+                # would only repeat the same lookup for the same answer
+                if attempt == 0:
+                    _raise_is_a_directory(file)
                 delay = windows_attempt_delay(attempt)
                 time.sleep(delay)
                 continue
@@ -757,6 +818,9 @@ def atomic_open(file, mode='r', encoding=None, makedir_on_write=True, **kwargs):
     Returns:
         file object: Opened file handle
 
+    Raises:
+        IsADirectoryError: If the path is a folder
+
     Examples:
         # Append-mode log file
         with atomic_open('log.txt', mode='a', encoding='utf-8') as f:
@@ -776,6 +840,10 @@ def atomic_open(file, mode='r', encoding=None, makedir_on_write=True, **kwargs):
                 )
             except PermissionError as e:
                 last_error = e
+                # a folder never becomes openable, the attempts after this one
+                # would only repeat the same lookup for the same answer
+                if attempt == 0:
+                    _raise_is_a_directory(file)
                 delay = windows_attempt_delay(attempt)
                 time.sleep(delay)
                 continue
