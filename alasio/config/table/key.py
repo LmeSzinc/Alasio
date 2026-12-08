@@ -2,6 +2,8 @@ import sqlite3
 from typing import Type, TypeVar
 
 import msgspec
+import typing_extensions as e
+from msgspecerror import load_msgpack_with_default
 
 from alasio.config.table.base import AlasioConfigDB
 from alasio.ext.cache import cached_property
@@ -15,6 +17,30 @@ class KeyValue(msgspec.Struct):
     value: bytes
     # PRIMARY_KEY, AUTO_INCREMENT
     id: int = 0
+
+
+class ConfigVersion(msgspec.Struct):
+    """
+    The config versions a config file records.
+
+    One record per config file: the two versions are written together, so there
+    is no state where one of them is recorded and the other is not.
+
+    Every field has a default, so a record read with
+    `load_msgpack_with_default()` repairs a field the model refuses instead of
+    losing the whole record. A constraint has to accept the default of its
+    field, otherwise the default value itself is invalid.
+
+    Attributes:
+        mod (str): Name of the mod owning the config, empty when the record
+            carries no mod
+        version (int): Mod config version the user data is at
+        alasio_version (int): Library config version the user data is at, 0 for
+            a record written before the library had a chain of its own
+    """
+    mod: str = ''
+    version: e.Annotated[int, msgspec.Meta(ge=0)] = 0
+    alasio_version: e.Annotated[int, msgspec.Meta(ge=0)] = 0
 
 
 class JwtSecret(msgspec.Struct):
@@ -52,6 +78,8 @@ class AlasioKeyTable(AlasioConfigDB):
     );
     """
     MODEL = KeyValue
+    # The record of the config versions, one per config file
+    CONFIG_VERSION_KEY = 'ConfigVersion'
 
     def get(self, key, model_cls: Type[T_model]) -> "T_model | None":
         """
@@ -162,3 +190,48 @@ class AlasioKeyTable(AlasioConfigDB):
         value = value.encode()
         self.set_value('Mod', value)
         cached_property.pop(self, 'mod')
+
+    def config_version_get(self, _cursor_=None):
+        """
+        Read the config version record.
+
+        The record is never cached: a config is upgraded once per process, and
+        the answer decides whether it is upgraded at all.
+
+        Args:
+            _cursor_ (SqlitePoolCursor | None): to reuse cursor, so the read
+                joins the transaction of a caller
+
+        Returns:
+            ConfigVersion | None: None when the config has no record, a config
+                written before the versions were recorded
+        """
+        row = self.select_one(key=self.CONFIG_VERSION_KEY, _cursor_=_cursor_)
+        if row is None:
+            return None
+        value, errors = load_msgpack_with_default(row.value, ConfigVersion)
+        # a field the model refuses keeps its default, the record is reported
+        for error in errors:
+            logger.warning(f'Config version record is inconsistent: {error.msg}')
+        return value
+
+    def config_version_set(self, value: ConfigVersion, _cursor_=None):
+        """
+        Write the config version record, replacing the one of the config.
+
+        The record is a fact, it is not clamped: a version ahead of the chain of
+        a mod means the mod was rolled back, which the migration refuses.
+
+        Args:
+            value (ConfigVersion): The versions to record
+            _cursor_ (SqlitePoolCursor | None): to reuse cursor, so the write
+                joins the transaction of a caller
+
+        Raises:
+            msgspec.ValidationError: The value breaks a constraint of the model,
+                the same constraints a read validates against
+        """
+        # validate through the model, an instance built by hand is not checked
+        value = msgspec.convert(msgspec.structs.asdict(value), ConfigVersion)
+        row = KeyValue(key=self.CONFIG_VERSION_KEY, value=msgspec.msgpack.encode(value))
+        self.upsert_row(row, conflicts='key', _cursor_=_cursor_)
