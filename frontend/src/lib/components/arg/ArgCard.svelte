@@ -91,6 +91,12 @@
         {/each}
       </div>
     {/if}
+  {/snippet}
+  {#snippet cardOverlay()}
+    <!-- The enable badge and the scheduled run float over the card corner: a
+         card-level layer, kept out of the header so it anchors on the card
+         instead of the header box on browsers that make a size container the
+         containing block of absolutely positioned descendants. -->
     <CardEnable bind:cardData {handleEdit} {handleReset} {handleCardReset} bind:isAdvanced {hasAdvanced} />
   {/snippet}
   <!-- Group args -->

@@ -294,6 +294,28 @@ describe("TestArgCardTitle", () => {
   });
 });
 
+describe("TestArgCardOverlay", () => {
+  /**
+   * The header is a size container (`container-type: inline-size`) for its own
+   * container queries. On Chromium before 129 that also made the header the
+   * containing block of absolutely positioned descendants, so the enable layer
+   * nested in it was pushed down by the card's top padding. The layer has to
+   * stay a child of the card root, where its `inset-0` means the card box.
+   */
+  it("keeps the enable layer out of the size container header", async () => {
+    const target = await mountCard(makeAdvancedCard());
+    const card = target.querySelector<HTMLElement>('[data-slot="card"]')!;
+    const header = card.querySelector<HTMLElement>('[data-slot="card-header"]')!;
+    const overlay = card.querySelector<HTMLElement>('[data-slot="card-overlay"]')!;
+
+    expect(overlay.parentElement).toBe(card);
+    expect(header.contains(overlay)).toBe(false);
+    // the corner controls of the settings page live in that layer
+    expect(overlay.textContent).toContain(t.Input.GroupResetTitle());
+    expect(overlay.textContent).toContain(t.Input.Advanced());
+  });
+});
+
 describe("TestArgCardPlannerPair", () => {
   it("renders a prefixed Value/Total pair under the progress line", async () => {
     const target = await mountCard(makeCard());

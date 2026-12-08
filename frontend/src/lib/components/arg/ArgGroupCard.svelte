@@ -19,9 +19,22 @@
     help?: I18nTextData;
     /**
      * Optional extra content rendered in the header below title/help,
-     * e.g. scheduler args or enable controls for the settings page.
+     * e.g. the scheduler args of the settings page. Anything here takes part
+     * in the header layout and moves the rows below it.
      */
     headerExtra?: Snippet;
+    /**
+     * Optional card-level layer, drawn over the whole card and out of the
+     * layout flow, e.g. the enable badge in the top right corner.
+     *
+     * It is rendered as a direct child of the card root, never inside the
+     * header: the header sets `container-type: inline-size` for its container
+     * queries, which on older Chromium (Electron 22, Chromium 108) also makes
+     * it the containing block of absolutely positioned descendants. An overlay
+     * nested there would be positioned against the header box instead of the
+     * card, i.e. pushed down by the card's top padding.
+     */
+    cardOverlay?: Snippet;
     /**
      * Card content, e.g. arg rows separated by `<hr />`.
      */
@@ -30,7 +43,7 @@
     class?: string;
   };
 
-  let { title, help, headerExtra, children, flashing = false, class: className }: Props = $props();
+  let { title, help, headerExtra, cardOverlay, children, flashing = false, class: className }: Props = $props();
 </script>
 
 <Card.Root
@@ -53,6 +66,10 @@
       {@render headerExtra()}
     {/if}
   </Card.Header>
+  <!-- Card-level layer, see the cardOverlay prop -->
+  {#if cardOverlay}
+    {@render cardOverlay()}
+  {/if}
   <!-- Group content -->
   <Card.Content class="arg-card-content flex flex-col gap-y-2 pt-2">
     {@render children()}

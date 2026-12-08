@@ -59,7 +59,10 @@ Z`;
 </script>
 
 <!-- rounded-xl to be the same as shadcn Card component -->
-<div class="pointer-events-none absolute inset-0 z-10 overflow-hidden rounded-xl">
+<!-- A card-level layer: it anchors on the card root, so the card must be its
+     containing block. Never render it inside a size container such as
+     Card.Header, see the cardOverlay prop of ArgGroupCard. -->
+<div data-slot="card-overlay" class="pointer-events-none absolute inset-0 z-10 overflow-hidden rounded-xl">
   {#if SchedulerEnable}
     {@const enable = !!SchedulerEnable?.value}
     <!-- SVG deco tag -->
