@@ -31,6 +31,8 @@ Usage:
     latest.run()
 """
 
+import msgspec
+
 from alasio.deploy.pack.server_file import LatestInfo
 from alasio.ext.cache import cached_property
 from alasio.ext.path import PathStr
@@ -39,6 +41,11 @@ from alasio.logger import logger
 
 # the name of the barrier in the packrepo folder of the workspace
 LATEST_FILE = 'latest.pack'
+
+# What reading a barrier of a broken file raises: the pack formats raise a
+# ValueError, a format that decodes with msgspec raises the error of msgspec,
+# which is a ValueError only on the msgspec that derives it from one
+READ_ERRORS = (msgspec.DecodeError, ValueError)
 
 
 class LatestRecord:
@@ -74,6 +81,9 @@ class LatestRecord:
 
         Raises:
             ValueError: If the bytes are not a barrier of this format
+            msgspec.DecodeError: If the bytes are not a barrier of a format that
+                decodes with msgspec, on the msgspec that raises it outside of
+                ValueError
         """
         raise NotImplementedError
 
@@ -103,7 +113,7 @@ class LatestRecord:
         """
         try:
             return self.parse_data(data) == self.info
-        except ValueError:
+        except READ_ERRORS:
             # a truncated file, a JSON of another shape, another server's format
             return False
 
