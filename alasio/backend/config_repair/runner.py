@@ -182,6 +182,12 @@ def set_lowest_priority():
     repairs correctly, only at the priority it inherited, and there is nothing
     useful this process could do about it at runtime.
 
+    The class the process is in is read before it is lowered, and a process that
+    cannot read it is not lowered at all: the value read is the one to hand back,
+    so taking the lowest class without it would leave the repair in a class it
+    cannot leave, and a process of the idle class is not scheduled at all while
+    the machine is busy -- its own exit included.
+
     Returns:
         "Optional[int]": The priority this process had before the call, to hand
             back to restore_priority(). None when it was not lowered, so there
@@ -200,8 +206,8 @@ def set_lowest_priority():
     try:
         saved = nice_get(os.getpid())
     except Exception:
-        # A platform that cannot answer the priority cannot give it back either
-        saved = None
+        # Nothing to hand back, so the class is not taken either (see above)
+        return None
     lowered, _ = set_lowest_process_priority()
     return saved if lowered else None
 

@@ -535,6 +535,30 @@ class TestSetLowestPriority:
         assert saved is None
         assert calls == []
 
+    def test_a_priority_that_cannot_be_read_is_never_taken(self, monkeypatch):
+        """
+        The class is only lowered when the one it is in is known
+
+        The value read is the only thing that can hand the class back, so taking
+        the lowest class without it would leave the repair in a class it cannot
+        leave, and the idle class is not scheduled at all while the machine is
+        busy -- the own exit of the run included.
+        """
+        calls = []
+        import psutil
+
+        from alasio.ext.proc import nice
+
+        def refuse(pid):
+            raise psutil.AccessDenied(pid)
+
+        monkeypatch.setattr(nice, 'nice_get', refuse)
+        monkeypatch.setattr(
+            nice, 'set_lowest_process_priority', lambda: calls.append('set') or (True, None))
+
+        assert runner_module.set_lowest_priority() is None
+        assert calls == []
+
     def test_a_restore_the_platform_refuses_is_ignored(self, monkeypatch):
         """The run already holds what it did, the priority is not the run"""
         from alasio.ext.proc import nice
