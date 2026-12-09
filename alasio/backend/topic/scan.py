@@ -53,37 +53,37 @@ class ConfigScanSource(GlobalSource, DiskCache):
         if self_mod:
             mod = all_mod.pop(self_mod.name, None)
             if mod:
-                if self._create_mod_config(self_mod.name):
+                if self._create_mod_config(mod):
                     created = True
         # create sub mods
-        for mod_name in all_mod:
-            if mod_name:
-                if self._create_mod_config(mod_name):
+        for mod in all_mod.values():
+            if mod:
+                if self._create_mod_config(mod):
                     created = True
         return created
 
     @staticmethod
-    def _create_mod_config(mod_name):
+    def _create_mod_config(mod):
         """
         Create mod config with retries
 
         Args:
-            mod_name (str):
+            mod (ModBase): The mod whose default config is created
 
         Returns:
             bool: If success
         """
         table = ScanTable()
         for n in range(1, 11):
-            config_name = f'{mod_name}{n}' if n > 1 else mod_name
+            config_name = f'{mod.name}{n}' if n > 1 else mod.name
             try:
-                table.config_add(config_name, mod_name)
+                table.config_add(config_name, mod)
                 return True
             except RpcValueError as e:
-                # maybe {mod_name}.db already exists, but it's not an alasio db
+                # maybe {mod.name}.db already exists, but it's not an alasio db
                 logger.warning(f'Failed to create default config: {e}')
                 continue
-        logger.error(f'Failed to create default config for mod="{mod_name}"')
+        logger.error(f'Failed to create default config for mod="{mod.name}"')
         return False
 
     @classmethod
@@ -121,10 +121,17 @@ class ConfigScan(BaseTopic):
         Args:
             name (str): Config name
             mod (str): Module name
+
+        Raises:
+            RpcValueError: When the name is no mod of this install
         """
+        try:
+            mod_instance = MOD_LOADER.dict_mod[mod]
+        except KeyError:
+            raise RpcValueError(f'No such mod: "{mod}"') from None
         # Run the synchronous ScanTable.config_add in a thread
         scan_table = ScanTable()
-        await trio.to_thread.run_sync(scan_table.config_add, name, mod)
+        await trio.to_thread.run_sync(scan_table.config_add, name, mod_instance)
 
         # Force rescan to update the data and notify observers
         await ConfigScanSource().reinit(force=True)

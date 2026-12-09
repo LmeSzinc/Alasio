@@ -7,7 +7,7 @@ import msgspec
 
 from alasio.backend.reactive.event import RpcValueError
 from alasio.config.table.base import AlasioConfigDB, AlasioGuiDB
-from alasio.config.table.key import AlasioKeyTable
+from alasio.config.table.key import AlasioKeyTable, ConfigVersion
 from alasio.db.conn import SQLITE_POOL
 from alasio.ext import env
 from alasio.ext.concurrent.threadpool import THREAD_POOL
@@ -351,9 +351,15 @@ class ScanTable(AlasioGuiDB):
         """
         Create a new config file.
 
+        A config starts at the versions its mod declares, not at version 0: the
+        data of a new config is written by the current model, so the chain of
+        migrations must not run over it. The two facts are written together, so
+        a config never exists without the record of its versions.
+
         Args:
-            name (str):
-            mod (str):
+            name (str): Config name
+            mod (ModBase): The mod the config belongs to, it names the mod and
+                the versions the config starts at
 
         Raises:
             ValueError: If config name is invalid
@@ -368,9 +374,20 @@ class ScanTable(AlasioGuiDB):
             raise RpcValueError(f'Config file to add already exists {file}')
 
         # create
-        logger.info(f'config_add: name="{name}", mod="{mod}"')
+        logger.info(
+            f'config_add: name="{name}", mod="{mod.name}", version={mod.config_version}, '
+            f'alasio_version={mod.alasio_config_version}')
         table = AlasioKeyTable(name)
-        table.mod_set(mod)
+        with table.immediate_transaction() as c:
+            table.mod_set(mod.name, _cursor_=c)
+            table.config_version_set(
+                ConfigVersion(
+                    mod=mod.name,
+                    version=mod.config_version,
+                    alasio_version=mod.alasio_config_version,
+                ),
+                _cursor_=c,
+            )
 
     def config_del(self, name):
         """

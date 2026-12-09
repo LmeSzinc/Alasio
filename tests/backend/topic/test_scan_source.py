@@ -4,9 +4,12 @@ subscribe-time reinit and RPC-style forced reinit.
 """
 
 
+from types import SimpleNamespace
+
 import pytest
 import trio
 
+from alasio.backend.reactive.event import RpcValueError
 from alasio.backend.topic.scan import ConfigScanSource
 from tests.backend.reactive.test_source_base import MockTopic, decode
 
@@ -116,3 +119,40 @@ class TestConfigScanSource:
         # the default configs were created
         assert created == [True]
         assert calls == [False, True]
+
+
+class TestCreateModConfig:
+    """
+    The default config of a mod is created from the mod itself, so the topic
+    level never handles a version number.
+    """
+
+    def test_the_mod_object_is_handed_to_the_table(self, monkeypatch):
+        """The table reads the name and the versions of the mod it is given"""
+        mod = SimpleNamespace(name='example_mod', config_version=3, alasio_config_version=2)
+        calls = []
+
+        class Table:
+            def config_add(self, name, mod_arg):
+                calls.append((name, mod_arg))
+
+        monkeypatch.setattr('alasio.backend.topic.scan.ScanTable', Table)
+
+        assert ConfigScanSource._create_mod_config(mod) is True
+        assert calls == [('example_mod', mod)]
+
+    def test_a_taken_name_is_retried_with_a_number(self, monkeypatch):
+        """The second name is tried when the first one is already a config"""
+        mod = SimpleNamespace(name='example_mod', config_version=3, alasio_config_version=2)
+        calls = []
+
+        class Table:
+            def config_add(self, name, mod_arg):
+                calls.append((name, mod_arg))
+                if name == 'example_mod':
+                    raise RpcValueError('Config file to add already exists')
+
+        monkeypatch.setattr('alasio.backend.topic.scan.ScanTable', Table)
+
+        assert ConfigScanSource._create_mod_config(mod) is True
+        assert calls == [('example_mod', mod), ('example_mod2', mod)]
