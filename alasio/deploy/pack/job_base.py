@@ -278,6 +278,7 @@ class JobBase(DeployTarget):
 
     _read_current() and _matches() are shared by every job that
     compares working tree files against the records of a pack,
+    _wait_jobs() by every job that checks its records in parallel,
     replace() / replace_data() / replace_index() and
     cleanup_empty_folders() by every job that applies the changes to
     the real files.
@@ -290,6 +291,21 @@ class JobBase(DeployTarget):
     # pack is always prepared to this file, replace_index() commits
     # it to the local index pack as the last change of the flow
     NEW_INDEX = 'new_index.tmp'
+
+    # Bytes of the records queued before the next batch of a record loop
+    # is sent to the thread pool, see batch_jobs(). Reading and hashing a
+    # file is cpu and io bound, so the records of a pack are spread over the
+    # workers of the pool; the batch keeps the dispatch over the many small
+    # records of a pack to about one round per 1MB of them. Every record
+    # loop of every job weighs its records by batch_size(), so the jobs
+    # share one rule of what a round of the pool costs.
+    VALIDATE_BATCH = 1024 * 1024
+
+    # The least a record adds to the size of its batch: a record costs the
+    # open, the read and the hash of a file whatever the length of it, so a
+    # tree of tiny files queues 4KB worth of records per record at least
+    # instead of the whole tree at once.
+    RECORD_MIN_SIZE = 4 * 1024
 
     # the tmp file names of the job workspace, see TmpManager: created and
     # scanned by tmp_manager_init() (the scan reads the workspace, it runs
@@ -847,6 +863,67 @@ class JobBase(DeployTarget):
         in the job file only exist until then, see residue_fileinfo().
         """
         return self.residue_fileinfo
+
+    @classmethod
+    def batch_size(cls, info):
+        """
+        The size a record adds to the batch of a record loop.
+
+        A record costs the open, the read and the hash of its file whatever
+        the length of it, so every record is counted as at least
+        RECORD_MIN_SIZE bytes and a batch of tiny files holds a bounded
+        number of records (VALIDATE_BATCH / RECORD_MIN_SIZE) instead of
+        every record of the pack. A record whose content is larger than that
+        is counted by its size: the batch then holds as many records as the
+        bytes a pool round reads.
+
+        Args:
+            info (IdxInfo): Record to weigh
+
+        Returns:
+            int: Size of the record in the batch, see batch_jobs()
+        """
+        if info.size < cls.RECORD_MIN_SIZE:
+            return cls.RECORD_MIN_SIZE
+        return info.size
+
+    @staticmethod
+    def _wait_jobs(batch):
+        """
+        Wait for the jobs of a batch and collect their results.
+
+        The results are read in the order the jobs were submitted, which is
+        the order of the records of the pack, so the caller keeps the record
+        order whatever worker finished first. Every job is waited for, even
+        after one of them failed: no worker may still be writing a tmp file
+        when the caller gets the error.
+
+        Args:
+            batch (BatchJobsWrapper): Batch of jobs submitted by a record
+                loop
+
+        Returns:
+            list: The not-None results of the jobs, in submission order
+
+        Raises:
+            BaseException: The error of the first failed job, raised after
+                every job of the batch finished
+        """
+        batch.flush()
+        results = []
+        error = None
+        for job in batch.jobs:
+            try:
+                result = job.get()
+            except BaseException as e:
+                if error is None:
+                    error = e
+                continue
+            if result is not None:
+                results.append(result)
+        if error is not None:
+            raise error
+        return results
 
     @staticmethod
     def _read_current(file):

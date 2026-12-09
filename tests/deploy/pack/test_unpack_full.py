@@ -10,6 +10,8 @@ the tmp manager init of the caller before the phases (see
 JobBase.tmp_manager_init, the phases themselves stay sync).
 """
 import os
+import threading
+import time
 from hashlib import sha1
 
 import pytest
@@ -599,7 +601,10 @@ class TestTmpNames:
         same = ['backend/config.py', 'backend/settings.py', 'backend/utils.py']
         tmps = [pending[path].tmp for path in same]
         assert len(set(tmps)) == 3
-        assert [tmp.rpartition('_')[2] for tmp in tmps] == ['0.tmp', '1.tmp', '2.tmp']
+        # the workers apply for the names concurrently, the records take
+        # the three ranks of the content in any order
+        assert sorted(tmp.rpartition('_')[2] for tmp in tmps) == [
+            '0.tmp', '1.tmp', '2.tmp']
         assert all(os.path.exists(tmp) for tmp in tmps)
 
     @pytest.mark.trio
@@ -648,8 +653,90 @@ class TestTmpNames:
         pending = {item.info.path: item for item in job.pending}
         # only the records that need a tmp file applied for a name
         assert 'backend/config.py' not in pending
-        assert pending['backend/settings.py'].tmp.rpartition('_')[2] == '0.tmp'
-        assert pending['backend/utils.py'].tmp.rpartition('_')[2] == '1.tmp'
+        # the two records share the content, the workers apply for the
+        # two ranks of it concurrently, in any order
+        ranks = {
+            pending[path].tmp.rpartition('_')[2]
+            for path in ('backend/settings.py', 'backend/utils.py')
+        }
+        assert ranks == {'0.tmp', '1.tmp'}
+
+
+class TestParallelRecords:
+    """unpack() checks the records in parallel, in pack order."""
+
+    @pytest.mark.trio
+    async def test_pending_keeps_pack_order(self, app_folder):
+        """The results are collected in submission order: pending keeps
+        the order of the pack whatever worker finished first."""
+        decoder = PackDecodeBase(WEBSITE_FULL_PACK)
+        job = UnpackJob(WEBSITE_FULL_PACK)
+        # one record per batch: the order must survive the collection
+        # across the batches of the loop
+        job.VALIDATE_BATCH = 1
+        await job.tmp_manager_init()
+        job.unpack()
+        # an empty tree: every record needs a change, the deleted markers
+        # included
+        assert [item.info.path for item in job.pending] == list(decoder.fileinfo)
+
+    @pytest.mark.trio
+    async def test_records_checked_concurrently(self, app_folder, monkeypatch):
+        """The records are dispatched to the workers of the pool: a
+        worker runs while another one is still blocked."""
+        first = threading.Event()
+        second = threading.Event()
+        overlapped = []
+        original = UnpackJob._unpack_file
+
+        def _unpack(self, path, info, decoder):
+            if first.is_set():
+                second.set()
+            else:
+                first.set()
+                # a second worker must reach the loop while this one runs
+                overlapped.append(second.wait(10))
+            return original(self, path, info, decoder)
+        monkeypatch.setattr(UnpackJob, '_unpack_file', _unpack)
+        job = UnpackJob(WEBSITE_FULL_PACK)
+        # one record per batch: every record is a worker of its own
+        job.VALIDATE_BATCH = 1
+        await job.tmp_manager_init()
+        job.unpack()
+        # every worker that was the first of a round had a partner
+        assert overlapped
+        assert all(overlapped)
+
+    @pytest.mark.trio
+    async def test_parallel_error_waits_the_workers(self, app_folder, monkeypatch):
+        """An error of one worker reaches the caller after every worker
+        finished, no worker keeps writing a tmp file behind the caller."""
+        decoder = PackDecodeBase(WEBSITE_FULL_PACK)
+        paths = list(decoder.fileinfo)
+        # the first record fails at once, the second one is still running
+        # when the failure is known
+        failing, slow = paths[0], paths[1]
+        original = UnpackJob._unpack_file
+        done = []
+
+        def _unpack(self, path, info, decoder):
+            if path == failing:
+                raise PermissionError('locked')
+            if path == slow:
+                time.sleep(0.2)
+            done.append(path)
+            return original(self, path, info, decoder)
+        monkeypatch.setattr(UnpackJob, '_unpack_file', _unpack)
+        job = UnpackJob(WEBSITE_FULL_PACK)
+        # one record per batch: the failing record is the job of its own,
+        # the slow one keeps running
+        job.VALIDATE_BATCH = 1
+        await job.tmp_manager_init()
+        with pytest.raises(PermissionError, match='locked'):
+            job.unpack()
+        # every other record was checked, the slow worker included, before
+        # the error left unpack()
+        assert sorted(done) == sorted(set(paths) - {failing})
 
 
 class TestTmpManagerInit:

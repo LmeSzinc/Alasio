@@ -3,6 +3,7 @@ import trio
 from alasio.deploy.pack.decode_base import PackDecodeBase
 from alasio.deploy.pack.job_base import JobBase, PendingFile
 from alasio.deploy.pack.pack_model import IdxInfo
+from alasio.ext.concurrent.threadpool import THREAD_POOL
 from alasio.ext.path.atomic import atomic_write, file_write
 from alasio.logger import logger
 
@@ -32,7 +33,9 @@ class UnpackJob(JobBase):
     1. unpack() reads the old local index pack, writes the index
        section to {ledger}/workspace/new_index.tmp and decompresses
        all files to {ledger}/workspace/{size}_{sha1}_{rank}.tmp,
-       real files are untouched. The tmp files are named by the tmp
+       real files are untouched. The records are checked in parallel by
+       the thread pool (see JobBase.VALIDATE_BATCH), the results are
+       collected in record order. The tmp files are named by the tmp
        manager of the workspace (the rank is the occurrence index of
        the content among the records that need a tmp file, see
        TmpManager), so a leftover
@@ -173,6 +176,15 @@ class UnpackJob(JobBase):
         interruption during replace() leaves the old index pack in
         place, so a resumed run still computes the leftover deletion
         list from it.
+
+        The records are checked in parallel: every record is one job of
+        the thread pool, queued in pack order and weighed by batch_size()
+        (see VALIDATE_BATCH), so the queued records are sent to the pool
+        every round of the pack. The tasks share the tmp manager of the
+        run, which is thread safe (see TmpManager), and change no state of
+        the job: each task returns the change its record needs and the
+        results are collected here in submission order, so self.pending
+        keeps the order of the pack whatever worker finished first.
         """
         decoder = self._decoder
         if decoder is None:
@@ -197,43 +209,11 @@ class UnpackJob(JobBase):
         if not current.exist or current.data != index_pack:
             file_write(index_tmp, index_pack)
 
-        # unpack files, the loop body is unchanged
-        pending = []
+        # unpack files, every record is one job of the thread pool
+        batch = THREAD_POOL.batch_jobs(self.VALIDATE_BATCH)
         for path, info in decoder.fileinfo.items():
-            target = self.root.joinpath(path)
-            if info.edit == 2:
-                # deleted marker, its target is removed in replace()
-                pending.append(PendingFile(info=info, tmp=''))
-                continue
-            current = self._read_current(target)
-            result = self._matches(info, current)
-            if result.match and result.mode_matched:
-                # the target file exists and passes the size + sha1 check
-                # with the record mode: the record needs no tmp file and
-                # applies for no tmp name
-                continue
-            # the record needs a tmp file, it applies for its name now
-            tmp = self.tmp_file(path, info)
-            if result.match:
-                # only the mode differs, the content is verified:
-                # write the current content to the tmp file, replace()
-                # chmod-ed the target to the record mode
-                if not self._matches(info, self._read_current(tmp)).match:
-                    file_write(tmp, current.data)
-                pending.append(PendingFile(
-                    info=info, tmp=tmp, mode=info.mode_decoded))
-                continue
-            if result.match_data:
-                # only the EOL differs, write the converted content
-                # to the tmp file without decompressing
-                file_write(tmp, result.match_data)
-            elif not self._matches(info, self._read_current(tmp)).match:
-                # decompress and write to the tmp file
-                file_write(tmp, decoder.catfile(info))
-            # the file is written by python with the default mode 666,
-            # a 755 record is chmod-ed in replace()
-            pending.append(PendingFile(
-                info=info, tmp=tmp, mode=info.mode_decoded if info.mode == 1 else None))
+            batch.submit(self._unpack_file, path, info, decoder, size=self.batch_size(info))
+        pending = self._wait_jobs(batch)
 
         # the leftover files of the old version, recorded in the old
         # index but not in this pack
@@ -243,3 +223,56 @@ class UnpackJob(JobBase):
         # data file of pending: replace_index() commits it after every
         # data file, see the docstring
         self.pending_index = PendingFile(info=IdxInfo(path=self.index_rel), tmp=index_tmp)
+
+    def _unpack_file(self, path, info, decoder):
+        """
+        Prepare one record of unpack() in the thread pool.
+
+        The task reads the target of its own record and writes the tmp file
+        of its own record only: the tmp file names come from the thread safe
+        tmp manager of the run (see TmpManager), so the workers of a batch
+        never write the same file, and the decoder is read only (see
+        catfile()). No state of the job is touched: the change the record
+        needs is returned and collected by the caller in record order.
+
+        Args:
+            path (str): Path of the record, local namespace of the target
+            info (IdxInfo): Record to unpack
+            decoder (PackDecodeBase): Decoder of the pack, the content of
+                the records
+
+        Returns:
+            PendingFile: The change the record needs, None when its target
+                already matches the record
+        """
+        if info.edit == 2:
+            # deleted marker, its target is removed in replace()
+            return PendingFile(info=info, tmp='')
+        target = self.root.joinpath(path)
+        current = self._read_current(target)
+        result = self._matches(info, current)
+        if result.match and result.mode_matched:
+            # the target file exists and passes the size + sha1 check
+            # with the record mode: the record needs no tmp file and
+            # applies for no tmp name
+            return None
+        # the record needs a tmp file, it applies for its name now
+        tmp = self.tmp_file(path, info)
+        if result.match:
+            # only the mode differs, the content is verified:
+            # write the current content to the tmp file, replace()
+            # chmod-ed the target to the record mode
+            if not self._matches(info, self._read_current(tmp)).match:
+                file_write(tmp, current.data)
+            return PendingFile(info=info, tmp=tmp, mode=info.mode_decoded)
+        if result.match_data:
+            # only the EOL differs, write the converted content
+            # to the tmp file without decompressing
+            file_write(tmp, result.match_data)
+        elif not self._matches(info, self._read_current(tmp)).match:
+            # decompress and write to the tmp file
+            file_write(tmp, decoder.catfile(info))
+        # the file is written by python with the default mode 666,
+        # a 755 record is chmod-ed in replace()
+        return PendingFile(
+            info=info, tmp=tmp, mode=info.mode_decoded if info.mode == 1 else None)
