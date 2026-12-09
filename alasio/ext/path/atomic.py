@@ -153,9 +153,10 @@ def _raise_is_a_directory(file):
     Windows reports the open() of a folder with the same PermissionError as the
     open() of a file another process holds, so neither a read nor a retry loop
     can tell a permanent failure from a transient lock on that error alone.
-    POSIX names the folder in the failure itself. The reader opened with
-    os.open() calls this on the refused open() of its own, the readers opened
-    with open() are called through by the Windows branch of their retry.
+    POSIX names the folder in the failure itself. The readers of the whole
+    content call this on the refused open() of their own, the ones that return
+    a handle or a stream are called through by the Windows branch of their
+    retry.
 
     Args:
         file (str): Path the refused open() was made on
@@ -514,21 +515,52 @@ def atomic_write_stream(file, data_generator, mode=None):
     atomic_replace_tmp(tmp, file)
 
 
-def file_read_text(file, encoding='utf-8', errors='strict'):
-    """
+def file_read_text(file, encoding='utf-8', errors='strict', newline=None):
+    r"""
     Read text file content
+
+    The bytes are read once by file_read_bytes() and decoded here: the io
+    layer of a text mode open() costs more than the read of a small file, and
+    the decode of the whole content answers the same text.
+
+    The newline argument is the one of open():
+
+    - None: universal newlines, every "\r\n" and every lone "\r" of the
+      file is translated to "\n", which is what a text mode open() answers;
+    - '', '\n', '\r' or '\r\n': universal newlines are recognized, but the
+      line endings are returned untranslated.
 
     Args:
         file (str): Source file path
         encoding (str): Text encoding. Defaults to 'utf-8'.
         errors (str): Error handling strategy. Defaults to 'strict'.
             'strict', 'ignore', 'replace' and any other errors mode in open()
+        newline (str): Newline translation. Defaults to None, translate every
+            line ending to '\n'. '' to return the line endings untranslated
 
     Returns:
         str: File content
+
+    Raises:
+        IsADirectoryError: If the path is a folder
+        ValueError: If newline is not None, '', '\n', '\r' or '\r\n'
+        TypeError: If newline is neither str nor None
     """
-    with open(file, mode='r', encoding=encoding, errors=errors) as f:
-        return f.read()
+    content = file_read_bytes(file)
+    # the order of open(): the path is opened first, and the newline is
+    # checked before a byte is decoded
+    if newline is not None:
+        if not isinstance(newline, str):
+            raise TypeError(f"argument 'newline' must be str or None, not {type(newline).__name__}")
+        if newline not in ('', '\n', '\r', '\r\n'):
+            raise ValueError(f'illegal newline value: {newline}')
+    content = content.decode(encoding, errors)
+    # universal newlines of open(): None translates every line ending to "\n",
+    # "\r\n" first and the lone "\r" left, so "\r\r\n" becomes two line
+    # breaks; the other values return the endings untranslated
+    if newline is None and '\r' in content:
+        content = content.replace('\r\n', '\n').replace('\r', '\n')
+    return content
 
 
 def file_read_text_stream(file, encoding='utf-8', errors='strict', chunk_size=CHUNK_SIZE):
@@ -669,37 +701,40 @@ def file_read_bytes_into(file, buffer):
             yield n
 
 
-def atomic_read_text(file, encoding='utf-8', errors='strict'):
-    """
+def atomic_read_text(file, encoding='utf-8', errors='strict', newline=None):
+    r"""
     Atomic file read with minimal IO operation
 
-    A path that holds a folder answers IsADirectoryError on the first attempt,
-    it is never retried as if a file lock held it.
+    A path that holds a folder answers IsADirectoryError, named by the
+    primitive before the failure reaches this retry, so no attempt is spent on
+    it.
 
     Args:
         file (str): Source file path
         encoding (str): Text encoding. Defaults to 'utf-8'.
         errors (str): Error handling strategy. Defaults to 'strict'.
             'strict', 'ignore', 'replace' and any other errors mode in open()
+        newline (str): Newline translation. Defaults to None, translate every
+            line ending to '\n'. '' to return the line endings untranslated
 
     Returns:
         str: File content
 
     Raises:
         IsADirectoryError: If the path is a folder
+        ValueError: If newline is not None, '', '\n', '\r' or '\r\n'
+        TypeError: If newline is neither str nor None
     """
     if IS_WINDOWS:
         # PermissionError on Windows if another process is replacing
         last_error = None
         for attempt in range(WINDOWS_MAX_ATTEMPT):
             try:
-                return file_read_text(file, encoding=encoding, errors=errors)
+                return file_read_text(file, encoding=encoding, errors=errors, newline=newline)
             except PermissionError as e:
+                # a folder never reaches this branch, file_read_text() names it
+                # before the retry sees the error
                 last_error = e
-                # a folder never becomes openable, the attempts after this one
-                # would only repeat the same lookup for the same answer
-                if attempt == 0:
-                    _raise_is_a_directory(file)
                 delay = windows_attempt_delay(attempt)
                 time.sleep(delay)
                 continue
@@ -707,7 +742,7 @@ def atomic_read_text(file, encoding='utf-8', errors='strict'):
             raise last_error from None
     else:
         # Linux and Mac allow reading while replacing
-        return file_read_text(file, encoding=encoding, errors=errors)
+        return file_read_text(file, encoding=encoding, errors=errors, newline=newline)
 
 
 def atomic_read_text_stream(file, encoding='utf-8', errors='strict', chunk_size=CHUNK_SIZE):

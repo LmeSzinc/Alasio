@@ -1,4 +1,4 @@
-"""
+r"""
 Tests of the low level read on a real disk, run on CI.
 
 The rest of the suite runs on the in-memory fake filesystem, which models
@@ -6,7 +6,7 @@ POSIX on every host. Three answers of a real platform can never be observed
 there:
 
 - os.open() opens a file in text mode on Windows unless O_BINARY is set, and
-  the CRT then turns every "\\r\\n" of the content into "\\n". The fake
+  the CRT then turns every "\r\n" of the content into "\n". The fake
   filesystem has no text mode at all, so only a real Windows run can tell that
   the flag is set. The CRLF test runs on every platform: the same bytes must
   come back on POSIX, where no text mode exists, so a change of the path
@@ -40,7 +40,9 @@ import pytest
 
 from alasio.ext import env
 from alasio.ext.path import PathStr
-from alasio.ext.path.atomic import atomic_read_stat, file_read_bytes, file_read_bytes_stat, file_read_text
+from alasio.ext.path.atomic import (
+    atomic_read_stat, atomic_read_text, file_read_bytes, file_read_bytes_stat, file_read_text
+)
 
 pytestmark = [
     pytest.mark.skipif(
@@ -156,10 +158,10 @@ class TestContentOnTheRealDisk:
         assert len(file_read_bytes(path)) == len(content)
 
     def test_crlf_is_not_translated(self, folder):
-        """The read is binary on every platform.
+        r"""The read is binary on every platform.
 
         Windows os.open() is in text mode unless O_BINARY is set: the CRT
-        would answer b'a\\nb\\nc' for a file that holds b'a\\r\\nb\\r\\nc', so
+        would answer b'a\nb\nc' for a file that holds b'a\r\nb\r\nc', so
         this is the test that pins the flag. POSIX has no text mode, and the
         same assertion runs there, so both halves of the matrix prove the two
         platforms answer the same bytes.
@@ -211,6 +213,133 @@ class TestContentOnTheRealDisk:
             file_read_bytes(link)
 
 
+class TestTextContentOnTheRealDisk:
+    """The text read answers what a text mode open() answers."""
+
+    @pytest.mark.parametrize('encoding, errors, content', [
+        pytest.param('utf-8', 'strict', '你好 world 🚀', id='unicode'),
+        pytest.param('utf-8', 'strict', 'a\r\nb\r\nc', id='crlf'),
+        pytest.param('utf-8', 'strict', 'a\rb\rc', id='lone_cr'),
+        pytest.param('utf-8', 'strict', 'a\r\nb\rc\nd', id='mixed_newlines'),
+        pytest.param('utf-8', 'strict', '\r\n\r\nx\r\n', id='newlines_only'),
+        pytest.param('utf-8', 'strict', '', id='empty'),
+        pytest.param('utf-8', 'strict', 'a\x00b', id='nul'),
+        pytest.param('gbk', 'strict', '测试\r\n文本', id='gbk'),
+        pytest.param('shift_jis', 'strict', 'テスト\r\nです', id='shift_jis'),
+        pytest.param('utf-16', 'strict', 'a\r\nb中文', id='utf16'),
+        pytest.param('utf-16-le', 'strict', 'a\r\nb中文', id='utf16_le'),
+        pytest.param('utf-8-sig', 'strict', '\ufeffdata', id='bom'),
+        pytest.param('latin-1', 'strict', 'caf\xe9\r\n', id='latin1'),
+    ])
+    def test_matches_open_text(self, folder, encoding, errors, content):
+        """The text equals what open(..., 'r').read() answers."""
+        path = make_file(folder, 'a.txt', content.encode(encoding))
+        with open(path, 'r', encoding=encoding, errors=errors, newline=None) as f:
+            expected = f.read()
+        assert file_read_text(path, encoding=encoding, errors=errors) == expected
+
+    @pytest.mark.parametrize('newline', [
+        pytest.param(None, id='none'),
+        pytest.param('', id='keep'),
+        pytest.param('\n', id='lf'),
+        pytest.param('\r', id='cr'),
+        pytest.param('\r\n', id='crlf'),
+    ])
+    @pytest.mark.parametrize('raw', [
+        pytest.param(b'a\r\nb\rc\nd', id='mixed'),
+        pytest.param(b'a\r\nb\r\n', id='crlf'),
+        pytest.param(b'a\rb\rc', id='lone_cr'),
+        pytest.param(b'a\r\r\nb', id='cr_then_crlf'),
+        pytest.param(b'a\r', id='trailing_cr'),
+        pytest.param(b'\r\n\r\r\n', id='newlines_only'),
+        pytest.param(b'no newline', id='no_newline'),
+        pytest.param('中文\r\n文本'.encode('utf-8'), id='chinese'),
+    ])
+    def test_newline_matches_open_text(self, folder, newline, raw):
+        r"""Every newline value answers what open(..., newline=...) answers.
+
+        None translates every line ending to '\n', the other values return the
+        decoded text as it is: this is the whole behavior of the newline
+        argument for the read of a whole file.
+        """
+        path = make_file(folder, 'a.txt', raw)
+        with open(path, 'r', encoding='utf-8', newline=newline) as f:
+            expected = f.read()
+        assert file_read_text(path, newline=newline) == expected
+        assert atomic_read_text(path, newline=newline) == expected
+
+    def test_illegal_newline_value(self, folder):
+        """An illegal newline raises the error open() raises, on a real disk."""
+        path = make_file(folder, 'a.txt', b'data')
+        with pytest.raises(ValueError) as e:
+            file_read_text(path, newline='x')
+        assert str(e.value) == 'illegal newline value: x'
+
+    def test_missing_file_wins_over_the_newline(self, folder):
+        """open() opens the path before it checks the newline: so does this."""
+        with pytest.raises(FileNotFoundError):
+            file_read_text(os.path.join(folder, 'missing.txt'), newline='x')
+
+    def test_illegal_newline_wins_over_the_decode(self, folder):
+        """The newline is refused before the bytes are decoded, as the text
+        wrapper of open() is built before the first read."""
+        path = make_file(folder, 'a.txt', b'\xff\xfe')
+        with pytest.raises(ValueError):
+            file_read_text(path, newline='x')
+
+    @pytest.mark.parametrize('encoding, errors, raw', [
+        pytest.param('utf-8', 'replace', b'\xff\xfehello', id='replace'),
+        pytest.param('utf-8', 'ignore', b'\xff\xfehello', id='ignore'),
+        pytest.param('gbk', 'replace', '测试'.encode('gbk') + b'\xff', id='gbk_replace'),
+        # a truncated multi-byte sequence at the end of the file
+        pytest.param('utf-8', 'replace', '你好'.encode('utf-8')[:-1], id='truncated_replace'),
+    ])
+    def test_invalid_bytes_match_open_text(self, folder, encoding, errors, raw):
+        """The error strategy answers the same text as the text mode open()."""
+        path = make_file(folder, 'a.txt', raw)
+        with open(path, 'r', encoding=encoding, errors=errors) as f:
+            expected = f.read()
+        assert file_read_text(path, encoding=encoding, errors=errors) == expected
+
+    def test_invalid_bytes_raise_like_open_text(self, folder):
+        """A strict decode raises the same UnicodeDecodeError as the open()."""
+        path = make_file(folder, 'a.txt', b'\xff\xfehello')
+        with pytest.raises(UnicodeDecodeError) as open_error:
+            with open(path, 'r', encoding='utf-8') as f:
+                f.read()
+        with pytest.raises(UnicodeDecodeError) as read_error:
+            file_read_text(path)
+        assert read_error.value.reason == open_error.value.reason
+
+    def test_atomic_read_text(self, folder):
+        """The atomic wrapper answers the same text, the newlines translated."""
+        path = make_file(folder, 'a.txt', '第一行\r\n第二行\r\n'.encode('utf-8'))
+        assert atomic_read_text(path) == '第一行\n第二行\n'
+
+    def test_one_open_one_fstat_no_stat(self, folder, monkeypatch):
+        """The text read opens the path once and never looks its kind up."""
+        content = 'data'.encode('utf-8')
+        path = make_file(folder, 'a.txt', content)
+        calls = record_calls(monkeypatch)
+
+        assert file_read_text(path) == 'data'
+
+        assert [args[0] for args, _ in calls['open']] == [path]
+        assert len(calls['fstat']) == 1
+        assert [args[1] for args, _ in calls['read']] == [len(content)]
+        assert [args[0] for args, _ in calls['stat'] if args and args[0] == path] == []
+
+    def test_large_text_in_one_call(self, folder, monkeypatch):
+        """A text file far above the chunk size is still read in one call."""
+        content = ('中文 line\r\n' * 200000).encode('utf-8')
+        path = make_file(folder, 'a.txt', content)
+        calls = record_calls(monkeypatch)
+
+        text = file_read_text(path)
+        assert len(text) == len('中文 line\n') * 200000
+        assert [args[1] for args, _ in calls['read']] == [len(content)]
+
+
 class TestStatOnTheRealDisk:
     """The mode comes from the same descriptor as the content."""
 
@@ -254,6 +383,7 @@ class TestFolderOnTheRealDisk:
     @pytest.mark.parametrize('read', [
         pytest.param(file_read_bytes, id='read_bytes'),
         pytest.param(file_read_bytes_stat, id='read_bytes_stat'),
+        pytest.param(file_read_text, id='read_text'),
     ])
     def test_folder_is_refused(self, folder, read):
         """POSIX names the folder at the st_mode check, Windows at the refused
@@ -278,15 +408,6 @@ class TestFolderOnTheRealDisk:
         with pytest.raises(IsADirectoryError) as e:
             file_read_bytes_stat(folder)
         assert e.value.filename == folder
-
-    def test_plain_read_keeps_the_platform_answer(self, folder):
-        """The text read keeps its own answer, the conversion is the atomic one."""
-        with pytest.raises(OSError) as e:
-            file_read_text(folder)
-        if env.WINDOWS:
-            assert isinstance(e.value, PermissionError)
-        else:
-            assert isinstance(e.value, IsADirectoryError)
 
 
 class TestNonAsciiPathOnTheRealDisk:
@@ -333,6 +454,14 @@ class TestNonAsciiPathOnTheRealDisk:
 
         assert file_read_bytes(pathstr) == content
         assert file_read_bytes_stat(pathstr) == (content, os.stat(path).st_mode)
+
+    def test_pathstr_atomic_read_text_newline(self, folder):
+        """The PathStr wrapper carries the newline argument through."""
+        path = make_file(folder, '中文 目录/文件.txt', '一\r\n二\r\n'.encode('utf-8'))
+        pathstr = PathStr.new(path)
+
+        assert pathstr.atomic_read_text(newline='') == '一\r\n二\r\n'
+        assert pathstr.atomic_read_text() == '一\n二\n'
 
     def test_missing_file_keeps_the_name(self, folder):
         """The FileNotFoundError names the path the caller passed, not a

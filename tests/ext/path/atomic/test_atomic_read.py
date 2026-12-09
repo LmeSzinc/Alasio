@@ -53,6 +53,105 @@ class TestFileReadText:
         fs.create_file('/data/a.txt', contents=b'a\r\nb\rc\n')
         assert file_read_text('/data/a.txt') == 'a\nb\nc\n'
 
+    @pytest.mark.parametrize('content', [
+        pytest.param(b'', id='empty'),
+        pytest.param(b'\r\n', id='crlf_only'),
+        pytest.param(b'\r\r\n\r', id='newlines_only'),
+        pytest.param(b'no newline', id='no_newline'),
+        pytest.param(b'a\x00b', id='nul'),
+    ])
+    def test_read_newline_edge_cases(self, fs, content):
+        """Every newline form should answer what a text mode open() answers."""
+        fs.create_file('/data/a.txt', contents=content)
+        with open('/data/a.txt', 'r', encoding='utf-8', newline=None) as f:
+            expected = f.read()
+        assert file_read_text('/data/a.txt') == expected
+
+    @pytest.mark.parametrize('newline', [
+        pytest.param(None, id='none'),
+        pytest.param('', id='keep'),
+        pytest.param('\n', id='lf'),
+        pytest.param('\r', id='cr'),
+        pytest.param('\r\n', id='crlf'),
+    ])
+    @pytest.mark.parametrize('content', [
+        pytest.param(b'a\r\nb\rc\nd', id='mixed'),
+        pytest.param(b'a\r\n', id='trailing_crlf'),
+        pytest.param(b'a\r', id='trailing_cr'),
+        pytest.param(b'\r\n\r\r\n', id='newlines_only'),
+        pytest.param(b'no newline', id='no_newline'),
+    ])
+    def test_newline_matches_open(self, fs, newline, content):
+        """Every newline value answers what open(..., newline=...) answers.
+
+        Only None translates the line endings; '' and the three explicit
+        endings return the decoded text as it is, which is what open() does
+        for the read of a whole file.
+        """
+        fs.create_file('/data/a.txt', contents=content)
+        with open('/data/a.txt', 'r', encoding='utf-8', newline=newline) as f:
+            expected = f.read()
+        assert file_read_text('/data/a.txt', newline=newline) == expected
+
+    def test_newline_keeps_the_eol(self, fs):
+        """newline='' returns every line ending of the file as it is."""
+        fs.create_file('/data/a.txt', contents=b'a\r\nb\rc\nd')
+        assert file_read_text('/data/a.txt', newline='') == 'a\r\nb\rc\nd'
+
+    @pytest.mark.parametrize('newline', [
+        pytest.param('x', id='text'),
+        pytest.param('\r\r', id='two_cr'),
+        pytest.param('\n\r', id='reversed'),
+    ])
+    def test_illegal_newline_value(self, fs, newline):
+        """An illegal newline should raise the ValueError of open()."""
+        fs.create_file('/data/a.txt', contents=b'data')
+        with pytest.raises(ValueError) as e:
+            file_read_text('/data/a.txt', newline=newline)
+        assert str(e.value) == f'illegal newline value: {newline}'
+
+    @pytest.mark.parametrize('newline', [
+        pytest.param(1, id='int'),
+        pytest.param(b'\n', id='bytes'),
+        pytest.param(True, id='bool'),
+    ])
+    def test_newline_of_another_type(self, fs, newline):
+        """A newline that is neither str nor None should raise TypeError."""
+        fs.create_file('/data/a.txt', contents=b'data')
+        with pytest.raises(TypeError):
+            file_read_text('/data/a.txt', newline=newline)
+
+    def test_missing_file_wins_over_the_newline(self, fs):
+        """open() opens the path before it checks the newline: so does this."""
+        with pytest.raises(FileNotFoundError):
+            file_read_text('/missing.txt', newline='x')
+
+    def test_illegal_newline_wins_over_the_decode(self, fs):
+        """open() builds the text wrapper before the first read: the newline
+        is refused before the bytes are decoded."""
+        fs.create_file('/data/bad.txt', contents=b'\xff\xfe')
+        with pytest.raises(ValueError):
+            file_read_text('/data/bad.txt', newline='x')
+
+    def test_read_empty(self, fs):
+        """An empty file should read as an empty string."""
+        fs.create_file('/data/a.txt', contents=b'')
+        assert file_read_text('/data/a.txt') == ''
+
+    def test_read_in_one_call(self, fs, monkeypatch):
+        """The whole content comes from a single os.read() of the exact size."""
+        fs.create_file('/data/a.txt', contents='你好\r\n')
+        reads = []
+        real_read = os.read
+
+        def counting_read(fd, size):
+            reads.append(size)
+            return real_read(fd, size)
+
+        monkeypatch.setattr(os, 'read', counting_read)
+        assert file_read_text('/data/a.txt') == '你好\n'
+        assert reads == [len('你好\r\n'.encode('utf-8'))]
+
     def test_read_missing(self, fs):
         """A missing file should raise FileNotFoundError."""
         with pytest.raises(FileNotFoundError):
@@ -281,16 +380,28 @@ class TestAtomicReadText:
         assert atomic_read_text('/data/a.txt') == 'data'
 
     def test_read_arguments(self, fs, monkeypatch):
-        """The encoding and errors arguments should be forwarded."""
+        """The encoding, errors and newline arguments should be forwarded."""
         calls = []
 
-        def fake_read(file, encoding=None, errors=None):
-            calls.append((file, encoding, errors))
+        def fake_read(file, encoding=None, errors=None, newline=None):
+            calls.append((file, encoding, errors, newline))
             return 'data'
 
         monkeypatch.setattr(atomic, 'file_read_text', fake_read)
-        assert atomic_read_text('/data/a.txt', encoding='gbk', errors='ignore') == 'data'
-        assert calls == [('/data/a.txt', 'gbk', 'ignore')]
+        assert atomic_read_text('/data/a.txt', encoding='gbk', errors='ignore', newline='') == 'data'
+        assert calls == [('/data/a.txt', 'gbk', 'ignore', '')]
+
+    def test_read_newline(self, fs):
+        """The newline argument should reach the read."""
+        fs.create_file('/data/a.txt', contents=b'a\r\nb\rc\n')
+        assert atomic_read_text('/data/a.txt', newline='') == 'a\r\nb\rc\n'
+        assert atomic_read_text('/data/a.txt', newline=None) == 'a\nb\nc\n'
+
+    def test_read_invalid_newline(self, fs):
+        """An illegal newline should be refused before the content is read."""
+        fs.create_file('/data/a.txt', contents=b'data')
+        with pytest.raises(ValueError):
+            atomic_read_text('/data/a.txt', newline='x')
 
     def test_read_retries_on_windows(self, monkeypatch):
         """PermissionError should be retried on Windows until it works."""
@@ -299,7 +410,7 @@ class TestAtomicReadText:
         calls = []
         error = PermissionError(13, 'Permission denied')
 
-        def flaky_read(file, encoding=None, errors=None):
+        def flaky_read(file, encoding=None, errors=None, newline=None):
             calls.append(file)
             if len(calls) < 3:
                 raise error
@@ -317,7 +428,7 @@ class TestAtomicReadText:
         calls = []
         error = PermissionError(13, 'Permission denied')
 
-        def locked_read(file, encoding=None, errors=None):
+        def locked_read(file, encoding=None, errors=None, newline=None):
             calls.append(file)
             raise error
 
@@ -334,7 +445,7 @@ class TestAtomicReadText:
         calls = []
         error = PermissionError(13, 'Permission denied')
 
-        def locked_read(file, encoding=None, errors=None):
+        def locked_read(file, encoding=None, errors=None, newline=None):
             calls.append(file)
             raise error
 

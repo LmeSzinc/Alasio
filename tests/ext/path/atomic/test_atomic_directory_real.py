@@ -28,7 +28,7 @@ import pytest
 from alasio.ext import env
 from alasio.ext.path.atomic import (
     atomic_open, atomic_read_bytes, atomic_read_bytes_stream, atomic_read_stat, atomic_read_text,
-    atomic_read_text_stream, file_read_bytes, file_read_bytes_stat, file_read_text
+    atomic_read_text_stream, file_read_bytes, file_read_bytes_stat, file_read_bytes_stream, file_read_text
 )
 
 pytestmark = [
@@ -58,27 +58,27 @@ def folder():
 
 
 class TestPlatformAnswerOnTheRealDisk:
-    """The plain read functions name a folder, from different sources."""
+    """The plain read functions name a folder themselves."""
 
     @pytest.mark.parametrize('read', [
         pytest.param(file_read_bytes, id='read_bytes'),
         pytest.param(file_read_bytes_stat, id='read_bytes_stat'),
+        pytest.param(file_read_text, id='read_text'),
     ])
-    def test_byte_read_names_the_folder(self, folder, read):
-        """The os.open() of the byte read cannot open a folder on Windows and
+    def test_whole_read_names_the_folder(self, folder, read):
+        """The os.open() of the reader cannot open a folder on Windows and
         succeeds on POSIX: the reader answers IsADirectoryError on both."""
         with pytest.raises(IsADirectoryError) as e:
             read(folder)
         assert e.value.errno == errno.EISDIR
         assert e.value.filename == folder
 
-    def test_text_read_keeps_the_platform_answer(self, folder):
-        """The text read is opened with open(): Windows reports the access
-        error of it, POSIX names the folder."""
+    def test_stream_and_handle_keep_the_platform_answer(self, folder):
+        """A reader that returns a handle or a stream keeps the error of the
+        platform: the atomic retry is the layer that names the folder."""
         with pytest.raises(OSError) as e:
-            file_read_text(folder)
+            list(file_read_bytes_stream(folder))
         if env.WINDOWS:
-            # the atomic retry is the layer that names the folder, not the read
             assert isinstance(e.value, PermissionError)
             assert e.value.errno == errno.EACCES
         else:

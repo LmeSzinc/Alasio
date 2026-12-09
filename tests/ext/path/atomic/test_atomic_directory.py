@@ -9,11 +9,12 @@ POSIX names the folder in the failure itself, so only a Windows branch has
 something to convert, and a folder never becomes openable: the conversion
 happens before any retry can repeat the same lookup for the same answer.
 
-The conversion sits in the primitive that opens the path. The byte readers
-use os.open(), so file_read_bytes_stat() names the folder itself, and their
-atomic wrappers only retry the PermissionError of a real lock. The readers
-opened with open() keep the answer of the platform and the Windows branch of
-their atomic retry does the conversion.
+The conversion sits in the primitive that opens the path. The readers of the
+whole content read the bytes with os.open(), so file_read_bytes_stat() and
+file_read_text() name the folder themselves, and their atomic wrappers only
+retry the PermissionError of a real lock. The readers that return a handle or
+a stream keep the answer of the platform and the Windows branch of their
+atomic retry does the conversion.
 
 The tests run on the in-memory fake filesystem (the fs fixture), the real
 disk is never touched. The fake filesystem models POSIX, whose open() and
@@ -153,8 +154,9 @@ class TestPrimitivesOnAFolder:
     @pytest.mark.parametrize('read', [
         pytest.param(lambda file: file_read_bytes(file), id='read_bytes'),
         pytest.param(lambda file: file_read_bytes_stat(file), id='read_bytes_stat'),
+        pytest.param(lambda file: file_read_text(file), id='read_text'),
     ])
-    def test_byte_primitive_names_the_windows_folder(self, fs, monkeypatch, read):
+    def test_whole_read_names_the_windows_folder(self, fs, monkeypatch, read):
         """The os.open() of the reader refuses a folder on Windows, the reader
         converts the refusal before its caller can retry it."""
         fs.create_dir(FOLDER)
@@ -171,15 +173,15 @@ class TestPrimitivesOnAFolder:
         assert len(calls) == 1
 
     @pytest.mark.parametrize('read', [
-        pytest.param(lambda file: file_read_text(file), id='read_text'),
         pytest.param(lambda file: list(file_read_bytes_stream(file)), id='read_bytes_stream'),
         pytest.param(lambda file: list(file_read_text_stream(file)), id='read_text_stream'),
         pytest.param(lambda file: list(file_read_bytes_into(file, memoryview(bytearray(4)))), id='read_bytes_into'),
         pytest.param(lambda file: file_open(file), id='open'),
     ])
     def test_windows_answer_is_passed_through(self, fs, monkeypatch, read):
-        """The readers opened with open() report the PermissionError of the
-        Windows open(): the atomic layer is the one that names the folder."""
+        """The readers that return a handle or a stream report the
+        PermissionError of the Windows open(): the atomic layer is the one
+        that names the folder."""
         fs.create_dir(FOLDER)
         error = PermissionError(errno.EACCES, 'Permission denied', FOLDER)
         calls = break_open(monkeypatch, [error])
