@@ -104,8 +104,8 @@ class ConfigMigrator:
         caller that needs to run the chain again creates a new instance.
 
         A config that is already at the target version answers without loading a
-        version file and writes no log; a config without a record is at version
-        0, so its first pass runs the whole chain.
+        version file and writes no log; a config without a record counts as one
+        of this mod at version 0, so its first pass runs the whole chain.
 
         Nothing about the chain is fatal: a version that cannot run is skipped,
         and the config is stamped at the highest version that did run.
@@ -570,16 +570,12 @@ class ConfigMigrator:
         library chain is a separate executor that advances the other field.
 
         Args:
-            record (ConfigVersion | None): Record read inside the transaction
+            record (ConfigVersion): Record read inside the transaction
             version (int): Mod version to record
             _cursor_: Cursor of the migration transaction
         """
         self.key_table.config_version_set(
-            ConfigVersion(
-                mod=self.mod.name,
-                version=version,
-                alasio_version=record.alasio_version if record is not None else 0,
-            ),
+            ConfigVersion(mod=self.mod.name, version=version, alasio_version=record.alasio_version),
             _cursor_=_cursor_,
         )
 
@@ -587,9 +583,13 @@ class ConfigMigrator:
         """
         Read the version record and decide whether the chain runs.
 
-        A config without a version record is at version 0: the record is
-        written by the chain that first reaches a version, so the absence of
-        the record is the whole answer.
+        A config without a version record is taken as one of the mod it names,
+        at version 0 of both chains: the record is written by the chain that
+        first reaches a version, so a config created before the versions were
+        recorded joins the chain without a migration of its own, and the Mod key
+        it carries still decides whose config it is. A config that names no mod
+        either is taken as one of this mod, which is what a config of the very
+        mod being migrated answers.
 
         Args:
             target (int): Version of the chain
@@ -604,16 +604,18 @@ class ConfigMigrator:
         """
         record = self.key_table.config_version_get(_cursor_=_cursor_)
         key_mod = self.key_table.mod_get(_cursor_=_cursor_)
-        applied = record.version if record is not None else 0
+        if record is None:
+            record = ConfigVersion(mod=key_mod or self.mod.name)
 
-        record_mod = record.mod if record is not None else ''
+        applied = record.version
+        owner = record.mod
         error = ''
-        if key_mod and record_mod and key_mod != record_mod:
-            error = f'it records mod "{key_mod}" and version record mod "{record_mod}"'
+        if key_mod and owner and key_mod != owner:
+            error = f'it records mod "{key_mod}" and version record mod "{owner}"'
         elif key_mod and key_mod != self.mod.name:
             error = f'it belongs to mod "{key_mod}"'
-        elif record_mod and record_mod != self.mod.name:
-            error = f'its version record belongs to mod "{record_mod}"'
+        elif owner and owner != self.mod.name:
+            error = f'its version record belongs to mod "{owner}"'
 
         if error:
             logger.warning(f'[ConfigMigration] "{self.config_name}" is left as it is: {error}')

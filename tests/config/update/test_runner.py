@@ -1449,3 +1449,61 @@ WARNING | [ConfigMigration] ":memory:" is left as it is: its version record belo
         migrate(mod)
 
         assert read_version() == ConfigVersion(mod=MOD_NAME, version=1, alasio_version=0)
+
+
+class TestOldConfig:
+    """
+    A config created before the versions were recorded joins the chain as one of
+    the mod it names, at version 0 of both chains.
+    """
+
+    def test_a_config_with_a_mod_key_and_no_record_runs_from_zero(self, mod):
+        write_mod()
+        write_row('Main', 'Emotion', {'Mode': 'ignore'})
+
+        with logger.mock_capture_writer() as capture:
+            result = migrate(mod)
+
+        assert capture.concat() == """\
+INFO | [ConfigMigration] ":memory:" v1 update_main_emotion: set Main.Emotion.Mode='calculate_ignore'
+INFO | [ConfigMigration] ":memory:" 0 -> 3
+"""
+        assert result.status == 'migrated'
+        assert result.from_version == 0
+        # the record of the run names the mod the config already named
+        assert read_version() == ConfigVersion(mod=MOD_NAME, version=3, alasio_version=0)
+
+    def test_a_config_with_nothing_recorded_is_taken_as_this_mod(self, mod):
+        write_row('Main', 'Emotion', {'Mode': 'ignore'})
+
+        result = migrate(mod)
+
+        assert result.status == 'migrated'
+        assert read_version() == ConfigVersion(mod=MOD_NAME, version=3, alasio_version=0)
+
+    def test_an_old_config_without_a_chain_is_still_up_to_date(self, monkeypatch, mod):
+        """No chain and no record: the config is left alone, nothing is written"""
+        write_mod()
+        write_row('Main', 'Emotion', {'Mode': 'ignore'})
+        use_index(monkeypatch, mod, {})
+
+        with logger.mock_capture_writer() as capture:
+            result = migrate(mod)
+
+        assert capture.concat() == ''
+        assert result.status == 'up_to_date'
+        assert read_version() is None
+
+    def test_an_old_config_of_another_mod_is_left_alone(self, mod):
+        """The Mod key of an old config still decides whose config it is"""
+        write_mod('other_mod')
+        write_row('Main', 'Emotion', {'Mode': 'ignore'})
+
+        with logger.mock_capture_writer() as capture:
+            result = migrate(mod)
+
+        assert capture.concat() == """\
+WARNING | [ConfigMigration] ":memory:" is left as it is: it belongs to mod "other_mod"
+"""
+        assert result.status == 'skipped'
+        assert read_version() is None
