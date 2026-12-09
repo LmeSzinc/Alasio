@@ -165,6 +165,58 @@ class TestTransaction:
         assert table.config_version_get() is None
 
 
+class TestKeyMethodsInTransaction:
+    """
+    Every get and set of the key table joins the transaction of the caller.
+    """
+
+    def test_a_value_written_in_a_rolled_back_transaction_is_gone(self, table):
+        with pytest.raises(RuntimeError):
+            with table.immediate_transaction() as c:
+                table.set_value('Key', b'value', _cursor_=c)
+                assert table.get_value('Key', _cursor_=c) == b'value'
+                raise RuntimeError('rollback')
+        assert table.get_value('Key') is None
+
+    def test_a_model_value_round_trips_in_the_transaction(self, table):
+        with table.immediate_transaction() as c:
+            table.set('Key', ConfigVersion(mod='example_mod', version=2), _cursor_=c)
+            assert table.get('Key', ConfigVersion, _cursor_=c) == ConfigVersion(
+                mod='example_mod', version=2)
+        assert table.get('Key', ConfigVersion) == ConfigVersion(mod='example_mod', version=2)
+
+    def test_the_mod_record_joins_the_transaction(self, table):
+        with pytest.raises(RuntimeError):
+            with table.immediate_transaction() as c:
+                table.mod_set('example_mod', _cursor_=c)
+                assert table.mod_get(_cursor_=c) == 'example_mod'
+                raise RuntimeError('rollback')
+        assert table.mod_get() == ''
+
+    def test_an_absent_key_answers_the_default_of_the_caller(self, table):
+        with table.immediate_transaction() as c:
+            assert table.get_value('Key', b'default', _cursor_=c) == b'default'
+            assert table.get('Key', ConfigVersion, _cursor_=c) == ConfigVersion()
+            assert table.mod_get(_cursor_=c) == ''
+
+
+class TestBrokenModRecord:
+    """The mod record answers the name it can read, and "unknown" otherwise."""
+
+    def test_a_value_that_is_not_utf8(self, table):
+        table.set_value('Mod', b'\xff\xfe')
+        assert table.mod_get() == ''
+
+    def test_an_empty_value(self, table):
+        table.set_value('Mod', b'')
+        assert table.mod_get() == ''
+
+    def test_a_value_stored_as_text(self, table):
+        """sqlite hands a text value back as str, it is the name of a mod too"""
+        table.set_value('Mod', 'example_mod')
+        assert table.mod_get() == 'example_mod'
+
+
 class TestKeyValueShape:
     def test_the_record_is_a_key_value_row(self, table):
         """The record lives in the key table like the other keys of a config"""

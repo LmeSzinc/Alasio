@@ -606,7 +606,7 @@ class ConfigMigrator:
                 of the chain, or a config already at the target version.
         """
         record = self.key_table.config_version_get(_cursor_=_cursor_)
-        key_mod = self._read_mod(_cursor_=_cursor_)
+        key_mod = self.key_table.mod_get(_cursor_=_cursor_)
         applied = record.version if record is not None else 0
 
         record_mod = record.mod if record is not None else ''
@@ -630,29 +630,3 @@ class ConfigMigrator:
         if applied == target:
             return ConfigMigrationResult.create(self.config_name, self.mod.name, 'up_to_date', started, applied)
         return _State(applied=applied, record=record)
-
-    def _read_mod(self, _cursor_=None):
-        """
-        Read the mod name recorded in the key table with the caller's cursor.
-
-        ``AlasioKeyTable.mod_get()`` reads through a cursor of its own, which
-        would not join the migration transaction: on an in-memory config it
-        would even read another database. The value is decoded here from the
-        transaction, with the same tolerance for a broken file as ``mod_get()``.
-
-        Args:
-            _cursor_: Cursor of a transaction to join, None for a plain read
-
-        Returns:
-            str: Mod name, '' when the key is missing or unreadable
-        """
-        try:
-            row = self.key_table.select_one(key='Mod', _cursor_=_cursor_)
-        except (sqlite3.DatabaseError, msgspec.ValidationError):
-            return ''
-        if row is None:
-            return ''
-        try:
-            return row.value.decode()
-        except (AttributeError, UnicodeDecodeError):
-            return ''

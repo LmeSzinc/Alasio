@@ -81,11 +81,17 @@ class AlasioKeyTable(AlasioConfigDB):
     # The record of the config versions, one per config file
     CONFIG_VERSION_KEY = 'ConfigVersion'
 
-    def get(self, key, model_cls: Type[T_model]) -> "T_model | None":
+    def get(self, key, model_cls: Type[T_model], _cursor_=None) -> "T_model | None":
         """
         Get value from key
+
+        Args:
+            key (str): Key to read
+            model_cls (Type[T_model]): Model the value is decoded into
+            _cursor_ (SqlitePoolCursor | None): to reuse cursor, so the read
+                joins the transaction of a caller
         """
-        row = self.select_one(key=key)
+        row = self.select_one(key=key, _cursor_=_cursor_)
         if row is None:
             return model_cls()
         else:
@@ -94,11 +100,17 @@ class AlasioKeyTable(AlasioConfigDB):
             value = msgspec.msgpack.decode(value, type=model_cls)
             return value
 
-    def get_value(self, key, default=None) -> "bytes | None":
+    def get_value(self, key, default=None, _cursor_=None) -> "bytes | None":
         """
         Get value from key
+
+        Args:
+            key (str): Key to read
+            default (Any): Value returned without the key. Defaults to None
+            _cursor_ (SqlitePoolCursor | None): to reuse cursor, so the read
+                joins the transaction of a caller
         """
-        row = self.select_one(key=key)
+        row = self.select_one(key=key, _cursor_=_cursor_)
         if row is None:
             return default
         else:
@@ -106,20 +118,32 @@ class AlasioKeyTable(AlasioConfigDB):
             value = row.value
             return value
 
-    def set(self, key, model: T_model):
+    def set(self, key, model: T_model, _cursor_=None):
         """
         Set key value
+
+        Args:
+            key (str): Key to write
+            model (T_model): Value to store
+            _cursor_ (SqlitePoolCursor | None): to reuse cursor, so the write
+                joins the transaction of a caller
         """
         value = msgspec.msgpack.encode(model)
         row = KeyValue(key=key, value=value)
-        self.upsert_row(row, conflicts='key')
+        self.upsert_row(row, conflicts='key', _cursor_=_cursor_)
 
-    def set_value(self, key, value: "bytes"):
+    def set_value(self, key, value: "bytes", _cursor_=None):
         """
         Set key value
+
+        Args:
+            key (str): Key to write
+            value (bytes): Value to store
+            _cursor_ (SqlitePoolCursor | None): to reuse cursor, so the write
+                joins the transaction of a caller
         """
         row = KeyValue(key=key, value=value)
-        self.upsert_row(row, conflicts='key')
+        self.upsert_row(row, conflicts='key', _cursor_=_cursor_)
 
     @cached_property
     def jwt_secret(self):
@@ -165,30 +189,40 @@ class AlasioKeyTable(AlasioConfigDB):
         # keep using current
         return value.secret
 
-    def mod_get(self):
+    def mod_get(self, _cursor_=None):
         """
+        Args:
+            _cursor_ (SqlitePoolCursor | None): to reuse cursor, so the read
+                joins the transaction of a caller
+
         Returns:
             str: Mod name or "" if unknown
         """
         try:
-            value = self.get_value('Mod', '')
-        except sqlite3.DatabaseError:
+            value = self.get_value('Mod', '', _cursor_=_cursor_)
+        except (sqlite3.DatabaseError, msgspec.ValidationError):
             # Broken file, or not a sqlite database
             return ''
         if not value:
             return ''
+        if isinstance(value, str):
+            # sqlite is dynamically typed, a value stored as text comes back as
+            # str instead of bytes
+            return value
         try:
             return value.decode()
         except UnicodeDecodeError:
             return ''
 
-    def mod_set(self, value):
+    def mod_set(self, value, _cursor_=None):
         """
         Args:
-            value (str):
+            value (str): Mod name to record
+            _cursor_ (SqlitePoolCursor | None): to reuse cursor, so the write
+                joins the transaction of a caller
         """
         value = value.encode()
-        self.set_value('Mod', value)
+        self.set_value('Mod', value, _cursor_=_cursor_)
         cached_property.pop(self, 'mod')
 
     def config_version_get(self, _cursor_=None):
