@@ -548,9 +548,8 @@ class ConfigMigrator:
         """
         events = [
             ('.'.join((task, group) + tuple(map(str, path))), op, value)
-            for name, row in after.items()
-            for task, group in (func_ref.args[name],)
-            for op, path, value in deep_iter_patch(before[name], row)
+            for name, (task, group) in func_ref.args.items()
+            for op, path, value in deep_iter_patch(before[name], after[name])
         ]
         events.sort(key=lambda event: event[0])
         for key, op, value in events:
