@@ -8,6 +8,7 @@ its files are the ones the installer wrote, listed in the RECORD of the
 distribution, and LocalSidePip supplies them. The flow that uses it end to
 end is covered by tests/deploy/simple_pip/test_pip_pack.py.
 """
+import os
 from hashlib import sha1
 
 import pytest
@@ -164,12 +165,18 @@ class TestCreate:
         import builtins
         opened = []
         real_open = builtins.open
+        real_os_open = os.open
 
         def open_record(file, *args, **kwargs):
             opened.append(file)
             return real_open(file, *args, **kwargs)
 
+        def os_open_record(file, *args, **kwargs):
+            opened.append(file)
+            return real_os_open(file, *args, **kwargs)
+
         monkeypatch.setattr(builtins, 'open', open_record)
+        monkeypatch.setattr(os, 'open', os_open_record)
         install_pip(fs, PathStr.new('/app'))
         opened.clear()
         side = create_local_side('pypi', '/app', 'demo')

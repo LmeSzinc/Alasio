@@ -12,6 +12,9 @@ WINDOWS_MAX_ATTEMPT = 8
 WINDOWS_RETRY_DELAY = 0.05
 # Default chunk size to 256KB
 CHUNK_SIZE = 262144
+# os.open() opens in text mode on Windows unless O_BINARY is set, which would
+# translate "\r\n" of the content into "\n"; POSIX has no O_BINARY
+O_BINARY = getattr(os, 'O_BINARY', 0)
 
 
 def random_id():
@@ -148,9 +151,11 @@ def _raise_is_a_directory(file):
     Raise IsADirectoryError when a refused open() was caused by a folder
 
     Windows reports the open() of a folder with the same PermissionError as the
-    open() of a file another process holds, so a retry loop can not tell a
-    permanent failure from a transient lock. POSIX names the folder in the
-    failure itself, so only the Windows branch of a retry calls this.
+    open() of a file another process holds, so neither a read nor a retry loop
+    can tell a permanent failure from a transient lock on that error alone.
+    POSIX names the folder in the failure itself. The reader opened with
+    os.open() calls this on the refused open() of its own, the readers opened
+    with open() are called through by the Windows branch of their retry.
 
     Args:
         file (str): Path the refused open() was made on
@@ -548,6 +553,68 @@ def file_read_text_stream(file, encoding='utf-8', errors='strict', chunk_size=CH
             yield chunk
 
 
+def file_read_bytes_stat(file):
+    """
+    Read binary file content and the mode of the file, in one open
+
+    The file is opened with os.open() instead of open(): the io layer builds
+    an object per file, which costs more than the read of a small file. The
+    size comes from os.fstat() on the same descriptor, so one os.read() of the
+    exact size returns the whole content. The read is not split into chunks: a
+    chunked read costs one more copy per file plus a system call per chunk,
+    and it is slower in both small and large files. A short read is repeated,
+    POSIX allows read() to return less than requested; an empty file skips the
+    read altogether.
+
+    A path that holds a folder answers IsADirectoryError here, on every
+    platform: POSIX opens a folder for reading and refuses the read, Windows
+    refuses the open() with the PermissionError it also uses for a file
+    another process holds. Naming the folder in this primitive keeps the
+    knowledge in one place, and the retry of the atomic layer never sees a
+    folder at all.
+
+    Args:
+        file (str): Source file path
+
+    Returns:
+        tuple[bytes, int]: File content and st_mode of the file
+
+    Raises:
+        IsADirectoryError: If the path is a folder
+    """
+    # O_BINARY is required on Windows: os.open() defaults to text mode there
+    try:
+        fd = os.open(file, os.O_RDONLY | O_BINARY)
+    except PermissionError:
+        # a folder never becomes openable, the attempts of the caller would
+        # only repeat the same lookup for the same answer
+        _raise_is_a_directory(file)
+        raise
+    try:
+        st = os.fstat(fd)
+        if stat.S_ISDIR(st.st_mode):
+            # POSIX opens a folder for reading and fails on the read: name it
+            # before the read, the same answer Windows gives above
+            raise IsADirectoryError(errno.EISDIR, 'Is a directory', file)
+        size = st.st_size
+        if not size:
+            # an empty file has nothing to read
+            return b'', st.st_mode
+        chunks = []
+        while size:
+            chunk = os.read(fd, size)
+            if not chunk:
+                # the file shrank after fstat()
+                break
+            chunks.append(chunk)
+            size -= len(chunk)
+        if len(chunks) == 1:
+            return chunks[0], st.st_mode
+        return b''.join(chunks), st.st_mode
+    finally:
+        os.close(fd)
+
+
 def file_read_bytes(file):
     """
     Read binary file content
@@ -557,11 +624,11 @@ def file_read_bytes(file):
 
     Returns:
         bytes: File content
+
+    Raises:
+        IsADirectoryError: If the path is a folder
     """
-    # No python-side buffering when reading the entire file to speedup reading
-    # https://github.com/python/cpython/pull/122111
-    with open(file, mode='rb', buffering=0) as f:
-        return f.read()
+    return file_read_bytes_stat(file)[0]
 
 
 def file_read_bytes_stream(file, chunk_size=CHUNK_SIZE):
@@ -688,8 +755,9 @@ def atomic_read_bytes(file):
     """
     Atomic file read with minimal IO operation
 
-    A path that holds a folder answers IsADirectoryError on the first attempt,
-    it is never retried as if a file lock held it.
+    A path that holds a folder answers IsADirectoryError, named by the
+    primitive before the failure reaches this retry, so no attempt is spent on
+    it.
 
     Args:
         file (str): Source file path
@@ -707,11 +775,9 @@ def atomic_read_bytes(file):
             try:
                 return file_read_bytes(file)
             except PermissionError as e:
+                # a folder never reaches this branch, file_read_bytes() names
+                # it before the retry sees the error
                 last_error = e
-                # a folder never becomes openable, the attempts after this one
-                # would only repeat the same lookup for the same answer
-                if attempt == 0:
-                    _raise_is_a_directory(file)
                 delay = windows_attempt_delay(attempt)
                 time.sleep(delay)
                 continue
@@ -720,6 +786,47 @@ def atomic_read_bytes(file):
     else:
         # Linux and Mac allow reading while replacing
         return file_read_bytes(file)
+
+
+def atomic_read_stat(file):
+    """
+    Atomic file read of the content and the mode, in one open
+
+    The content and st_mode come from the same descriptor, so a replace of the
+    file in between can not mix the content of one version with the mode of
+    another.
+
+    A path that holds a folder answers IsADirectoryError, named by the
+    primitive before the failure reaches this retry, so no attempt is spent on
+    it.
+
+    Args:
+        file (str): Source file path
+
+    Returns:
+        tuple[bytes, int]: File content and st_mode of the file
+
+    Raises:
+        IsADirectoryError: If the path is a folder
+    """
+    if IS_WINDOWS:
+        # PermissionError on Windows if another process is replacing
+        last_error = None
+        for attempt in range(WINDOWS_MAX_ATTEMPT):
+            try:
+                return file_read_bytes_stat(file)
+            except PermissionError as e:
+                # a folder never reaches this branch, file_read_bytes_stat()
+                # names it before the retry sees the error
+                last_error = e
+                delay = windows_attempt_delay(attempt)
+                time.sleep(delay)
+                continue
+        if last_error is not None:
+            raise last_error from None
+    else:
+        # Linux and Mac allow reading while replacing
+        return file_read_bytes_stat(file)
 
 
 def atomic_read_bytes_stream(file, chunk_size=CHUNK_SIZE):

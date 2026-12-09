@@ -886,6 +886,53 @@ class TestOsFd:
         os.close(fd)
         assert open(join(fs, 'a.bin'), 'rb').read() == b'data'
 
+    def test_os_read(self, fs):
+        """os.read() should read from the position of the fd."""
+        fs.create_file(join(fs, 'a.bin'), contents=b'abcdef')
+        fd = os.open(join(fs, 'a.bin'), os.O_RDONLY)
+        try:
+            assert os.read(fd, 4) == b'abcd'
+            assert os.read(fd, 4) == b'ef'
+            assert os.read(fd, 4) == b''
+        finally:
+            os.close(fd)
+
+    def test_os_read_closed(self, fs):
+        """os.read() of a closed fd should raise EBADF."""
+        fs.create_file(join(fs, 'a.bin'), contents=b'data')
+        fd = os.open(join(fs, 'a.bin'), os.O_RDONLY)
+        os.close(fd)
+        with pytest.raises(OSError) as exc_info:
+            os.read(fd, 4)
+        assert exc_info.value.errno == errno.EBADF
+
+    def test_os_read_of_an_unhandled_fake_fd(self, fs):
+        """A number the filesystem never handed out is treated as a closed fake fd."""
+        with pytest.raises(OSError) as exc_info:
+            os.read(FD_BASE, 4)
+        assert exc_info.value.errno == errno.EBADF
+
+    def test_os_read_negative_size(self, fs):
+        """A negative size should raise EINVAL like the real os.read()."""
+        fs.create_file(join(fs, 'a.bin'), contents=b'data')
+        fd = os.open(join(fs, 'a.bin'), os.O_RDONLY)
+        try:
+            with pytest.raises(OSError) as exc_info:
+                os.read(fd, -1)
+            assert exc_info.value.errno == errno.EINVAL
+        finally:
+            os.close(fd)
+
+    def test_os_read_of_a_process_fd(self, fs):
+        """A descriptor of the process is read for real."""
+        read_fd, write_fd = os.pipe()
+        try:
+            os.write(write_fd, b'data')
+            assert os.read(read_fd, 4) == b'data'
+        finally:
+            os.close(read_fd)
+            os.close(write_fd)
+
     def test_os_open_append(self, fs):
         """os.open() with O_APPEND should write at the end."""
         fs.create_file(join(fs, 'a.bin'), contents=b'old')
@@ -917,7 +964,7 @@ class TestOsFd:
         read_fd, write_fd = os.pipe()
         try:
             assert os.write(write_fd, b'data') == 4
-            # os.read is not mocked, it reads the real pipe
+            # the read end belongs to the process, os.read serves it for real
             assert os.read(read_fd, 4) == b'data'
         finally:
             os.close(read_fd)

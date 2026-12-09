@@ -529,12 +529,12 @@ class TestReadCurrent:
         """A path below a file has no file of its own: the answer is "missing",
         not an error, so the record can be applied after BatchMakedirs
         removed the file in the way."""
-        def raiser(file, mode='r', **kwargs):
+        def raiser(file):
             # the POSIX answer for "x" being a file, open("x/y.py") raises
             # ENOTDIR; the fake filesystem answers FileNotFoundError
             raise NotADirectoryError(20, 'Not a directory', str(file))
 
-        monkeypatch.setattr(job_base, 'atomic_open', raiser)
+        monkeypatch.setattr(job_base, 'atomic_read_stat', raiser)
         current = JobBase._read_current(env.PROJECT_ROOT.joinpath('x/y.py'))
 
         assert current.exist is False

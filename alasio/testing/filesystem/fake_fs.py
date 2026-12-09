@@ -34,14 +34,15 @@ except AttributeError:
 
 # File descriptors of the fake filesystem start above the descriptors of the
 # process: a descriptor the filesystem did not hand out belongs to the
-# process, open(), os.close(), os.write(), os.fsync() and os.fstat() serve it
-# for real (POSIX subprocess.Popen() writes and closes its pipes with the
-# first three, pytest's capture stats its own temp file between two tests),
-# and a fake number is never mistaken for a real one
+# process, open(), os.read(), os.close(), os.write(), os.fsync() and
+# os.fstat() serve it for real (POSIX subprocess.Popen() writes and closes its
+# pipes with some of them, pytest's capture stats its own temp file between two
+# tests), and a fake number is never mistaken for a real one
 FD_BASE = 1000
-# The real open / os.close / os.write / os.fsync / os.fstat, the fake
-# filesystem patches them, so they are bound before any patch can be made
+# The real open / os.read / os.close / os.write / os.fsync / os.fstat, the
+# fake filesystem patches them, so they are bound before any patch can be made
 _platform_open = builtins.open
+_platform_read = os.read
 _platform_close = os.close
 _platform_fstat = os.fstat
 _platform_fsync = os.fsync
@@ -64,15 +65,15 @@ class FakeFilesystem:
     - os.symlink / readlink
     - os.makedirs / mkdir / rmdir / unlink / remove / rename / replace
     - os.scandir / listdir
-    - os.open / write / close / fsync, low level fd operations
+    - os.open / read / write / close / fsync, low level fd operations
     - os.utime / chmod / getcwd / chdir
 
     Everything is served from memory, the real disk is never touched.
 
     A descriptor the filesystem did not hand out belongs to the process:
-    open(fd) and os.write / os.close / os.fsync / os.fstat serve it with the
-    real functions, so the pipes of a subprocess, the capture file of pytest
-    and every other handle of the interpreter keep working while the
+    open(fd) and os.read / os.write / os.close / os.fsync / os.fstat serve it
+    with the real functions, so the pipes of a subprocess, the capture file of
+    pytest and every other handle of the interpreter keep working while the
     filesystem is active. A number above FD_BASE that the filesystem no
     longer holds is a closed file of it and raises EBADF.
 
@@ -1273,6 +1274,35 @@ class FakeFilesystem:
         return fobj._fd
 
     @synchronized
+    def os_read(self, fd, size):
+        """
+        Mock of os.read().
+
+        A descriptor the fake filesystem did not hand out belongs to the
+        process, e.g. the read end of a pipe, it is read for real.
+
+        Args:
+            fd (int): Fake file descriptor, or a descriptor of the process
+            size (int): Maximum number of bytes to read
+
+        Returns:
+            bytes: Data read, b'' at the end of the file
+
+        Raises:
+            OSError: If the fd is not open, or the size is negative
+        """
+        if size < 0:
+            # the real os.read() refuses a negative size with EINVAL
+            raise OSError(errno.EINVAL, 'Invalid argument')
+        fobj = self._fds.get(fd)
+        if fobj is not None:
+            return fobj.read(size)
+        if isinstance(fd, int) and fd >= FD_BASE:
+            # A descriptor of the fake filesystem that is already closed
+            raise OSError(errno.EBADF, 'Bad file descriptor')
+        return _platform_read(fd, size)
+
+    @synchronized
     def os_write(self, fd, data):
         """
         Mock of os.write().
@@ -1520,6 +1550,7 @@ class FakeFilesystem:
         yield os, 'rename', self.rename
         yield os, 'replace', self.replace
         yield os, 'open', self.os_open
+        yield os, 'read', self.os_read
         yield os, 'write', self.os_write
         yield os, 'close', self.os_close
         yield os, 'fsync', self.os_fsync

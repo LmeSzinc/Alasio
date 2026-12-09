@@ -1,22 +1,24 @@
 """
 Tests for the read functions of alasio.ext.path.atomic.
 
-Covered: file_read_text() / file_read_bytes() with the stream variants,
-file_read_bytes_into(), the atomic_read_* wrappers with the Windows
-PermissionError retry, and atomic_open().
+Covered: file_read_text() / file_read_bytes() / file_read_bytes_stat() with
+the stream variants, file_read_bytes_into(), the atomic_read_* wrappers with
+the Windows PermissionError retry, and atomic_open().
 
 The tests run on the in-memory fake filesystem (the fs fixture), the
 real disk is never touched.
 """
 import os
+import stat
+from types import SimpleNamespace
 
 import pytest
 
 from alasio.ext.path import atomic
 from alasio.ext.path.atomic import (
     WINDOWS_MAX_ATTEMPT, atomic_open, atomic_read_bytes, atomic_read_bytes_into, atomic_read_bytes_stream,
-    atomic_read_text, atomic_read_text_stream, file_read_bytes, file_read_bytes_into, file_read_bytes_stream,
-    file_read_text, file_read_text_stream, windows_attempt_delay
+    atomic_read_stat, atomic_read_text, atomic_read_text_stream, file_read_bytes, file_read_bytes_into,
+    file_read_bytes_stat, file_read_bytes_stream, file_read_text, file_read_text_stream, windows_attempt_delay
 )
 from alasio.testing.filesystem import fs  # noqa: F401
 from tests.ext.path.atomic.helpers import break_function, record_sleeps
@@ -108,6 +110,107 @@ class TestFileReadBytes:
         """A missing file should raise FileNotFoundError."""
         with pytest.raises(FileNotFoundError):
             file_read_bytes('/missing.bin')
+
+    def test_read_short(self, fs, monkeypatch):
+        """A short read should be repeated until the whole file is read."""
+        fs.create_file('/data/a.bin', contents=b'abcdef')
+        real_read = os.read
+        monkeypatch.setattr(os, 'read', lambda fd, size: real_read(fd, min(size, 2)))
+        assert file_read_bytes('/data/a.bin') == b'abcdef'
+
+    def test_read_after_shrink(self, fs, monkeypatch):
+        """A file that shrank after fstat() should answer what is left."""
+        fs.create_file('/data/a.bin', contents=b'ab')
+        real_fstat = os.fstat
+        monkeypatch.setattr(
+            os, 'fstat', lambda fd: SimpleNamespace(st_size=6, st_mode=real_fstat(fd).st_mode))
+        assert file_read_bytes('/data/a.bin') == b'ab'
+
+    def test_read_empty_skips_the_read(self, fs, monkeypatch):
+        """An empty file answers b'' without an os.read() call at all."""
+        fs.create_file('/data/a.bin', contents=b'')
+        reads = []
+        real_read = os.read
+
+        def counting_read(fd, size):
+            reads.append(size)
+            return real_read(fd, size)
+
+        monkeypatch.setattr(os, 'read', counting_read)
+        assert file_read_bytes('/data/a.bin') == b''
+        assert reads == []
+
+    def test_read_directory_mode(self, fs, monkeypatch):
+        """A folder read through a descriptor should answer IsADirectoryError."""
+        fs.create_file('/data/a.bin', contents=b'data')
+        real_fstat = os.fstat
+        monkeypatch.setattr(
+            os, 'fstat', lambda fd: SimpleNamespace(st_size=4096, st_mode=stat.S_IFDIR))
+        with pytest.raises(IsADirectoryError) as e:
+            file_read_bytes('/data/a.bin')
+        assert e.value.errno == 21
+        assert e.value.filename == '/data/a.bin'
+        # the descriptor is released on the failure path too
+        assert fs._fds == {}
+
+
+class TestFileReadBytesStat:
+    """Test cases for file_read_bytes_stat()."""
+
+    def test_read_bytes(self, fs):
+        """The content and st_mode of the file should be returned."""
+        fs.create_file('/data/a.bin', contents=b'\x00\x01\xff')
+        data, mode = file_read_bytes_stat('/data/a.bin')
+        assert data == b'\x00\x01\xff'
+        assert stat.S_ISREG(mode)
+
+    def test_mode_matches_stat(self, fs):
+        """The mode should be the st_mode of the file."""
+        fs.create_file('/data/a.bin', contents=b'data')
+        _, mode = file_read_bytes_stat('/data/a.bin')
+        assert mode == os.stat('/data/a.bin').st_mode
+
+    def test_read_empty(self, fs):
+        """An empty file should read as b'' with the mode of the file."""
+        fs.create_file('/data/a.bin', contents=b'')
+        data, mode = file_read_bytes_stat('/data/a.bin')
+        assert data == b''
+        assert mode == os.stat('/data/a.bin').st_mode
+
+    def test_read_in_one_call(self, fs, monkeypatch):
+        """The whole content comes from a single os.read() of the exact size."""
+        fs.create_file('/data/a.bin', contents=b'abcdef')
+        reads = []
+        real_read = os.read
+
+        def counting_read(fd, size):
+            reads.append(size)
+            return real_read(fd, size)
+
+        monkeypatch.setattr(os, 'read', counting_read)
+        assert file_read_bytes('/data/a.bin') == b'abcdef'
+        assert reads == [6]
+
+    def test_read_empty_skips_the_read(self, fs, monkeypatch):
+        """An empty file answers with its mode and no os.read() call."""
+        fs.create_file('/data/a.bin', contents=b'')
+        reads = []
+        real_read = os.read
+
+        def counting_read(fd, size):
+            reads.append(size)
+            return real_read(fd, size)
+
+        monkeypatch.setattr(os, 'read', counting_read)
+        data, mode = file_read_bytes_stat('/data/a.bin')
+        assert data == b''
+        assert mode == os.stat('/data/a.bin').st_mode
+        assert reads == []
+
+    def test_read_missing(self, fs):
+        """A missing file should raise FileNotFoundError."""
+        with pytest.raises(FileNotFoundError):
+            file_read_bytes_stat('/missing.bin')
 
 
 class TestFileReadBytesStream:
@@ -299,6 +402,69 @@ class TestAtomicReadBytes:
         monkeypatch.setattr(atomic, 'file_read_bytes', locked_read)
         with pytest.raises(PermissionError) as e:
             atomic_read_bytes('/data/a.bin')
+        assert e.value is error
+        assert len(calls) == 1
+
+
+class TestAtomicReadStat:
+    """Test cases for atomic_read_stat()."""
+
+    def test_read(self, fs):
+        """The content and mode should be read like file_read_bytes_stat() does."""
+        fs.create_file('/data/a.bin', contents=b'data')
+        data, mode = atomic_read_stat('/data/a.bin')
+        assert data == b'data'
+        assert mode == os.stat('/data/a.bin').st_mode
+
+    def test_read_retries_on_windows(self, monkeypatch):
+        """PermissionError should be retried on Windows until it works."""
+        monkeypatch.setattr(atomic, 'IS_WINDOWS', True)
+        sleeps = record_sleeps(monkeypatch)
+        calls = []
+        error = PermissionError(13, 'Permission denied')
+
+        def flaky_read(file):
+            calls.append(file)
+            if len(calls) < 2:
+                raise error
+            return b'data', 0o100644
+
+        monkeypatch.setattr(atomic, 'file_read_bytes_stat', flaky_read)
+        assert atomic_read_stat('/data/a.bin') == (b'data', 0o100644)
+        assert len(calls) == 2
+        assert sleeps.sleeps == [windows_attempt_delay(0)]
+
+    def test_read_gives_up_on_windows(self, monkeypatch):
+        """The last PermissionError should be raised when every attempt failed."""
+        monkeypatch.setattr(atomic, 'IS_WINDOWS', True)
+        sleeps = record_sleeps(monkeypatch)
+        calls = []
+        error = PermissionError(13, 'Permission denied')
+
+        def locked_read(file):
+            calls.append(file)
+            raise error
+
+        monkeypatch.setattr(atomic, 'file_read_bytes_stat', locked_read)
+        with pytest.raises(PermissionError) as e:
+            atomic_read_stat('/data/a.bin')
+        assert e.value is error
+        assert len(calls) == WINDOWS_MAX_ATTEMPT
+        assert sleeps.sleeps == [windows_attempt_delay(attempt) for attempt in range(WINDOWS_MAX_ATTEMPT)]
+
+    def test_read_posix_no_retry(self, monkeypatch):
+        """On platforms that allow reading while replacing, the error is not retried."""
+        monkeypatch.setattr(atomic, 'IS_WINDOWS', False)
+        calls = []
+        error = PermissionError(13, 'Permission denied')
+
+        def locked_read(file):
+            calls.append(file)
+            raise error
+
+        monkeypatch.setattr(atomic, 'file_read_bytes_stat', locked_read)
+        with pytest.raises(PermissionError) as e:
+            atomic_read_stat('/data/a.bin')
         assert e.value is error
         assert len(calls) == 1
 

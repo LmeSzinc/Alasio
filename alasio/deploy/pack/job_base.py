@@ -17,7 +17,7 @@ from alasio.ext import env
 from alasio.ext.cache import InstanceCacheOperation, cached_property
 from alasio.ext.path import PathStr
 from alasio.ext.path.atomic import (
-    atomic_open, atomic_read_bytes, atomic_remove, atomic_replace, atomic_rmtree, file_remove, folder_rmtree_empty
+    atomic_read_bytes, atomic_read_stat, atomic_remove, atomic_replace, atomic_rmtree, file_remove, folder_rmtree_empty
 )
 from alasio.ext.path.makedir import BatchMakedirs
 from alasio.logger import logger
@@ -867,9 +867,7 @@ class JobBase(DeployTarget):
                 if the file does not exist
         """
         try:
-            with atomic_open(file, 'rb') as f:
-                data = f.read()
-                mode = os.fstat(f.fileno()).st_mode
+            data, mode = atomic_read_stat(file)
         except (FileNotFoundError, NotADirectoryError, IsADirectoryError):
             # no file of its own at the path: it is missing, a parent of it is
             # a file, or the path is a folder the new version replaced

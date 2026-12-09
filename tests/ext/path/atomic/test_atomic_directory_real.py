@@ -27,8 +27,8 @@ import pytest
 
 from alasio.ext import env
 from alasio.ext.path.atomic import (
-    atomic_open, atomic_read_bytes, atomic_read_bytes_stream, atomic_read_text, atomic_read_text_stream,
-    file_read_bytes, file_read_text
+    atomic_open, atomic_read_bytes, atomic_read_bytes_stream, atomic_read_stat, atomic_read_text,
+    atomic_read_text_stream, file_read_bytes, file_read_bytes_stat, file_read_text
 )
 
 pytestmark = [
@@ -58,16 +58,25 @@ def folder():
 
 
 class TestPlatformAnswerOnTheRealDisk:
-    """The plain read functions report what the platform reports."""
+    """The plain read functions name a folder, from different sources."""
 
     @pytest.mark.parametrize('read', [
         pytest.param(file_read_bytes, id='read_bytes'),
-        pytest.param(file_read_text, id='read_text'),
+        pytest.param(file_read_bytes_stat, id='read_bytes_stat'),
     ])
-    def test_folder_answer(self, folder, read):
-        """POSIX names the folder, Windows reports the access error of open()."""
-        with pytest.raises(OSError) as e:
+    def test_byte_read_names_the_folder(self, folder, read):
+        """The os.open() of the byte read cannot open a folder on Windows and
+        succeeds on POSIX: the reader answers IsADirectoryError on both."""
+        with pytest.raises(IsADirectoryError) as e:
             read(folder)
+        assert e.value.errno == errno.EISDIR
+        assert e.value.filename == folder
+
+    def test_text_read_keeps_the_platform_answer(self, folder):
+        """The text read is opened with open(): Windows reports the access
+        error of it, POSIX names the folder."""
+        with pytest.raises(OSError) as e:
+            file_read_text(folder)
         if env.WINDOWS:
             # the atomic retry is the layer that names the folder, not the read
             assert isinstance(e.value, PermissionError)
@@ -82,6 +91,7 @@ class TestAtomicReadOnTheRealDisk:
 
     @pytest.mark.parametrize('read', [
         pytest.param(atomic_read_bytes, id='read_bytes'),
+        pytest.param(atomic_read_stat, id='read_stat'),
         pytest.param(atomic_read_text, id='read_text'),
         pytest.param(atomic_open, id='open'),
         pytest.param(lambda file: list(atomic_read_bytes_stream(file)), id='read_bytes_stream'),
@@ -118,4 +128,6 @@ class TestAtomicReadOnTheRealDisk:
             f.write('data')
         assert atomic_read_text(path) == 'data'
         assert atomic_read_bytes(path) == b'data'
+        assert file_read_bytes_stat(path) == (b'data', os.stat(path).st_mode)
+        assert atomic_read_stat(path) == (b'data', os.stat(path).st_mode)
         assert list(atomic_read_bytes_stream(path, chunk_size=2)) == [b'da', b'ta']
