@@ -141,3 +141,23 @@ def failing_target(jobs, child_conn, project_root='', mod_root='', path_main='')
         child_conn.send_bytes(msgspec.msgpack.encode(_result(config_name)))
     child_conn.close()
     os._exit(1)
+
+
+def slow_exit_target(jobs, child_conn, project_root='', mod_root='', path_main=''):
+    """
+    Close the pipe, then take longer to exit than a worker is waited for.
+
+    The shape of a child whose work ended and that is only slow to be reaped:
+    its pipe is already closed, so the manager reads the end of the run and
+    starts waiting for the exit status. The wait is longer than the budget of a
+    worker (0.5s) and well inside the one of the repair.
+
+    Args:
+        jobs (tuple[str, ...]): Unused
+        child_conn (Connection): Pipe connection to the parent
+        project_root (str): Unused
+        mod_root (str): Unused
+        path_main (str): Unused
+    """
+    child_conn.close()
+    time.sleep(0.8)

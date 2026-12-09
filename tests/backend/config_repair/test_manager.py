@@ -481,6 +481,23 @@ class TestStart:
         )
         assert manager.take_results() == []
 
+    def test_a_child_slower_than_a_worker_to_exit_is_not_a_crash(self, manager, monkeypatch, capture):
+        """
+        The repair is waited for past the budget of a worker
+
+        A child that closed its pipe has already answered what it repaired; the
+        exit status that follows only says how it left. One that needs longer
+        than the half second of a worker to be reaped is still a finished run,
+        so the repair answers its own budget (see exit_wait_timeout).
+        """
+        use_target(monkeypatch, spawn_targets.slow_exit_target)
+        assert manager.repair_start(()) == (True, 'Success')
+        assert wait_for_end(manager, timeout=30) == '', capture.concat()
+        assert capture.concat() == (
+            'INFO | [ConfigRepair] Starting repair: 0 configs\n'
+            + STOPPED.format(0)
+        )
+
 
 class TestOnDisk:
     """

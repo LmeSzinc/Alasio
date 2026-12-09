@@ -47,6 +47,15 @@ class ConfigRepairManager(WorkerManager):
     summary of a run that is over, not a state of this object.
     """
 
+    # The repair is a one-shot child: it closes its pipe when the whole install
+    # has been repaired, so the wait of the disconnect handler starts at the very
+    # end of a run that took minutes. The budget of a worker (0.5s) is tuned for
+    # the moment a stopped worker is shown as stopped, and it reads a child that
+    # is only slow to be reaped as one that crashed; here nothing waits on that
+    # number, so a repair is given the room a process needs to be reaped on a
+    # busy machine
+    exit_wait_timeout = 5.0
+
     def __init__(self):
         super().__init__()
         # Jobs handed to the child. Written under the lock before the spawn and

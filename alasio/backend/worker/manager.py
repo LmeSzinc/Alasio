@@ -412,6 +412,12 @@ class RestartRun:
 
 
 class WorkerManager(metaclass=Singleton):
+    # Seconds this manager waits for a child that broke its pipe to hand over its
+    # exit status, None for the module constant (see EXIT_WAIT_TIMEOUT). The
+    # budget belongs to the kind of child: a one-shot child whose run is minutes
+    # long answers a longer one than a worker
+    exit_wait_timeout: "Optional[float]" = None
+
     def __init__(self):
         self._lock = threading.Lock()
 
@@ -491,8 +497,17 @@ class WorkerManager(metaclass=Singleton):
             # process_wait_exit). The worker is given the moment it needs to
             # finish that exit first: a signal now would race with the exit status
             # the worker decided.
-            exitcode = state.process_wait_exit(timeout=EXIT_WAIT_TIMEOUT)
+            timeout = EXIT_WAIT_TIMEOUT if self.exit_wait_timeout is None else self.exit_wait_timeout
+            started = time.perf_counter()
+            exitcode = state.process_wait_exit(timeout=timeout)
             if exitcode is None:
+                # The budget ran out with the process still there. A child that
+                # never stopped and a budget too short for the platform read the
+                # same afterwards, so the time the wait spent is recorded: the run
+                # that failed here can be told from the one that was only slow.
+                logger.warning(f'[WorkerManager] No exit status within {timeout}s for '
+                               f'"{state.config}", waited {time.perf_counter() - started:.3f}s: '
+                               f'stopping it')
                 # still there although its pipe broke: it did not stop by itself,
                 # stop it and read the status of that stop
                 exitcode = state.process_graceful_kill(terminate_timeout=KILL_TERMINATE_TIMEOUT,

@@ -4,6 +4,7 @@ WorkerManager 生命周期测试
 测试 worker 的启动、停止和状态管理等基本功能
 """
 import multiprocessing
+import re
 import socket
 import sys
 import threading
@@ -996,11 +997,17 @@ class TestWorkerDisconnect:
         A failing worker that is reported as a clean stop must leave the
         evidence behind: the process, whether it still looks alive and the
         state the entry was stopping from are what a later investigation has.
+        The budget that ran out is recorded with the time it spent, so a run
+        that failed here can be told from one that was only slow to be reaped.
         """
         with logger.mock_capture_writer() as capture:
             self.disconnect(manager, 'scheduler-stopping', _LostStatusProcess(), 'cfg_lost_status')
 
-        assert capture.concat() == """\
+        timeout_line, _, rest = capture.concat().partition('\n')
+        assert re.fullmatch(
+            r'WARNING \| \[WorkerManager\] No exit status within 0\.1s for "cfg_lost_status", '
+            r'waited \d+\.\d{3}s: stopping it', timeout_line)
+        assert rest == """\
 INFO | [WorkerManager] Graceful killing process: "cfg_lost_status"
 INFO | [WorkerManager] Worker did not terminate, force killing process: "cfg_lost_status"
 INFO | [WorkerManager] Worker still alive after force-kill: "cfg_lost_status"
