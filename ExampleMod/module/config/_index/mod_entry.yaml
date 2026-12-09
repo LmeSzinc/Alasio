@@ -84,3 +84,11 @@ Update:
   # Relative path from the mod root to the requirements file of the mod
   # Every distribution in it is pinned to an exact version
   requirements_file: requirements.txt
+# The versions of the config data, generated from the update folders
+Config:
+  # Config version the data of the mod is at
+  # Generated from the version files of the update folder, do not edit
+  version: 3
+  # Library config version the data of the mod is at
+  # Generated from the version files of the library, do not edit
+  alasio_version: 0

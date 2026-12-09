@@ -44,9 +44,11 @@ class ConfigMigrator:
     Run the config update chain of a mod over one config database.
 
     The chain is ``_index/update.index.json``, decoded into ``UpdateFileRef``
-    and ``UpdateFuncRef``. An argument of an update function is the storage key
-    ``Task_Group`` of the row it receives, and a function mutates that row in
-    place and returns None.
+    and ``UpdateFuncRef``, and the version it reaches is declared next to the
+    declaration of the mod, ``mod_entry.yaml``: the generation reads both from
+    the version files, the runtime scans no folder. An argument of an update
+    function is the storage key ``Task_Group`` of the row it receives, and a
+    function mutates that row in place and returns None.
 
     One run is split around the exclusive transaction it needs:
 
@@ -212,7 +214,7 @@ class ConfigMigrator:
         Returns:
             int: Highest version of the chain, 0 when the mod has no version file
         """
-        return max(self.update_index_data, default=0)
+        return self.mod.config_version
 
     def chain(self, applied):
         """

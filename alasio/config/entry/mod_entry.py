@@ -251,6 +251,29 @@ class UpdateModel(Struct):
     ]})] = DEFAULT_REQUIREMENTS_FILE
 
 
+class ConfigModel(Struct):
+    """
+    The ``Config`` section: the versions the config data of the mod is at.
+
+    The section is generated, never written by hand: the generation reads the
+    version files of the update folders and writes the versions it found, so
+    the runtime knows the target of the chain without scanning a folder.
+
+    Attributes:
+        version (int): Version of the update chain of the mod itself
+        alasio_version (int): Version of the update chain of the library, whose
+            version files belong to the config of every mod
+    """
+    version: Annotated[int, Meta(ge=0, extra={"help": [
+        "Config version the data of the mod is at",
+        "Generated from the version files of the update folder, do not edit",
+    ]})] = 0
+    alasio_version: Annotated[int, Meta(ge=0, extra={"help": [
+        "Library config version the data of the mod is at",
+        "Generated from the version files of the library, do not edit",
+    ]})] = 0
+
+
 class ModEntryModel(Struct):
     """
     The yaml model of ``mod_entry.yaml``, the declaration of a mod.
@@ -261,8 +284,9 @@ class ModEntryModel(Struct):
     model evolves, and a reader never writes it.
 
     The declaration is grouped in the sections the framework reads it for:
-    ``Mod`` (what the mod is), ``Scheduler`` (what it runs) and ``Update``
-    (where it comes from), see the section models.
+    ``Mod`` (what the mod is), ``Scheduler`` (what it runs), ``Update`` (where
+    it comes from) and ``Config`` (the versions of its config data), see the
+    section models.
 
     The collections are lists, the order is meaningful (the asset languages
     are tried in the declared order), and a value may repeat: the ordered sets
@@ -284,6 +308,9 @@ class ModEntryModel(Struct):
     Update: Annotated[UpdateModel, Meta(extra={"help": [
         "Where the mod comes from and how its dependencies are installed",
     ]})] = field(default_factory=UpdateModel)
+    Config: Annotated[ConfigModel, Meta(extra={"help": [
+        "The versions of the config data, generated from the update folders",
+    ]})] = field(default_factory=ConfigModel)
 
     @classmethod
     def build(cls, **fields):
@@ -307,8 +334,8 @@ class ModEntryModel(Struct):
         Raises:
             TypeError: If a field belongs to no section
         """
-        sections = {'Mod': {}, 'Scheduler': {}, 'Update': {}}
-        models = {'Mod': ModModel, 'Scheduler': SchedulerModel, 'Update': UpdateModel}
+        sections = {'Mod': {}, 'Scheduler': {}, 'Update': {}, 'Config': {}}
+        models = {'Mod': ModModel, 'Scheduler': SchedulerModel, 'Update': UpdateModel, 'Config': ConfigModel}
         for key, value in fields.items():
             for name, model in models.items():
                 if key in model.__struct_fields__:

@@ -40,8 +40,10 @@ Usage:
 """
 
 from alasio.codegen.python import CodeGen
-from alasio.config.entry.mod_entry import MOD_CONFIG, MOD_ENTRY_NAME
+from alasio.config.entry.mod_entry import ALASIO_CONFIG, MOD_CONFIG, MOD_ENTRY_NAME
 from alasio.config_dev.gen.gen_cross import CrossNavGenerator
+from alasio.config_dev.update.discover import discover_versions
+from alasio.ext import env
 from alasio.ext.cache import cached_property
 from alasio.logger import logger
 
@@ -73,6 +75,10 @@ class GenModEntry(CrossNavGenerator):
         is a value of its code (`ModEntry.alasio`), it ships no module of its
         own.
 
+        The versions of the config data are written into the declaration before
+        it is written: they are facts of the version files, and the runtime
+        reads them from the declaration instead of scanning the folders.
+
         Args:
             gitadd (GitAdd | None): Stage the files that changed. Defaults to
                 None, the files are only written
@@ -80,10 +86,31 @@ class GenModEntry(CrossNavGenerator):
         Returns:
             bool: if any file was written
         """
+        self.write_config_versions()
         written = self.entry.write(gitadd=gitadd)
         if self.entry.path_config != MOD_CONFIG:
             return written
         return self.generate_mod_entry_py(gitadd=gitadd) or written
+
+    def write_config_versions(self):
+        """
+        Write the target versions of the update chains into the declaration.
+
+        A mod declares the target of its own chain and the target of the chain
+        of the library, which the config data of the mod goes through first. The
+        library itself has no config data of its own, so its declaration keeps
+        the defaults and the value of its code stays what the file holds.
+
+        The versions are discovered from the folders of the version files: the
+        chain of the mod is in its private update folder, the chain of the
+        library is the folder of the code that runs it.
+        """
+        if not self.alasio:
+            return
+        config = self.entry.data.Config
+        config.version = discover_versions(self.path_config.joinpath('_update'))[0]
+        config.alasio_version = discover_versions(
+            env.ALASIO_ROOT.joinpath(f'{ALASIO_CONFIG}/update'))[0]
 
     def generate_mod_entry_py(self, gitadd=None):
         """

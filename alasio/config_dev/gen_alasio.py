@@ -2,11 +2,24 @@ from alasio.config.entry.mod_entry import ModEntry
 from alasio.config_dev.gen_index import IndexGenerator
 from alasio.config_dev.parse.base import i18n_json_postprocess
 from alasio.ext import env
+from alasio.ext.cache import cached_property
 from alasio.ext.deep import deep_get, deep_keys_depth1, deep_set
 from alasio.logger import logger
 
 
 class Generator(IndexGenerator):
+    @cached_property
+    def update_folder(self):
+        """
+        Folder of the version files of the library.
+
+        The library keeps its chain next to the code that runs it, in
+        ``alasio/config/update``, rather than in a private ``_update`` folder
+        like a mod: the executor and its model live there too, and the discovery
+        matches only the names of the version files.
+        """
+        return self.path_config.joinpath('update')
+
     @i18n_json_postprocess('alasio')
     def alas_i18n_json(cls, data):
         # The postprocess is called with the class of its __qualname__ rather

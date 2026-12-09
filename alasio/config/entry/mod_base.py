@@ -125,6 +125,35 @@ class ModBase:
         decoder = DECODER_CACHE.MODEL_UPDATE_INDEX
         return MOD_JSON_CACHE.get(file, decoder=decoder)
 
+    @cached_property
+    def config_version(self):
+        """
+        Target version of the config update chain of the mod.
+
+        The value is generated into ``mod_entry.yaml`` from the version files of
+        the update folder, so the runtime reads it without scanning a folder
+        nor deriving it from the index of the chain.
+
+        Returns:
+            int: Highest version the chain reaches, 0 without a version file
+        """
+        return self.entry.data.Config.version
+
+    @cached_property
+    def alasio_config_version(self):
+        """
+        Target version of the config update chain of the library.
+
+        The value is generated into ``mod_entry.yaml`` from the version files
+        the library ships, so a mod knows how far its config data has to be
+        brought by the chains of the library before its own chain runs.
+
+        Returns:
+            int: Highest version the chain of the library reaches, 0 without a
+                version file
+        """
+        return self.entry.data.Config.alasio_version
+
     def model_index_data(self) -> MODEL_MODEL_INDEX:
         """
         Read _index/model.index.json

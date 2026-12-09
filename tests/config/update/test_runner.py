@@ -94,7 +94,10 @@ def update_ref(file, funcs):
 
 def use_index(monkeypatch, mod, index):
     """
-    Declare update.index.json of the mod.
+    Declare update.index.json of the mod and the version it reaches.
+
+    The target version of the chain is generated into the declaration of the
+    mod, so a test that states its own chain states the target next to it.
 
     Args:
         monkeypatch (MonkeyPatch): The test fixture
@@ -102,6 +105,28 @@ def use_index(monkeypatch, mod, index):
         index (dict): key: version as the file holds it, value: UpdateFileRef
     """
     monkeypatch.setattr(mod, 'update_index_data', lambda: index)
+    monkeypatch.setattr(mod, 'config_version', chain_target(index))
+
+
+def chain_target(index):
+    """
+    Highest version an index reaches, for the target a test declares.
+
+    Args:
+        index (dict): key: version as the file holds it
+
+    Returns:
+        int: The highest version a key names, 0 without a valid key
+    """
+    versions = []
+    for key in index:
+        try:
+            version = int(key)
+        except (TypeError, ValueError):
+            continue
+        if version >= 1:
+            versions.append(version)
+    return max(versions, default=0)
 
 
 def use_files(monkeypatch, mod, sources, context=None):
@@ -465,7 +490,8 @@ INFO | [ConfigMigration] ":memory:" 0 -> 1
         assert row_value('Main', 'Emotion') == {'Mode': 'calculate_ignore'}
 
     @pytest.mark.parametrize('key', ['0', '-1', 'one', 'v1'])
-    def test_an_invalid_version_is_dropped(self, monkeypatch, mod, key):
+    def test_an_invalid_version_does_not_start_a_chain(self, monkeypatch, mod, key):
+        """A key that is not a version is no version: nothing runs, nothing logs"""
         write_mod()
         write_row('Main', 'Emotion', {'Mode': 'ignore'})
         use_index(monkeypatch, mod, {
@@ -475,9 +501,7 @@ INFO | [ConfigMigration] ":memory:" 0 -> 1
         with logger.mock_capture_writer() as capture:
             result = migrate(mod)
 
-        assert capture.concat() == f"""\
-WARNING | Config update index of "example_mod": invalid version "{key}", skipped
-"""
+        assert capture.concat() == ''
         assert result.status == 'up_to_date'
         assert result.to_version == 0
         assert read_version() is None
