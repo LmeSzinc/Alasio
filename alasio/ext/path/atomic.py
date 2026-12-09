@@ -563,21 +563,34 @@ def file_read_text(file, encoding='utf-8', errors='strict', newline=None):
     return content
 
 
-def file_read_text_stream(file, encoding='utf-8', errors='strict', chunk_size=CHUNK_SIZE):
-    """
+def file_read_text_stream(file, encoding='utf-8', errors='strict', newline=None, chunk_size=CHUNK_SIZE):
+    r"""
     Read text file content as stream
+
+    The newline argument is the one of open(): None translates every line
+    ending to "\n" as the chunks are read, '' and the three explicit endings
+    return the line endings untranslated. A "\r\n" of the file is never split
+    across two chunks by the translation of None, and it may be split when the
+    endings are kept: a caller that keeps the endings joins the chunks before
+    it looks for a line break.
 
     Args:
         file (str): Source file path
         encoding (str): Text encoding. Defaults to 'utf-8'.
         errors (str): Error handling strategy. Defaults to 'strict'.
             'strict', 'ignore', 'replace' and any other errors mode in open()
+        newline (str): Newline translation. Defaults to None, translate every
+            line ending to '\n'. '' to return the line endings untranslated
         chunk_size (int): Size of chunks to read. Defaults to 256KB.
 
     Yields:
         str: Generator yielding file content chunks
+
+    Raises:
+        ValueError: If newline is not None, '', '\n', '\r' or '\r\n'
+        TypeError: If newline is neither str nor None
     """
-    with open(file, mode='r', encoding=encoding, errors=errors) as f:
+    with open(file, mode='r', encoding=encoding, errors=errors, newline=newline) as f:
         while 1:
             chunk = f.read(chunk_size)
             if not chunk:
@@ -745,8 +758,8 @@ def atomic_read_text(file, encoding='utf-8', errors='strict', newline=None):
         return file_read_text(file, encoding=encoding, errors=errors, newline=newline)
 
 
-def atomic_read_text_stream(file, encoding='utf-8', errors='strict', chunk_size=CHUNK_SIZE):
-    """
+def atomic_read_text_stream(file, encoding='utf-8', errors='strict', newline=None, chunk_size=CHUNK_SIZE):
+    r"""
     Atomic file read with streaming support
 
     Args:
@@ -754,6 +767,8 @@ def atomic_read_text_stream(file, encoding='utf-8', errors='strict', chunk_size=
         encoding (str): Text encoding. Defaults to 'utf-8'.
         errors (str): Error handling strategy. Defaults to 'strict'.
             'strict', 'ignore', 'replace' and any other errors mode in open()
+        newline (str): Newline translation. Defaults to None, translate every
+            line ending to '\n'. '' to return the line endings untranslated
         chunk_size (int): Size of chunks to read. Defaults to 256KB.
 
     Yields:
@@ -761,13 +776,16 @@ def atomic_read_text_stream(file, encoding='utf-8', errors='strict', chunk_size=
 
     Raises:
         IsADirectoryError: If the path is a folder
+        ValueError: If newline is not None, '', '\n', '\r' or '\r\n'
+        TypeError: If newline is neither str nor None
     """
     if IS_WINDOWS:
         # PermissionError on Windows if another process is replacing
         last_error = None
         for attempt in range(WINDOWS_MAX_ATTEMPT):
             try:
-                yield from file_read_text_stream(file, encoding=encoding, errors=errors, chunk_size=chunk_size)
+                yield from file_read_text_stream(
+                    file, encoding=encoding, errors=errors, newline=newline, chunk_size=chunk_size)
                 return
             except PermissionError as e:
                 last_error = e
@@ -782,7 +800,8 @@ def atomic_read_text_stream(file, encoding='utf-8', errors='strict', chunk_size=
             raise last_error from None
     else:
         # Linux and Mac allow reading while replacing
-        yield from file_read_text_stream(file, encoding=encoding, errors=errors, chunk_size=chunk_size)
+        yield from file_read_text_stream(
+            file, encoding=encoding, errors=errors, newline=newline, chunk_size=chunk_size)
         return
 
 

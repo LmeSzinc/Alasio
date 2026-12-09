@@ -41,7 +41,8 @@ import pytest
 from alasio.ext import env
 from alasio.ext.path import PathStr
 from alasio.ext.path.atomic import (
-    atomic_read_stat, atomic_read_text, file_read_bytes, file_read_bytes_stat, file_read_text
+    atomic_read_stat, atomic_read_text, atomic_read_text_stream, file_read_bytes, file_read_bytes_stat, file_read_text,
+    file_read_text_stream
 )
 
 pytestmark = [
@@ -316,6 +317,46 @@ class TestTextContentOnTheRealDisk:
         path = make_file(folder, 'a.txt', '第一行\r\n第二行\r\n'.encode('utf-8'))
         assert atomic_read_text(path) == '第一行\n第二行\n'
 
+    @pytest.mark.parametrize('newline', [
+        pytest.param(None, id='none'),
+        pytest.param('', id='keep'),
+        pytest.param('\n', id='lf'),
+        pytest.param('\r', id='cr'),
+        pytest.param('\r\n', id='crlf'),
+    ])
+    @pytest.mark.parametrize('chunk_size', [1, 2, 3, 7])
+    def test_newline_stream_matches_open_text(self, folder, newline, chunk_size):
+        """The stream answers the chunks of a chunked open(), boundaries included.
+
+        The translation of None never splits a "\\r\\n" across two chunks, and
+        the chunks are the size the caller asked for.
+        """
+        path = make_file(folder, 'a.txt', 'ab\r\ncd\ref\r\ngh\n中文\r\n'.encode('utf-8'))
+
+        expected = []
+        with open(path, 'r', encoding='utf-8', newline=newline) as f:
+            while 1:
+                chunk = f.read(chunk_size)
+                if not chunk:
+                    break
+                expected.append(chunk)
+
+        assert list(file_read_text_stream(path, newline=newline, chunk_size=chunk_size)) == expected
+        assert list(atomic_read_text_stream(path, newline=newline, chunk_size=chunk_size)) == expected
+
+    def test_newline_stream_survives_the_retry(self, folder):
+        """The retry wrapper yields the same chunks as the bare stream."""
+        path = make_file(folder, 'a.txt', b'a\r\nb\rc\n')
+        assert (list(atomic_read_text_stream(path, newline='', chunk_size=2))
+                == list(file_read_text_stream(path, newline='', chunk_size=2)))
+
+    def test_illegal_newline_stream(self, folder):
+        """An illegal newline raises the ValueError of open() on iteration."""
+        path = make_file(folder, 'a.txt', b'data')
+        with pytest.raises(ValueError) as e:
+            list(file_read_text_stream(path, newline='x'))
+        assert str(e.value) == 'illegal newline value: x'
+
     def test_one_open_one_fstat_no_stat(self, folder, monkeypatch):
         """The text read opens the path once and never looks its kind up."""
         content = 'data'.encode('utf-8')
@@ -462,6 +503,14 @@ class TestNonAsciiPathOnTheRealDisk:
 
         assert pathstr.atomic_read_text(newline='') == '一\r\n二\r\n'
         assert pathstr.atomic_read_text() == '一\n二\n'
+
+    def test_pathstr_atomic_read_text_stream_newline(self, folder):
+        """The PathStr stream carries the newline and the chunk size through."""
+        path = make_file(folder, '中文 目录/文件.txt', '一\r\n二\r\n'.encode('utf-8'))
+        pathstr = PathStr.new(path)
+
+        assert list(pathstr.atomic_read_text_stream(newline='', chunk_size=2)) == ['一\r', '\n二', '\r\n']
+        assert ''.join(pathstr.atomic_read_text_stream()) == '一\n二\n'
 
     def test_missing_file_keeps_the_name(self, folder):
         """The FileNotFoundError names the path the caller passed, not a

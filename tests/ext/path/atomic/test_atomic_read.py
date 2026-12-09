@@ -181,6 +181,57 @@ class TestFileReadTextStream:
         fs.create_file('/data/gbk.txt', contents='测试'.encode('gbk'))
         assert list(file_read_text_stream('/data/gbk.txt', encoding='gbk', chunk_size=1)) == ['测', '试']
 
+    @pytest.mark.parametrize('newline', [
+        pytest.param(None, id='none'),
+        pytest.param('', id='keep'),
+        pytest.param('\n', id='lf'),
+        pytest.param('\r', id='cr'),
+        pytest.param('\r\n', id='crlf'),
+    ])
+    @pytest.mark.parametrize('chunk_size', [1, 2, 3, 4, 100])
+    def test_newline_matches_open(self, fs, newline, chunk_size):
+        """Every chunk and every boundary is the one a chunked open() answers.
+
+        The chunk boundaries matter as much as the text: the translation of
+        None never splits a "\\r\\n" across two chunks, and the chunk size is
+        the one of the caller, not a buffer size of the translation.
+        """
+        fs.create_file('/data/a.txt', contents=b'ab\r\ncd\ref\r\ngh\n')
+
+        expected = []
+        with open('/data/a.txt', 'r', encoding='utf-8', newline=newline) as f:
+            while 1:
+                chunk = f.read(chunk_size)
+                if not chunk:
+                    break
+                expected.append(chunk)
+
+        actual = list(file_read_text_stream('/data/a.txt', newline=newline, chunk_size=chunk_size))
+        assert actual == expected
+
+    def test_newline_keeps_the_eol(self, fs):
+        """newline='' yields the line endings of the file as they are."""
+        fs.create_file('/data/a.txt', contents=b'a\r\nb\rc\nd')
+        assert list(file_read_text_stream('/data/a.txt', newline='', chunk_size=100)) == ['a\r\nb\rc\nd']
+
+    def test_newline_argument_is_forwarded(self, fs, monkeypatch):
+        """The newline argument should reach open().
+
+        The validation of the value is open()'s: the fake filesystem does not
+        model it, so an illegal newline is covered by the real disk tests.
+        """
+        fs.create_file('/data/a.txt', contents=b'data')
+        calls = []
+        real_open = open
+
+        def watching_open(file, *args, **kwargs):
+            calls.append(kwargs.get('newline'))
+            return real_open(file, *args, **kwargs)
+
+        monkeypatch.setattr(atomic, 'open', watching_open, raising=False)
+        assert list(file_read_text_stream('/data/a.txt', newline='')) == ['data']
+        assert calls == ['']
+
     def test_read_empty(self, fs):
         """An empty file should yield nothing."""
         fs.create_file('/data/a.txt', contents='')
@@ -594,6 +645,17 @@ class TestAtomicReadTextStream:
         fs.create_file('/data/a.txt', contents='abcdef')
         assert list(atomic_read_text_stream('/data/a.txt', chunk_size=4)) == ['abcd', 'ef']
 
+    @pytest.mark.parametrize('newline', [
+        pytest.param(None, id='none'),
+        pytest.param('', id='keep'),
+        pytest.param('\n', id='lf'),
+    ])
+    def test_newline_reaches_the_stream(self, fs, newline):
+        """The newline argument should be carried through the retry wrapper."""
+        fs.create_file('/data/a.txt', contents=b'a\r\nb\rc\n')
+        chunks = list(atomic_read_text_stream('/data/a.txt', newline=newline, chunk_size=2))
+        assert ''.join(chunks) == ("a\nb\nc\n" if newline is None else "a\r\nb\rc\n")
+
     def test_read_retries_on_windows(self, monkeypatch):
         """PermissionError should be retried on Windows until it works."""
         monkeypatch.setattr(atomic, 'IS_WINDOWS', True)
@@ -601,7 +663,7 @@ class TestAtomicReadTextStream:
         calls = []
         error = PermissionError(13, 'Permission denied')
 
-        def flaky_stream(file, encoding=None, errors=None, chunk_size=None):
+        def flaky_stream(file, encoding=None, errors=None, newline=None, chunk_size=None):
             calls.append(file)
             if len(calls) < 2:
                 raise error
@@ -620,7 +682,7 @@ class TestAtomicReadTextStream:
         calls = []
         error = PermissionError(13, 'Permission denied')
 
-        def locked_stream(file, encoding=None, errors=None, chunk_size=None):
+        def locked_stream(file, encoding=None, errors=None, newline=None, chunk_size=None):
             calls.append(file)
             raise error
 

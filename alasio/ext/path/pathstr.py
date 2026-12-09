@@ -443,20 +443,22 @@ class PathStr(str):
         """
         return atomic_read_text(self, encoding=encoding, errors=errors, newline=newline)
 
-    def atomic_read_text_stream(self, encoding='utf-8', errors='strict', chunk_size=8192):
-        """
+    def atomic_read_text_stream(self, encoding='utf-8', errors='strict', newline=None, chunk_size=8192):
+        r"""
         Read text file content as stream
 
         Args:
             encoding (str): Text encoding. Defaults to 'utf-8'.
             errors (str): Error handling strategy. Defaults to 'strict'.
                 'strict', 'ignore', 'replace' and any other errors mode in open()
+            newline (str): Newline translation. Defaults to None, translate every
+                line ending to '\n'. '' to return the line endings untranslated
             chunk_size (int): Size of chunks to read. Defaults to 8192.
 
         Returns:
             Iterable[str]: Generator yielding file content chunks
         """
-        return atomic_read_text_stream(self, encoding=encoding, errors=errors, chunk_size=chunk_size)
+        return atomic_read_text_stream(self, encoding=encoding, errors=errors, newline=newline, chunk_size=chunk_size)
 
     def atomic_read_bytes(self):
         """
