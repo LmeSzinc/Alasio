@@ -175,7 +175,7 @@ class TestAlasioModel:
 
         monkeypatch.setattr(mod_base, 'importlib', SimpleNamespace(import_module=import_module))
         with logger.mock_capture_writer() as capture:
-            assert mod.import_model_module('alasio/device_model.py') is module
+            assert mod._import_model_module('alasio/device_model.py') is module
         assert capture.concat() == ''
         assert imported == ['alasio.config.alasio.device_model']
 
@@ -191,7 +191,7 @@ class TestAlasioModel:
             root=PathStr.new('ExampleMod'), data=ModEntryModel.build(name='example_mod', path_main='app/main.py')))
         path = mod.resolve_config_path('main/main_model.py')
         with logger.mock_capture_writer() as capture:
-            assert mod.import_model_module('main/main_model.py') is None
+            assert mod._import_model_module('main/main_model.py') is None
         assert capture.concat() == (
             f'WARNING | DataInconsistent: model file "{path}" is not in the package "app" of the mod\n'
         )
@@ -201,7 +201,7 @@ class TestAlasioModel:
         mod = make_mod()
         path = mod.resolve_config_path('main/main_model.json')
         with logger.mock_capture_writer() as capture:
-            assert mod.import_model_module('main/main_model.json') is None
+            assert mod._import_model_module('main/main_model.json') is None
         assert capture.concat() == (
             f'WARNING | DataInconsistent: model file "{path}" is not a python file\n'
         )

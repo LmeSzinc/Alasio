@@ -23,7 +23,6 @@ from alasio.config.entry.mod_entry import ModEntry
 from alasio.config.entry.model import UpdateFileRef, UpdateFuncRef
 from alasio.config.table.config import AlasioConfigTable, ConfigRow
 from alasio.config.table.key import AlasioKeyTable, ConfigVersion
-from alasio.config.update import runner as runner_module
 from alasio.config.update.runner import ConfigMigrator
 from alasio.db.table import AlasioTable
 from alasio.ext import env
@@ -105,16 +104,17 @@ def use_index(monkeypatch, mod, index):
     monkeypatch.setattr(mod, 'update_index_data', lambda: index)
 
 
-def use_files(monkeypatch, sources, context=None):
+def use_files(monkeypatch, mod, sources, context=None):
     """
     Serve the version files of a chain from source strings.
 
-    The executor loads every version file before the lock, through loadpy().
-    A test that states its own chain serves the files from memory, so nothing
-    of the mod is written.
+    The executor loads every version file before the lock, through the loader
+    of the mod. A test that states its own chain serves the files from memory,
+    so nothing of the mod is written.
 
     Args:
         monkeypatch (MonkeyPatch): The test fixture
+        mod (Mod): The mod whose chain is declared
         sources (dict): key: file name the index names, value: python source,
             None for a file that cannot be loaded
         context (dict): Names every file can read, e.g. an event list its
@@ -125,8 +125,8 @@ def use_files(monkeypatch, sources, context=None):
     """
     events = []
 
-    def load(path):
-        name = re.search(r'[^/\\]+$', path).group()
+    def load(file):
+        name = re.search(r'[^/\\]+$', file).group()
         events.append(name)
         source = sources[name]
         if source is None:
@@ -136,7 +136,7 @@ def use_files(monkeypatch, sources, context=None):
         exec(compile(source, name, 'exec'), module.__dict__)
         return module
 
-    monkeypatch.setattr(runner_module, 'loadpy', load)
+    monkeypatch.setattr(mod, 'get_update_module', load)
     return events
 
 
@@ -162,7 +162,7 @@ def use_chain(monkeypatch, mod, updates, context=None):
         sources[f'v{version}.py'] = source
         index[str(version)] = update_ref(file, funcs)
     use_index(monkeypatch, mod, index)
-    return use_files(monkeypatch, sources, context)
+    return use_files(monkeypatch, mod, sources, context)
 
 
 def write_row(task, group, value):
@@ -490,7 +490,7 @@ WARNING | Config update index of "example_mod": invalid version "{key}", skipped
             'one': update_ref('_update/v1.py', []),
             '1': update_ref('_update/v1.py', [('update_mode', {'Main_Emotion': ('Main', 'Emotion')})]),
         })
-        use_files(monkeypatch, {'v1.py': update_source(
+        use_files(monkeypatch, mod, {'v1.py': update_source(
             'update_mode', {'Main_Emotion': ('Main', 'Emotion')},
             ["Main_Emotion['Mode'] = 'calculate_ignore'"])})
 
@@ -512,7 +512,7 @@ INFO | [ConfigMigration] ":memory:" 0 -> 1
             '1': update_ref('_update/v1.py', [('update_mode', {'Main_Emotion': ('Main', 'Emotion')})]),
             '01': update_ref('_update/dup.py', [('update_dup', {'Main_Emotion': ('Main', 'Emotion')})]),
         })
-        use_files(monkeypatch, {
+        use_files(monkeypatch, mod, {
             'v1.py': update_source('update_mode', {'Main_Emotion': ('Main', 'Emotion')},
                                    ["Main_Emotion['Mode'] = 'calculate_ignore'"]),
             'dup.py': update_source('update_dup', {'Main_Emotion': ('Main', 'Emotion')},

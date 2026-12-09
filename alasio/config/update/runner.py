@@ -12,8 +12,6 @@ from alasio.config.table.key import AlasioKeyTable, ConfigVersion
 from alasio.config.update.model import ConfigMigrationResult
 from alasio.ext.cache import cached_property
 from alasio.ext.deep import OP_DEL, deep_iter_patch
-from alasio.ext.file.loadpy import loadpy
-from alasio.ext.path.calc import joinnormpath
 from alasio.logger import logger
 from alasio.logger.utils import stringify_event
 
@@ -239,7 +237,7 @@ class ConfigMigrator:
                 logger.warning(f'Config update v{version} of "{self.mod.name}" is not in the index, skipped')
                 continue
             try:
-                module = loadpy(joinnormpath(self.mod.path_config, ref.file))
+                module = self.mod.get_update_module(ref.file)
             except ImportError as e:
                 logger.warning(f'Config update v{version} ("{ref.file}") cannot load: {stringify_event(e)}')
                 continue

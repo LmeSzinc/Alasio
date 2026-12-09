@@ -224,7 +224,7 @@ class ModBase:
             return ''
         return first.partition('.')[0]
 
-    def import_model_module(self, file):
+    def _import_model_module(self, file):
         """
         Import a model file as a module of its package, in a worker process.
 
@@ -265,7 +265,24 @@ class ModBase:
             logger.warning(
                 f'DataInconsistent: model file "{path}" is not in the package "{name}" of the mod')
             return None
-        module_name = to_python_import(f'{package}/{file}')
+        return self._import_package_module(f'{package}/{file}', path)
+
+    @staticmethod
+    def _import_package_module(relative_module, path):
+        """
+        Import a file of the mod through the package that holds it.
+
+        Args:
+            relative_module (str): Module path below the package, e.g.
+                "module/config/main/main_model.py"
+            path (PathStr): Absolute path of the file, the import is refused
+                when the package resolves to another file
+
+        Returns:
+            ModuleType | None: None when the file is not part of a package
+                imported in this process
+        """
+        module_name = to_python_import(relative_module)
         try:
             module = importlib.import_module(module_name)
         except ImportError as e:
@@ -277,6 +294,61 @@ class ModBase:
             # give a second set of classes
             logger.warning(f'DataInconsistent: module "{module_name}" is not "{path}"')
             return None
+        return module
+
+    def _import_update_module(self, file):
+        """
+        Import a version file of the config update chain as a module of its
+        package, in a worker process.
+
+        Args:
+            file (str): Relative path to the version file from path_config,
+                e.g. "_update/v1.py"
+
+        Returns:
+            ModuleType | None: None when the file is not part of a package
+                imported in this process, the caller falls back to loadpy()
+        """
+        name = self.package_name
+        if not name:
+            return None
+        # The chain lives in the config folder of the mod, so the package of
+        # the mod is the one that holds it
+        if self.entry.path_config.partition('/')[0] != name:
+            return None
+        path = self.resolve_config_path(file)
+        if not file.endswith('.py'):
+            logger.warning(f'DataInconsistent: update file "{path}" is not a python file')
+            return None
+        return self._import_package_module(f'{self.entry.path_config}/{file}', path)
+
+    def get_update_module(self, file):
+        """
+        Load a version file of the config update chain.
+
+        The loader depends on the role of the process, the way the model loader
+        does: a worker imports the file through the package of the mod, so a
+        helper or a constant the script reads is the one the rest of the mod
+        uses; the backend executes the file on its own, so nothing of a mod
+        enters sys.modules and a whole generation can be dropped.
+
+        Args:
+            file (str): Relative path to the version file from path_config,
+                the "file" field of update.index.json, e.g. "_update/v1.py"
+
+        Returns:
+            ModuleType:
+
+        Raises:
+            ImportError: When the file cannot be loaded
+        """
+        module = None
+        if env.PROCESS_ROLE != 'backend':
+            module = self._import_update_module(file)
+        if module is None:
+            # the chain of one mod runs once per config, a version file is
+            # loaded once and reused by the configs after it
+            module = LOADPY_CACHE.get(self.resolve_config_path(file))
         return module
 
     def load_model(self, file):
@@ -362,7 +434,7 @@ class ModBase:
         """
         module = None
         if env.PROCESS_ROLE != 'backend':
-            module = self.import_model_module(file)
+            module = self._import_model_module(file)
         if module is None:
             try:
                 module = self.load_model(file)
