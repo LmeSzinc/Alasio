@@ -119,22 +119,39 @@ class TestInconsistentRecord:
         assert capture.concat() == ''
 
 
-class TestRefusedValue:
-    """The writer validates through the model, a hand built instance is checked"""
+class TestWriterRepair:
+    """
+    The writer converts through the model, the way the reader repairs: a field
+    the model refuses falls back to its default and is reported.
+    """
 
-    @pytest.mark.parametrize('value, message', [
-        # the empty mod is the default of its field, only the versions carry a bound
-        (ConfigVersion(mod='example_mod', version=-1), 'Expected `int` >= 0 - at `$.version`'),
+    @pytest.mark.parametrize('value, expected, message', [
+        (
+            ConfigVersion(mod='example_mod', version=-1),
+            ConfigVersion(mod='example_mod', version=0, alasio_version=0),
+            'Expected `int` >= 0 - at `$.version`',
+        ),
         (
             ConfigVersion(mod='example_mod', version=1, alasio_version=-1),
+            ConfigVersion(mod='example_mod', version=1, alasio_version=0),
             'Expected `int` >= 0 - at `$.alasio_version`',
         ),
     ])
-    def test_a_value_the_model_refuses_is_not_stored(self, table, value, message):
-        with pytest.raises(msgspec.ValidationError) as excinfo:
+    def test_a_value_the_model_refuses_is_repaired(self, table, value, expected, message):
+        with logger.mock_capture_writer() as capture:
             table.config_version_set(value)
-        assert str(excinfo.value) == message
-        assert table.config_version_get() is None
+        assert table.config_version_get() == expected
+        assert capture.concat() == f"""\
+WARNING | Config version record is inconsistent: {message}
+"""
+
+    def test_a_valid_instance_is_stored_as_it_was_built(self, table):
+        value = ConfigVersion(mod='example_mod', version=1, alasio_version=2)
+        with logger.mock_capture_writer() as capture:
+            table.config_version_set(value)
+        row = table.select_one(key=table.CONFIG_VERSION_KEY)
+        assert row.value == msgspec.msgpack.encode(value)
+        assert capture.concat() == ''
 
     def test_an_empty_mod_can_be_recorded(self, table):
         """The default of the field is a value the model accepts"""

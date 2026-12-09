@@ -3,7 +3,7 @@ from typing import Type, TypeVar
 
 import msgspec
 import typing_extensions as e
-from msgspecerror import load_msgpack_with_default
+from msgspecerror import convert_with_default, load_msgpack_with_default
 
 from alasio.config.table.base import AlasioConfigDB
 from alasio.ext.cache import cached_property
@@ -256,16 +256,21 @@ class AlasioKeyTable(AlasioConfigDB):
         The record is a fact, it is not clamped: a version ahead of the chain of
         a mod means the mod was rolled back, which the migration refuses.
 
+        The value is converted through the model, the way a read repairs it: a
+        field the model refuses falls back to its default and is reported, so a
+        caller never has to build a perfect instance to record a version.
+
+        The instance is turned into a plain dict first: msgspec hands a value of
+        the model type back without validating it, and a dict is what makes the
+        conversion check every field.
+
         Args:
             value (ConfigVersion): The versions to record
             _cursor_ (SqlitePoolCursor | None): to reuse cursor, so the write
                 joins the transaction of a caller
-
-        Raises:
-            msgspec.ValidationError: The value breaks a constraint of the model,
-                the same constraints a read validates against
         """
-        # validate through the model, an instance built by hand is not checked
-        value = msgspec.convert(msgspec.structs.asdict(value), ConfigVersion)
+        value, errors = convert_with_default(msgspec.structs.asdict(value), ConfigVersion)
+        for error in errors:
+            logger.warning(f'Config version record is inconsistent: {error.msg}')
         row = KeyValue(key=self.CONFIG_VERSION_KEY, value=msgspec.msgpack.encode(value))
         self.upsert_row(row, conflicts='key', _cursor_=_cursor_)
