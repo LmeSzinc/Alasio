@@ -108,6 +108,22 @@ def use_index(monkeypatch, mod, index):
     monkeypatch.setattr(mod, 'config_version', chain_target(index))
 
 
+def forbid_index(monkeypatch, mod):
+    """
+    Fail the test when the executor reads the chain of the mod.
+
+    The target version is declared in the mod, so a config that needs no version
+    must never touch update.index.json: a read of it is a bug, not a slow path.
+
+    Args:
+        monkeypatch (MonkeyPatch): The test fixture
+        mod (Mod): The mod whose chain must stay unread
+    """
+    monkeypatch.setattr(
+        mod, 'update_index_data',
+        lambda: pytest.fail('update.index.json must not be read'))
+
+
 def chain_target(index):
     """
     Highest version an index reaches, for the target a test declares.
@@ -392,6 +408,81 @@ INFO | [ConfigMigration] ":memory:" 0 -> 1
 """
         assert result.versions == (1,)
         assert read_version().version == 1
+
+
+class TestNoUpdate:
+    """
+    A config that needs no version only compares two numbers.
+
+    The target version is generated into the declaration of the mod, so a config
+    that is already there (or past it, or not ours) is answered from the key
+    table alone: update.index.json is not read, no version file is loaded and no
+    lock is taken. The chain is read only when there is something to run.
+    """
+
+    def test_an_up_to_date_config_reads_no_index_and_takes_no_lock(self, monkeypatch, mod):
+        write_version(3)
+        forbid_index(monkeypatch, mod)
+        monkeypatch.setattr(
+            AlasioTable, 'exclusive_transaction',
+            lambda self: pytest.fail('a config at the target version needs no lock'))
+
+        with logger.mock_capture_writer() as capture:
+            result = migrate(mod)
+
+        assert capture.concat() == ''
+        assert result.status == 'up_to_date'
+        assert result.from_version == 3
+        assert result.to_version == 3
+
+    def test_a_config_ahead_of_the_chain_reads_no_index(self, monkeypatch, mod):
+        write_version(4)
+        forbid_index(monkeypatch, mod)
+
+        with logger.mock_capture_writer() as capture:
+            result = migrate(mod)
+
+        reason = 'it is at version 4, ahead of the chain of "example_mod" at version 3'
+        assert capture.concat() == f"""\
+WARNING | [ConfigMigration] ":memory:" is left as it is: {reason}
+"""
+        assert result.reason == reason
+        assert result.status == 'skipped'
+
+    def test_a_config_of_another_mod_reads_no_index(self, monkeypatch, mod):
+        write_mod('other_mod')
+        forbid_index(monkeypatch, mod)
+
+        with logger.mock_capture_writer() as capture:
+            result = migrate(mod)
+
+        assert capture.concat() == """\
+WARNING | [ConfigMigration] ":memory:" is left as it is: it belongs to mod "other_mod"
+"""
+        assert result.status == 'skipped'
+
+    def test_the_target_comes_from_the_declaration_not_from_the_index(self, monkeypatch, mod):
+        """The version in the declaration decides, even with no index on disk"""
+        write_version(3)
+        forbid_index(monkeypatch, mod)
+
+        assert migrate(mod).to_version == 3
+
+    def test_a_config_that_needs_a_run_reads_the_index(self, monkeypatch, mod):
+        """The counterpart: a run does read the chain it is about to execute"""
+        write_mod()
+        write_row('Main', 'Emotion', {'Mode': 'ignore'})
+        reads = []
+        original = type(mod).update_index_data
+
+        def spy(self):
+            reads.append(self.name)
+            return original(self)
+
+        monkeypatch.setattr(type(mod), 'update_index_data', spy)
+        migrate(mod)
+
+        assert reads == [MOD_NAME]
 
 
 class TestChainIndex:
