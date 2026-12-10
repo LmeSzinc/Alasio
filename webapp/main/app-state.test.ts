@@ -16,6 +16,7 @@ const { nativeThemeStub, stubState } = vi.hoisted(() => {
   const state = {
     themeSource: "system",
     osDark: false,
+    locale: "en-US",
     listeners: [] as Array<() => void>,
     calls: [] as string[],
   };
@@ -50,7 +51,7 @@ const { nativeThemeStub, stubState } = vi.hoisted(() => {
 
 vi.mock("electron", () => ({
   app: {
-    getLocale: () => "en-US",
+    getLocale: () => stubState.locale,
     getPreferredSystemLanguages: () => ["en-US"],
     getPath: () => "",
     on: () => {},
@@ -75,6 +76,7 @@ vi.mock("electron", () => ({
 async function loadAppState(osDark: boolean, initialThemeSource = "system") {
   stubState.themeSource = initialThemeSource;
   stubState.osDark = osDark;
+  stubState.locale = "en-US";
   stubState.listeners.length = 0;
   stubState.calls.length = 0;
   vi.resetModules();
@@ -194,17 +196,21 @@ describe("TestSetTheme", () => {
 });
 
 describe("TestSystemThemeListener", () => {
-  it("re-derives when the os changes while the config is 'system'", async () => {
+  it("re-derives and notifies when the os changes while the config is 'system'", async () => {
     const { appState } = await loadAppState(false);
     appState.configTheme = "system";
     appState.init();
     expect(appState.displayTheme).toBe("light");
+    const seen: string[] = [];
+    appState.onChange(() => seen.push(appState.displayTheme));
 
     stubState.osDark = true;
     nativeThemeStub.emitUpdated();
 
     expect(appState.displayTheme).toBe("dark");
     expect(nativeThemeStub.themeSource).toBe("system");
+    // the gate on the listener must not swallow a real change
+    expect(seen).toEqual(["dark"]);
   });
 
   it("ignores the os while a concrete value is configured", async () => {
@@ -219,11 +225,29 @@ describe("TestSystemThemeListener", () => {
     expect(nativeThemeStub.themeSource).toBe("dark");
   });
 
-  it("does not loop on its own assignment", async () => {
+  it("notifies when a display value changes under the same theme", async () => {
+    // The gate compares every display value, not just the theme: the
+    // language is os-derived today and the comparison must not hide a
+    // change if it ever becomes runtime-mutable.
+    const { appState } = await loadAppState(false);
+    appState.configTheme = "system";
+    appState.init();
+    expect(appState.displayLang).toBe("en-US");
+    const seen: string[] = [];
+    appState.onChange(() => seen.push(appState.displayLang));
+
+    stubState.locale = "ja-JP";
+    nativeThemeStub.emitUpdated();
+
+    expect(appState.displayTheme).toBe("light");
+    expect(seen).toEqual(["ja-JP"]);
+  });
+
+  it("does not write the theme source or notify when the os value is unchanged", async () => {
     // On macOS (Electron 22), assigning nativeTheme.themeSource = 'system' can
     // re-emit 'updated' even when it was already 'system'. AppState skips
-    // redundant same-value assignments, so an OS 'updated' event performs no
-    // themeSource write and does not re-notify when displayTheme is unchanged.
+    // redundant same-value assignments, so an OS 'updated' event that changes
+    // nothing performs no themeSource write and no notify.
     const { appState } = await loadAppState(true);
     appState.configTheme = "system";
     appState.init();

@@ -57,12 +57,19 @@ class AppState {
    */
   init(): void {
     nativeTheme.on("updated", () => {
-      if (this.configTheme === "system") {
-        const prevTheme = this.displayTheme;
-        this.deriveDisplay();
-        if (this.displayTheme !== prevTheme) {
-          this.notify();
-        }
+      // The listener only follows the os while the config delegates to it.
+      if (this.configTheme !== "system") return;
+      // Re-derive on every event (the os value may have changed), but notify
+      // only when a display value actually moved: a redundant notification
+      // rebuilds the tray menu and pushes the shared state to the renderer
+      // for nothing. Every display value is compared, not just the theme, so
+      // the gate stays correct if the display language ever becomes
+      // runtime-mutable.
+      const prevTheme = this.displayTheme;
+      const prevLang = this.displayLang;
+      this.deriveDisplay();
+      if (this.displayTheme !== prevTheme || this.displayLang !== prevLang) {
+        this.notify();
       }
     });
     this.deriveDisplay();
