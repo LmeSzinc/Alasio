@@ -1,4 +1,4 @@
-import { BrowserWindow, ipcMain } from "electron";
+import { ipcMain } from "electron";
 import {
   IPC_SHARED_STATE_GET,
   IPC_SHARED_STATE_GET_SYNC,
@@ -8,6 +8,7 @@ import {
   IPC_SHARED_STATE_UPDATE,
 } from "../shared/ipc";
 import { appState } from "./app-state";
+import { sendToRenderer } from "./main-window";
 import { updateTrayMenu } from "./tray";
 
 export type RouteType = "setup" | "loading" | "app" | "error";
@@ -59,12 +60,6 @@ const state: SharedState = {
   isFirstTimeSetup: false,
   backendStatus: "starting",
 };
-
-let mainWindow: BrowserWindow | null = null;
-
-export function setMainWindow(window: BrowserWindow) {
-  mainWindow = window;
-}
 
 export function initSharedState(config: { backendPort: number; route: RouteType; isFirstTimeSetup: boolean }) {
   syncState();
@@ -141,9 +136,7 @@ function syncState() {
 }
 
 function notifyRenderer() {
-  if (mainWindow && !mainWindow.isDestroyed()) {
-    mainWindow.webContents.send(IPC_SHARED_STATE_UPDATE, state);
-  }
+  sendToRenderer(IPC_SHARED_STATE_UPDATE, state);
 }
 
 export function setupSharedStateIPC() {

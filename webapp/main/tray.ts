@@ -1,15 +1,11 @@
 import * as path from "path";
-import { BrowserWindow, Menu, Tray, nativeImage } from "electron";
+import { Menu, Tray, nativeImage } from "electron";
 import { setLang, t } from "./i18ngen";
+import { getMainWindow } from "./main-window";
 import { quitApp } from "./window";
 
 let tray: Tray | null = null;
 let currentLang = "en-US";
-let mainWindow: BrowserWindow | null = null;
-
-export function setMainWindow(window: BrowserWindow) {
-  mainWindow = window;
-}
 
 /**
  * Tray icon file, chosen per platform.
@@ -56,11 +52,13 @@ export function createTray(initialLang: string) {
   tray.setToolTip("Alasio");
 
   tray.on("click", () => {
-    if (mainWindow?.isVisible()) {
-      mainWindow.hide();
+    const win = getMainWindow();
+    if (!win) return;
+    if (win.isVisible()) {
+      win.hide();
     } else {
-      mainWindow?.show();
-      mainWindow?.focus();
+      win.show();
+      win.focus();
     }
   });
 
@@ -80,14 +78,16 @@ export function updateTrayMenu(lang: string) {
     {
       label: t.Tray.Show(),
       click: () => {
-        mainWindow?.show();
-        mainWindow?.focus();
+        const win = getMainWindow();
+        if (!win) return;
+        win.show();
+        win.focus();
       },
     },
     {
       label: t.Tray.Hide(),
       click: () => {
-        mainWindow?.hide();
+        getMainWindow()?.hide();
       },
     },
     { type: "separator" },
