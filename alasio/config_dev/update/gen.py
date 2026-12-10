@@ -14,7 +14,10 @@ from alasio.ext.path.calc import subpath_to, to_posix
 
 # Only a module-level function of a version file whose name starts with this
 # prefix is an update function, every other function of the file is ignored.
-UPDATE_FUNC_PREFIX = 'update_'
+# The bare name is a function too: `update` and `update_emotion` are both
+# update functions, so a file may use the plain name when one function is
+# enough and a suffixed name when the version holds several of them.
+UPDATE_FUNC_PREFIX = 'update'
 # An argument is named after the storage key of the row it receives: the task
 # owning the group, then the group name, joined by "_":
 #
@@ -82,8 +85,9 @@ def parse_update_funcs(source, file=''):
     """
     Parse the update functions of a version file.
 
-    Only a module-level function whose name starts with `update_` is an update
-    function, every other function of the file is ignored.
+    Only a module-level function whose name starts with `update` is an update
+    function, every other function of the file is ignored. The bare `update` is
+    one of them: a version that needs a single function may name it plainly.
 
     Args:
         source (str): Python source of the version file

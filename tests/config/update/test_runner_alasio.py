@@ -263,7 +263,7 @@ WARNING | [ConfigMigration] ":memory:" is left as it is: the chain of alasio did
         # the index of alasio is missing in the installation, which is no
         # report: the chain of the mod runs as it did before
         assert capture.concat() == """\
-INFO | [ConfigMigration] ":memory:" example_mod v1 update_main_emotion: set Main.Emotion.Mode='calculate_ignore'
+INFO | [ConfigMigration] ":memory:" example_mod v1 update: set Main.Emotion.Mode='calculate_ignore'
 INFO | [ConfigMigration] ":memory:" example_mod v0 -> v3
 """
         assert result.status == 'migrated'

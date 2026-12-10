@@ -50,13 +50,26 @@ def helper(value):
 
 class TestParseUpdateFuncs:
     """
-    Only `update_*` functions are update functions, an argument is named after
+    Only `update*` functions are update functions, an argument is named after
     the row it receives.
     """
 
     def test_update_functions_only(self):
         funcs = parse_update_funcs(SOURCE, file='v1.py')
         assert [func.name for func in funcs] == ['update_farming']
+
+    @pytest.mark.parametrize('name', ['update', 'update_', 'update_farming'])
+    def test_a_name_starting_with_update_is_a_function(self, name):
+        """The bare name counts: a version with one function may name it `update`"""
+        funcs = parse_update_funcs(
+            f'def {name}(Farming_Campaign: dict) -> None:\n    pass\n', file='v1.py')
+        assert [func.name for func in funcs] == [name]
+        assert funcs[0].args == {'Farming_Campaign': ('Farming', 'Campaign')}
+
+    def test_the_bare_name_keeps_the_contract(self):
+        with pytest.raises(DefinitionError) as excinfo:
+            parse_update_funcs('def update(emotion: dict) -> None:\n    pass\n', file='v1.py')
+        assert excinfo.value.keys == ['update', 'emotion']
 
     def test_args_mapping(self):
         funcs = parse_update_funcs(SOURCE, file='v1.py')
@@ -133,7 +146,7 @@ class TestParseUpdateFuncs:
     def test_a_function_outside_the_prefix_is_ignored(self):
         funcs = parse_update_funcs(
             'def helper(value):\n    return value\n'
-            'def updatex(not_a_row) -> str:\n    return ""\n',
+            'def refresh(not_a_row) -> str:\n    return ""\n',
             file='v1.py')
         assert funcs == []
 
@@ -206,6 +219,20 @@ class TestGenUpdateIndex:
   "1": {
     "file": "_update/v1.py",
     "func": [{"name": "update_farming", "args": {"Farming_Campaign": ["Farming", "Campaign"], "Farming_StopCondition": ["Farming", "StopCondition"]}}]
+  }
+}"""
+
+    def test_a_bare_update_function_is_written(self, fs, gen):
+        """A version named `update` reaches the index like a suffixed one"""
+        self.write(fs, gen, 1, source="""\
+def update(Farming_Campaign: dict) -> None:
+    Farming_Campaign['Name'] = 'x'
+""")
+        assert self.render(gen) == """\
+{
+  "1": {
+    "file": "_update/v1.py",
+    "func": [{"name": "update", "args": {"Farming_Campaign": ["Farming", "Campaign"]}}]
   }
 }"""
 

@@ -82,4 +82,4 @@ INFO | [ConfigMigration] ":memory:" example_mod v0 -> v3
         assert report.capture.backend.logs
         assert report.capture.fd.logs
         assert report.capture.concat().startswith(
-            "INFO | [ConfigMigration] \":memory:\" example_mod v1 update_main_emotion")
+            "INFO | [ConfigMigration] \":memory:\" example_mod v1 update")

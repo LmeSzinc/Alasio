@@ -83,14 +83,14 @@ class TestWorkerRole:
         monkeypatch.setattr(env, 'PROCESS_ROLE', 'worker')
         module = make_mod().get_update_module(VERSION_FILE)
         assert module is importlib.import_module(MODULE_NAME)
-        assert callable(module.update_main_emotion)
+        assert callable(module.update)
 
     def test_the_function_updates_a_row(self, monkeypatch, worker_package):
         """The loaded file is the shipped version file of the mod."""
         monkeypatch.setattr(env, 'PROCESS_ROLE', 'worker')
         module = make_mod().get_update_module(VERSION_FILE)
         row = {'Mode': 'ignore'}
-        module.update_main_emotion(row)
+        module.update(row)
         assert row == {'Mode': 'calculate_ignore'}
 
     def test_falls_back_to_loadpy_without_a_package(self, monkeypatch, worker_package):
@@ -101,7 +101,7 @@ class TestWorkerRole:
         module = mod.get_update_module(VERSION_FILE)
         assert MODULE_NAME not in sys.modules
         row = {'Mode': 'ignore'}
-        module.update_main_emotion(row)
+        module.update(row)
         assert row == {'Mode': 'calculate_ignore'}
 
 
@@ -116,7 +116,7 @@ class TestBackendRole:
         monkeypatch.delitem(sys.modules, MODULE_NAME, raising=False)
         module = make_mod().get_update_module(VERSION_FILE)
         assert MODULE_NAME not in sys.modules
-        assert callable(module.update_main_emotion)
+        assert callable(module.update)
 
     def test_a_file_is_loaded_once_per_process(self, monkeypatch):
         """Two configs of one mod share the module of a version file."""
