@@ -80,10 +80,8 @@ class TestFunctionDrop:
             target(10, b=20)
 
         # Full __qualname__ includes the test class and <locals>
-        # The mock writer inits a backend, so logs go to backend + file, not stdout
-        expected = f'Dropped: {target.__qualname__}(10, b=20)'
-        assert [log['m'] for log in capture.backend.logs] == [expected]
-        assert capture.fd.any_contains(expected)
+        # The mock writer inits a backend, so the line goes to backend + file
+        assert capture.concat() == f'INFO | Dropped: {target.__qualname__}(10, b=20)\n'
 
     def test_log_false(self):
         """When log=False no log message is emitted on drop."""
@@ -94,8 +92,8 @@ class TestFunctionDrop:
         with _logger.mock_capture_writer() as capture:
             target()
 
+        assert capture.concat() == ''
         assert capture.fd.logs == []
-        assert capture.backend.logs == []
 
     def test_no_args(self):
         """Function with no arguments works correctly."""
@@ -157,9 +155,7 @@ class TestFunctionDropMethod:
             obj.my_method(1, b=2)
 
         # Full __qualname__ includes <locals> nesting; self is excluded from the log
-        expected = f'Dropped: {MyClass.my_method.__qualname__}(1, b=2)'
-        assert [log['m'] for log in capture.backend.logs] == [expected]
-        assert capture.fd.any_contains(expected)
+        assert capture.concat() == f'INFO | Dropped: {MyClass.my_method.__qualname__}(1, b=2)\n'
 
     def test_method_log_no_args(self):
         """Log message for a method with only self excludes self."""
@@ -172,9 +168,7 @@ class TestFunctionDropMethod:
         with _logger.mock_capture_writer() as capture:
             obj.my_method()
 
-        expected = f'Dropped: {MyClass.my_method.__qualname__}()'
-        assert [log['m'] for log in capture.backend.logs] == [expected]
-        assert capture.fd.any_contains(expected)
+        assert capture.concat() == f'INFO | Dropped: {MyClass.my_method.__qualname__}()\n'
 
     def test_method_not_dropped(self):
         """Method with drop_rate=0 calls the real method correctly."""
@@ -208,9 +202,7 @@ class TestFunctionDropMethod:
             MyClass.my_classmethod(1, b=2)
 
         # cls is excluded from the log, the class name is in __qualname__
-        expected = f'Dropped: {MyClass.my_classmethod.__qualname__}(1, b=2)'
-        assert [log['m'] for log in capture.backend.logs] == [expected]
-        assert capture.fd.any_contains(expected)
+        assert capture.concat() == f'INFO | Dropped: {MyClass.my_classmethod.__qualname__}(1, b=2)\n'
 
     def test_staticmethod_log(self):
         """Log message for a staticmethod uses __qualname__ (includes class prefix)."""
@@ -224,6 +216,4 @@ class TestFunctionDropMethod:
             MyClass.my_staticmethod(1, b=2)
 
         # No self/cls to exclude, __qualname__ still carries the class prefix
-        expected = f'Dropped: {MyClass.my_staticmethod.__qualname__}(1, b=2)'
-        assert [log['m'] for log in capture.backend.logs] == [expected]
-        assert capture.fd.any_contains(expected)
+        assert capture.concat() == f'INFO | Dropped: {MyClass.my_staticmethod.__qualname__}(1, b=2)\n'

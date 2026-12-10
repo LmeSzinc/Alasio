@@ -1,3 +1,4 @@
+from os.path import abspath
 from typing import Dict, List
 
 import msgspec
@@ -7,6 +8,7 @@ from msgspec import Meta, Struct
 from typing_extensions import Annotated
 
 from alasio.ext.file.yamlconfig import ANY_KEY, YamlConfig, build_help_map
+from alasio.ext.path import PathStr
 from alasio.logger import logger
 from alasio.testing.filesystem import fs  # noqa: F401
 
@@ -403,7 +405,7 @@ port: not-a-number
             _ = config.data
         assert capture.fd.any_contains("Invalid deploy config value")
         assert capture.backend.any_contains("Invalid deploy config value")
-        assert any(log['l'] == 'WARNING' for log in capture.backend.logs)
+        assert capture.count_warning() >= 1
 
     def test_read_valid_no_warning(self, fs):
         fs.create_file('/config.yaml', contents="""\
@@ -423,7 +425,7 @@ port: 9090
         with logger.mock_capture_writer() as capture:
             assert config.validate() is False
         assert capture.fd.any_contains("Invalid deploy config value")
-        assert any(log['l'] == 'WARNING' for log in capture.backend.logs)
+        assert capture.count_warning() >= 1
 
     def test_validate_valid_no_warning(self, fs):
         fs.create_file('/config.yaml', contents="""\
@@ -441,7 +443,7 @@ port: 9090
             assert config.write() is True
         assert capture.fd.any_contains("Write config")
         assert capture.backend.any_contains("Write config")
-        assert any(log['l'] == 'INFO' for log in capture.backend.logs)
+        assert capture.count_info() >= 1
 
     def test_write_skip_same_no_info(self, fs):
         config = YamlConfig('/config.yaml', Config)
@@ -458,8 +460,10 @@ port: not-a-number
         with logger.mock_capture_writer() as capture:
             _ = config.data
         # warning from read(), info from the auto-fix write()
-        levels = [log['l'] for log in capture.backend.logs]
-        assert levels == ['WARNING', 'INFO']
+        assert capture.concat() == """\
+WARNING | Invalid deploy config value: ErrorInfoDetail(msg='Expected `int`, got `str` - at `$.port`', type=<ErrorType.TYPE_MISMATCH>, loc=('port',), ctx=ErrorCtx(expected='int', got='str'), error_value=UNSET, loc_resolved=True, error_value_resolved=False)
+INFO | Write config /config.yaml
+"""
 
     def test_read_invalid_yaml_logs_warning_then_info(self, fs):
         fs.create_file('/config.yaml', contents="""\
@@ -468,26 +472,33 @@ port: [unclosed
         config = YamlConfig('/config.yaml', Config)
         with logger.mock_capture_writer() as capture:
             _ = config.data
-        assert capture.fd.any_contains("Invalid deploy config value")
-        levels = [log['l'] for log in capture.backend.logs]
-        assert levels == ['WARNING', 'INFO']
+        assert capture.concat() == """\
+WARNING | Invalid deploy config value: while parsing a flow sequence
+  in "<byte string>", line 1, column 7
+did not find expected ',' or ']'
+  in "<byte string>", line 2, column 1
+INFO | Write config /config.yaml
+"""
 
     def test_read_missing_file_logs_warning_then_info(self, fs):
         config = YamlConfig('/config.yaml', Config)
         with logger.mock_capture_writer() as capture:
             _ = config.data
-        assert capture.fd.any_contains("Invalid deploy config value")
-        levels = [log['l'] for log in capture.backend.logs]
-        assert levels == ['WARNING', 'INFO']
+        assert capture.concat() == f"""\
+WARNING | Invalid deploy config value: [Errno 2] No such file or directory: '{PathStr.new(abspath('/config.yaml'))}'
+INFO | Write config /config.yaml
+"""
 
     def test_read_non_utf8_logs_warning_then_info(self, fs):
         fs.create_file('/config.yaml', contents=b"port: \xff\xfe\n")
         config = YamlConfig('/config.yaml', Config)
         with logger.mock_capture_writer() as capture:
             _ = config.data
-        assert capture.fd.any_contains("Invalid deploy config value")
-        levels = [log['l'] for log in capture.backend.logs]
-        assert levels == ['WARNING', 'INFO']
+        assert capture.concat() == """\
+WARNING | Invalid deploy config value: unacceptable character #x00ff: invalid leading UTF-8 octet
+  in "<byte string>", position 6
+INFO | Write config /config.yaml
+"""
 
 
 class TestYamlConfigWrite:
@@ -833,7 +844,7 @@ port: not-a-number
             assert config.set(('port',), 'bad') is False
         assert capture.fd.any_contains("Invalid deploy config value")
         assert capture.backend.any_contains("Invalid deploy config value")
-        assert any(log['l'] == 'WARNING' for log in capture.backend.logs)
+        assert capture.count_warning() >= 1
 
     def test_set_then_write_round_trip(self, fs):
         config = YamlConfig('/config.yaml', OuterConfig)
@@ -849,13 +860,14 @@ class TestYamlConfigShow:
     """show() logs settings that are different from the defaults."""
 
     def test_show_all_default(self, fs):
+        fs.create_file('/config.yaml', contents='')
         config = YamlConfig('/config.yaml', Config)
         with logger.mock_capture_writer() as capture:
             config.show()
-        assert capture.fd.any_contains('Showing deploy config of /config.yaml')
-        assert capture.fd.any_contains('(config is the same as default)')
-        assert not capture.fd.any_contains('(rest of the config is the same as default)')
-        assert not capture.fd.any_contains('  port =')
+        assert capture.concat() == """\
+INFO | Showing deploy config of /config.yaml
+INFO | (config is the same as default)
+"""
 
     def test_show_flat_difference(self, fs):
         fs.create_file('/config.yaml', contents="""\
@@ -864,10 +876,11 @@ port: 9090
         config = YamlConfig('/config.yaml', Config)
         with logger.mock_capture_writer() as capture:
             config.show()
-        assert capture.fd.any_contains('Showing deploy config of /config.yaml')
-        assert capture.fd.any_contains('  port = 9090')
-        assert capture.fd.any_contains('(rest of the config is the same as default)')
-        assert not capture.fd.any_contains('(config is the same as default)')
+        assert capture.concat() == """\
+INFO | Showing deploy config of /config.yaml
+INFO |   port = 9090
+INFO | (rest of the config is the same as default)
+"""
 
     def test_show_str_value_quoted(self, fs):
         fs.create_file('/config.yaml', contents="""\
@@ -876,7 +889,11 @@ name: custom
         config = YamlConfig('/config.yaml', Config)
         with logger.mock_capture_writer() as capture:
             config.show()
-        assert capture.fd.any_contains("  name = 'custom'")
+        assert capture.concat() == """\
+INFO | Showing deploy config of /config.yaml
+INFO |   name = 'custom'
+INFO | (rest of the config is the same as default)
+"""
 
     def test_show_nested_difference(self, fs):
         fs.create_file('/config.yaml', contents="""\
@@ -886,8 +903,11 @@ inner:
         config = YamlConfig('/config.yaml', OuterConfig)
         with logger.mock_capture_writer() as capture:
             config.show()
-        assert capture.fd.any_contains('  inner.port = 9090')
-        assert capture.fd.any_contains('(rest of the config is the same as default)')
+        assert capture.concat() == """\
+INFO | Showing deploy config of /config.yaml
+INFO |   inner.port = 9090
+INFO | (rest of the config is the same as default)
+"""
 
     def test_show_multiple_differences(self, fs):
         fs.create_file('/config.yaml', contents="""\
@@ -897,8 +917,12 @@ name: custom
         config = YamlConfig('/config.yaml', Config)
         with logger.mock_capture_writer() as capture:
             config.show()
-        assert capture.fd.any_contains('  port = 9090')
-        assert capture.fd.any_contains("  name = 'custom'")
+        assert capture.concat() == """\
+INFO | Showing deploy config of /config.yaml
+INFO |   port = 9090
+INFO |   name = 'custom'
+INFO | (rest of the config is the same as default)
+"""
 
     def test_show_default_value_not_logged(self, fs):
         fs.create_file('/config.yaml', contents="""\
@@ -908,8 +932,11 @@ port: 9090
         with logger.mock_capture_writer() as capture:
             config.show()
         # name keeps its default 'server', debug keeps its default False
-        assert not capture.fd.any_contains('  name =')
-        assert not capture.fd.any_contains('  debug =')
+        assert capture.concat() == """\
+INFO | Showing deploy config of /config.yaml
+INFO |   port = 9090
+INFO | (rest of the config is the same as default)
+"""
 
     def test_show_logs_info_to_backend(self, fs):
         fs.create_file('/config.yaml', contents="""\
@@ -918,10 +945,11 @@ port: 9090
         config = YamlConfig('/config.yaml', Config)
         with logger.mock_capture_writer() as capture:
             config.show()
-        assert any(log['l'] == 'INFO' for log in capture.backend.logs)
-        assert capture.backend.any_contains('Showing deploy config of /config.yaml')
-        assert capture.backend.any_contains('  port = 9090')
-        assert capture.backend.any_contains('(rest of the config is the same as default)')
+        assert capture.concat() == """\
+INFO | Showing deploy config of /config.yaml
+INFO |   port = 9090
+INFO | (rest of the config is the same as default)
+"""
 
 
 class TestYamlConfigSecreteValue:
@@ -940,12 +968,12 @@ password: hunter2
         config = SecretPasswordYamlConfig('/config.yaml', SecretPasswordConfig)
         with logger.mock_capture_writer() as capture:
             config.show()
-        # Override value is displayed instead of the real one
-        assert capture.fd.any_contains("  password = '********'")
-        assert capture.backend.any_contains("  password = '********'")
-        assert capture.fd.any_contains('(rest of the config is the same as default)')
-        # The real password value never appears in the log
-        assert not capture.fd.any_contains('hunter2')
+        # The override value is shown, the real password never appears in the log
+        assert capture.concat() == """\
+INFO | Showing deploy config of /config.yaml
+INFO |   password = '********'
+INFO | (rest of the config is the same as default)
+"""
 
     def test_show_hides_password_keeps_other_differences(self, fs):
         fs.create_file('/config.yaml', contents="""\
@@ -955,9 +983,12 @@ name: custom
         config = SecretPasswordYamlConfig('/config.yaml', SecretPasswordConfig)
         with logger.mock_capture_writer() as capture:
             config.show()
-        assert capture.fd.any_contains("  password = '********'")
-        assert capture.fd.any_contains("  name = 'custom'")
-        assert not capture.fd.any_contains('hunter2')
+        assert capture.concat() == """\
+INFO | Showing deploy config of /config.yaml
+INFO |   password = '********'
+INFO |   name = 'custom'
+INFO | (rest of the config is the same as default)
+"""
 
     def test_show_hides_nested_password(self, fs):
         class SecretInner(Struct):
@@ -977,9 +1008,12 @@ inner:
         with logger.mock_capture_writer() as capture:
             config.show()
         # Path passed to _secrete_value is the full key path ('inner', 'password')
-        assert capture.fd.any_contains("  inner.password = '********'")
-        assert capture.fd.any_contains('  inner.port = 9090')
-        assert not capture.fd.any_contains('hunter2')
+        assert capture.concat() == """\
+INFO | Showing deploy config of /config.yaml
+INFO |   inner.password = '********'
+INFO |   inner.port = 9090
+INFO | (rest of the config is the same as default)
+"""
 
     def test_show_default_password_not_logged(self, fs):
         # Unchanged password is not a difference, show() logs nothing about it
@@ -989,8 +1023,11 @@ name: custom
         config = SecretPasswordYamlConfig('/config.yaml', SecretPasswordConfig)
         with logger.mock_capture_writer() as capture:
             config.show()
-        assert capture.fd.any_contains("  name = 'custom'")
-        assert not capture.fd.any_contains('  password =')
+        assert capture.concat() == """\
+INFO | Showing deploy config of /config.yaml
+INFO |   name = 'custom'
+INFO | (rest of the config is the same as default)
+"""
 
 
 class TestYamlConfigList:

@@ -12,24 +12,24 @@ def test_logger_set_level():
         # 1. INFO level should show info and hide debug
         logger.info("Info message")
         logger.debug("Debug message")
-        assert capture.fd.any_contains("Info message")
-        assert not capture.fd.any_contains("Debug message")
+        assert capture.concat() == 'INFO | Info message\n'
         capture.clear()
 
         # 2. DEBUG level should show both
         logger.set_level('DEBUG')
         logger.info("Info message 2")
         logger.debug("Debug message 2")
-        assert capture.fd.any_contains("Info message 2")
-        assert capture.fd.any_contains("Debug message 2")
+        assert capture.concat() == """\
+INFO | Info message 2
+DEBUG | Debug message 2
+"""
         capture.clear()
 
         # 3. WARNING level should hide info and debug
         logger.set_level('WARNING')
         logger.info("Info message 3")
         logger.warning("Warning message 3")
-        assert not capture.fd.any_contains("Info message 3")
-        assert capture.fd.any_contains("Warning message 3")
+        assert capture.concat() == 'WARNING | Warning message 3\n'
         capture.clear()
 
 
@@ -45,8 +45,7 @@ def test_level_propagation():
         bound = logger.bind(user="alice")
         bound.info("Info message")
         bound.error("Error message")
-        assert not capture.fd.any_contains("Info message")
-        assert capture.fd.any_contains("Error message")
+        assert capture.concat() == "ERROR | Error message, user='alice'\n"
         capture.clear()
 
         # 2. bound logger sets its own level (although set_level updates the instance)
@@ -54,20 +53,19 @@ def test_level_propagation():
         bound.set_level('DEBUG')
         bound.debug("Bound debug message")
         logger.debug("Logger debug message")
-        assert capture.fd.any_contains("Bound debug message")
-        assert not capture.fd.any_contains("Logger debug message")
+        assert capture.concat() == "DEBUG | Bound debug message, user='alice'\n"
         capture.clear()
 
         # 3. bind from bound should inherit DEBUG
         deeper = bound.bind(action="test")
         deeper.debug("Deeper debug message")
-        assert capture.fd.any_contains("Deeper debug message")
+        assert capture.concat() == "DEBUG | Deeper debug message, user='alice', action='test'\n"
         capture.clear()
 
         # 4. unbind should also inherit level
         unbound = deeper.unbind("user")
         unbound.debug("Unbound debug message")
-        assert capture.fd.any_contains("Unbound debug message")
+        assert capture.concat() == "DEBUG | Unbound debug message, action='test'\n"
         capture.clear()
 
 
@@ -84,9 +82,7 @@ def test_custom_methods_level():
         logger.attr("key", "value")
         logger.attr_align("key", "value")
 
-        assert not capture.fd.any_contains("Raw message")
-        assert not capture.fd.any_contains("HR message")
-        assert not capture.fd.any_contains("key")
+        assert capture.concat() == ''
         capture.clear()
 
         # 2. Set to INFO, they should appear
@@ -95,9 +91,11 @@ def test_custom_methods_level():
         logger.hr("HR message 2")
         logger.attr("key2", "value2")
 
-        assert capture.fd.any_contains("Raw message 2")
-        assert capture.fd.any_contains("HR message 2".upper())
-        assert capture.fd.any_contains("[key2] value2")
+        assert capture.concat() == """\
+Raw message 2
+INFO | ............. HR MESSAGE 2 .............
+INFO | [key2] value2
+"""
         capture.clear()
 
 
@@ -112,8 +110,7 @@ def test_invalid_level():
         # Should default to INFO
         logger.info("Info level")
         logger.debug("Debug level")
-        assert capture.fd.any_contains("Info level")
-        assert not capture.fd.any_contains("Debug level")
+        assert capture.concat() == 'INFO | Info level\n'
         capture.clear()
 
 
@@ -127,48 +124,48 @@ def test_level_switch_multiple_times():
         logger.set_level('INFO')
         logger.info("Info 1")
         logger.debug("Debug 1")
-        assert capture.fd.any_contains("Info 1")
-        assert not capture.fd.any_contains("Debug 1")
+        assert capture.concat() == 'INFO | Info 1\n'
         capture.clear()
 
         # 2. Switch to WARNING (Increase level)
         logger.set_level('WARNING')
         logger.info("Info 2")
         logger.warning("Warning 2")
-        assert not capture.fd.any_contains("Info 2")
-        assert capture.fd.any_contains("Warning 2")
+        assert capture.concat() == 'WARNING | Warning 2\n'
         capture.clear()
 
         # 3. Switch to DEBUG (Decrease level)
         logger.set_level('DEBUG')
         logger.info("Info 3")
         logger.debug("Debug 3")
-        assert capture.fd.any_contains("Info 3")
-        assert capture.fd.any_contains("Debug 3")
+        assert capture.concat() == """\
+INFO | Info 3
+DEBUG | Debug 3
+"""
         capture.clear()
 
         # 4. Switch back to INFO
         logger.set_level('INFO')
         logger.info("Info 4")
         logger.debug("Debug 4")
-        assert capture.fd.any_contains("Info 4")
-        assert not capture.fd.any_contains("Debug 4")
+        assert capture.concat() == 'INFO | Info 4\n'
         capture.clear()
 
         # 5. Switch to CRITICAL
         logger.set_level('CRITICAL')
         logger.error("Error 5")
         logger.critical("Critical 5")
-        assert not capture.fd.any_contains("Error 5")
-        assert capture.fd.any_contains("Critical 5")
+        assert capture.concat() == 'CRITICAL | Critical 5\n'
         capture.clear()
 
         # 6. Switch back to INFO from CRITICAL
         logger.set_level('INFO')
         logger.error("Error 6")
         logger.info("Info 6")
-        assert capture.fd.any_contains("Error 6")
-        assert capture.fd.any_contains("Info 6")
+        assert capture.concat() == """\
+ERROR | Error 6
+INFO | Info 6
+"""
         capture.clear()
 
 

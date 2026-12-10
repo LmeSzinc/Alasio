@@ -968,7 +968,12 @@ def deep_iter_diff(before, after):
             visited.add(pair)
             keys1 = set(d1.keys())
             keys2 = set(d2.keys())
-            for key in keys1.union(keys2):
+            # The keys of the left side first, in their own order, then the keys
+            # only the right side has. Iterating the union would answer the same
+            # pairs in an order that changes with the hash seed of the process,
+            # and a caller that prints the diff (YamlConfig.show()) would print
+            # its lines in a different order on every run.
+            for key in list(d1) + [key for key in d2 if key not in keys1]:
                 try:
                     val2 = d2[key]
                 except KeyError:

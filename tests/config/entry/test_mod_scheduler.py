@@ -194,7 +194,7 @@ class TestConflicts:
         with logger.mock_capture_writer() as capture:
             refs = mod.get_repair_refs()
         assert [ref.cls for ref in refs[('Main', 'Shared')]] == ['One', 'Two']
-        assert capture.concat().count('DataInconsistent') == 1
+        assert capture.count_warning() == 1
 
     def test_a_third_model_is_named_too(self):
         """Every distinct declaration is on the list, so every one is reported"""

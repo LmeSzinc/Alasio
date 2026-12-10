@@ -43,7 +43,7 @@ class TestMockCaptureWriter:
 
             logger.info("Fresh log")
             assert capture.fd.any_contains("Fresh log")
-            assert len(capture.backend.logs) == 1
+            assert capture.count() == 1
 
     def test_mock_capture_writer_restoration(self):
         """

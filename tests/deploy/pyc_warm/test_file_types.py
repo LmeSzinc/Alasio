@@ -343,4 +343,6 @@ class TestOneBrokenUnitDoesNotStopTheRun:
         ])]))
         assert len(report.results) == 1
         assert report.seconds >= 0
-        assert capture.concat().count('INFO |') == 1
+        assert capture.concat() == f"""\
+INFO | mod/mod: 3 sources, 1 stale, 1 compiled, 0 failed, {report.results[0].seconds:.2f}s
+"""

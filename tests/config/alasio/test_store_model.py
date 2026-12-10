@@ -428,7 +428,7 @@ class TestDashboardAmountSet:
             result = obj.set(50, error="drop")
         assert result is True
         assert obj.Value == 50
-        assert len(capture.backend.logs) == 0
+        assert capture.count() == 0
 
     def test_set_above_le_with_raise(self):
         """set with value above le and error='raise' raises ValueError"""
@@ -910,7 +910,7 @@ class TestDashboardDynamicTotalSet:
         assert result is True
         assert obj.Value == 30
         assert obj.Total == 100
-        assert len(capture.backend.logs) == 0
+        assert capture.count() == 0
 
     def test_set_value_exceeds_total_with_raise(self):
         """set with value > total and error='raise' raises"""
@@ -1223,7 +1223,7 @@ class TestDashboardSoftTotalSet:
         assert result is True
         assert obj.Value == 150
         assert obj.Total == 100
-        assert len(capture.backend.logs) == 0
+        assert capture.count() == 0
 
     def test_set_invalid_error_mode(self):
         """An unknown error mode is rejected"""
