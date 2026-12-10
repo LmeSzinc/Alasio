@@ -459,6 +459,21 @@ class TestRun:
         assert f'RUNNING GIT CONFIG "{GIT_FILE.upper()}"' in log
         assert 'Ran 2 configs: 2 done, 0 failed' in log
 
+    def test_one_config_of_the_directory(self, fs, run_dir, monkeypatch):
+        """Only the config of the call runs, the others of the folder are left alone."""
+        make_pack(run_dir)
+        make_git(run_dir)
+        calls = []
+        use_servers(monkeypatch, calls)
+        with logger.mock_capture_writer() as capture:
+            results = _run(DeployServer().run(files=[GIT_FILE]))
+        assert calls == [('git', 'StarRailCopilot', None)]
+        assert results == ['result StarRailCopilot']
+        log = capture.concat()
+        assert 'Running 1 config of' in log
+        assert GIT_FILE.upper() in log
+        assert PACK_FILE.upper() not in log
+
     def test_each_config_writes_its_own_log_file(self, fs, run_dir, monkeypatch):
         """Every config writes a log file of its own, named after the config.
 
@@ -835,6 +850,24 @@ class TestCliExitCode:
         assert run_cli(monkeypatch, []) == 2
 
 
+class TestConfigFilename:
+    """The value of --config, resolved to a file name of the config folder."""
+
+    @pytest.mark.parametrize('name, expected', [
+        # the name of the folder, with and without the suffix of a config file
+        ('alas_master', 'alas_master.yaml'),
+        ('alas_master.yaml', 'alas_master.yaml'),
+        ('alas_master.YAML', 'alas_master.YAML'),
+        # another suffix is kept as written, the folder reports the name
+        ('alas_master.yml', 'alas_master.yml'),
+        # a dot of the name itself is not a suffix of a config file
+        ('alas.master', 'alas.master.yaml'),
+    ])
+    def test_the_name(self, name, expected):
+        """A name without the suffix gets it, a name with one keeps its own."""
+        assert main_module.config_filename(name) == expected
+
+
 class TestCliArguments:
     """The arguments of the two commands."""
 
@@ -884,6 +917,34 @@ class TestCliArguments:
         calls = stub_server(monkeypatch)
         assert run_cli(monkeypatch, ['run']) is None
         assert calls == [('run', None, RunSteps())]
+
+    def test_the_config_of_the_run(self, root, monkeypatch):
+        """--config names one config, by the name the config folder shows."""
+        calls = stub_server(monkeypatch)
+        assert run_cli(monkeypatch, ['--config', 'alas_master']) is None
+        assert calls == [('run', ['alas_master.yaml'], RunSteps())]
+
+    def test_the_config_with_its_suffix(self, root, monkeypatch):
+        """The suffix of the file may be written out."""
+        calls = stub_server(monkeypatch)
+        assert run_cli(monkeypatch, ['--config', 'alas_master.yaml']) is None
+        assert calls == [('run', ['alas_master.yaml'], RunSteps())]
+
+    def test_the_config_of_serve(self, root, monkeypatch):
+        """serve serves the whole pack folder, it has no config of its own."""
+        calls = stub_server(monkeypatch)
+        assert run_cli(monkeypatch, ['serve', '--config', 'alas_master']) == 2
+        assert calls == []
+
+    def test_a_name_that_is_not_a_config(self, root, monkeypatch):
+        """A name the config folder does not hold is a configuration error."""
+        make_pack(root, name='other.yaml', repo='Alasio')
+        calls = []
+        use_servers(monkeypatch, calls)
+        with logger.mock_capture_writer() as capture:
+            assert run_cli(monkeypatch, ['--config', 'alas_master']) == 2
+        assert calls == []
+        assert 'No config named "alas_master.yaml"' in capture.concat()
 
     def test_the_serve_command(self, root, monkeypatch):
         """serve binds the host and the port of the command line."""

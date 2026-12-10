@@ -34,6 +34,7 @@ next round of the scheduler.
 Usage:
     python -m alasio.deploy_dev.main --root D:/AlasPack
     python -m alasio.deploy_dev.main --root D:/AlasPack --dry-run
+    python -m alasio.deploy_dev.main --root D:/AlasPack --config alas_master
     python -m alasio.deploy_dev.main serve --root D:/AlasPack --port 8000
 
     from alasio.deploy_dev.main import DeployServer
@@ -520,6 +521,30 @@ def log_barrier(folder, name, address, url):
         logger.warning(f'No barrier in "{folder}" yet, the workspace is served as it is')
 
 
+def config_filename(name):
+    """
+    Resolve the file name of a config from the value of --config.
+
+    A config is a *.yaml file of the config folder, and the operator names it
+    the way the folder shows it, e.g. 'alas_master.yaml', or leaves the suffix
+    out, e.g. 'alas_master'. A name that carries another suffix is kept as it
+    is: the folder then reports it as written, rather than the entry completing
+    it into a file that does exist.
+
+    Args:
+        name (str): Name of the config, with or without the suffix of a config
+            file
+
+    Returns:
+        str: File name of the config in the config folder, e.g.
+            'alas_master.yaml'
+    """
+    _, sep, ext = name.rpartition('.')
+    if sep and ext.lower() in ('yaml', 'yml'):
+        return name
+    return f'{name}.yaml'
+
+
 def build_parser():
     """
     Build the argument parser of the entry.
@@ -538,6 +563,11 @@ def build_parser():
     parser.add_argument(
         '-r', '--root', default='',
         help='run directory, default to env.PROJECT_ROOT',
+    )
+    parser.add_argument(
+        '--config', default='',
+        help="run one config file of the run directory only, named with or without "
+             "its '.yaml' suffix, e.g. 'alas_master' or 'alas_master.yaml'",
     )
     parser.add_argument(
         '--action', choices=STEPS, default='',
@@ -569,7 +599,7 @@ def parse_args(argv=None):
         argv (list[str]): Arguments of the call, sys.argv[1:] by default
 
     Returns:
-        argparse.Namespace: command, root, steps, host and port
+        argparse.Namespace: command, root, config, steps, host and port
 
     Raises:
         SystemExit: If the arguments are invalid
@@ -586,11 +616,15 @@ def parse_args(argv=None):
         args.host = SERVE_HOST
         args.port = SERVE_PORT
         args.steps = RunSteps(action=args.action, dry_run=args.dry_run)
+        # the entry names one config of the folder, the run takes file names
+        args.config = config_filename(args.config) if args.config else ''
     else:
         if args.dry_run:
             parser.error('--dry-run is the argument of run')
         if args.action:
             parser.error('--action is the argument of run')
+        if args.config:
+            parser.error('--config is the argument of run')
         args.host = SERVE_HOST if args.host is None else args.host
         args.port = SERVE_PORT if args.port is None else args.port
     return args
@@ -601,7 +635,8 @@ def main(argv=None):
     Command line entry: run or serve the run directory.
 
     The run generatorizes, publishes and retires every config of the run
-    directory, one channel after another; serve serves the whole pack folder.
+    directory, one channel after another, or the one config --config names;
+    serve serves the whole pack folder.
 
     Args:
         argv (list[str]): Arguments of the call, sys.argv[1:] by default
@@ -635,7 +670,8 @@ def main(argv=None):
             raise SystemExit(2) from None
         return
     try:
-        trio.run(functools.partial(server.run, steps=args.steps))
+        trio.run(functools.partial(
+            server.run, files=[args.config] if args.config else None, steps=args.steps))
     except ConfigError as e:
         # a value the operator has to edit: no retry can fix it
         logger.error(stringify_event(e))
