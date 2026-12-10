@@ -116,6 +116,11 @@ class ModBase:
         """
         Read _index/update.index.json, the config update chain of the mod.
 
+        A mod that ships no migration has no index: the generation removes the
+        file of an empty chain, and the library ships no chain most of the time.
+        A file that cannot be read or decoded is no chain either, so the caller
+        runs what the index names and nothing else.
+
         Returns:
             dict[int, UpdateFileRef]:
                 key: version
@@ -123,7 +128,11 @@ class ModBase:
         """
         file = self.path_config.joinpath('_index/update.index.json')
         decoder = DECODER_CACHE.MODEL_UPDATE_INDEX
-        return MOD_JSON_CACHE.get(file, decoder=decoder)
+        try:
+            return MOD_JSON_CACHE.get(file, decoder=decoder, log_missing=False)
+        except (OSError, DecodeError) as e:
+            logger.warning(f'Config update index of "{self.name}" cannot be read: {e}')
+            return {}
 
     @cached_property
     def config_version(self):
@@ -332,22 +341,27 @@ class ModBase:
 
         Args:
             file (str): Relative path to the version file from path_config,
-                e.g. "_update/v1.py"
+                e.g. "_update/v1.py" or, for the library, "update/v1.py"
 
         Returns:
             ModuleType | None: None when the file is not part of a package
                 imported in this process, the caller falls back to loadpy()
         """
-        name = self.package_name
-        if not name:
-            return None
-        # The chain lives in the config folder of the mod, so the package of
-        # the mod is the one that holds it
-        if self.entry.path_config.partition('/')[0] != name:
-            return None
         path = self.resolve_config_path(file)
         if not file.endswith('.py'):
             logger.warning(f'DataInconsistent: update file "{path}" is not a python file')
+            return None
+        if self.entry.path_config == ALASIO_CONFIG:
+            # The chain of the library lives inside its package, next to the
+            # code that runs it: the package answers wherever the library is
+            # laid out, a release may ship it inside the root of a mod
+            return self._import_package_module(f'{ALASIO_CONFIG}/{file}', path)
+        name = self.package_name
+        if not name:
+            return None
+        # The chain of a mod lives in the config folder of the mod, so the
+        # package of the mod is the one that holds it
+        if self.entry.path_config.partition('/')[0] != name:
             return None
         return self._import_package_module(f'{self.entry.path_config}/{file}', path)
 

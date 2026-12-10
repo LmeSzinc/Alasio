@@ -1,0 +1,289 @@
+"""
+Tests of ConfigMigrator over the chain of alasio and the chain of a mod together.
+
+A config carries two versions, and both chains run in one transaction: the chain
+of alasio first, because the mod scripts are written against the rows alasio
+produces, then the chain of the mod. The chain of the mod on its own is tested
+in ``test_runner.py``.
+
+The config of the tests is the memory database, the mod is the shipped
+ExampleMod, and the chain of alasio is declared in memory: the installation of
+the tests ships no version file of its own.
+"""
+from alasio.config.table.config import AlasioConfigTable
+from alasio.config.table.key import ConfigVersion
+from alasio.db.table import AlasioTable
+from alasio.logger import logger
+from tests.config.update.helpers import (
+    MOD_NAME, migrate, read_version, row_value, step, update_source, use_alasio_chain, use_chain, write_mod, write_row,
+    write_version
+)
+
+
+class TestAlasioChain:
+    """
+    The chain of alasio runs first, in the same transaction as the chain of the
+    mod.
+    """
+
+    def test_alasio_runs_before_the_mod_in_one_transaction(self, monkeypatch, mod):
+        write_mod()
+        write_row('Main', 'Emotion', {'Mode': 'ignore'})
+        events = []
+        alasio = use_alasio_chain(monkeypatch, mod, {
+            1: step('update_alasio', {'Main_Emotion': ('Main', 'Emotion')},
+                    "events.append('alasio')"),
+        }, context={'events': events})
+        source = update_source('update_mod', {'Main_Emotion': ('Main', 'Emotion')},
+                               ["events.append('mod')"])
+        use_chain(monkeypatch, mod, {
+            1: (source, [('update_mod', {'Main_Emotion': ('Main', 'Emotion')})]),
+        }, context={'events': events})
+
+        locks = []
+        original = AlasioTable.exclusive_transaction
+
+        def spy(self):
+            locks.append(self.TABLE_NAME)
+            return original(self)
+
+        monkeypatch.setattr(AlasioTable, 'exclusive_transaction', spy)
+        result = migrate(mod, alasio)
+
+        assert events == ['alasio', 'mod']
+        # one transaction of the config covers both chains
+        assert locks == ['config']
+        assert result.versions == (1,)
+        assert read_version() == ConfigVersion(mod=MOD_NAME, version=1, alasio_version=1)
+
+    def test_both_chains_write_their_own_rows(self, monkeypatch, mod):
+        """alasio and the mod both have a version to run, each on its own row"""
+        write_mod()
+        write_row('Main', 'Emotion', {'Mode': 'ignore'})
+        write_row('Main', 'Submarine', {'Fleet': 2})
+        alasio = use_alasio_chain(monkeypatch, mod, {
+            1: step('update_alasio', {'Main_Emotion': ('Main', 'Emotion')},
+                    "Main_Emotion['Mode'] = 'calculate_ignore'"),
+        })
+        use_chain(monkeypatch, mod, {
+            1: step('update_mod', {'Main_Submarine': ('Main', 'Submarine')},
+                    "Main_Submarine['Mode'] = 'hunt_only'"),
+        })
+
+        with logger.mock_capture_writer() as capture:
+            result = migrate(mod, alasio)
+
+        # every line of alasio comes before the lines of the mod: the scripts of
+        # the mod are written against the rows alasio produces
+        assert capture.concat() == """\
+INFO | [ConfigMigration] ":memory:" alasio v1 update_alasio: set Main.Emotion.Mode='calculate_ignore'
+INFO | [ConfigMigration] ":memory:" v1 update_mod: add Main.Submarine.Mode='hunt_only'
+INFO | [ConfigMigration] ":memory:" alasio 0 -> 1
+INFO | [ConfigMigration] ":memory:" 0 -> 1
+"""
+        assert result.status == 'migrated'
+        assert result.from_version == 0
+        assert result.to_version == 1
+        assert result.versions == (1,)
+        assert result.rows_written == 2
+        assert row_value('Main', 'Emotion') == {'Mode': 'calculate_ignore'}
+        assert row_value('Main', 'Submarine') == {'Fleet': 2, 'Mode': 'hunt_only'}
+        assert read_version() == ConfigVersion(mod=MOD_NAME, version=1, alasio_version=1)
+
+    def test_an_alasio_row_is_written_with_the_mod_rows_once(self, monkeypatch, mod):
+        write_mod()
+        write_row('Main', 'Emotion', {'Mode': 'ignore'})
+        alasio = use_alasio_chain(monkeypatch, mod, {
+            1: step('update_shared', {'Main_Emotion': ('Main', 'Emotion')},
+                    "Main_Emotion['Mode'] = 'calculate_ignore'"),
+        })
+        use_chain(monkeypatch, mod, {
+            1: step('update_mod', {'Main_Emotion': ('Main', 'Emotion')},
+                    "Main_Emotion['EnabledInFleet'] = True"),
+        })
+
+        writes = []
+        original = AlasioTable.upsert_row
+
+        def spy(self, rows, *args, **kwargs):
+            if isinstance(self, AlasioConfigTable):
+                writes.append(len(rows))
+            return original(self, rows, *args, **kwargs)
+
+        monkeypatch.setattr(AlasioTable, 'upsert_row', spy)
+        migrate(mod, alasio)
+
+        # the row both chains declared is read once and written once
+        assert writes == [1]
+
+    def test_only_alasio_has_a_version_to_run(self, monkeypatch, mod):
+        """The mod chain is at its target, the alasio chain still runs"""
+        write_mod()
+        write_version(3)
+        write_row('Main', 'Emotion', {'Mode': 'ignore'})
+        alasio = use_alasio_chain(monkeypatch, mod, {
+            1: step('update_alasio', {'Main_Emotion': ('Main', 'Emotion')},
+                    "Main_Emotion['Mode'] = 'calculate_ignore'"),
+        })
+
+        with logger.mock_capture_writer() as capture:
+            result = migrate(mod, alasio)
+
+        assert capture.concat() == """\
+INFO | [ConfigMigration] ":memory:" alasio v1 update_alasio: set Main.Emotion.Mode='calculate_ignore'
+INFO | [ConfigMigration] ":memory:" alasio 0 -> 1
+"""
+        assert result.status == 'migrated'
+        assert result.from_version == 3
+        assert result.to_version == 3
+        assert result.versions == ()
+        assert read_version() == ConfigVersion(mod=MOD_NAME, version=3, alasio_version=1)
+
+    def test_a_mod_without_a_chain_runs_the_alasio_chain(self, monkeypatch, mod):
+        """
+        The mod ships no migration at all, alasio does: the config data still has
+        to go through the chain of alasio, and nothing names a mod version.
+        """
+        write_mod()
+        write_row('Main', 'Emotion', {'Mode': 'ignore'})
+        use_chain(monkeypatch, mod, {})
+        alasio = use_alasio_chain(monkeypatch, mod, {
+            1: step('update_alasio', {'Main_Emotion': ('Main', 'Emotion')},
+                    "Main_Emotion['Mode'] = 'calculate_ignore'"),
+        })
+
+        with logger.mock_capture_writer() as capture:
+            result = migrate(mod, alasio)
+
+        assert capture.concat() == """\
+INFO | [ConfigMigration] ":memory:" alasio v1 update_alasio: set Main.Emotion.Mode='calculate_ignore'
+INFO | [ConfigMigration] ":memory:" alasio 0 -> 1
+"""
+        assert result.status == 'migrated'
+        assert result.from_version == 0
+        assert result.to_version == 0
+        assert result.versions == ()
+        assert row_value('Main', 'Emotion') == {'Mode': 'calculate_ignore'}
+        # the record names the mod, which has no chain, at version 0
+        assert read_version() == ConfigVersion(mod=MOD_NAME, version=0, alasio_version=1)
+
+    def test_a_record_without_the_alasio_version_runs_the_whole_alasio_chain(self, monkeypatch, mod):
+        """A record written before alasio had a chain names no version"""
+        write_mod()
+        write_version(3)
+        write_row('Main', 'Emotion', {'Mode': 'ignore'})
+        alasio = use_alasio_chain(monkeypatch, mod, {
+            1: step('update_one', {'Main_Emotion': ('Main', 'Emotion')},
+                    "Main_Emotion['Mode'] = 'calculate_ignore'"),
+            2: step('update_two', {'Main_Emotion': ('Main', 'Emotion')},
+                    "Main_Emotion['EnabledInFleet'] = True"),
+        })
+
+        result = migrate(mod, alasio)
+
+        assert result.from_version == 3
+        assert read_version() == ConfigVersion(mod=MOD_NAME, version=3, alasio_version=2)
+
+    def test_an_alasio_version_ahead_of_the_chain_is_refused(self, monkeypatch, mod):
+        write_mod()
+        write_version(3, alasio_version=2)
+        write_row('Main', 'Emotion', {'Mode': 'ignore'})
+        alasio = use_alasio_chain(monkeypatch, mod, {
+            1: step('update_one', {'Main_Emotion': ('Main', 'Emotion')},
+                    "Main_Emotion['Mode'] = 'calculate_ignore'"),
+        })
+
+        with logger.mock_capture_writer() as capture:
+            result = migrate(mod, alasio)
+
+        reason = 'it is at alasio version 2, ahead of the chain of alasio at version 1'
+        assert capture.concat() == f"""\
+WARNING | [ConfigMigration] ":memory:" is left as it is: {reason}
+"""
+        assert result.status == 'skipped'
+        assert result.reason == reason
+        assert read_version() == ConfigVersion(mod=MOD_NAME, version=3, alasio_version=2)
+
+    def test_a_failing_alasio_version_holds_the_mod_chain(self, monkeypatch, mod):
+        """The mod scripts are written against the rows alasio produces"""
+        write_mod()
+        write_row('Main', 'Emotion', {'Mode': 'ignore'})
+        events = []
+        alasio = use_alasio_chain(monkeypatch, mod, {
+            1: (update_source('update_bad', {'Main_Emotion': ('Main', 'Emotion')},
+                              ["raise ValueError('boom')"]),
+                [('update_bad', {'Main_Emotion': ('Main', 'Emotion')})]),
+        }, context={'events': events})
+        use_chain(monkeypatch, mod, {
+            1: step('update_mod', {'Main_Emotion': ('Main', 'Emotion')},
+                    "events.append('mod')"),
+        }, context={'events': events})
+
+        with logger.mock_capture_writer() as capture:
+            result = migrate(mod, alasio)
+
+        assert capture.concat() == """\
+WARNING | update/v1.py: update_bad() raised: ValueError: boom
+WARNING | [ConfigMigration] ":memory:" alasio v1: failed
+WARNING | [ConfigMigration] ":memory:" is left as it is: the chain of alasio did not reach version 1
+"""
+        assert events == []
+        assert result.status == 'skipped'
+        assert read_version() is None
+
+    def test_the_alasio_progress_is_kept_when_a_later_version_fails(self, monkeypatch, mod):
+        write_mod()
+        write_version(3)
+        write_row('Main', 'Emotion', {'Mode': 'ignore'})
+        alasio = use_alasio_chain(monkeypatch, mod, {
+            1: step('update_one', {'Main_Emotion': ('Main', 'Emotion')},
+                    "Main_Emotion['Mode'] = 'calculate_ignore'"),
+            2: (update_source('update_two', {'Main_Emotion': ('Main', 'Emotion')},
+                              ["raise ValueError('boom')"]),
+                [('update_two', {'Main_Emotion': ('Main', 'Emotion')})]),
+        })
+
+        result = migrate(mod, alasio)
+
+        assert result.status == 'skipped'
+        assert result.from_version == 3
+        assert result.to_version == 3
+        # the version that did run is recorded, the next pass resumes at 2
+        assert read_version() == ConfigVersion(mod=MOD_NAME, version=3, alasio_version=1)
+        assert row_value('Main', 'Emotion') == {'Mode': 'calculate_ignore'}
+
+    def test_an_alasio_chain_with_no_index_is_not_a_chain(self, monkeypatch, mod):
+        """A release of alasio without a migration has no index at all"""
+        write_mod()
+        write_row('Main', 'Emotion', {'Mode': 'ignore'})
+
+        with logger.mock_capture_writer() as capture:
+            result = migrate(mod)
+
+        # the index of alasio is missing in the installation, which is no
+        # report: the chain of the mod runs as it did before
+        assert capture.concat() == """\
+INFO | [ConfigMigration] ":memory:" v1 update_main_emotion: set Main.Emotion.Mode='calculate_ignore'
+INFO | [ConfigMigration] ":memory:" 0 -> 3
+"""
+        assert result.status == 'migrated'
+
+
+class TestRecord:
+    """
+    The record of a run names both versions.
+    """
+
+    def test_both_versions_are_recorded(self, monkeypatch, mod):
+        """The record of the run names both chains, not only the mod one"""
+        write_mod()
+        write_row('Main', 'Emotion', {'Mode': 'ignore'})
+        write_version(0)
+        use_chain(monkeypatch, mod, {
+            1: step('update_mode', {'Main_Emotion': ('Main', 'Emotion')},
+                    "Main_Emotion['Mode'] = 'calculate_ignore'"),
+        })
+
+        migrate(mod)
+
+        assert read_version() == ConfigVersion(mod=MOD_NAME, version=1, alasio_version=0)

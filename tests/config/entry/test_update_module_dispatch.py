@@ -39,6 +39,16 @@ def make_mod():
     return ModBase(ModEntry(root=PathStr.new('ExampleMod'), data=ModEntryModel.build(name='example_mod')))
 
 
+def make_library():
+    """
+    Build a ModBase of the library itself.
+
+    Returns:
+        ModBase:
+    """
+    return ModBase(ModEntry.alasio)
+
+
 @pytest.fixture
 def worker_package(monkeypatch):
     """
@@ -124,3 +134,27 @@ class TestBackendRole:
         monkeypatch.setattr(env, 'PROCESS_ROLE', 'backend')
         with pytest.raises(ImportError):
             make_mod().get_update_module('_update/v1.txt')
+
+
+class TestLibrary:
+    """
+    The chain of the library lives inside its package, ``alasio/config/update``,
+    next to the code that runs it, and is loaded like a file of the library.
+    """
+
+    LIBRARY_FILE = 'update/runner.py'
+    LIBRARY_MODULE = 'alasio.config.update.runner'
+
+    def test_a_worker_imports_it_through_the_library(self, monkeypatch):
+        """The module is the one the library itself imports, not a copy"""
+        monkeypatch.setattr(env, 'PROCESS_ROLE', 'worker')
+        module = make_library().get_update_module(self.LIBRARY_FILE)
+        assert module is importlib.import_module(self.LIBRARY_MODULE)
+
+    def test_the_backend_loads_it_on_its_own(self, monkeypatch):
+        """Nothing of the library enters sys.modules beyond what the process has"""
+        monkeypatch.setattr(env, 'PROCESS_ROLE', 'backend')
+        module = make_library().get_update_module(self.LIBRARY_FILE)
+        assert callable(module.ConfigMigrator)
+        # a separate copy of the file, the class of the process is another one
+        assert module.ConfigMigrator is not importlib.import_module(self.LIBRARY_MODULE).ConfigMigrator
