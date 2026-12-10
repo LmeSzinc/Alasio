@@ -26,8 +26,9 @@ def update_main_submarine(Main_Submarine: dict) -> None:
 def update_main_enemy_priority(Main_EnemyPriority: dict) -> None:
     """
     The enemy scale weights were rebalanced: an old weight is not comparable
-    with a new one, so the row is dropped and the group falls back to its
-    default. Clearing the row deletes it, it does not store an empty map.
+    with a new one, so the row is cleared and the group falls back to its
+    default. Clearing stores the empty map, which every reader treats as
+    "every arg at its default"; the row itself is not deleted.
 
     Args:
         Main_EnemyPriority (dict): Stored row of Main.EnemyPriority
