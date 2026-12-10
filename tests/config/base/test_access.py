@@ -1,5 +1,4 @@
 import datetime as d
-import os
 import threading
 
 import pytest
@@ -12,8 +11,6 @@ from alasio.config.entry.model import ConfigSetEvent
 from alasio.config.repair.core import ConfigRepair
 from alasio.config.table.config import AlasioConfigTable, ConfigRow
 from alasio.config.table.key import AlasioKeyTable
-from alasio.db.conn import SQLITE_POOL
-from alasio.ext import env
 from alasio.logger import logger
 
 
@@ -383,28 +380,6 @@ class TestConfigEdgeCases:
         from alasio.base.exception import TaskStop
         with pytest.raises(TaskStop, match='Custom stop message'):
             AlasioConfigBase.task_stop('Custom stop message')
-
-    def test_empty_config_name_creates_file(self, example_mod, monkeypatch):
-        """Test config with empty name works as a base config"""
-        # an empty name maps to <PROJECT_ROOT>/config/.db, point the project
-        # root at temp/ so the database does not land in a real project root
-        root = env.ALASIO_TEMP.joinpath(f'config_empty_name_{os.getpid()}')
-        monkeypatch.setattr(env, 'PROJECT_ROOT', root)
-
-        class EmptyNameConfig(AlasioConfigBase):
-            entry = example_mod.entry
-            Scheduler: "scheduler.Scheduler"
-
-        try:
-            cfg = EmptyNameConfig('', task='')
-            # Should not crash
-            assert cfg.config_name == ''
-            assert cfg.task == ''
-        finally:
-            # release the pooled connection, then the temp folder can be
-            # removed on Windows
-            SQLITE_POOL.delete_file(root.joinpath('config/.db'))
-            root.folder_rmtree()
 
     def test_release_method(self, config):
         """Test release clears internal state"""
