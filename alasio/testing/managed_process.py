@@ -110,15 +110,18 @@ class ManagedProcess:
             while not self.stop_collecting.is_set():
                 # 使用readline读取一行
                 line = self.process.stdout.readline()
-                print(line.rstrip())
 
                 if not line:
                     # EOF - 进程已退出
                     break
 
-                # 添加到缓冲区
+                # Record the line before echoing it: a line that is already
+                # visible in the test output must be searchable through
+                # has_output() as well, otherwise the two views of the same
+                # stream disagree until this thread is scheduled again.
                 with self.output_lock:
                     self.output_buffer.append(line)
+                print(line.rstrip())
 
         except Exception as e:
             # 收集过程中出错（例如进程被强制终止）
@@ -225,9 +228,28 @@ class ManagedProcess:
         """
         try:
             returncode = self.process.wait(timeout=timeout)
-            return returncode
         except subprocess.TimeoutExpired:
             raise TimeoutError(f"Process did not exit within {timeout} seconds")
+
+        # The process is gone, so its output is complete: wait for the
+        # collector to read the rest of the pipe before the caller looks at
+        # the buffer. Without this the last lines -- the ones a test asserts
+        # on right after an exit -- are still in the pipe or in flight.
+        self._drain_collector()
+        return returncode
+
+    def _drain_collector(self):
+        """
+        Wait for the collector thread to reach EOF and stop
+
+        The pipe keeps the bytes its writer left behind, so a collector that
+        is still behind can read them after the process died; it only has to
+        be given the time to do it. A grandchild that inherited the pipe may
+        keep it open past the exit of the process under test, which is why the
+        wait is bounded instead of infinite.
+        """
+        if self.collector_thread:
+            self.collector_thread.join(timeout=5.0)
 
     def is_alive(self) -> bool:
         """
