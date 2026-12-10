@@ -1,10 +1,12 @@
+import os
 from collections import deque
 
 import msgspec
 
 from alasio.backport import removesuffix
+from alasio.ext import env
 from alasio.ext.concurrent.threadpool import THREAD_POOL
-from alasio.ext.path.atomic import atomic_read_bytes, file_write
+from alasio.ext.path.atomic import atomic_read_stat, file_write
 from alasio.git.attr.attr import GitAttributes
 from alasio.git.eol import eol_convert_checkout, eol_is_text
 from alasio.git.file.gitobject import GitObjectManager
@@ -383,6 +385,11 @@ class GitReset(GitObjectManager):
         Returns:
             bool: True if the working tree file is the file of the version
         """
+        if file.mode == b'120000':
+            # a symbolic link is checked out as its target, byte for byte: the
+            # line ending rules of a text file apply to no link (the content is
+            # a plain file only where the platform checks no link out)
+            return blob_hash(data) == file.sha1
         if attrs.get('eol') != 'crlf' or not eol_is_text(attrs, data):
             # the reset writes the blob as it is: a file in the other line
             # ending is replaced by it, so only the blob itself is current
@@ -420,6 +427,80 @@ class GitReset(GitObjectManager):
             return False
         return data == eol_convert_checkout(attrs, obj.decoded)
 
+    @staticmethod
+    def _is_file_mode_current(file, mode):
+        """
+        Check whether the local mode of a file is the mode of the version
+
+        Git records no permission bits but the executable one: a 100755 file
+        has to carry the exec bits, a 100644 file none. The rule is the one the
+        pack module compares a working tree file with (JobBase._mode_matches),
+        so a tree this class writes carries the modes a pack unpack writes.
+        Windows determines executability by the file extension and cannot set
+        the exec bits, the mode always matches there.
+
+        Args:
+            file (FileEntry): File of the version
+            mode (int): st_mode of the working tree file, None when the file
+                does not exist and the reset writes it
+
+        Returns:
+            bool: True if the local mode is the mode of the version
+        """
+        if not env.POSIX:
+            return True
+        if mode is None:
+            # a file created by file_write() has no exec bit
+            return file.mode != b'100755'
+        if file.mode == b'100755':
+            return mode & 0o111 == 0o111
+        return mode & 0o111 == 0
+
+    @staticmethod
+    def _read_symlink(filepath):
+        """
+        Read the target of a symbolic link, without following it
+
+        Args:
+            filepath (str): Path to read
+
+        Returns:
+            str | None: Target of the link, None when the path is not a
+                symbolic link (a missing path or a file of another kind)
+        """
+        try:
+            return os.readlink(filepath)
+        except OSError:
+            # FileNotFoundError names a missing path, OSError(EINVAL) a path
+            # of another kind: the caller reads the path as a plain file
+            return None
+
+    @staticmethod
+    def _write_symlink(filepath, target):
+        """
+        Replace a path with a symbolic link of the given target
+
+        The path is unlinked first, a file or a link of another target in the
+        way is replaced and a missing path is no error. The parent folder is
+        created when it is missing, like file_write() does for a file.
+
+        Args:
+            filepath (str): Path of the link
+            target (bytes): Target of the link, the blob of the version
+        """
+        try:
+            os.unlink(filepath)
+        except FileNotFoundError:
+            # a missing path, or a missing parent folder
+            pass
+        target = os.fsdecode(target)
+        try:
+            os.symlink(target, filepath)
+        except FileNotFoundError:
+            # only a missing parent folder makes symlink() fail this way
+            os.makedirs(os.path.dirname(filepath), exist_ok=True)
+            os.symlink(target, filepath)
+
     def _reset_task_validate_files(self, dict_file, dict_attrs, target=None):
         """
         Args:
@@ -430,7 +511,9 @@ class GitReset(GitObjectManager):
                 to None, the folder of the repo
 
         Returns:
-            dict[str, FileEntry]: files that reset, keyed by file path
+            dict[str, FileEntry]: files whose content reset, keyed by file
+                path: a file that holds the content of the version and only
+                needs its mode fixed is not written and not returned
         """
         root = self.path if target is None else target
         # validate files
@@ -438,17 +521,43 @@ class GitReset(GitObjectManager):
         # several paths (the empty __init__.py of every folder for example),
         # every path needs its own write, so the sha1 is not a key
         need_reset = {}
+        # a file whose content is current and whose mode is not needs one
+        # chmod, never a write of the content it already holds
+        need_chmod = {}
+        # st_mode of every file that exists, read with its content in one open
+        local_modes = {}
         for path, file in dict_file.items():
             filepath = f'{root}/{file.path}'
+            if file.mode == b'120000':
+                link_target = self._read_symlink(filepath)
+                if link_target is not None:
+                    if blob_hash(os.fsencode(link_target)) == file.sha1:
+                        # the link already holds the target of the version
+                        continue
+                    # a link of another target is stale, whatever the
+                    # platform writes
+                    need_reset[path] = file
+                    continue
+                if env.POSIX:
+                    # POSIX checks the file out as a symbolic link: a path
+                    # that is not a link is not the file of the version
+                    need_reset[path] = file
+                    continue
+                # Windows without a link: git writes the target to a plain
+                # file (core.symlinks=false), the content is checked below
             try:
-                data = atomic_read_bytes(filepath)
+                data, mode = atomic_read_stat(filepath)
             except FileNotFoundError:
                 # need to write new file
                 need_reset[path] = file
                 continue
+            local_modes[path] = mode
             if not self._is_file_current(file, dict_attrs[path], data):
                 # need to reset file
                 need_reset[path] = file
+            elif file.mode != b'120000' and not self._is_file_mode_current(file, mode):
+                # the content is current, only the mode is not
+                need_chmod[path] = file
 
         # write files
         for path, file in need_reset.items():
@@ -458,8 +567,28 @@ class GitReset(GitObjectManager):
             if obj.type != 3:
                 # This shouldn't happen
                 continue
+            if file.mode == b'120000':
+                if env.POSIX:
+                    self._write_symlink(filepath, obj.decoded)
+                else:
+                    # git checks a symlink out as a plain file on Windows
+                    # (core.symlinks=false), the target is its content
+                    try:
+                        os.unlink(filepath)
+                    except FileNotFoundError:
+                        pass
+                    file_write(filepath, obj.decoded)
+                continue
             # write, no need to be atomic
             file_write(filepath, eol_convert_checkout(dict_attrs[path], obj.decoded))
+            # file_write() keeps the mode of an existing file and creates a
+            # new one without an exec bit: fix the mode after the write
+            if not self._is_file_mode_current(file, local_modes.get(path)):
+                os.chmod(filepath, 0o755 if file.mode == b'100755' else 0o644)
+
+        # fix modes only, the content of these files is already current
+        for path, file in need_chmod.items():
+            os.chmod(f'{root}/{file.path}', 0o755 if file.mode == b'100755' else 0o644)
 
         return need_reset
 

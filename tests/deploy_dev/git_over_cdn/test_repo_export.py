@@ -18,6 +18,7 @@ from alasio.deploy_dev.git_over_cdn.model import GitOverCdnModel
 from alasio.deploy_dev.git_over_cdn.repo_export import ReleaseExport
 from alasio.deploy_dev.pack_server.model import LookbackConfig, RepoConfig
 from alasio.deploy_dev.pack_server.repo_export import DEPLOY_CONFIG, DEPLOY_TEMPLATE, REPO_DIR
+from alasio.ext import env
 from alasio.ext.path.atomic import file_read_bytes
 from alasio.git.mock.mock_repo import MockGitRepo
 from alasio.logger import logger
@@ -136,6 +137,21 @@ class TestTree:
 
         file = repo_root(base).joinpath('script/tool.bat')
         assert file_read_bytes(file) == b'@echo off\r\necho hi\r\n'
+
+    def test_the_checkout_file_mode(self, run_dir, monkeypatch):
+        """
+        A 100755 file of the version is exported with the execute bit: the
+        release tree carries the modes a checkout of the version produces.
+        """
+        monkeypatch.setattr(env, 'POSIX', True)
+        repo = make_repo()
+        repo.register_file(LATEST, 'script/tool.sh', FILES['script/tool.sh'], mode=755)
+        base = GitOverCdnBase(repo, make_config())
+
+        ReleaseExport(base).run()
+
+        file = repo_root(base).joinpath('script/tool.sh')
+        assert os.stat(file).st_mode & 0o111 == 0o111
 
     def test_the_deploy_config(self, base):
         """The deploy config is the template of the version, read from the repo."""

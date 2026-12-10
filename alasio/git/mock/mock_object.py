@@ -1,14 +1,16 @@
+import os
+
 import msgspec
 
 from alasio.ext.cache import cached_property
-from alasio.ext.path.atomic import atomic_read_bytes, file_write
+from alasio.ext.path.atomic import atomic_read_stat, file_write
 from alasio.ext.path.calc import joinnormpath
 from alasio.git.attr.attr import GitAttributes
 from alasio.git.eol import eol_convert_checkout
 from alasio.git.mock.mock_base import MockGitRepoBase
 from alasio.git.obj.obj import GitLooseObject
 from alasio.git.obj.objtag import TagObject
-from alasio.git.stage.gitreset import FileEntry
+from alasio.git.stage.gitreset import FileEntry, GitReset
 from alasio.git.stage.hashobj import blob_hash
 
 
@@ -499,11 +501,15 @@ class MockGitObject(MockGitRepoBase):
             file = joinnormpath(root, path)
             content = self._checkout_content(path, self.cat(entry.sha1).decoded)
             try:
-                current = atomic_read_bytes(file)
+                current, mode = atomic_read_stat(file)
             except FileNotFoundError:
-                current = None
+                current, mode = None, None
             if current != content:
                 file_write(file, content)
+            # file_write() keeps the mode of an existing file and creates a
+            # new one without an exec bit, the mode is fixed after the write
+            if not GitReset._is_file_mode_current(entry, mode):
+                os.chmod(file, 0o755 if entry.mode == b'100755' else 0o644)
 
     def list_commit_have(self, sha1, have_lookback=20):
         """

@@ -1,3 +1,4 @@
+import os
 from types import SimpleNamespace
 
 import pytest
@@ -5,6 +6,7 @@ import pytest
 from alasio.ext import env
 from alasio.git.obj.objtree import EntryObject
 from alasio.git.repo import GitRepo
+from alasio.git.stage import gitreset as gitreset_module
 from alasio.git.stage.gitreset import FileEntry, GitReset
 from alasio.git.stage.hashobj import blob_hash
 from alasio.testing.filesystem import fs  # noqa: F401
@@ -929,3 +931,316 @@ class TestIsFileCurrent:
         assert repo._is_file_current(entry, self.CRLF, b'one\r\ntwo\r\n')
         assert not repo._is_file_current(entry, self.LF, b'one\r\ntwo\r\n')
         assert not repo._is_file_current(entry, self.CRLF, b'one\ntwo\n')
+
+
+# ── Tests for the file mode of the version ───────────────────────────────────
+
+
+class TestIsFileModeCurrent:
+    """
+    The executable bit rule of `_is_file_mode_current`, case by case.
+
+    Git records no permission bits but the executable one: a 100755 file has
+    to carry the exec bits, a 100644 (and every other regular mode) none. The
+    rule is the one the pack module compares a working tree file with, so a
+    tree this class writes carries the modes a pack unpack writes. Windows has
+    no exec bit, the mode always matches there.
+    """
+
+    @staticmethod
+    def _check(file_mode, st_mode):
+        """
+        Args:
+            file_mode (bytes): Mode of the version
+            st_mode (int): st_mode of the working tree file, None when missing
+
+        Returns:
+            bool: The verdict of _is_file_mode_current
+        """
+        file = FileEntry(sha1='0' * 40, mode=file_mode, path='f')
+        return GitReset._is_file_mode_current(file, st_mode)
+
+    @pytest.mark.parametrize('st_mode', [0o755, 0o777, 0o757, 0o775])
+    def test_755_record_accepts_exec_bits(self, monkeypatch, st_mode):
+        """A 100755 file accepts every mode that carries the exec bits."""
+        monkeypatch.setattr(env, 'POSIX', True)
+        assert self._check(b'100755', st_mode)
+
+    @pytest.mark.parametrize('st_mode', [0o644, 0o666, 0o646, 0o664, 0o744])
+    def test_755_record_rejects_no_exec_bits(self, monkeypatch, st_mode):
+        """A 100755 file rejects every mode without all exec bits."""
+        monkeypatch.setattr(env, 'POSIX', True)
+        assert not self._check(b'100755', st_mode)
+
+    @pytest.mark.parametrize('st_mode', [0o644, 0o666, 0o646, 0o664])
+    def test_644_record_accepts_no_exec_bits(self, monkeypatch, st_mode):
+        """A 100644 file accepts any mode without exec bits."""
+        monkeypatch.setattr(env, 'POSIX', True)
+        assert self._check(b'100644', st_mode)
+
+    @pytest.mark.parametrize('st_mode', [0o755, 0o777, 0o757, 0o775])
+    def test_644_record_rejects_exec_bits(self, monkeypatch, st_mode):
+        """A 100644 file rejects any mode with exec bits."""
+        monkeypatch.setattr(env, 'POSIX', True)
+        assert not self._check(b'100644', st_mode)
+
+    def test_a_missing_file_is_created_without_exec_bits(self, monkeypatch):
+        """file_write() creates a file without an exec bit."""
+        monkeypatch.setattr(env, 'POSIX', True)
+        assert self._check(b'100644', None)
+        assert not self._check(b'100755', None)
+
+    def test_mode_is_ignored_on_windows(self, monkeypatch):
+        """Windows cannot set the exec bits, the mode always matches."""
+        monkeypatch.setattr(env, 'POSIX', False)
+        assert self._check(b'100644', 0o755)
+        assert self._check(b'100755', 0o644)
+        assert self._check(b'100755', None)
+
+
+class TestResetFileMode:
+    """
+    The mode of the working tree file, next to its content.
+
+    The mode is read in the same open as the content (atomic_read_stat), so a
+    file that is already current pays no extra IO; a file whose content is
+    current and whose mode is not is fixed by chmod, never rewritten; a file
+    that is written gets the mode of the version after the write.
+    """
+
+    ROOT = '/repo'
+
+    @classmethod
+    def _run_task(cls, fs, monkeypatch, content, mode, local_content=None, local_mode=None, posix=True):
+        """
+        Args:
+            fs (FakeFilesystem): The fake filesystem
+            monkeypatch (MonkeyPatch): Pytest monkeypatch
+            content (bytes): Content of the version
+            mode (bytes): Mode of the version
+            local_content (bytes, optional): Content of the local file, None
+                for a missing file
+            local_mode (int, optional): st_mode of the local file, None for
+                the fake filesystem default (0o666)
+            posix (bool): Whether the platform has POSIX modes. Defaults to True
+
+        Returns:
+            dict[str, FileEntry]: Files whose content reset
+        """
+        monkeypatch.setattr(env, 'POSIX', posix)
+        fs.create_file(env.ALASIO_ROOT.joinpath('.gitattributes'), contents=BUILTIN_GITATTRIBUTES)
+        sha1 = blob_hash(content)
+        repo = FakeRepo({sha1: FakeObject(3, content)})
+        repo.path = cls.ROOT
+        if local_content is not None:
+            fs.create_file(f'{cls.ROOT}/run.sh', contents=local_content, st_mode=local_mode)
+        dict_file = {'run.sh': FileEntry(sha1=sha1, mode=mode, path='run.sh')}
+        return repo._reset_task_validate_files(dict_file, repo.resolve_attrs(dict_file))
+
+    @staticmethod
+    def _mode():
+        """
+        Returns:
+            int: Permission bits of the working tree file
+        """
+        return os.stat(f'{TestResetFileMode.ROOT}/run.sh').st_mode & 0o777
+
+    def test_a_current_file_is_read_once_and_not_written(self, fs, monkeypatch):
+        """The content and the mode come from one read, a current file pays nothing else."""
+        content = b'content\n'
+        reads = []
+        writes = []
+        real_read = gitreset_module.atomic_read_stat
+        monkeypatch.setattr(
+            gitreset_module, 'atomic_read_stat',
+            lambda file: (reads.append(file), real_read(file))[1])
+        monkeypatch.setattr(gitreset_module, 'file_write', lambda file, data: writes.append(file))
+
+        need_reset = self._run_task(fs, monkeypatch, content, b'100644', content, 0o664)
+
+        assert need_reset == {}
+        assert reads == [f'{self.ROOT}/run.sh']
+        assert writes == []
+
+    def test_a_current_755_file_keeps_its_mode(self, fs, monkeypatch):
+        """A 100755 file that carries the exec bits is not touched."""
+        content = b'#!/bin/sh\necho hi\n'
+
+        need_reset = self._run_task(fs, monkeypatch, content, b'100755', content, 0o775)
+
+        assert need_reset == {}
+        assert self._mode() == 0o775
+
+    def test_a_755_file_that_lost_the_exec_bit_is_chmod_ed(self, fs, monkeypatch):
+        """The content is current, one chmod restores the mode."""
+        content = b'#!/bin/sh\necho hi\n'
+
+        need_reset = self._run_task(fs, monkeypatch, content, b'100755', content, 0o644)
+
+        assert need_reset == {}
+        assert self._mode() == 0o755
+
+    def test_a_current_644_file_keeps_its_mode(self, fs, monkeypatch):
+        """A 100644 file without exec bits is not touched."""
+        content = b'content\n'
+
+        need_reset = self._run_task(fs, monkeypatch, content, b'100644', content, 0o664)
+
+        assert need_reset == {}
+        assert self._mode() == 0o664
+
+    def test_a_644_file_with_exec_bits_is_chmod_ed(self, fs, monkeypatch):
+        """The content is current, one chmod removes the exec bits."""
+        content = b'content\n'
+
+        need_reset = self._run_task(fs, monkeypatch, content, b'100644', content, 0o755)
+
+        assert need_reset == {}
+        assert self._mode() == 0o644
+
+    def test_a_missing_755_file_is_written_and_chmod_ed(self, fs, monkeypatch):
+        """A file file_write() creates has no exec bit, the mode is fixed."""
+        content = b'#!/bin/sh\necho hi\n'
+
+        need_reset = self._run_task(fs, monkeypatch, content, b'100755')
+
+        assert set(need_reset) == {'run.sh'}
+        with open(f'{self.ROOT}/run.sh', 'rb') as f:
+            assert f.read() == content
+        assert self._mode() == 0o755
+
+    def test_a_stale_755_file_is_written_and_chmod_ed(self, fs, monkeypatch):
+        """A written file keeps the mode it had, the mode is fixed after."""
+        content = b'#!/bin/sh\necho hi\n'
+
+        need_reset = self._run_task(fs, monkeypatch, content, b'100755', b'stale\n', 0o644)
+
+        assert set(need_reset) == {'run.sh'}
+        with open(f'{self.ROOT}/run.sh', 'rb') as f:
+            assert f.read() == content
+        assert self._mode() == 0o755
+
+    def test_a_stale_644_file_loses_the_exec_bits(self, fs, monkeypatch):
+        """The write keeps the old mode, the 644 mode is set after it."""
+        content = b'content\n'
+
+        need_reset = self._run_task(fs, monkeypatch, content, b'100644', b'stale\n', 0o755)
+
+        assert set(need_reset) == {'run.sh'}
+        with open(f'{self.ROOT}/run.sh', 'rb') as f:
+            assert f.read() == content
+        assert self._mode() == 0o644
+
+    def test_mode_is_ignored_on_windows(self, fs, monkeypatch):
+        """Windows keeps the mode of the file, the content decides alone."""
+        content = b'#!/bin/sh\necho hi\n'
+
+        need_reset = self._run_task(fs, monkeypatch, content, b'100755', content, 0o644, posix=False)
+
+        assert need_reset == {}
+        assert self._mode() == 0o644
+
+
+# ── Tests for the symbolic links of a version ────────────────────────────────
+
+
+class TestResetSymlink:
+    """
+    A 120000 file is a symbolic link of the target it holds.
+
+    POSIX checks the file out as a link; Windows has no reliable link for a
+    release tree and keeps the form git writes without core.symlinks: a plain
+    file holding the target. A link of the version target is current on both,
+    no read of the file it points to and no write.
+    """
+
+    ROOT = '/repo'
+    TARGET = b'scripts/tool.py'
+
+    @classmethod
+    def _run_task(cls, fs, monkeypatch, posix=True, local=None, local_is_link=False):
+        """
+        Args:
+            fs (FakeFilesystem): The fake filesystem
+            monkeypatch (MonkeyPatch): Pytest monkeypatch
+            posix (bool): Whether the platform has POSIX links. Defaults to True
+            local (str | bytes, optional): Local link target or file content,
+                None for a missing path
+            local_is_link (bool): Whether local is the target of a local link.
+                Defaults to False, a plain file
+
+        Returns:
+            dict[str, FileEntry]: Files whose content reset
+        """
+        monkeypatch.setattr(env, 'POSIX', posix)
+        try:
+            fs.create_file(env.ALASIO_ROOT.joinpath('.gitattributes'), contents=BUILTIN_GITATTRIBUTES)
+        except FileExistsError:
+            # the second run of a test keeps the rules of the first one
+            pass
+        sha1 = blob_hash(cls.TARGET)
+        repo = FakeRepo({sha1: FakeObject(3, cls.TARGET)})
+        repo.path = cls.ROOT
+        filepath = f'{cls.ROOT}/run.sh'
+        if local_is_link:
+            fs.makedirs(cls.ROOT, exist_ok=True)
+            os.symlink(local, filepath)
+        elif local is not None:
+            fs.create_file(filepath, contents=local)
+        dict_file = {'run.sh': FileEntry(sha1=sha1, mode=b'120000', path='run.sh')}
+        return repo._reset_task_validate_files(dict_file, repo.resolve_attrs(dict_file))
+
+    def test_a_missing_link_is_created(self, fs, monkeypatch):
+        """A 120000 file is written as a link of its target."""
+        need_reset = self._run_task(fs, monkeypatch)
+
+        assert set(need_reset) == {'run.sh'}
+        assert os.readlink(f'{self.ROOT}/run.sh') == 'scripts/tool.py'
+
+    def test_a_link_of_the_version_target_is_current(self, fs, monkeypatch):
+        """The link target is hashed, the file it points to is not read."""
+        need_reset = self._run_task(fs, monkeypatch, local='scripts/tool.py', local_is_link=True)
+
+        assert need_reset == {}
+        assert os.readlink(f'{self.ROOT}/run.sh') == 'scripts/tool.py'
+
+    def test_a_link_of_another_target_is_replaced(self, fs, monkeypatch):
+        """A stale link is unlinked and created again."""
+        need_reset = self._run_task(fs, monkeypatch, local='old/tool.py', local_is_link=True)
+
+        assert set(need_reset) == {'run.sh'}
+        assert os.readlink(f'{self.ROOT}/run.sh') == 'scripts/tool.py'
+
+    def test_a_plain_file_in_the_way_is_replaced(self, fs, monkeypatch):
+        """POSIX checks the path out as a link, a plain file is not current."""
+        need_reset = self._run_task(fs, monkeypatch, local=self.TARGET)
+
+        assert set(need_reset) == {'run.sh'}
+        assert os.readlink(f'{self.ROOT}/run.sh') == 'scripts/tool.py'
+
+    def test_a_second_reset_writes_nothing(self, fs, monkeypatch):
+        """The link the reset wrote is current for the next run."""
+        self._run_task(fs, monkeypatch)
+
+        assert self._run_task(fs, monkeypatch) == {}
+        assert os.readlink(f'{self.ROOT}/run.sh') == 'scripts/tool.py'
+
+    def test_a_missing_link_is_a_plain_file_on_windows(self, fs, monkeypatch):
+        """Without a reliable link, the target is written as the content."""
+        need_reset = self._run_task(fs, monkeypatch, posix=False)
+
+        assert set(need_reset) == {'run.sh'}
+        with open(f'{self.ROOT}/run.sh', 'rb') as f:
+            assert f.read() == self.TARGET
+        with pytest.raises(OSError):
+            os.readlink(f'{self.ROOT}/run.sh')
+
+    def test_a_plain_file_holding_the_target_is_current_on_windows(self, fs, monkeypatch):
+        """The plain file of a link entry is compared by its content."""
+        need_reset = self._run_task(fs, monkeypatch, posix=False, local=self.TARGET)
+
+        assert need_reset == {}
+        with open(f'{self.ROOT}/run.sh', 'rb') as f:
+            assert f.read() == self.TARGET
+        with pytest.raises(OSError):
+            os.readlink(f'{self.ROOT}/run.sh')
