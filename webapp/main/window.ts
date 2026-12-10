@@ -36,6 +36,10 @@ const MIN_WINDOW_WIDTH = 480;
 const MIN_WINDOW_HEIGHT = 480;
 
 let isQuitting = false;
+// Whether a window was ever created. The startup path owns the first one:
+// macOS emits 'activate' while the app is still starting, and a window built
+// there would sit next to the startup one without ever being managed by it.
+let hasCreatedWindow = false;
 // In-flight graceful shutdown, shared by every entry point that quits the
 // app so a second request (clicking tray Exit twice, or confirming the
 // close dialog while the tray is already quitting) joins the first one
@@ -46,7 +50,20 @@ let quitPromise: Promise<void> | null = null;
 // the app before it takes the exit over (see backend.ts:requestRelaunch)
 setQuittingProbe(() => isQuitting);
 
-export function createWindow(): BrowserWindow {
+/**
+ * Create the main window.
+ *
+ * Args:
+ *     reveal (str): How the window is revealed once its first frame is
+ *         painted. "startup" applies the --window mode of this launch
+ *         (default/minimize/maximize/tray); "show" reveals it normally and
+ *         ignores that mode, which describes the launch and no longer
+ *         applies to a window rebuilt later. Defaults to "startup"
+ *
+ * Returns:
+ *     BrowserWindow: The new window, already registered with main-window
+ */
+export function createWindow(reveal: "startup" | "show" = "startup"): BrowserWindow {
   // The window is created hidden in production and revealed once the
   // renderer painted its first frame (ready-to-show): the window never
   // appears with an empty/loading frame — whatever route (loading/setup/
@@ -113,6 +130,11 @@ export function createWindow(): BrowserWindow {
   // desktop-through race above.
   if (!showImmediately) {
     win.once("ready-to-show", () => {
+      if (reveal === "show") {
+        win.show();
+        win.focus();
+        return;
+      }
       showWindow(windowMode);
     });
   }
@@ -162,7 +184,58 @@ export function createWindow(): BrowserWindow {
   // frontend itself (if any) or simply do not work.
   win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
 
+  hasCreatedWindow = true;
   return win;
+}
+
+/**
+ * Make sure the window exists and is visible.
+ *
+ * The tray outlives the window, and macOS treats a click on the dock icon as
+ * "show me this app": both need a way back to the UI, so a hidden window is
+ * revealed and a window that no longer exists is rebuilt. Without this the
+ * process could keep a tray icon, a dock icon and a running backend with no
+ * window to reach any of it.
+ *
+ * The two outcomes are not equivalent: revealing a hidden window keeps every
+ * bit of renderer state, while a rebuild reloads the whole shell and the
+ * embedded frontend (see createWindow).
+ *
+ * While the app is quitting the window is deliberately left alone: the
+ * shutdown owns it and must not be raced by a rebuild.
+ */
+export function ensureWindow(): void {
+  if (isQuitting) {
+    return;
+  }
+
+  // "Show" means show: a minimized window is restored rather than left in the
+  // taskbar/dock, and getMainWindow() already answers null for a destroyed
+  // one.
+  const win = getMainWindow();
+  if (win) {
+    if (win.isMinimized()) {
+      win.restore();
+    }
+    win.show();
+    win.focus();
+    return;
+  }
+
+  // The startup path owns the first window; 'activate' can arrive while the
+  // app is still starting, and a window built here would sit next to the
+  // startup one without ever being managed by it.
+  if (!hasCreatedWindow) {
+    return;
+  }
+
+  // A rebuilt window is a reload, not a resume: the renderer boots from
+  // scratch and the iframe remounts at the last route the embedded frontend
+  // reported (embeddedRouteStore in the main process, the same mechanism a
+  // window reload uses). The route comes back, the page state inside the
+  // iframe does not -- that is the price of the window being gone, and the
+  // reason to prefer hiding a window over destroying it.
+  createWindow("show");
 }
 
 /**

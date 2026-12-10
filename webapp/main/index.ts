@@ -9,7 +9,7 @@ import { getMainWindow } from "./main-window";
 import { registerAppProtocol } from "./protocol";
 import { initSharedState, setBackendStatus, setRoute, setupSharedStateIPC } from "./shared-state";
 import { createTray } from "./tray";
-import { createWindow, setupWindowIPC } from "./window";
+import { createWindow, ensureWindow, setupWindowIPC } from "./window";
 
 // Disable GPU and configure Electron
 app.disableHardwareAcceleration();
@@ -157,9 +157,16 @@ if (!gotTheLock) {
     }
   });
 
+  // No window left means the process is on its way out: both quit paths (the
+  // title bar X through the confirmation, the tray Exit) end in quitApp(),
+  // and the app has no windowless mode to fall back to. Quitting here instead
+  // of keeping a dock or taskbar entry alive keeps the rule "a window exists
+  // or the app does not".
   app.on("window-all-closed", () => {
-    if (process.platform !== "darwin") {
-      app.quit();
-    }
+    app.quit();
   });
+
+  // macOS activation (dock icon, re-launch): reveal the window, rebuilding it
+  // when it is gone. Never emitted on windows and linux.
+  app.on("activate", ensureWindow);
 }

@@ -2,7 +2,7 @@ import * as path from "path";
 import { Menu, Tray, nativeImage } from "electron";
 import { setLang, t } from "./i18ngen";
 import { getMainWindow } from "./main-window";
-import { quitApp } from "./window";
+import { ensureWindow, quitApp } from "./window";
 
 let tray: Tray | null = null;
 let currentLang = "en-US";
@@ -53,7 +53,12 @@ export function createTray(initialLang: string) {
 
   tray.on("click", () => {
     const win = getMainWindow();
-    if (!win) return;
+    // The window can be gone while the tray remains (a destroyed window, or a
+    // future windowless mode): a click rebuilds it instead of doing nothing.
+    if (!win) {
+      ensureWindow();
+      return;
+    }
     if (win.isVisible()) {
       win.hide();
     } else {
@@ -78,10 +83,9 @@ export function updateTrayMenu(lang: string) {
     {
       label: t.Tray.Show(),
       click: () => {
-        const win = getMainWindow();
-        if (!win) return;
-        win.show();
-        win.focus();
+        // Same entry as the dock: reveals a hidden window, rebuilds a
+        // destroyed one.
+        ensureWindow();
       },
     },
     {
