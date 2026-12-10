@@ -24,6 +24,7 @@ from msgspec.structs import replace
 from msgspecerror import ErrorInfo
 
 from alasio.logger import logger
+from alasio.logger.utils import LOG_LEVELS
 
 # Events one config may carry in a result. A config of a few hundred rows where
 # every row is broken would otherwise fill the log of the backend with one
@@ -266,13 +267,7 @@ class ConfigRepairResult(Struct, omit_defaults=True):
         # The level a captured line can carry, and the logger method that writes
         # it again at that level. A level a result does not name is replayed as
         # a warning: a line the backend is given is a line worth reading.
-        level_methods = {
-            'DEBUG': 'debug',
-            'INFO': 'info',
-            'WARNING': 'warning',
-            'ERROR': 'error',
-            'CRITICAL': 'critical',
-        }
+        level_methods = {level: level.lower() for level in LOG_LEVELS}
         for level, message in self.log_messages:
             getattr(logger, level_methods.get(level, 'warning'))(message)
         for event in self.events:

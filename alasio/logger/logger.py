@@ -10,8 +10,8 @@ from alasio.backport import str_center
 from alasio.backport.patch import patch_startup
 from alasio.backport.rich import patch_rich_traceback_extract, patch_rich_traceback_links
 from alasio.logger.utils import (
-    empty_function, event_args_format, event_format, figure_out_exc_info, join_event_dict, replace_unicode_table,
-    stringify_event
+    LOG_LEVELS, empty_function, event_args_format, event_format, figure_out_exc_info, join_event_dict,
+    replace_unicode_table, stringify_event
 )
 from alasio.logger.writer import CaptureWriter, LogWriter
 
@@ -64,29 +64,21 @@ def rich_formatter(exc_info):
     return exception_rich, exception_plain
 
 
-LOG_LEVELS = {
-    'DEBUG': 10,
-    'INFO': 20,
-    'WARNING': 30,
-    'ERROR': 40,
-    'CRITICAL': 50,
-}
-
 LEVEL_METHODS = {
-    'debug': 10,
-    'info': 20,
-    'raw': 20,
-    'hr': 20,
-    'hr0': 20,
-    'hr1': 20,
-    'hr2': 20,
-    'hr3': 20,
-    'attr': 20,
-    'attr_align': 20,
-    'warning': 30,
-    'error': 40,
-    'exception': 40,
-    'critical': 50,
+    'debug': LOG_LEVELS['DEBUG'],
+    'info': LOG_LEVELS['INFO'],
+    'raw': LOG_LEVELS['INFO'],
+    'hr': LOG_LEVELS['INFO'],
+    'hr0': LOG_LEVELS['INFO'],
+    'hr1': LOG_LEVELS['INFO'],
+    'hr2': LOG_LEVELS['INFO'],
+    'hr3': LOG_LEVELS['INFO'],
+    'attr': LOG_LEVELS['INFO'],
+    'attr_align': LOG_LEVELS['INFO'],
+    'warning': LOG_LEVELS['WARNING'],
+    'error': LOG_LEVELS['ERROR'],
+    'exception': LOG_LEVELS['ERROR'],
+    'critical': LOG_LEVELS['CRITICAL'],
 }
 
 

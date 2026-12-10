@@ -24,12 +24,12 @@ from alasio.config.repair.model import ConfigRepairResult
 from alasio.config.table.base import AlasioConfigDB
 from alasio.config.table.key import AlasioKeyTable
 from alasio.logger import logger
-from alasio.logger.utils import stringify_event
+from alasio.logger.utils import LOG_LEVELS, stringify_event
 
-# Levels of a line that describes a problem rather than progress. The child mutes
-# its logger, so these are the lines that have to cross the pipe with the result;
-# progress is told by the events and the counts instead.
-LOG_LEVELS = ('WARNING', 'ERROR', 'CRITICAL')
+# Lowest level of a line that describes a problem rather than progress. The child
+# mutes its logger, so these are the lines that have to cross the pipe with the
+# result; progress is told by the events and the counts instead.
+PROBLEM_LEVEL = LOG_LEVELS['WARNING']
 
 
 def config_exists(config_name):
@@ -88,7 +88,7 @@ def _log_messages(capture):
     return tuple(
         (event['l'], _log_line(event))
         for event in capture.backend.logs
-        if event['l'] in LOG_LEVELS)
+        if LOG_LEVELS.get(event['l'], 0) >= PROBLEM_LEVEL)
 
 
 def repair_config(config_name):

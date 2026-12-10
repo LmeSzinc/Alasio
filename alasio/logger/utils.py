@@ -8,6 +8,17 @@ from exceptiongroup import BaseExceptionGroup, ExceptionGroup
 
 ExcInfo = Tuple[Type[BaseException], BaseException, Optional[TracebackType]]
 
+# Log level name to number, the levels of the stdlib logging module.
+# The constant lives here because both logger.py and writer.py need it, and
+# logger.py imports writer.py, so writer.py cannot import logger.py back.
+LOG_LEVELS = {
+    'DEBUG': 10,
+    'INFO': 20,
+    'WARNING': 30,
+    'ERROR': 40,
+    'CRITICAL': 50,
+}
+
 
 # from structlog.processors._figure_out_exc_info
 def figure_out_exc_info(v: Any) -> Optional[ExcInfo]:

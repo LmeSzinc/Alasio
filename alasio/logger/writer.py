@@ -8,6 +8,7 @@ from alasio.ext.path import PathStr
 from alasio.ext.path.atomic import atomic_open
 from alasio.ext.path.validate import validate_filename
 from alasio.ext.singleton import Singleton
+from alasio.logger.utils import LOG_LEVELS
 
 if TYPE_CHECKING:
     from alasio.backend.worker.bridge import BackendBridge
@@ -273,6 +274,31 @@ class CaptureJob:
         pass
 
 
+def _resolve_level(level):
+    """
+    Convert a log level name to its number.
+
+    Args:
+        level (str | int): Level name or number
+
+    Returns:
+        int: Level number
+
+    Raises:
+        ValueError: If `level` is neither a number nor a known level name
+    """
+    if isinstance(level, int):
+        return level
+    if isinstance(level, str):
+        try:
+            return LOG_LEVELS[level.upper()]
+        except KeyError:
+            raise ValueError(
+                f'Unknown log level name: {level!r}, expected one of {", ".join(LOG_LEVELS)}') from None
+    raise ValueError(
+        f'Log level must be a name or an int, got {type(level).__name__}: {level!r}')
+
+
 class CaptureBackend:
     def __init__(self, parent=None):
         """
@@ -340,6 +366,61 @@ class CaptureBackend:
         """
         return ''.join(self._event_text(event) for event in self.logs)
 
+    def count(self, level=None):
+        """
+        Number of captured entries at or above a level.
+
+        Args:
+            level (str | int): Lowest level to count, by name or number.
+                Defaults to None, every entry
+
+        Returns:
+            int: Number of entries whose level is at or above `level`
+
+        Raises:
+            ValueError: If `level` is neither a number nor a known level name
+        """
+        if level is None:
+            return len(self.logs)
+        lowest = _resolve_level(level)
+        return sum(1 for log in self.logs if LOG_LEVELS.get(log.get('l'), 0) >= lowest)
+
+    def count_info(self):
+        """
+        Number of captured entries at INFO or above.
+
+        Returns:
+            int: Same as `count('INFO')`, the level of most lines
+        """
+        return self.count('INFO')
+
+    def count_warning(self):
+        """
+        Number of captured entries at WARNING or above.
+
+        Returns:
+            int: Same as `count('WARNING')`, errors and criticals are included
+        """
+        return self.count('WARNING')
+
+    def count_error(self):
+        """
+        Number of captured entries at ERROR or above.
+
+        Returns:
+            int: Same as `count('ERROR')`, criticals are included
+        """
+        return self.count('ERROR')
+
+    def count_critical(self):
+        """
+        Number of captured entries at CRITICAL, the highest level.
+
+        Returns:
+            int: Same as `count('CRITICAL')`
+        """
+        return self.count('CRITICAL')
+
     @staticmethod
     def _event_text(event):
         """
@@ -396,6 +477,58 @@ class CaptureWriter:
             str: Log text, see `CaptureBackend.concat()`
         """
         return self.backend.concat()
+
+    def count(self, level=None):
+        """
+        Number of captured entries at or above a level.
+
+        Args:
+            level (str | int): Lowest level to count, by name or number.
+                Defaults to None, every entry
+
+        Returns:
+            int: Number of entries whose level is at or above `level`
+
+        Raises:
+            ValueError: If `level` is neither a number nor a known level name
+        """
+        return self.backend.count(level)
+
+    def count_info(self):
+        """
+        Number of captured entries at INFO or above.
+
+        Returns:
+            int: Same as `count('INFO')`, the level of most lines
+        """
+        return self.backend.count_info()
+
+    def count_warning(self):
+        """
+        Number of captured entries at WARNING or above.
+
+        Returns:
+            int: Same as `count('WARNING')`, errors and criticals are included
+        """
+        return self.backend.count_warning()
+
+    def count_error(self):
+        """
+        Number of captured entries at ERROR or above.
+
+        Returns:
+            int: Same as `count('ERROR')`, criticals are included
+        """
+        return self.backend.count_error()
+
+    def count_critical(self):
+        """
+        Number of captured entries at CRITICAL, the highest level.
+
+        Returns:
+            int: Same as `count('CRITICAL')`
+        """
+        return self.backend.count_critical()
 
     def clear(self):
         self.stdout.logs.clear()
