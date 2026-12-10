@@ -5,7 +5,9 @@ The unit tests drive the matching rules with a fake connection table; these use
 the socket table of the machine, which is the thing the module is meant to read.
 Every socket is created by the test itself, so the tests need no privilege and
 do not depend on what else runs on the machine: a port is taken from the os,
-bound, and the answer is asked for that port only.
+bound, and the answer is asked for that port only. Every case names the protocol
+it created: a tcp port and a udp port of the same number are two unrelated
+sockets, and another process of the machine may hold the other one.
 
 The last case spawns a child process that holds a listener, which is the shape
 of the real use: the process that owns the port is not the process that asks.
@@ -81,20 +83,20 @@ class TestIterListeningPidOnThisProcess:
 
     def test_reports_the_owner_of_a_tcp_listener(self, sockets):
         listener = sockets()
-        assert list(iter_listening_pid('127.0.0.1:%s' % port_of(listener))) == [os.getpid()]
+        assert list(iter_listening_pid('127.0.0.1:%s' % port_of(listener), kind='tcp')) == [os.getpid()]
 
     def test_reports_the_owner_of_a_udp_socket(self, sockets):
         sock = sockets(type=socket.SOCK_DGRAM)
-        assert list(iter_listening_pid('127.0.0.1:%s' % port_of(sock))) == [os.getpid()]
+        assert list(iter_listening_pid('127.0.0.1:%s' % port_of(sock), kind='udp')) == [os.getpid()]
 
     def test_reports_the_owner_of_a_wildcard_listener(self, sockets):
         """A listener of 0.0.0.0 answers on 127.0.0.1 as well"""
         listener = sockets(address='0.0.0.0')
-        assert list(iter_listening_pid('127.0.0.1:%s' % port_of(listener))) == [os.getpid()]
+        assert list(iter_listening_pid('127.0.0.1:%s' % port_of(listener), kind='tcp')) == [os.getpid()]
 
     def test_reports_the_owner_of_a_wildcard_udp_socket(self, sockets):
         sock = sockets(type=socket.SOCK_DGRAM, address='0.0.0.0')
-        assert list(iter_listening_pid('127.0.0.1:%s' % port_of(sock))) == [os.getpid()]
+        assert list(iter_listening_pid('127.0.0.1:%s' % port_of(sock), kind='udp')) == [os.getpid()]
 
     def test_accepts_the_bracketed_ipv6_form(self, sockets):
         try:
@@ -102,14 +104,14 @@ class TestIterListeningPidOnThisProcess:
         except OSError as err:
             pytest.skip('this machine has no usable ipv6 loopback: %s' % err)
         address = '[::1]:%s' % port_of(listener)
-        assert list(iter_listening_pid(address)) == [os.getpid()]
+        assert list(iter_listening_pid(address, kind='tcp')) == [os.getpid()]
 
     def test_a_port_nobody_listens_on_is_empty(self, sockets):
         """The port is taken from the os and given back before the question"""
         listener = sockets()
         port = port_of(listener)
         listener.close()
-        assert list(iter_listening_pid('127.0.0.1:%s' % port)) == []
+        assert list(iter_listening_pid('127.0.0.1:%s' % port, kind='tcp')) == []
 
     def test_a_connected_client_does_not_own_the_port(self, sockets):
         """
@@ -124,7 +126,7 @@ class TestIterListeningPidOnThisProcess:
         try:
             client.connect(('127.0.0.1', port_of(listener)))
             client_port = client.getsockname()[1]
-            assert list(iter_listening_pid('127.0.0.1:%s' % client_port)) == []
+            assert list(iter_listening_pid('127.0.0.1:%s' % client_port, kind='tcp')) == []
         finally:
             client.close()
 
@@ -203,13 +205,13 @@ class TestIterListeningPidOfAnotherProcess:
     def test_reports_the_pid_of_the_owner(self, listener_child):
         """The owner is the child, not the process that asks the question"""
         _, pid, port = listener_child
-        pids = list(iter_listening_pid('127.0.0.1:%s' % port))
+        pids = list(iter_listening_pid('127.0.0.1:%s' % port, kind='tcp'))
         assert pids == [pid]
         assert os.getpid() not in pids
 
     def test_the_child_stops_owning_the_port_when_it_ends(self, listener_child):
         child, pid, port = listener_child
         address = '127.0.0.1:%s' % port
-        assert list(iter_listening_pid(address)) == [pid]
+        assert list(iter_listening_pid(address, kind='tcp')) == [pid]
         end_of(child)
-        assert list(iter_listening_pid(address)) == []
+        assert list(iter_listening_pid(address, kind='tcp')) == []
