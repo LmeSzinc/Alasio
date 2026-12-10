@@ -820,11 +820,21 @@ INFO | [ConfigMigration] ":memory:" example_mod v0 -> v1
                     "Main_Emotion['Mode'] = 'calculate_ignore'"),
         })
 
-        migrate(mod)
+        with logger.mock_capture_writer() as capture:
+            migrate(mod)
 
         # the model of the row is what gets stored, an arg it does not declare
         # has no field to be written to
         assert row_value('Main', 'Emotion') == {'Mode': 'calculate_ignore'}
+        # The strict model is what catches the typo: the chain tail validates the
+        # row it is about to store, and the unknown arg is named there. Without it
+        # the arg would be dropped with no record of it
+        assert capture.concat() == """\
+INFO | [ConfigMigration] ":memory:" example_mod v1 update_typo: add Main.Emotion.Mod='calculate'
+INFO | [ConfigMigration] ":memory:" example_mod v1 update_typo: set Main.Emotion.Mode='calculate_ignore'
+WARNING | Config data inconsistent at ":memory:" Main.Emotion: Object contains unknown field `Mod`
+INFO | [ConfigMigration] ":memory:" example_mod v0 -> v1
+"""
 
     def test_a_function_whose_arguments_do_not_match_the_index_is_skipped(self, monkeypatch, mod):
         write_mod()

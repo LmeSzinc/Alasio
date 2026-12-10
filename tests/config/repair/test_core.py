@@ -1318,7 +1318,9 @@ class TestConfigRepair(RepairTestBase):
 
     def test_broken_row_is_repaired_valid_row_kept_leftover_removed(self, example_mod):
         """A repair pass leaves a row it has no error for alone"""
-        valid = msgpack_encode({'Enable': True, 'NextRun': NOW})
+        # Fields the model declares, stored the way a writer writes them: only
+        # the args that are not at their default
+        valid = msgpack_encode({'Name': '13-4', 'Mode': 'hard'})
         self.put('Main', 'Scheduler', GARBAGE)
         self.put('Main', 'Campaign', valid)
         # No task declares this group any more
@@ -1327,7 +1329,8 @@ class TestConfigRepair(RepairTestBase):
         report = ConfigRepair(example_mod, CONFIG_NAME, compact=False).run()
 
         assert (report.scanned, report.checked) == (3, 2)
-        assert (report.repaired, report.removed) == (1, 1)
+        # The valid row is not rewritten, so nothing was compacted
+        assert (report.repaired, report.compacted, report.removed) == (1, 0, 1)
         assert (report.failed, report.skipped, report.replanned) == (0, 0, 0)
         # The unreadable row becomes the model the task declares for it
         assert self.get('Main', 'Scheduler') == msgpack_encode(
