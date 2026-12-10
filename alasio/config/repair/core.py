@@ -228,9 +228,8 @@ class ConfigRepair:
             config_name (str): Config database name.
             clean (bool): True to delete the rows the mod no longer declares.
             compact (bool): True to rewrite a valid row stored the way an older
-                model wrote it. A caller whose rows are about to be read right
-                now (a worker starting a task) turns it off: those rows are not
-                broken, and rewriting them would take the write lock.
+                model wrote it, i.e. to drop a deleted arg and an entry restating
+                a default.
         """
         self.mod = mod
         self.config_name = config_name

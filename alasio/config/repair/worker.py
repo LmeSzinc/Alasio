@@ -18,13 +18,14 @@ nothing a task does, and the process is not worth the extra lock on every task
 switch. The one pass covers every row of the config, not the groups of the task
 it happened to start with.
 
-The pass runs with ``compact=False``. A worker needs the rows it reads to be
-valid; rewriting a row that only differs in the bytes a writer would produce
-(a deleted arg, an entry restating a default) is the job of the background
-sweep, because doing it here would take the write lock on a task start for a
-row no reader can observe differently. The pass also never deletes: the worker
-hands over a snapshot of the rows it read, and telling a leftover from a live
-row needs a full table scan, which is the sweep's second job.
+The pass runs with ``compact=True``, the same repair and compaction as the
+background sweep: an older row is rewritten into the bytes this model writes at
+the first task start of the process, instead of waiting for the sweep. Writing
+it back changes no value a reader sees, and a row that is already stored the
+way its model writes it produces no plan, so a clean config takes no lock and
+pays only one decode per row in the background. The pass never deletes: the
+worker hands over a snapshot of the rows it read, and telling a leftover from a
+live row needs a full table scan, which is the sweep's job.
 """
 from threading import Lock, Thread
 
@@ -40,7 +41,9 @@ class WorkerRepair:
     the pass never queries the table to find the rows: the worker read them to
     bind its groups anyway. A row that is already stored the way its model
     writes it needs no lock at all, so a clean config costs one decode per row
-    in the background and nothing else.
+    in the background and nothing else. A row that is not is written back once,
+    at the first task start of the process: a later task start hands over
+    nothing, so the same process never writes a row twice.
 
     Nothing of the snapshot stays here: the thread is dropped when it ends, and
     a second task start does not hand the rows over again.
@@ -166,7 +169,7 @@ class WorkerRepair:
         """
         try:
             repair = ConfigRepair(
-                self.mod, self.config_name, clean=False, compact=False).run(rows=rows)
+                self.mod, self.config_name, clean=False, compact=True).run(rows=rows)
         except Exception as e:
             logger.warning(f'Config data repair failed at "{self.config_name}": {e}')
             return

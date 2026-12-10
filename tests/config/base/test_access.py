@@ -663,9 +663,11 @@ class TestRepairAtTaskStart:
     The values a task holds are the ones a pass writes, so the repair runs in a
     thread beside the task instead of holding its start. It validates every row
     of the config from the snapshot the worker already read, writes back what a
-    reader would fall back on, and never deletes or compacts: those are the
-    jobs of the background sweep. One pass per process is enough: a later task
-    start reads the same fallback value the read path already gives it.
+    reader would fall back on, and compacts a valid row stored the way an older
+    model wrote it. It never deletes: telling a leftover from a live row needs a
+    full table scan, which is the job of the background sweep. One pass per
+    process is enough: a later task start reads the same value the read path
+    already gives it.
 
     The pass starts only when the scheduler asks for it explicitly, so binding
     a task and constructing a config are read only; the worker itself is built
@@ -741,17 +743,39 @@ class TestRepairAtTaskStart:
         ]
         assert writes == []
 
-    def test_an_older_row_is_not_compacted(self, config):
-        """An entry the model does not declare is the sweep's job, not the task's"""
+    def test_an_older_row_is_compacted_at_task_start(self, config):
+        """A row an older model wrote is rewritten once, beside the task start"""
         stored = msgpack_encode({'Enable': True, 'NoSuchArg': 9})
         self.put('Main', 'Scheduler', stored)
+        statements = []
+        with self.table().cursor() as c:
+            # The cursor goes back to the pool before the pass runs: an
+            # in-memory database exists once per connection
+            c.connection.set_trace_callback(statements.append)
+            conn = c.connection
+        try:
+            # The bind itself resolves the models of every group of the task,
+            # and this mod is not importable as a package here: its warnings are
+            # not about the pass, which is the only thing captured
+            config.init_task('Main')
+            with logger.mock_capture_writer() as capture:
+                config.request_repair()
+                self.wait(config)
+        finally:
+            conn.set_trace_callback(None)
 
-        config.init_task('Main')
-        config.request_repair()
-        self.wait(config)
-
+        # The value a reader sees is unchanged, only the bytes are rewritten
         assert config.Scheduler.Enable is True
-        assert self.get('Main', 'Scheduler') == stored
+        assert self.get('Main', 'Scheduler') == msgpack_encode({'Enable': True})
+        writes = [
+            sql for sql in statements
+            if sql.lstrip().upper().startswith(('UPDATE', 'DELETE'))
+        ]
+        assert len(writes) == 1
+        assert writes[0].lstrip().upper().startswith('UPDATE')
+        assert capture.concat() == """\
+INFO | Config data compacted at ":memory:" Main.Scheduler
+"""
 
     def test_a_row_without_defaults_is_left_alone(self, config, monkeypatch):
         """The model cannot build a value, so there is nothing to write"""
