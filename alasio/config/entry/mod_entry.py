@@ -466,7 +466,7 @@ class ModEntry:
             self._data = _parse(atomic_read_bytes(self.file), source_name=self.file)
         return self._data
 
-    @cached_property
+    @property
     def name(self):
         """
         Returns:
