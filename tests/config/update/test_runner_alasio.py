@@ -77,9 +77,9 @@ class TestAlasioChain:
         # the mod are written against the rows alasio produces
         assert capture.concat() == """\
 INFO | [ConfigMigration] ":memory:" alasio v1 update_alasio: set Main.Emotion.Mode='calculate_ignore'
-INFO | [ConfigMigration] ":memory:" v1 update_mod: add Main.Submarine.Mode='hunt_only'
-INFO | [ConfigMigration] ":memory:" alasio 0 -> 1
-INFO | [ConfigMigration] ":memory:" 0 -> 1
+INFO | [ConfigMigration] ":memory:" example_mod v1 update_mod: add Main.Submarine.Mode='hunt_only'
+INFO | [ConfigMigration] ":memory:" alasio v0 -> v1
+INFO | [ConfigMigration] ":memory:" example_mod v0 -> v1
 """
         assert result.status == 'migrated'
         assert result.from_version == 0
@@ -131,7 +131,7 @@ INFO | [ConfigMigration] ":memory:" 0 -> 1
 
         assert capture.concat() == """\
 INFO | [ConfigMigration] ":memory:" alasio v1 update_alasio: set Main.Emotion.Mode='calculate_ignore'
-INFO | [ConfigMigration] ":memory:" alasio 0 -> 1
+INFO | [ConfigMigration] ":memory:" alasio v0 -> v1
 """
         assert result.status == 'migrated'
         assert result.from_version == 3
@@ -157,7 +157,7 @@ INFO | [ConfigMigration] ":memory:" alasio 0 -> 1
 
         assert capture.concat() == """\
 INFO | [ConfigMigration] ":memory:" alasio v1 update_alasio: set Main.Emotion.Mode='calculate_ignore'
-INFO | [ConfigMigration] ":memory:" alasio 0 -> 1
+INFO | [ConfigMigration] ":memory:" alasio v0 -> v1
 """
         assert result.status == 'migrated'
         assert result.from_version == 0
@@ -263,8 +263,8 @@ WARNING | [ConfigMigration] ":memory:" is left as it is: the chain of alasio did
         # the index of alasio is missing in the installation, which is no
         # report: the chain of the mod runs as it did before
         assert capture.concat() == """\
-INFO | [ConfigMigration] ":memory:" v1 update_main_emotion: set Main.Emotion.Mode='calculate_ignore'
-INFO | [ConfigMigration] ":memory:" 0 -> 3
+INFO | [ConfigMigration] ":memory:" example_mod v1 update_main_emotion: set Main.Emotion.Mode='calculate_ignore'
+INFO | [ConfigMigration] ":memory:" example_mod v0 -> v3
 """
         assert result.status == 'migrated'
 

@@ -44,12 +44,12 @@ class TestShippedChain:
             result = migrate(mod)
 
         assert capture.concat() == """\
-INFO | [ConfigMigration] ":memory:" v1 update_main_emotion: set Main.Emotion.Mode='calculate_ignore'
-INFO | [ConfigMigration] ":memory:" v2 update_opsi_general: set OpsiGeneral.OpsiGeneral.OilLimit=500
-INFO | [ConfigMigration] ":memory:" v2 update_main_stop_condition: set Main.StopCondition.RunCount=0
-INFO | [ConfigMigration] ":memory:" v3 update_main_submarine: set Main.Submarine.DistanceToBoss='1_grid_to_boss'
-INFO | [ConfigMigration] ":memory:" v3 update_main_enemy_priority: del Main.EnemyPriority.EnemyScaleBalanceWeight
-INFO | [ConfigMigration] ":memory:" 0 -> 3
+INFO | [ConfigMigration] ":memory:" example_mod v1 update_main_emotion: set Main.Emotion.Mode='calculate_ignore'
+INFO | [ConfigMigration] ":memory:" example_mod v2 update_opsi_general: set OpsiGeneral.OpsiGeneral.OilLimit=500
+INFO | [ConfigMigration] ":memory:" example_mod v2 update_main_stop_condition: set Main.StopCondition.RunCount=0
+INFO | [ConfigMigration] ":memory:" example_mod v3 update_main_submarine: set Main.Submarine.DistanceToBoss='1_grid_to_boss'
+INFO | [ConfigMigration] ":memory:" example_mod v3 update_main_enemy_priority: del Main.EnemyPriority.EnemyScaleBalanceWeight
+INFO | [ConfigMigration] ":memory:" example_mod v0 -> v3
 """
         assert result.status == 'migrated'
         assert result.from_version == 0
@@ -102,9 +102,9 @@ INFO | [ConfigMigration] ":memory:" 0 -> 3
             result = migrate(mod)
 
         assert capture.concat() == """\
-INFO | [ConfigMigration] ":memory:" v2 update_opsi_general: set OpsiGeneral.OpsiGeneral.OilLimit=500
-INFO | [ConfigMigration] ":memory:" v2 update_main_stop_condition: set Main.StopCondition.RunCount=0
-INFO | [ConfigMigration] ":memory:" 1 -> 3
+INFO | [ConfigMigration] ":memory:" example_mod v2 update_opsi_general: set OpsiGeneral.OpsiGeneral.OilLimit=500
+INFO | [ConfigMigration] ":memory:" example_mod v2 update_main_stop_condition: set Main.StopCondition.RunCount=0
+INFO | [ConfigMigration] ":memory:" example_mod v1 -> v3
 """
         assert result.from_version == 1
         assert result.to_version == 3
@@ -123,7 +123,7 @@ INFO | [ConfigMigration] ":memory:" 1 -> 3
             result = migrate(mod)
 
         assert capture.concat() == """\
-INFO | [ConfigMigration] ":memory:" 0 -> 1
+INFO | [ConfigMigration] ":memory:" example_mod v0 -> v1
 """
         assert result.versions == (1,)
         assert read_version().version == 1
@@ -225,9 +225,9 @@ class TestChainIndex:
 
         assert capture.concat() == """\
 WARNING | Config update v2 of "example_mod" is not in the index, skipped
-INFO | [ConfigMigration] ":memory:" v1 update_mode: set Main.Emotion.Mode='calculate_ignore'
-INFO | [ConfigMigration] ":memory:" v3 update_oil: add Main.StopCondition.OilLimit=2000
-INFO | [ConfigMigration] ":memory:" 0 -> 3
+INFO | [ConfigMigration] ":memory:" example_mod v1 update_mode: set Main.Emotion.Mode='calculate_ignore'
+INFO | [ConfigMigration] ":memory:" example_mod v3 update_oil: add Main.StopCondition.OilLimit=2000
+INFO | [ConfigMigration] ":memory:" example_mod v0 -> v3
 """
         assert result.versions == (1, 3)
         assert result.to_version == 3
@@ -248,8 +248,8 @@ INFO | [ConfigMigration] ":memory:" 0 -> 3
 
         assert capture.concat() == """\
 WARNING | Config update v1 ("_update/v1.py") cannot load: ImportError: file "v1.py" cannot be loaded
-INFO | [ConfigMigration] ":memory:" v2 update_mode: set Main.Emotion.Mode='calculate_ignore'
-INFO | [ConfigMigration] ":memory:" 0 -> 2
+INFO | [ConfigMigration] ":memory:" example_mod v2 update_mode: set Main.Emotion.Mode='calculate_ignore'
+INFO | [ConfigMigration] ":memory:" example_mod v0 -> v2
 """
         assert result.versions == (2,)
         assert row_value('Main', 'Emotion') == {'Mode': 'calculate_ignore'}
@@ -291,8 +291,8 @@ WARNING | [ConfigMigration] ":memory:" is left at version 0: no update file coul
         assert capture.concat() == """\
 WARNING | Config update v2 ("_update/v2.py") cannot load: ImportError: file "v2.py" cannot be loaded
 WARNING | Config update v3 ("_update/v3.py") cannot load: ImportError: file "v3.py" cannot be loaded
-INFO | [ConfigMigration] ":memory:" v1 update_mode: set Main.Emotion.Mode='calculate_ignore'
-INFO | [ConfigMigration] ":memory:" 0 -> 1
+INFO | [ConfigMigration] ":memory:" example_mod v1 update_mode: set Main.Emotion.Mode='calculate_ignore'
+INFO | [ConfigMigration] ":memory:" example_mod v0 -> v1
 """
         assert result.versions == (1,)
         assert result.to_version == 1
@@ -333,8 +333,8 @@ INFO | [ConfigMigration] ":memory:" 0 -> 1
 
         assert capture.concat() == """\
 WARNING | Config update index of "example_mod": invalid version "one", skipped
-INFO | [ConfigMigration] ":memory:" v1 update_mode: set Main.Emotion.Mode='calculate_ignore'
-INFO | [ConfigMigration] ":memory:" 0 -> 1
+INFO | [ConfigMigration] ":memory:" example_mod v1 update_mode: set Main.Emotion.Mode='calculate_ignore'
+INFO | [ConfigMigration] ":memory:" example_mod v0 -> v1
 """
         assert result.versions == (1,)
         assert row_value('Main', 'Emotion') == {'Mode': 'calculate_ignore'}
@@ -358,8 +358,8 @@ INFO | [ConfigMigration] ":memory:" 0 -> 1
 
         assert capture.concat() == """\
 WARNING | Config update index of "example_mod": duplicate version 1, skipped
-INFO | [ConfigMigration] ":memory:" v1 update_mode: set Main.Emotion.Mode='calculate_ignore'
-INFO | [ConfigMigration] ":memory:" 0 -> 1
+INFO | [ConfigMigration] ":memory:" example_mod v1 update_mode: set Main.Emotion.Mode='calculate_ignore'
+INFO | [ConfigMigration] ":memory:" example_mod v0 -> v1
 """
         assert result.versions == (1,)
         assert row_value('Main', 'Emotion') == {'Mode': 'calculate_ignore'}
@@ -401,8 +401,8 @@ class TestInPlace:
             result = migrate(mod)
 
         assert capture.concat() == """\
-INFO | [ConfigMigration] ":memory:" v1 update_distance: add Main.Submarine.DistanceToBoss='1_grid_to_boss'
-INFO | [ConfigMigration] ":memory:" 0 -> 1
+INFO | [ConfigMigration] ":memory:" example_mod v1 update_distance: add Main.Submarine.DistanceToBoss='1_grid_to_boss'
+INFO | [ConfigMigration] ":memory:" example_mod v0 -> v1
 """
         assert row_value('Main', 'Submarine') == {
             'Fleet': 2,
@@ -483,8 +483,8 @@ INFO | [ConfigMigration] ":memory:" 0 -> 1
             result = migrate(mod)
 
         assert capture.concat() == """\
-INFO | [ConfigMigration] ":memory:" v1 update_clear: del Main.EnemyPriority.EnemyScaleBalanceWeight
-INFO | [ConfigMigration] ":memory:" 0 -> 1
+INFO | [ConfigMigration] ":memory:" example_mod v1 update_clear: del Main.EnemyPriority.EnemyScaleBalanceWeight
+INFO | [ConfigMigration] ":memory:" example_mod v0 -> v1
 """
         # the row is not deleted: the empty map is what every reader treats as
         # every arg at its default
@@ -502,7 +502,7 @@ INFO | [ConfigMigration] ":memory:" 0 -> 1
             result = migrate(mod)
 
         assert capture.concat() == """\
-INFO | [ConfigMigration] ":memory:" 0 -> 1
+INFO | [ConfigMigration] ":memory:" example_mod v0 -> v1
 """
         # a row that never existed and stays empty is the row a reader already
         # falls back to
@@ -621,9 +621,9 @@ class TestOneVersionManyFunctions:
             result = migrate(mod)
 
         assert capture.concat() == """\
-INFO | [ConfigMigration] ":memory:" v1 update_emotion: set Main.Emotion.Mode='calculate_ignore'
-INFO | [ConfigMigration] ":memory:" v1 update_submarine: add Main.Submarine.Mode='hunt_only'
-INFO | [ConfigMigration] ":memory:" 0 -> 1
+INFO | [ConfigMigration] ":memory:" example_mod v1 update_emotion: set Main.Emotion.Mode='calculate_ignore'
+INFO | [ConfigMigration] ":memory:" example_mod v1 update_submarine: add Main.Submarine.Mode='hunt_only'
+INFO | [ConfigMigration] ":memory:" example_mod v0 -> v1
 """
         # the entry order of the index is the order of the functions
         assert events == ['emotion', 'submarine']
@@ -685,8 +685,8 @@ INFO | [ConfigMigration] ":memory:" 0 -> 1
 
         assert capture.concat() == """\
 WARNING | _update/v1.py: update_bad() raised: ValueError: boom
-INFO | [ConfigMigration] ":memory:" v1 update_good: add Main.Submarine.Mode='hunt_only'
-WARNING | [ConfigMigration] ":memory:" v1: failed
+INFO | [ConfigMigration] ":memory:" example_mod v1 update_good: add Main.Submarine.Mode='hunt_only'
+WARNING | [ConfigMigration] ":memory:" example_mod v1: failed
 WARNING | [ConfigMigration] ":memory:" is left at version 0: no update file could run
 """
         # the failed function only fails its version: the next function of the
@@ -715,9 +715,9 @@ class TestChangeLog:
             result = migrate(mod)
 
         assert capture.concat() == """\
-INFO | [ConfigMigration] ":memory:" v1 update_nested: set Legacy.Retirement.Nested.Enable=True
+INFO | [ConfigMigration] ":memory:" example_mod v1 update_nested: set Legacy.Retirement.Nested.Enable=True
 WARNING | Legacy.Retirement has no model, the row is stored the way the update wrote it
-INFO | [ConfigMigration] ":memory:" 0 -> 1
+INFO | [ConfigMigration] ":memory:" example_mod v0 -> v1
 """
         assert result.rows_written == 1
         # the sibling of the nested value is untouched
@@ -738,9 +738,9 @@ INFO | [ConfigMigration] ":memory:" 0 -> 1
         # the patch walk visits the keys of a level in the order of a set, the
         # log sorts them so the same change writes the same lines
         assert capture.concat() == """\
-INFO | [ConfigMigration] ":memory:" v1 update_both: add Main.Submarine.DistanceToBoss='1_grid_to_boss'
-INFO | [ConfigMigration] ":memory:" v1 update_both: set Main.Submarine.Mode='hunt_only'
-INFO | [ConfigMigration] ":memory:" 0 -> 1
+INFO | [ConfigMigration] ":memory:" example_mod v1 update_both: add Main.Submarine.DistanceToBoss='1_grid_to_boss'
+INFO | [ConfigMigration] ":memory:" example_mod v1 update_both: set Main.Submarine.Mode='hunt_only'
+INFO | [ConfigMigration] ":memory:" example_mod v0 -> v1
 """
         assert result.rows_written == 1
 
@@ -756,9 +756,9 @@ INFO | [ConfigMigration] ":memory:" 0 -> 1
             result = migrate(mod)
 
         assert capture.concat() == """\
-INFO | [ConfigMigration] ":memory:" v1 update_key: set Legacy.Retirement.1='new'
+INFO | [ConfigMigration] ":memory:" example_mod v1 update_key: set Legacy.Retirement.1='new'
 WARNING | Legacy.Retirement has no model, the row is stored the way the update wrote it
-INFO | [ConfigMigration] ":memory:" 0 -> 1
+INFO | [ConfigMigration] ":memory:" example_mod v0 -> v1
 """
         assert result.rows_written == 1
 
@@ -785,8 +785,8 @@ class TestLenient:
 
         assert capture.concat() == """\
 WARNING | _update/v1.py: update_bad() returned dict, the value is ignored
-INFO | [ConfigMigration] ":memory:" v1 update_bad: set Main.Emotion.Mode='calculate_ignore'
-INFO | [ConfigMigration] ":memory:" 0 -> 1
+INFO | [ConfigMigration] ":memory:" example_mod v1 update_bad: set Main.Emotion.Mode='calculate_ignore'
+INFO | [ConfigMigration] ":memory:" example_mod v0 -> v1
 """
         assert result.status == 'migrated'
         assert row_value('Main', 'Emotion') == {'Mode': 'calculate_ignore'}
@@ -804,9 +804,9 @@ INFO | [ConfigMigration] ":memory:" 0 -> 1
             result = migrate(mod)
 
         assert capture.concat() == """\
-INFO | [ConfigMigration] ":memory:" v1 update_ghost: add Main.Ghost.Mode='ghost'
+INFO | [ConfigMigration] ":memory:" example_mod v1 update_ghost: add Main.Ghost.Mode='ghost'
 WARNING | Main.Ghost has no model, the row is stored the way the update wrote it
-INFO | [ConfigMigration] ":memory:" 0 -> 1
+INFO | [ConfigMigration] ":memory:" example_mod v0 -> v1
 """
         assert result.status == 'migrated'
         assert row_value('Main', 'Ghost') == {'Mode': 'ghost'}
@@ -844,9 +844,9 @@ INFO | [ConfigMigration] ":memory:" 0 -> 1
 
         assert capture.concat() == f"""\
 WARNING | _update/v1.py: update_one() was not run, TypeError: {TYPE_ERROR}
-WARNING | [ConfigMigration] ":memory:" v1: failed
-INFO | [ConfigMigration] ":memory:" v2 update_mode: set Main.Emotion.Mode='calculate_ignore'
-INFO | [ConfigMigration] ":memory:" 0 -> 2
+WARNING | [ConfigMigration] ":memory:" example_mod v1: failed
+INFO | [ConfigMigration] ":memory:" example_mod v2 update_mode: set Main.Emotion.Mode='calculate_ignore'
+INFO | [ConfigMigration] ":memory:" example_mod v0 -> v2
 """
         assert result.versions == (2,)
         assert result.to_version == 2
@@ -870,11 +870,11 @@ INFO | [ConfigMigration] ":memory:" 0 -> 2
             result = migrate(mod)
 
         assert capture.concat() == """\
-INFO | [ConfigMigration] ":memory:" v1 update_one: set Main.StopCondition.OilLimit=2000
+INFO | [ConfigMigration] ":memory:" example_mod v1 update_one: set Main.StopCondition.OilLimit=2000
 WARNING | _update/v2.py: update_two() raised: ValueError: boom
-INFO | [ConfigMigration] ":memory:" v2 update_two: add Main.StopCondition.RunCount=5
-WARNING | [ConfigMigration] ":memory:" v2: failed
-INFO | [ConfigMigration] ":memory:" 0 -> 1
+INFO | [ConfigMigration] ":memory:" example_mod v2 update_two: add Main.StopCondition.RunCount=5
+WARNING | [ConfigMigration] ":memory:" example_mod v2: failed
+INFO | [ConfigMigration] ":memory:" example_mod v0 -> v1
 """
         assert result.versions == (1,)
         assert result.to_version == 1
@@ -895,7 +895,7 @@ INFO | [ConfigMigration] ":memory:" 0 -> 1
 
         assert capture.concat() == """\
 WARNING | _update/v1.py: no function "update_missing", the entry is skipped
-WARNING | [ConfigMigration] ":memory:" v1: failed
+WARNING | [ConfigMigration] ":memory:" example_mod v1: failed
 WARNING | [ConfigMigration] ":memory:" is left at version 0: no update file could run
 """
         assert result.status == 'skipped'
@@ -918,7 +918,7 @@ WARNING | [ConfigMigration] ":memory:" is left at version 0: no update file coul
 
         assert capture.concat() == """\
 WARNING | _update/v1.py: update_async() returned coroutine, the value is ignored
-INFO | [ConfigMigration] ":memory:" 0 -> 1
+INFO | [ConfigMigration] ":memory:" example_mod v0 -> v1
 """
         assert result.status == 'migrated'
         assert row_value('Main', 'Emotion') == {'Mode': 'ignore'}
@@ -941,7 +941,7 @@ class TestData:
 
         assert capture.concat() == f"""\
 WARNING | Main.Emotion is stored as an unreadable value, read as an empty row: {DECODE_ERROR}
-INFO | [ConfigMigration] ":memory:" 0 -> 1
+INFO | [ConfigMigration] ":memory:" example_mod v0 -> v1
 """
         assert result.status == 'migrated'
         # the value no reader could use is read as an empty row, and the row of
@@ -962,8 +962,8 @@ INFO | [ConfigMigration] ":memory:" 0 -> 1
 
         assert capture.concat() == f"""\
 WARNING | Main.Emotion is stored as an unreadable value, read as an empty row: {DECODE_ERROR}
-INFO | [ConfigMigration] ":memory:" v1 update_mode: add Main.Emotion.Mode='calculate_ignore'
-INFO | [ConfigMigration] ":memory:" 0 -> 1
+INFO | [ConfigMigration] ":memory:" example_mod v1 update_mode: add Main.Emotion.Mode='calculate_ignore'
+INFO | [ConfigMigration] ":memory:" example_mod v0 -> v1
 """
         assert result.status == 'migrated'
         assert row_value('Main', 'Emotion') == {'Mode': 'calculate_ignore'}
@@ -981,8 +981,8 @@ INFO | [ConfigMigration] ":memory:" 0 -> 1
             result = migrate(mod)
 
         assert capture.concat() == """\
-INFO | [ConfigMigration] ":memory:" v1 update_mode: set Main.Emotion.Mode='calculate_ignore'
-INFO | [ConfigMigration] ":memory:" 0 -> 1
+INFO | [ConfigMigration] ":memory:" example_mod v1 update_mode: set Main.Emotion.Mode='calculate_ignore'
+INFO | [ConfigMigration] ":memory:" example_mod v0 -> v1
 """
         assert result.status == 'migrated'
         assert read_row('General', 'Retirement').value == b'not msgpack'
@@ -1001,9 +1001,9 @@ INFO | [ConfigMigration] ":memory:" 0 -> 1
             result = migrate(mod)
 
         assert capture.concat() == """\
-INFO | [ConfigMigration] ":memory:" v1 update_legacy: set Legacy.Retirement.RetireMode='enhance'
+INFO | [ConfigMigration] ":memory:" example_mod v1 update_legacy: set Legacy.Retirement.RetireMode='enhance'
 WARNING | Legacy.Retirement has no model, the row is stored the way the update wrote it
-INFO | [ConfigMigration] ":memory:" 0 -> 1
+INFO | [ConfigMigration] ":memory:" example_mod v0 -> v1
 """
         assert result.status == 'migrated'
         assert row_value('Legacy', 'Retirement') == {'RetireMode': 'enhance'}
@@ -1021,8 +1021,8 @@ INFO | [ConfigMigration] ":memory:" 0 -> 1
             result = migrate(mod)
 
         assert capture.concat() == """\
-INFO | [ConfigMigration] ":memory:" v1 update_legacy: del Legacy.Retirement.RetireMode
-INFO | [ConfigMigration] ":memory:" 0 -> 1
+INFO | [ConfigMigration] ":memory:" example_mod v1 update_legacy: del Legacy.Retirement.RetireMode
+INFO | [ConfigMigration] ":memory:" example_mod v0 -> v1
 """
         # an undeclared row is still a row: clearing it stores the empty map
         assert read_row('Legacy', 'Retirement').value == b'\x80'
@@ -1056,7 +1056,7 @@ INFO | [ConfigMigration] ":memory:" 0 -> 1
 
         assert capture.concat() == """\
 WARNING | Config data inconsistent at ":memory:" Main.StopCondition: Expected `int`, got `str` - at `$.RunCount`
-INFO | [ConfigMigration] ":memory:" 0 -> 1
+INFO | [ConfigMigration] ":memory:" example_mod v0 -> v1
 """
         assert result.status == 'migrated'
         assert result.rows_written == 1
@@ -1077,9 +1077,9 @@ INFO | [ConfigMigration] ":memory:" 0 -> 1
             result = migrate(mod)
 
         assert capture.concat() == """\
-INFO | [ConfigMigration] ":memory:" v1 update_oil: set OpsiGeneral.OpsiGeneral.OilLimit=0
+INFO | [ConfigMigration] ":memory:" example_mod v1 update_oil: set OpsiGeneral.OpsiGeneral.OilLimit=0
 WARNING | Config data inconsistent at ":memory:" OpsiGeneral.OpsiGeneral: Expected `int` >= 500 - at `$.OilLimit`
-INFO | [ConfigMigration] ":memory:" 0 -> 1
+INFO | [ConfigMigration] ":memory:" example_mod v0 -> v1
 """
         assert result.status == 'migrated'
         assert read_version().version == 1
@@ -1209,8 +1209,8 @@ class TestOwnership:
             result = migrate(mod)
 
         assert capture.concat() == """\
-INFO | [ConfigMigration] ":memory:" v1 update_main_emotion: set Main.Emotion.Mode='calculate_ignore'
-INFO | [ConfigMigration] ":memory:" 0 -> 3
+INFO | [ConfigMigration] ":memory:" example_mod v1 update_main_emotion: set Main.Emotion.Mode='calculate_ignore'
+INFO | [ConfigMigration] ":memory:" example_mod v0 -> v3
 """
         assert result.status == 'migrated'
         assert result.from_version == 0
@@ -1286,8 +1286,8 @@ class TestOldConfig:
             result = migrate(mod)
 
         assert capture.concat() == """\
-INFO | [ConfigMigration] ":memory:" v1 update_main_emotion: set Main.Emotion.Mode='calculate_ignore'
-INFO | [ConfigMigration] ":memory:" 0 -> 3
+INFO | [ConfigMigration] ":memory:" example_mod v1 update_main_emotion: set Main.Emotion.Mode='calculate_ignore'
+INFO | [ConfigMigration] ":memory:" example_mod v0 -> v3
 """
         assert result.status == 'migrated'
         assert result.from_version == 0

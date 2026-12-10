@@ -178,7 +178,7 @@ class ConfigMigrator:
                 ran = []
                 if alasio_done:
                     for version, (ref, module) in chain.items():
-                        if self._run_version(f'v{version}', ref, module, values):
+                        if self._run_version(f'{self.mod.name} v{version}', ref, module, values):
                             ran.append(version)
 
                 if not ran_alasio and not ran:
@@ -203,9 +203,9 @@ class ConfigMigrator:
                 self.config_name, self.mod.name, 'skipped', started, applied, reason=error)
 
         if stamped_alasio != alasio_applied:
-            logger.info(f'[ConfigMigration] "{self.config_name}" alasio {alasio_applied} -> {stamped_alasio}')
+            logger.info(f'[ConfigMigration] "{self.config_name}" alasio v{alasio_applied} -> v{stamped_alasio}')
         if stamped != applied:
-            logger.info(f'[ConfigMigration] "{self.config_name}" {applied} -> {stamped}')
+            logger.info(f'[ConfigMigration] "{self.config_name}" {self.mod.name} v{applied} -> v{stamped}')
         if not alasio_done:
             # the rows alasio did reach are written and its version is stamped at
             # them: the next pass resumes at the next version
@@ -548,8 +548,8 @@ class ConfigMigrator:
         functions and versions still run.
 
         Args:
-            label (str): Version being run, as the log names it, e.g. "v2" or
-                "alasio v2"
+            label (str): Version being run, as the log names it, e.g.
+                "example_mod v2" or "alasio v2"
             ref (UpdateFileRef): Entry of the version in update.index.json
             module: The loaded version file
             values (dict[tuple[str, str], dict]): The rows of the chain
