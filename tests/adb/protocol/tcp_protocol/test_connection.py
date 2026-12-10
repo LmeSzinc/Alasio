@@ -283,11 +283,19 @@ class TestSendToStream:
         """A write without an OKAY times out"""
         with FakeAdbd(responder=lambda command, shell_v2: ShellReply(close=False)) as adbd:
             adbd.answer_write_okay = False
-            client = self.make_client(adbd, timeout=0.3)
+            client = self.make_client(adbd)
             try:
                 stream = self.open_cat(client)
-                with pytest.raises(AdbConnectionTimeout):
-                    client.sendto_stream(stream, b'hello')
+                # only the write is waited on with a short timeout: the handshake
+                # and the OPEN are answered by the fake adbd on a thread of a busy
+                # machine, where the patience of a real device is what is needed
+                timeout = client.timeout
+                client.timeout = 0.3
+                try:
+                    with pytest.raises(AdbConnectionTimeout):
+                        client.sendto_stream(stream, b'hello')
+                finally:
+                    client.timeout = timeout
                 stream.close()
             finally:
                 client.disconnect()
