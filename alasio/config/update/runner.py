@@ -93,14 +93,19 @@ class ConfigMigrator:
         config_name (str): Config database name.
     """
 
-    def __init__(self, mod, config_name):
+    def __init__(self, mod, config_name, on_step=None):
         """
         Args:
             mod (ModBase): The mod that owns the config.
             config_name (str): Config database name.
+            on_step (callable | None): Called after every version ran, with
+                (version, values, models). It runs under the exclusive lock, so
+                it must not read a file, the database or the network. Defaults
+                to None, the versions run without a caller observing them.
         """
         self.mod = mod
         self.config_name = config_name
+        self.on_step = on_step
         self.table = AlasioConfigTable(config_name)
         self.key_table = AlasioKeyTable(config_name)
         self._rows_written = 0
@@ -166,11 +171,11 @@ class ConfigMigrator:
                 alasio_applied = state.alasio_applied
 
                 rows, values = self._read_rows(keys, _cursor_=c)
-                ran_alasio = [
-                    version
-                    for version, (ref, module) in alasio_chain.items()
-                    if self._run_version(f'alasio v{version}', ref, module, values)
-                ]
+                ran_alasio = []
+                for version, (ref, module) in alasio_chain.items():
+                    if self._run_version(f'alasio v{version}', ref, module, values):
+                        ran_alasio.append(version)
+                    self._observe_step(version, values, models)
                 # The scripts of the mod are written against the rows alasio
                 # produces, so the chain of the mod only runs once the chain of
                 # alasio reached its target
@@ -180,6 +185,7 @@ class ConfigMigrator:
                     for version, (ref, module) in chain.items():
                         if self._run_version(f'{self.mod.name} v{version}', ref, module, values):
                             ran.append(version)
+                        self._observe_step(version, values, models)
 
                 if not ran_alasio and not ran:
                     if alasio_done:
@@ -530,6 +536,23 @@ class ConfigMigrator:
     """
     One version
     """
+
+    def _observe_step(self, version, values, models):
+        """
+        Hand the rows of one version to the observer, if a caller asked for one.
+
+        The observer runs inside the transaction and after both a version that
+        ran and one that failed: a failed function may have changed a row
+        before it raised, and that row is what the next version receives.
+
+        Args:
+            version (int): Version that just ran
+            values (dict[tuple[str, str], dict]): The rows of the chain
+            models (dict[tuple[str, str], Type[Struct] | None]): Validation
+                model of every declared row
+        """
+        if self.on_step is not None:
+            self.on_step(version, values, models)
 
     def _run_version(self, label, ref, module, values):
         """

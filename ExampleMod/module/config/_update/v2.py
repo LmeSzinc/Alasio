@@ -39,4 +39,8 @@ def update_main_stop_condition(Main_StopCondition: dict) -> None:
         Main_StopCondition (dict): Stored row of Main.StopCondition
     """
     if Main_StopCondition.get('RunCount', 0) < 0:
-        Main_StopCondition['RunCount'] = 0
+        # 0 is the default of the field: deleting the key is the stored form of
+        # the setting, and it is the row a store would keep. Writing 0 instead
+        # leaves a key that a store between two releases drops, so the next
+        # version would see a different row depending on how the user upgraded
+        Main_StopCondition.pop('RunCount', None)

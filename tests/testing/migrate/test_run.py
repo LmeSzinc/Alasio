@@ -1,0 +1,222 @@
+"""
+The shape of one run: generation, versions, role, sandbox and snapshot.
+
+The chain is the one ExampleMod ships; the tests that need another history
+declare it in memory, see ``tests.config.update.helpers.use_chain()``.
+"""
+import pytest
+
+from alasio.config.table.key import AlasioKeyTable
+from alasio.config.update.runner import ConfigMigrator
+from alasio.ext import env
+from alasio.logger import logger
+from alasio.testing.migrate import Migrate, MigrateFailure
+from tests.config.update.helpers import EXAMPLE_MOD, step, use_chain
+
+MEMORY = ':memory:'
+
+
+class TestShippedChain:
+    def test_an_old_config_is_brought_to_the_target_version(self, migrate):
+        migrate.seed('Main', 'Emotion', {'Mode': 'ignore'})
+        migrate.seed('OpsiGeneral', 'OpsiGeneral', {'OilLimit': 0})
+        migrate.seed('Main', 'StopCondition', {'RunCount': -1})
+        migrate.seed('Main', 'Submarine', {'DistanceToBoss': 1})
+        migrate.seed('Main', 'EnemyPriority', {'EnemyScaleBalanceWeight': 'S3_enemy_first'})
+
+        report = migrate.run()
+
+        assert report.capture.concat() == """\
+INFO | [ConfigMigration] ":memory:" example_mod v1 update_main_emotion: set Main.Emotion.Mode='calculate_ignore'
+INFO | [ConfigMigration] ":memory:" example_mod v2 update_opsi_general: set OpsiGeneral.OpsiGeneral.OilLimit=500
+INFO | [ConfigMigration] ":memory:" example_mod v2 update_main_stop_condition: del Main.StopCondition.RunCount
+INFO | [ConfigMigration] ":memory:" example_mod v3 update_main_submarine: set Main.Submarine.DistanceToBoss='1_grid_to_boss'
+INFO | [ConfigMigration] ":memory:" example_mod v3 update_main_enemy_priority: del Main.EnemyPriority.EnemyScaleBalanceWeight
+INFO | [ConfigMigration] ":memory:" example_mod v0 -> v3
+"""
+        assert report.result.status == 'migrated'
+        assert report.result.versions == (1, 2, 3)
+        assert report.get_version() == 3
+        assert report.get_alasio_version() == 0
+        assert report.effective('Main', 'Emotion') == {'Mode': 'calculate_ignore'}
+        assert report.effective('OpsiGeneral', 'OpsiGeneral')['OilLimit'] == 500
+        assert report.effective('Main', 'StopCondition')['RunCount'] == 0
+        assert report.effective('Main', 'Submarine')['DistanceToBoss'] == '1_grid_to_boss'
+        assert report.value('Main', 'EnemyPriority') == {}
+
+    def test_a_start_version_equal_to_the_target_fails(self, migrate):
+        migrate.at_version(3)
+
+        with pytest.raises(MigrateFailure) as e:
+            migrate.run()
+
+        assert str(e.value) == (
+            'example_mod: nothing to run: the start version equals the target 3; '
+            'use at_version(2) or lower')
+
+    def test_a_start_version_ahead_of_the_chain_fails(self, migrate):
+        migrate.at_version(4)
+
+        with pytest.raises(MigrateFailure) as e:
+            migrate.run()
+
+        assert str(e.value) == (
+            'example_mod: the start version 4 is ahead of the chain at 3, nothing can run')
+
+    def test_a_start_alasio_version_ahead_of_the_chain_fails(self, migrate):
+        migrate.at_version(2, alasio_version=1)
+
+        with pytest.raises(MigrateFailure) as e:
+            migrate.run()
+
+        assert str(e.value) == (
+            'example_mod: the start alasio version 1 is ahead of the chain of alasio at 0, '
+            'nothing can run')
+
+    def test_a_stale_declaration_is_reported_before_the_run(self, migrate):
+        # a v4.py exists but the generator was not run: mod_entry.yaml still
+        # declares 3
+        migrate.declared_target = 4
+
+        with pytest.raises(MigrateFailure) as e:
+            migrate.run()
+
+        assert str(e.value) == (
+            'the generated config of "example_mod" is stale: the update folder holds v3, '
+            'mod_entry.yaml declares v4; run the config generator of the mod '
+            '(e.g. python -m module.config.gen)')
+
+    def test_an_index_missing_a_declared_version_is_stale(self, mod, migrate, monkeypatch):
+        index = mod.update_index_data()
+        monkeypatch.setattr(mod, 'update_index_data', lambda: {
+            key: ref for key, ref in index.items() if key != '3'})
+
+        with pytest.raises(MigrateFailure) as e:
+            migrate.run()
+
+        assert str(e.value) == (
+            'update.index.json of "example_mod" is stale: missing [3]; '
+            'run the config generator of the mod')
+
+    def test_one_tool_runs_the_same_seed_twice(self, migrate):
+        migrate.seed('Main', 'Emotion', {'Mode': 'ignore'})
+
+        first = migrate.run()
+        second = migrate.run()
+
+        assert first.result.versions == (1, 2, 3)
+        assert second.result.versions == (1, 2, 3)
+        assert first.get_version() == second.get_version() == 3
+        assert second.effective('Main', 'Emotion') == {'Mode': 'calculate_ignore'}
+
+    def test_the_memory_database_is_dropped_after_the_run(self, migrate):
+        migrate.seed('Main', 'Emotion', {'Mode': 'ignore'})
+
+        report = migrate.run()
+
+        # the database the run used is gone; a fresh connection finds no record
+        assert AlasioKeyTable(MEMORY).config_version_get() is None
+        # the report was snapshotted, so it still answers
+        assert report.effective('Main', 'Emotion') == {'Mode': 'calculate_ignore'}
+
+    def test_the_role_is_restored_after_the_run(self, mod, synthetic, monkeypatch):
+        # the mod is not on sys.path here: without a package the worker loader
+        # falls back to loadpy() instead of reporting the import it cannot make
+        monkeypatch.setattr(mod, 'package_name', '')
+        seen = []
+        use_chain(monkeypatch, mod, {
+            1: (
+                "def update_one(Main_Emotion: dict) -> None:\n"
+                "    seen.append(env.PROCESS_ROLE)\n"
+                "    Main_Emotion['Mode'] = 'calculate_ignore'\n",
+                [('update_one', {'Main_Emotion': ('Main', 'Emotion')})],
+            ),
+        }, context={'env': env, 'seen': seen})
+        synthetic.seed('Main', 'Emotion', {'Mode': 'ignore'})
+
+        synthetic.run(role='worker')
+
+        assert seen == ['worker']
+        assert env.PROCESS_ROLE == 'backend'
+
+    def test_an_unknown_role_is_refused(self, migrate):
+        with pytest.raises(MigrateFailure) as e:
+            migrate.run(role='server')
+
+        assert str(e.value) == 'the role must be "backend" or "worker", got \'server\''
+
+    def test_for_root_builds_the_tool_of_the_mod(self):
+        with Migrate.for_root(EXAMPLE_MOD) as migrate:
+            assert migrate.mod.name == 'example_mod'
+            assert migrate.declared_target == 3
+
+    def test_for_file_walks_up_to_the_mod_root(self):
+        with Migrate.for_file(EXAMPLE_MOD.joinpath('module/config/config.py'), uppath=3) as migrate:
+            assert migrate.mod.name == 'example_mod'
+            assert migrate.declared_target == 3
+
+
+class TestSyntheticChain:
+    def test_a_function_that_returns_a_value_fails_the_run(self, synthetic, monkeypatch):
+        use_chain(monkeypatch, synthetic.mod, {
+            1: ("def update_one(Main_Emotion: dict) -> dict:\n    return {'Mode': 'ignore'}\n",
+                [('update_one', {'Main_Emotion': ('Main', 'Emotion')})]),
+        })
+
+        with pytest.raises(MigrateFailure) as e:
+            synthetic.run()
+
+        assert 'update_one() returned dict, the value is ignored' in str(e.value)
+
+    def test_a_function_that_raises_fails_the_run(self, synthetic, monkeypatch):
+        use_chain(monkeypatch, synthetic.mod, {
+            1: ("def update_one(Main_Emotion: dict) -> None:\n    raise RuntimeError('boom')\n",
+                [('update_one', {'Main_Emotion': ('Main', 'Emotion')})]),
+        })
+
+        with pytest.raises(MigrateFailure) as e:
+            synthetic.run()
+
+        assert 'update_one() raised: RuntimeError: boom' in str(e.value)
+        assert e.value.report.result.versions == ()
+
+    def test_an_incomplete_chain_is_accepted_on_request(self, synthetic, monkeypatch):
+        use_chain(monkeypatch, synthetic.mod, {
+            1: step('update_one', {'Main_Emotion': ('Main', 'Emotion')},
+                    "Main_Emotion['Mode'] = 'calculate_ignore'"),
+            2: ("def update_two(Main_Emotion: dict) -> None:\n    raise RuntimeError('boom')\n",
+                [('update_two', {'Main_Emotion': ('Main', 'Emotion')})]),
+        })
+        synthetic.seed('Main', 'Emotion', {'Mode': 'ignore'})
+
+        report = synthetic.run(check_warnings=False, allow_incomplete=True)
+
+        assert report.result.versions == (1,)
+        assert report.result.to_version == 1
+        assert report.get_version() == 1
+        assert report.effective('Main', 'Emotion') == {'Mode': 'calculate_ignore'}
+
+
+class TestOnStep:
+    def test_the_executor_has_no_observer_by_default(self, mod):
+        assert ConfigMigrator(mod, MEMORY).on_step is None
+
+    def test_the_observer_sees_every_version(self, mod, monkeypatch):
+        use_chain(monkeypatch, mod, {
+            1: ("def update_one(Main_Emotion: dict) -> None:\n    pass\n",
+                [('update_one', {'Main_Emotion': ('Main', 'Emotion')})]),
+            2: ("def update_two(Main_Emotion: dict) -> None:\n    pass\n",
+                [('update_two', {'Main_Emotion': ('Main', 'Emotion')})]),
+        })
+        calls = []
+
+        with logger.mock_capture_writer():
+            result = ConfigMigrator(
+                mod, MEMORY,
+                on_step=lambda version, values, models: calls.append(
+                    (version, sorted(values), sorted(models, key=str))),
+            ).ensure()
+
+        assert result.versions == (1, 2)
+        assert [version for version, _values, _models in calls] == [1, 2]
+        assert calls[0][1] == [('Main', 'Emotion')]

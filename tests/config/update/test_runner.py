@@ -46,7 +46,7 @@ class TestShippedChain:
         assert capture.concat() == """\
 INFO | [ConfigMigration] ":memory:" example_mod v1 update_main_emotion: set Main.Emotion.Mode='calculate_ignore'
 INFO | [ConfigMigration] ":memory:" example_mod v2 update_opsi_general: set OpsiGeneral.OpsiGeneral.OilLimit=500
-INFO | [ConfigMigration] ":memory:" example_mod v2 update_main_stop_condition: set Main.StopCondition.RunCount=0
+INFO | [ConfigMigration] ":memory:" example_mod v2 update_main_stop_condition: del Main.StopCondition.RunCount
 INFO | [ConfigMigration] ":memory:" example_mod v3 update_main_submarine: set Main.Submarine.DistanceToBoss='1_grid_to_boss'
 INFO | [ConfigMigration] ":memory:" example_mod v3 update_main_enemy_priority: del Main.EnemyPriority.EnemyScaleBalanceWeight
 INFO | [ConfigMigration] ":memory:" example_mod v0 -> v3
@@ -103,7 +103,7 @@ INFO | [ConfigMigration] ":memory:" example_mod v0 -> v3
 
         assert capture.concat() == """\
 INFO | [ConfigMigration] ":memory:" example_mod v2 update_opsi_general: set OpsiGeneral.OpsiGeneral.OilLimit=500
-INFO | [ConfigMigration] ":memory:" example_mod v2 update_main_stop_condition: set Main.StopCondition.RunCount=0
+INFO | [ConfigMigration] ":memory:" example_mod v2 update_main_stop_condition: del Main.StopCondition.RunCount
 INFO | [ConfigMigration] ":memory:" example_mod v1 -> v3
 """
         assert result.from_version == 1

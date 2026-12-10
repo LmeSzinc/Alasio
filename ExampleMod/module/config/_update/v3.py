@@ -12,8 +12,15 @@ def update_main_submarine(Main_Submarine: dict) -> None:
     """
     distance = Main_Submarine.get('DistanceToBoss')
     if isinstance(distance, int):
-        Main_Submarine['DistanceToBoss'] = {1: '1_grid_to_boss', 2: '2_grid_to_boss'}.get(
-            distance, '2_grid_to_boss')
+        if distance == 1:
+            Main_Submarine['DistanceToBoss'] = '1_grid_to_boss'
+        else:
+            # '2_grid_to_boss' is the default of the field: deleting the key is
+            # the stored form of the setting, and it is the row a store would
+            # keep. Writing the default instead leaves a key that a store
+            # between two releases drops, so the next version would see a
+            # different row depending on how the user upgraded
+            Main_Submarine.pop('DistanceToBoss', None)
 
 
 def update_main_enemy_priority(Main_EnemyPriority: dict) -> None:

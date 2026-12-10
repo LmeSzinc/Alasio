@@ -1,0 +1,988 @@
+"""
+Run the config update chain of a mod in a sandbox, for the tests of the mod.
+
+The tool is a shell around the executor, not a second executor: it writes the
+user data of an old config into the memory database ``:memory:``, runs
+``ConfigMigrator.ensure()`` over the real version files, the real
+``update.index.json`` and the real models, and reads the result back. Nothing
+is mocked and no update function is called directly: a shortcut like that
+would skip the argument names, the storage keys, the dict every version hands
+to the next one, the model validation and the end of the chain, which is where
+the mistakes are.
+
+Two facts shape the tool:
+
+- the executor never raises: a version whose function crashes or writes a
+  value the model refuses is reported as a WARNING and skipped, and the chain
+  still reaches its version. A test that only asserts the version would pass on
+  a broken migration, so a run of the tool fails when the log holds a warning.
+  A test that expects warnings turns the check off and asserts the captured
+  log itself, see ``MigrateReport.capture``.
+- a user may skip releases or upgrade release by release, and both paths must
+  end with the same settings. A row that is not in the form the model writes
+  is stored differently by the two paths, so every step is checked: after it,
+  each declared row must survive one store unchanged (``on_step`` of the
+  executor). ``check_upgrade_paths()`` runs the two paths from the same seed
+  and compares the settings they end with.
+
+The tool also never answers a question the executor already answers: the keys a
+chain of this run declares and the model of each of them are resolved there,
+before it takes the lock, and handed to the observer with the rows of every
+version. ``MigrateReport.models`` is that answer, so no part of the tool walks
+``update.index.json`` or ``task.index.json`` to re-derive it - a second
+opinion about what a chain declares would be a second thing to keep in sync
+with the executor.
+
+The tool only supports the memory database: every other name resolves to
+``PROJECT_ROOT/config/<name>.db``, which is the config folder of the user. One
+``:memory:`` database is shared by the process, so the tests that use the tool
+must run one after another, the way pytest runs them by default; a tool test
+cannot run while another test of the same process holds the memory database.
+The database is dropped before and after every run, and the report carries a
+snapshot, so it stays readable once the database is gone.
+
+The tool is development-time code, like the generators it reuses: it is
+imported by the tests of a mod, never by the runtime.
+
+Usage:
+    from alasio.testing.migrate import Migrate
+
+    with Migrate.for_file(__file__, uppath=3) as migrate:
+        migrate.seed('Main', 'Emotion', {'Mode': 'ignore'})
+        report = migrate.run()
+        assert report.effective('Main', 'Emotion') == {'Mode': 'calculate_ignore'}
+"""
+from copy import deepcopy
+
+import msgspec
+from msgspec import NODEFAULT
+from msgspec.msgpack import decode as msgpack_decode, encode as msgpack_encode
+from msgspec.structs import asdict
+from msgspecerror import convert_with_default, load_msgpack_with_default
+
+from alasio.config.entry.mod import Mod
+from alasio.config.entry.mod_entry import ModEntry, ModEntryError
+from alasio.config.repair.core import ConfigRepair
+from alasio.config.table.config import AlasioConfigTable, ConfigRow
+from alasio.config.table.key import AlasioKeyTable, ConfigVersion
+from alasio.config.update.runner import ConfigMigrator
+from alasio.config_dev.parse.base import DefinitionError
+from alasio.config_dev.update.discover import discover_versions
+from alasio.db.conn import SQLITE_POOL
+from alasio.ext import env
+from alasio.ext.cache import cached_property
+from alasio.logger import logger
+from alasio.logger.utils import LOG_LEVELS
+
+__all__ = ['Migrate', 'MigrateFailure', 'MigrateReport']
+
+# The only database the tool runs on: a name that never resolves to a file of
+# the user, see AlasioConfigDB.config_file()
+MEMORY = ':memory:'
+
+# Marker of a cached property that was not cached before a run lowered it
+_UNSET = object()
+
+
+class MigrateFailure(AssertionError):
+    """
+    Raised when a run of the update chain breaks a contract of the tool.
+
+    It is an AssertionError, so pytest reports it like any failed assertion
+    and pytest.raises(AssertionError) catches it, while the module itself does
+    not import pytest: the tool can be imported by a script that has none.
+
+    Attributes:
+        report (MigrateReport | None): The report of the run that failed, None
+            when the failure happened before a run produced one.
+    """
+
+    def __init__(self, message, report=None):
+        """
+        Args:
+            message (str): What the run violated, and the log that shows it
+            report (MigrateReport | None): The report of the failed run.
+                Defaults to None
+        """
+        super().__init__(message)
+        self.report = report
+
+
+def _store(row, model):
+    """
+    What the row would hold after one store of the runtime.
+
+    A store is ``decode(encode(convert_with_default(row, model)))``: it drops an
+    arg the model does not declare, drops an entry that restates the default of
+    its arg and replaces a value the model refuses with the default. The
+    conversion mutates the dict it is given, which is the row the chain hands
+    on, so it is given a copy.
+
+    Args:
+        row (dict): The row as a version left it
+        model (Type[Struct]): Validation model of the row
+
+    Returns:
+        tuple[dict | None, tuple[str, ...]]: The row a store would leave, None
+            when there is nothing to store, and the messages of the errors the
+            conversion reported.
+    """
+    obj, errors = convert_with_default(deepcopy(row), model)
+    messages = tuple(error.msg for error in errors)
+    if obj is NODEFAULT:
+        return None, messages or ('the model has no default for a required field',)
+    try:
+        return msgpack_decode(msgpack_encode(obj)), messages
+    except (msgspec.EncodeError, TypeError) as e:
+        return None, messages + (f'the row the model writes cannot be encoded: {e}',)
+
+
+class _StepObserver:
+    """
+    Assert after every version that the rows are still in the form a store leaves.
+
+    The observer only records: it runs under the exclusive lock of the executor
+    and must not raise there, because a raise would roll the transaction back
+    and leave the caller without a report. The run fails on what it recorded
+    once the report exists.
+
+    A row is in the check list only when it was storable before the version
+    that runs: the rows of the seed are checked first, so old data the chain is
+    allowed to fix is not blamed on a step, and a row that becomes storable is
+    added. A row that goes from storable to unstorable is reported once, at the
+    version that broke it; the versions after it receive a row that already
+    could not be stored by either path, so they are not the step to fix.
+
+    The models of the rows are the ones the executor resolved before it took the
+    lock, handed over with the rows of every version: the tool never resolves a
+    storage key to a model itself, and it does not re-derive the keys a chain
+    declares from the index either.
+
+    Attributes:
+        models (dict | None): Storage key -> model, the answer of the executor
+            for the chain it ran. None until a version ran
+        broken (list): One entry per row that a version made unstorable:
+            (version, (task, group), row, errors).
+    """
+
+    def __init__(self, seeded):
+        """
+        Args:
+            seeded (dict): Storage key -> raw msgpack payload, the rows the run
+                starts from
+        """
+        self._seeded = seeded
+        self._canonical = None
+        self.models = None
+        self.broken = []
+
+    def observe(self, version, values, models):
+        """
+        Check the rows of one version, recording what cannot be stored.
+
+        Args:
+            version (int): Version that just ran
+            values (dict[tuple[str, str], dict]): The rows of the chain
+            models (dict[tuple[str, str], Type[Struct] | None]): Validation
+                model of every declared row
+        """
+        if self._canonical is None:
+            # The first version already changed the rows it was given, so the
+            # list of rows that were storable before the run is built from the
+            # seed, with the models the executor resolved for this chain
+            self.models = models
+            self._canonical = self._seeded_canonical(models)
+        for key, row in values.items():
+            model = models.get(key)
+            if model is None:
+                # No model means no conversion: a store is the identity here
+                continue
+            stored, errors = _store(row, model)
+            if stored == row:
+                self._canonical.add(key)
+                continue
+            if key not in self._canonical:
+                # Already unstorable when this version received it: the step
+                # that ran is not the one that introduced the difference
+                continue
+            self._canonical.discard(key)
+            self.broken.append((version, key, deepcopy(row), errors))
+
+    def _seeded_canonical(self, models):
+        """
+        The seeded keys whose row already survives one store unchanged.
+
+        Args:
+            models (dict): Storage key -> model, from the executor
+
+        Returns:
+            set: Storage keys of the seed that are in the form the model writes
+        """
+        canonical = set()
+        for key, payload in self._seeded.items():
+            model = models.get(key)
+            if model is None:
+                # No model of this chain converts the row, so a store is the
+                # identity: either no version declares the key, or the task
+                # index no longer holds a group for it
+                canonical.add(key)
+                continue
+            try:
+                row = msgpack_decode(payload)
+            except (msgspec.DecodeError, TypeError, UnicodeDecodeError):
+                # The executor reads it as an empty row and warns; a row it
+                # cannot read is not in the form this model writes
+                continue
+            if not isinstance(row, dict):
+                continue
+            stored, _errors = _store(row, model)
+            if stored == row:
+                canonical.add(key)
+        return canonical
+
+
+class MigrateReport:
+    """
+    What one run of the chain produced, read from a snapshot of the database.
+
+    The report is built from the rows and the version record read after the
+    run, so it does not hold a connection and survives the drop of the memory
+    database. ``repair`` is the one pass of ``ConfigRepair`` the tool ran over
+    the snapshot after it was taken: the scan may write and delete rows, and
+    the report describes the output of the migration, not of the scan.
+
+    Attributes:
+        result (ConfigMigrationResult): The return of the run, the last stage
+            of ``check_upgrade_paths()``
+        stages (Tuple[ConfigMigrationResult, ...]): One entry per ``ensure()``
+            the run made: ``(result,)`` for a single run, the stages of both
+            passes for ``check_upgrade_paths()``
+        capture (CaptureWriter): The logger capture of the run, readable after
+            the run ended
+        record (ConfigVersion | None): The version record of the config after
+            the run, None without a record
+        rows (Dict[Tuple[str, str], ConfigRow]): Every row of the config,
+            (task, group) -> row
+        models (Dict[Tuple[str, str], Any]): Storage key -> model, the rows the
+            chain of this run declares and the executor resolved them with. A
+            key mapped to None is declared by the chain but the task index of
+            the mod no longer holds a group for it: a release removed it, and
+            its row is a leftover
+        repair (ConfigRepair): The scan of the snapshot
+    """
+
+    def __init__(self, mod, result, stages, capture, record, rows, models):
+        """
+        Args:
+            mod (ModBase): The mod under test
+            result (ConfigMigrationResult): The result of the last run
+            stages (tuple): The results of every run of this report
+            capture (CaptureWriter): The capture of the last run
+            record (ConfigVersion | None): The version record after the run
+            rows (dict): The snapshot of the table
+            models (dict): Storage key -> model, from the executor
+        """
+        self._mod = mod
+        self.result = result
+        self.stages = tuple(stages)
+        self.capture = capture
+        self.record = record
+        self.rows = rows
+        self.models = dict(models)
+        self.repair = None
+        # Set by Migrate.run(), read by the assertions of the run
+        self._observer = None
+
+    def get_version(self):
+        """
+        Returns:
+            int | None: Mod version the config records, None without a record
+        """
+        return self.record.version if self.record is not None else None
+
+    def get_alasio_version(self):
+        """
+        Returns:
+            int | None: Alasio version the config records, None without a record
+        """
+        return self.record.alasio_version if self.record is not None else None
+
+    def row(self, task, group):
+        """
+        Args:
+            task (str): Owner task of the row
+            group (str): Group of the row
+
+        Returns:
+            ConfigRow | None: The stored row, None when the config holds no row
+                for that key. An empty group has a row whose value is b'\\x80',
+                which is not the same as no row over the read path
+        """
+        return self.rows.get((task, group))
+
+    def value(self, task, group):
+        """
+        The stored setting of a row, decoded from its msgpack payload.
+
+        Args:
+            task (str): Owner task of the row
+            group (str): Group of the row
+
+        Returns:
+            dict | None: The dict the row holds, None when the config holds no
+                row for that key
+
+        Raises:
+            MigrateFailure: The stored payload is not a value this tool decodes
+        """
+        row = self.row(task, group)
+        if row is None:
+            return None
+        try:
+            return msgpack_decode(row.value)
+        except (msgspec.DecodeError, TypeError, UnicodeDecodeError) as e:
+            raise MigrateFailure(
+                f'{task}.{group} is stored as bytes that are not readable: {e}; '
+                f'read report.row({task!r}, {group!r}).value for the raw payload') from None
+
+    def values(self):
+        """
+        Returns:
+            Dict[Tuple[str, str], dict]: The decoded setting of every row
+        """
+        return {key: self.value(*key) for key in self.rows}
+
+    def effective(self, task, group):
+        """
+        The settings a user sees: the stored row plus the defaults of the model.
+
+        The row is read with the same call the read path uses, so a key that
+        the writer omitted because it holds its default and a key that holds it
+        are answered the same value. An empty or missing row is every field at
+        its default.
+
+        Args:
+            task (str): Owner task of the row
+            group (str): Group of the row
+
+        Returns:
+            dict: Every field of the group, the stored values over the defaults
+
+        Raises:
+            MigrateFailure: A version of this run does not declare the key, the
+                task index no longer holds a group for it, or the stored value
+                is one the model rejects. The chain end already guarantees a
+                readable value, so a rejection here means someone wrote the
+                database outside the chain
+        """
+        model = self.models.get((task, group))
+        if model is None:
+            if (task, group) in self.models:
+                raise MigrateFailure(
+                    f'{task}.{group} is declared by a version of this run, but the task index of '
+                    f'"{self._mod.name}" no longer holds a group for it: a release removed the '
+                    f'group, and its row is a leftover')
+            raise MigrateFailure(
+                f'{task}.{group} is not declared by the versions this run ran, so no model of it '
+                f'reads the row')
+        row = self.row(task, group)
+        payload = row.value if row is not None else b'\x80'
+        try:
+            obj, errors = load_msgpack_with_default(payload, model)
+        except (TypeError, UnicodeDecodeError) as e:
+            raise MigrateFailure(
+                f'{task}.{group} is stored as a value that is not msgpack: {e}; '
+                f'read report.row({task!r}, {group!r}).value for the raw payload') from None
+        if obj is NODEFAULT:
+            raise MigrateFailure(
+                f'{task}.{group} cannot be read as "{model.__name__}": the model has no '
+                f'default for a required field')
+        if errors:
+            messages = '; '.join(error.msg for error in errors)
+            raise MigrateFailure(
+                f'{task}.{group} holds a value "{model.__name__}" rejects: {messages}')
+        return asdict(obj)
+
+    def assert_conforms(self):
+        """
+        Check that every row the migration owns conforms to the current models.
+
+        A row the migration owns is one a version of this run declares and the
+        task index still holds a group for, both of which are on ``models``: a
+        key mapped to None is a row no model owns, and it is not a migration
+        failure that the repair scan deletes it as a leftover.
+
+        The check is the one of the repair scan, not a second opinion: a row the
+        scan could not repair, and a row it repaired from a value the model
+        rejected, are failures when the chain declared that row. A repaired row
+        the chain does not declare is old user data the runtime repair owns; the
+        full counts and events stay on ``repair``, so a caller that wants the
+        whole config clean can assert ``report.repair.repaired == 0`` itself.
+
+        Raises:
+            MigrateFailure: A row could not be repaired, or a declared row held
+                a value the model rejects
+        """
+        repair = self.repair
+        if repair is None:
+            raise MigrateFailure(f'{self._mod.name}: the report holds no repair scan')
+        if repair.failed:
+            rows = ', '.join(
+                f'{event.task}.{event.group}'
+                for event in repair.events
+                if event.new is None and not event.removed)
+            raise MigrateFailure(
+                f'{self._mod.name}: the repair scan failed on {repair.failed} row(s): {rows}')
+        touched = [
+            event
+            for event in repair.events
+            if event.new is not None and event.is_repair
+            and self.models.get((event.task, event.group)) is not None
+        ]
+        if touched:
+            lines = '\n'.join(f'  {event.format_line(MEMORY)}' for event in touched)
+            raise MigrateFailure(
+                f'{self._mod.name}: the chain wrote a value the model rejects\n\n{lines}')
+
+
+class Migrate:
+    """
+    The sandbox of one mod: seed an old config, run its chain, read the result.
+
+    Attributes:
+        mod (ModBase): The mod under test
+        check_generation (bool): True to check the generated index against the
+            update folder before the first run
+        version (int): Version the next run starts at, see at_version()
+        alasio_version (int): Alasio version the next run starts at
+        declared_target (int): Version the declaration of the mod states, read
+            once at construction, so lowering the version of a stage does not
+            make the next generation check call it stale
+    """
+
+    def __init__(self, mod, *, check_generation=True):
+        """
+        Args:
+            mod (ModBase): The mod under test, usually ``Mod(ModEntry(root))``
+            check_generation (bool): Check that the generated index files match
+                the version folder before the first run. Defaults to True;
+                False is for the tests of this tool that declare a chain in
+                memory and have no version files to match
+
+        Raises:
+            MigrateFailure: The folder of the mod declares no readable entry
+        """
+        self.mod = mod
+        self.check_generation = check_generation
+        self.version = 0
+        self.alasio_version = 0
+        self._seeded = {}
+        self._generation_checked = False
+        try:
+            self.declared_target = mod.config_version
+        except (FileNotFoundError, ModEntryError) as e:
+            raise MigrateFailure(
+                f'"{mod.root}" does not declare a readable mod entry: {e}; '
+                f'run the config generator of the mod (e.g. python -m module.config.gen)') from None
+
+    @classmethod
+    def for_root(cls, root, **kwargs):
+        """
+        The tool of the mod whose root is `root`.
+
+        Args:
+            root (str): Root folder of the mod
+            **kwargs: Passed to the constructor
+
+        Returns:
+            Migrate:
+        """
+        return cls(Mod(ModEntry.create(root, uppath=0)), **kwargs)
+
+    @classmethod
+    def for_file(cls, path, uppath, **kwargs):
+        """
+        The tool of the mod that holds `path`, `uppath` levels below its root.
+
+        Args:
+            path (str): A file or folder of the mod, usually __file__
+            uppath (int): Levels from path up to the root of the mod
+            **kwargs: Passed to the constructor
+
+        Returns:
+            Migrate:
+        """
+        return cls(Mod(ModEntry.create(path, uppath=uppath)), **kwargs)
+
+    def __enter__(self):
+        """
+        Clear the memory database, so data left by a crashed test cannot leak in.
+
+        Returns:
+            Migrate: This tool
+        """
+        SQLITE_POOL.delete_file(MEMORY)
+        return self
+
+    def __exit__(self, exc_type, exc_val, exc_tb):
+        """
+        Drop the memory database of the test.
+        """
+        SQLITE_POOL.delete_file(MEMORY)
+
+    def at_version(self, version, alasio_version=0):
+        """
+        Set the versions the next run starts at.
+
+        Nothing is written here: the versions and the seeded rows are written
+        at the start of run(), so one tool can run the same seed from different
+        starting versions without inheriting data of the run before.
+
+        Args:
+            version (int): Mod version the config is at
+            alasio_version (int): Alasio version the config is at
+
+        Returns:
+            Migrate: This tool
+        """
+        self.version = version
+        self.alasio_version = alasio_version
+        return self
+
+    def seed(self, task, group, value):
+        """
+        Seed one row with a setting, written the way the runtime writes a row.
+
+        The value is the dict a user config holds, not an effective value: a key
+        that equals the default of the old model is not in the row (the writers
+        omit it), and 'not in the row' is what the update functions of a mod
+        must handle. Seeding the same key twice keeps the second value.
+
+        Args:
+            task (str): Owner task of the row
+            group (str): Group of the row
+            value (dict): The stored setting
+
+        Returns:
+            Migrate: This tool
+
+        Raises:
+            MigrateFailure: The value cannot be encoded as msgpack
+        """
+        try:
+            payload = msgpack_encode(value)
+        except (msgspec.EncodeError, TypeError) as e:
+            raise MigrateFailure(f'cannot encode the seed of {task}.{group}: {e}') from None
+        self._seeded[(task, group)] = payload
+        return self
+
+    def seed_raw(self, task, group, payload):
+        """
+        Seed one row with the exact bytes of a stored value.
+
+        Use it for data no writer produced: bytes a decoder cannot read, a
+        value that is not a map, or a row written by an old model whose shape
+        no current model writes.
+
+        Args:
+            task (str): Owner task of the row
+            group (str): Group of the row
+            payload (bytes): Raw msgpack payload of the row
+
+        Returns:
+            Migrate: This tool
+        """
+        self._seeded[(task, group)] = bytes(payload)
+        return self
+
+    def run(self, *, check_warnings=True, allow_incomplete=False, role='backend'):
+        """
+        Seed the config, run the chain and check what it produced.
+
+        The checks are: the generated index matches the version folder; the
+        start version is below the target; the run logs no warning (unless
+        check_warnings is False); every declared row survives one store after
+        every version; the chain reached the target (unless allow_incomplete);
+        the version record agrees with the result and with the mod; and the
+        repair scan finds no row the migration broke.
+
+        Args:
+            check_warnings (bool): Fail on any log entry at WARNING or above.
+                Defaults to True; False for a test that expects a warning and
+                asserts the captured log itself
+            allow_incomplete (bool): Accept a chain that stopped below the
+                target. Defaults to False
+            role (str): Process role the models and version files load with,
+                ``backend`` (default) or ``worker``
+
+        Returns:
+            MigrateReport: The result of the run, its log and a snapshot
+
+        Raises:
+            MigrateFailure: The generated index is stale, the versions are
+                unusable, or the run broke one of the checks above
+        """
+        if role not in ('backend', 'worker'):
+            raise MigrateFailure(f'the role must be "backend" or "worker", got {role!r}')
+
+        if self.check_generation and not self._generation_checked:
+            self._ensure_generation()
+            self._generation_checked = True
+
+        target = self.mod.config_version
+        start = self.version
+        self._check_start(start, self.alasio_version, target, self.mod.alasio_config_version)
+
+        SQLITE_POOL.delete_file(MEMORY)
+        try:
+            key_table = AlasioKeyTable(MEMORY)
+            key_table.mod_set(self.mod.name)
+            key_table.config_version_set(ConfigVersion(
+                mod=self.mod.name, version=start, alasio_version=self.alasio_version))
+            if self._seeded:
+                AlasioConfigTable(MEMORY).upsert_row(
+                    [
+                        ConfigRow(task=task, group=group, value=payload)
+                        for (task, group), payload in self._seeded.items()
+                    ],
+                    conflicts=('task', 'group'), updates='value')
+
+            # The observer receives the models the executor resolved for this
+            # chain, and builds the list of rows that are storable before the
+            # run from the seed: a row the chain was handed already unstorable is
+            # not blamed on the step that runs
+            observer = _StepObserver(self._seeded)
+
+            old_role = env.PROCESS_ROLE
+            old_level = logger._level
+            env.PROCESS_ROLE = role
+            # A conftest may raise the level above WARNING, which would hide the
+            # only failure signal the executor has
+            logger.set_level(min(old_level, LOG_LEVELS['INFO']))
+            try:
+                with logger.mock_capture_writer() as capture:
+                    result = ConfigMigrator(
+                        self.mod, MEMORY, on_step=observer.observe).ensure()
+            finally:
+                env.PROCESS_ROLE = old_role
+                logger.set_level(old_level)
+
+            rows = {
+                (row.task, row.group): row
+                for row in AlasioConfigTable(MEMORY).select()
+            }
+            record = AlasioKeyTable(MEMORY).config_version_get()
+            report = MigrateReport(
+                self.mod, result, (result,), capture, record, rows, observer.models or {})
+            report._observer = observer
+            # The scan runs after the snapshot: what it writes and deletes does
+            # not reach the report, which describes the output of the chain
+            report.repair = ConfigRepair(self.mod, MEMORY, clean=True, compact=False).run()
+        finally:
+            SQLITE_POOL.delete_file(MEMORY)
+
+        self._check_report(
+            report, check_warnings=check_warnings, allow_incomplete=allow_incomplete,
+            start=start, target=target)
+        return report
+
+    def check_upgrade_paths(self):
+        """
+        Require both upgrade paths of one seed to end with the same settings.
+
+        A user upgrades release by release (a write between every version) or
+        skips releases (one transaction from start to target). The write between
+        two versions stores the row with the model of that release, and a row
+        that is not in the form the model writes is not the row the other path
+        hands on. The stepwise pass walks the chain one release at a time and
+        keeps the rows of each stage as the seed of the next; the one-shot pass
+        runs the whole chain from the same seed. Every stage must pass the
+        checks of run(), and the two passes must end with the same settings.
+
+        The cost is one ``ensure()`` per version plus one, not one per entry
+        version: the stepwise pass produces the state a real user is in at every
+        release, which is also the input of the next stage.
+
+        Returns:
+            MigrateReport: The report of the one-shot pass, with both passes in
+                ``stages``
+
+        Raises:
+            MigrateFailure: A stage logged a warning, a version left a row
+                unstorable, or the two passes end with different settings
+        """
+        if self.check_generation and not self._generation_checked:
+            self._ensure_generation()
+            self._generation_checked = True
+
+        target = self.mod.config_version
+        start = self.version
+        self._check_start(start, self.alasio_version, target, self.mod.alasio_config_version)
+
+        seed = dict(self._seeded)
+        alasio_start = self.alasio_version
+        stages = []
+        stepwise = None
+        # A stage resolves only the keys of the version it runs, and the two
+        # passes are compared over every row the chain declares: the models of
+        # the stages are the answers of the executor, collected as they come
+        models = {}
+        version = start
+        alasio_version = alasio_start
+        rows = dict(seed)
+        # The target is lowered to the stage being run, the declaration is not:
+        # the generation check read it once, and a stage must not look stale for
+        # being at the version it stops at
+        previous = cached_property.get(self.mod, 'config_version', _UNSET)
+        try:
+            for stage_target in range(start + 1, target + 1):
+                cached_property.set(self.mod, 'config_version', stage_target)
+                report = self._run_state(version, alasio_version, rows)
+                stages.append(report.result)
+                models.update(report.models)
+                version = report.get_version()
+                alasio_version = report.get_alasio_version()
+                rows = {key: row.value for key, row in report.rows.items()}
+                stepwise = report
+        finally:
+            if previous is _UNSET:
+                cached_property.pop(self.mod, 'config_version')
+            else:
+                cached_property.set(self.mod, 'config_version', previous)
+
+        one_shot = self._run_state(start, alasio_start, seed)
+        stages.append(one_shot.result)
+        one_shot.stages = tuple(stages)
+        models.update(one_shot.models)
+        stepwise.models = dict(models)
+        one_shot.models = dict(models)
+        self._check_paths(stepwise, one_shot, start, target)
+        return one_shot
+
+    def _check_start(self, start, alasio_version, target, alasio_target):
+        """
+        Check the versions a run starts at against the chains.
+
+        Args:
+            start (int): Mod version the run starts at
+            alasio_version (int): Alasio version the run starts at
+            target (int): Version of the mod chain
+            alasio_target (int): Version of the chain of alasio
+
+        Raises:
+            MigrateFailure: A version is negative, ahead of its chain, or the
+                start already is the target
+        """
+        if start < 0:
+            raise MigrateFailure(
+                f'{self.mod.name}: the start version {start} is negative, nothing can run')
+        if alasio_version < 0:
+            raise MigrateFailure(
+                f'{self.mod.name}: the start alasio version {alasio_version} is negative, '
+                f'nothing can run')
+        if start > target:
+            raise MigrateFailure(
+                f'{self.mod.name}: the start version {start} is ahead of the chain at {target}, '
+                f'nothing can run')
+        if start == target:
+            raise MigrateFailure(
+                f'{self.mod.name}: nothing to run: the start version equals the target {target}; '
+                f'use at_version({target - 1}) or lower')
+        if alasio_version > alasio_target:
+            raise MigrateFailure(
+                f'{self.mod.name}: the start alasio version {alasio_version} is ahead of the '
+                f'chain of alasio at {alasio_target}, nothing can run')
+
+    def _run_state(self, version, alasio_version, seeded):
+        """
+        Run the chain from one state, restoring the state of the tool afterwards.
+
+        Args:
+            version (int): Mod version to start at
+            alasio_version (int): Alasio version to start at
+            seeded (dict): key: (task, group), value: raw msgpack payload
+
+        Returns:
+            MigrateReport:
+        """
+        previous = (self.version, self.alasio_version, self._seeded)
+        self.version = version
+        self.alasio_version = alasio_version
+        self._seeded = dict(seeded)
+        try:
+            return self.run()
+        finally:
+            self.version, self.alasio_version, self._seeded = previous
+
+    def _check_report(self, report, check_warnings, allow_incomplete, start, target):
+        """
+        Run the assertions of run() over the report of a finished run.
+
+        Args:
+            report (MigrateReport): The report to check
+            check_warnings (bool): True to fail on a warning
+            allow_incomplete (bool): True to accept a chain that stopped early
+            start (int): Version the run started at
+            target (int): Version the run had to reach
+
+        Raises:
+            MigrateFailure: One of the checks does not hold
+        """
+        if check_warnings:
+            count = report.capture.count_warning()
+            if count:
+                raise MigrateFailure(
+                    self._warning_message(report, count, start, target), report)
+
+        observer = report._observer
+        if observer is not None and observer.broken:
+            raise MigrateFailure(self._unstorable_message(observer.broken), report)
+
+        result = report.result
+        expected = tuple(range(start + 1, target + 1))
+        if not allow_incomplete and (result.to_version != target or result.versions != expected):
+            raise MigrateFailure(
+                f'{self.mod.name}: the chain stopped at v{result.to_version} instead of v{target}, '
+                f'it ran {list(result.versions)} of {list(expected)}; the reason is in the log',
+                report)
+
+        if report.record is None:
+            raise MigrateFailure(
+                f'{self.mod.name}: the run left no version record, the chain did not stamp its '
+                f'result', report)
+        if report.record.mod != self.mod.name:
+            raise MigrateFailure(
+                f'{self.mod.name}: the version record names mod "{report.record.mod}" instead',
+                report)
+        if report.record.version != result.to_version:
+            raise MigrateFailure(
+                f'{self.mod.name}: the version record is at v{report.record.version} while the '
+                f'run ended at v{result.to_version}', report)
+        if result.to_version == target:
+            target_alasio = self.mod.alasio_config_version
+            if report.record.alasio_version != target_alasio:
+                raise MigrateFailure(
+                    f'{self.mod.name}: the version record is at alasio v'
+                    f'{report.record.alasio_version} instead of v{target_alasio}', report)
+
+        report.assert_conforms()
+
+    def _warning_message(self, report, count, start, target):
+        """
+        The failure message of the warning check: the warnings, then the log.
+
+        Args:
+            report (MigrateReport): The report of the run
+            count (int): Number of entries at WARNING or above
+            start (int): Version the run started at
+            target (int): Version the run had to reach
+
+        Returns:
+            str: The message
+        """
+        warnings = [
+            f"{event.get('l', 'WARNING')} | {event.get('m', '')}"
+            for event in report.capture.backend.logs
+            if LOG_LEVELS.get(event.get('l'), 0) >= LOG_LEVELS['WARNING']
+        ]
+        lines = [
+            f'{self.mod.name}: {count} warning{"s" if count != 1 else ""} '
+            f'during v{start} -> v{target}',
+            '',
+        ]
+        lines.extend(f'  {warning}' for warning in warnings)
+        lines.extend(['', '--- full log ---', report.capture.concat().rstrip('\n')])
+        return '\n'.join(lines)
+
+    def _unstorable_message(self, broken):
+        """
+        The failure message of the per-step check.
+
+        Args:
+            broken (list): The entries of ``_StepObserver.broken``
+
+        Returns:
+            str: The message, naming the first version that broke a row and
+                every row it broke
+        """
+        version = broken[0][0]
+        lines = [f'{self.mod.name}: v{version} left a declared row unstorable', '']
+        for step_version, key, row, errors in broken:
+            reason = '; '.join(errors) or 'a store would write the row differently'
+            lines.append(f'  {key[0]}.{key[1]}')
+            lines.append(f'    after v{step_version} ({row!r}): {reason}')
+        lines.extend([
+            '',
+            '  a store here would hand the next version a different row than a run that kept going',
+        ])
+        return '\n'.join(lines)
+
+    def _check_paths(self, stepwise, one_shot, start, target):
+        """
+        Compare the settings the two passes end with, argument by argument.
+
+        Only the effective values are compared: the stored rows may differ
+        between the passes for reasons a user cannot see (an empty group may
+        have a row on one path and none on the other).
+
+        Args:
+            stepwise (MigrateReport): The report of the last stepwise stage
+            one_shot (MigrateReport): The report of the one-shot pass
+            start (int): Version both passes started at
+            target (int): Version both passes had to reach
+
+        Raises:
+            MigrateFailure: The two passes end with different settings
+        """
+        differences = []
+        for (task, group), model in sorted(one_shot.models.items()):
+            if model is None:
+                # No group of the index declares the key any more, so no reader
+                # answers a setting for it and there is nothing to compare
+                continue
+            before = stepwise.effective(task, group)
+            after = one_shot.effective(task, group)
+            for arg in sorted(set(before) | set(after)):
+                if before.get(arg) != after.get(arg):
+                    differences.append((task, group, arg, before.get(arg), after.get(arg)))
+        if not differences:
+            return
+        lines = [f'{self.mod.name}: the upgrade path changes the result', '']
+        for task, group, arg, stepwise_value, one_shot_value in differences:
+            lines.append(f'  {task}.{group}.{arg}')
+            lines.append(f'    one shot v{start} -> v{target}: {one_shot_value!r}')
+            lines.append(f'    step by step v{start} -> v{target}: {stepwise_value!r}')
+        raise MigrateFailure('\n'.join(lines), one_shot)
+
+    def _ensure_generation(self):
+        """
+        Check that the generated files agree with the version folder.
+
+        A check that fails here would otherwise turn into a misleading failure:
+        a version file added without regenerating makes the declaration name an
+        old target, and the run reports "nothing to run" although the version
+        the author wrote is right.
+
+        Raises:
+            MigrateFailure: The folder and the declaration disagree, the index
+                misses a version, or the chain is broken
+        """
+        folder = self.mod.path_config.joinpath('_update')
+        try:
+            target, _steps = discover_versions(folder)
+        except DefinitionError as e:
+            raise MigrateFailure(
+                f'{self.mod.name}: the config update chain cannot run, "{e}"; '
+                f'the runtime refuses it too') from None
+        declared = self.declared_target
+        if target != declared:
+            raise MigrateFailure(
+                f'the generated config of "{self.mod.name}" is stale: the update folder holds '
+                f'v{target}, mod_entry.yaml declares v{declared}; run the config generator of '
+                f'the mod (e.g. python -m module.config.gen)')
+        index = self.mod.update_index_data()
+        missing = [version for version in range(1, declared + 1) if str(version) not in index]
+        if missing:
+            raise MigrateFailure(
+                f'update.index.json of "{self.mod.name}" is stale: missing {missing}; '
+                f'run the config generator of the mod')
