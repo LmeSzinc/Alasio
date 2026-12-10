@@ -45,7 +45,17 @@ win:
 mac:
   target:
     - dmg
-  icon: resources/icon.png
+  # A macOS app icon follows the system grid: the artwork sits in a squircle
+  # inset from the canvas, so a full-bleed icon renders larger than its
+  # neighbours in the dock. app-icon-mac.png is generated on that grid (see
+  # doc/2026-12-10_macos-app-icon-padding.md); the other platforms keep the
+  # artwork reaching the canvas edge, which is what windows and linux expect.
+  #
+  # The name must not collide with resources/tray/icon-mac.png: the tray
+  # icons ship inside app.asar (vite copies resources/tray to dist/main) and
+  # are loaded at runtime by file name, so a same-named entry next to them
+  # would be picked up instead of the 18px menu bar image.
+  icon: resources/app-icon-mac.png
 linux:
   target:
     - AppImage
