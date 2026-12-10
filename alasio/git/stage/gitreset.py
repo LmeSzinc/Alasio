@@ -359,6 +359,67 @@ class GitReset(GitObjectManager):
         if dict_task:
             yield dict_task
 
+    def _is_file_current(self, file, attrs, data):
+        """
+        Check a working tree file holds the file of the version
+
+        The check converts nothing it does not need: a file the version does
+        not check out with CRLF is written as the blob, so its content is
+        hashed as it is; a file that holds no CR at all cannot be in the CRLF
+        form, so a lone LF of it is stale without a hash. The blob is read only
+        where the content itself has to be compared.
+
+        A file the check rejects is compared with the content the reset writes
+        before it is written: that is the only exact test for a blob git itself
+        did not normalize (a CRLF committed under a text rule, a lone CR of the
+        content), and without it the reset would write the very bytes such a
+        file already holds on every run.
+
+        Args:
+            file (FileEntry): File of the version
+            attrs (dict[str, str]): Attributes of it, see resolve_attrs()
+            data (bytes): Content of the working tree file
+
+        Returns:
+            bool: True if the working tree file is the file of the version
+        """
+        if attrs.get('eol') != 'crlf' or not eol_is_text(attrs, data):
+            # the reset writes the blob as it is: a file in the other line
+            # ending is replaced by it, so only the blob itself is current
+            return blob_hash(data) == file.sha1
+        if b'\r' not in data:
+            # no CRLF pair, so the LF form of the content is the content: a
+            # lone LF is the LF form, which the CRLF rule replaces, and a
+            # content without a line ending is written as it is
+            if b'\n' in data:
+                return False
+            return blob_hash(data) == file.sha1
+        blob = data.replace(b'\r\n', b'\n')
+        if blob_hash(blob) != file.sha1:
+            # the blob may be the unnormalized content itself, see above
+            return self._is_file_written(file, attrs, data)
+        # every LF of the file has to be the LF of a CRLF: the LF form of a
+        # clean CRLF file has lost exactly one byte per line
+        return data.count(b'\n') == len(data) - len(blob)
+
+    def _is_file_written(self, file, attrs, data):
+        """
+        Check a local content is the content the reset writes
+
+        Args:
+            file (FileEntry): File of the version
+            attrs (dict[str, str]): Attributes of it, see resolve_attrs()
+            data (bytes): Content of the working tree file
+
+        Returns:
+            bool: True if the reset would write the very bytes of the file
+        """
+        obj = self.cat(file.sha1)
+        if obj.type != 3:
+            # This shouldn't happen
+            return False
+        return data == eol_convert_checkout(attrs, obj.decoded)
+
     def _reset_task_validate_files(self, dict_file, dict_attrs, target=None):
         """
         Args:
@@ -379,18 +440,13 @@ class GitReset(GitObjectManager):
         need_reset = {}
         for path, file in dict_file.items():
             filepath = f'{root}/{file.path}'
-            attrs = dict_attrs[path]
             try:
                 data = atomic_read_bytes(filepath)
             except FileNotFoundError:
                 # need to write new file
                 need_reset[path] = file
                 continue
-            # the local content is compared in the form git stores it: a text
-            # file is hashed without its CRLF, a binary file byte by byte
-            if eol_is_text(attrs, data):
-                data = data.replace(b'\r\n', b'\n')
-            if file.sha1 != blob_hash(data):
+            if not self._is_file_current(file, dict_attrs[path], data):
                 # need to reset file
                 need_reset[path] = file
 
