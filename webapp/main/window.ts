@@ -288,8 +288,9 @@ function notifyMaximizedState() {
  * The renderer confirmation dialog is for the close button, a single click
  * that is easy to trigger by accident. A tray menu exit is already a
  * deliberate two step action (open the menu, pick Exit), so it quits
- * directly. Both paths share this function: it stops the backend with the
- * same staged shutdown, then destroys the window and quits.
+ * directly, and so do Cmd+Q and the dock's Quit item (see setupQuitGuard).
+ * All of them share this function: it stops the backend with the same staged
+ * shutdown, then destroys the window and quits.
  *
  * Returns:
  *     Promise[None]: Resolves once the backend is down, before the window is
@@ -329,6 +330,30 @@ export function quitApp(): Promise<void> {
   });
 
   return quitPromise;
+}
+
+/**
+ * Take over the quit requests that do not come from this app's own UI.
+ *
+ * Cmd+Q and the dock's Quit item both arrive as an application-level quit, which
+ * electron turns into app.quit(): `before-quit`, then a close of every window.
+ * The window close handler cancels a close until the shutdown has started, so
+ * without this hook the quit is cancelled and nothing happens at all -- the app
+ * looks frozen. The window must not decide that: a quit is not a window close,
+ * and it has to stop the backend before the process goes away.
+ *
+ * Registering here, next to quitApp(), keeps the rule in one place: every exit
+ * request ends in quitApp(), and `isQuitting` is what tells a request that has
+ * already been taken over from a fresh one. Once quitApp() is running the event
+ * is let through, so the app.quit() at the end of the shutdown is not sent back
+ * into this hook.
+ */
+export function setupQuitGuard(): void {
+  app.on("before-quit", (event) => {
+    if (isQuitting) return;
+    event.preventDefault();
+    void quitApp();
+  });
 }
 
 export function setupWindowIPC() {

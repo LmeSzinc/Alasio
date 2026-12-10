@@ -9,7 +9,7 @@ import { getMainWindow } from "./main-window";
 import { registerAppProtocol } from "./protocol";
 import { initSharedState, setBackendStatus, setRoute, setupSharedStateIPC } from "./shared-state";
 import { createTray } from "./tray";
-import { createWindow, ensureWindow, setupWindowIPC } from "./window";
+import { createWindow, ensureWindow, setupQuitGuard, setupWindowIPC } from "./window";
 
 // Disable GPU and configure Electron
 app.disableHardwareAcceleration();
@@ -169,4 +169,10 @@ if (!gotTheLock) {
   // macOS activation (dock icon, re-launch): reveal the window, rebuilding it
   // when it is gone. Never emitted on windows and linux.
   app.on("activate", ensureWindow);
+
+  // Cmd+Q and the dock's Quit item request an application quit, which electron
+  // turns into a close of every window. The close guard would cancel that and
+  // the app would stay open, so those requests are routed through the same
+  // shutdown as the title bar and the tray.
+  setupQuitGuard();
 }

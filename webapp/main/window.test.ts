@@ -9,7 +9,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { BrowserWindow } from "electron";
 
-const { appMock, instances, FakeBrowserWindow, shutdownBackend, ShutdownStage } = vi.hoisted(() => {
+const { appMock, resetAppEvents, instances, FakeBrowserWindow, shutdownBackend, ShutdownStage } = vi.hoisted(() => {
   class FakeBrowserWindow {
     static all: FakeBrowserWindow[] = [];
 
@@ -110,8 +110,39 @@ const { appMock, instances, FakeBrowserWindow, shutdownBackend, ShutdownStage } 
     }
   }
 
+  // A minimal app: quit() and the lifecycle events the quit guard listens to.
+  const appListeners = new Map<
+    string,
+    Array<(event: { defaultPrevented?: boolean; preventDefault: () => void }) => void>
+  >();
+  const appMock = {
+    quit: vi.fn(),
+    on(event: string, listener: (event: { defaultPrevented?: boolean; preventDefault: () => void }) => void) {
+      const bucket = appListeners.get(event) ?? [];
+      bucket.push(listener);
+      appListeners.set(event, bucket);
+    },
+    /**
+     * Fire an app event with an event object like electron's.
+     *
+     * Returns:
+     *     object: The event, so a test can read defaultPrevented afterwards
+     */
+    emit(event: string) {
+      const payload = {
+        defaultPrevented: false,
+        preventDefault() {
+          payload.defaultPrevented = true;
+        },
+      };
+      for (const listener of appListeners.get(event) ?? []) listener(payload);
+      return payload;
+    },
+  };
+
   return {
-    appMock: { quit: vi.fn() },
+    appMock,
+    resetAppEvents: () => appListeners.clear(),
     instances: FakeBrowserWindow.all,
     FakeBrowserWindow,
     shutdownBackend: vi.fn(),
@@ -167,6 +198,8 @@ const originalArgv = process.argv;
 beforeEach(() => {
   instances.length = 0;
   appMock.quit.mockClear();
+  // a module loaded by a previous test registered its own quit guard
+  resetAppEvents();
   shutdownBackend.mockReset();
   // The staged shutdown reports its last stage, then resolves.
   shutdownBackend.mockImplementation(async (onStage: (stage: string) => void) => {
@@ -275,5 +308,52 @@ describe("TestEnsureWindow", () => {
     expect(instances).toHaveLength(1);
     expect(win.destroyed).toBe(true);
     expect(appMock.quit).toHaveBeenCalled();
+  });
+});
+
+describe("TestQuitGuard", () => {
+  it("takes over a quit requested from outside the app", async () => {
+    // Cmd+Q and the dock's Quit item both land here. Without the takeover the
+    // window close handler cancels the quit and the app stays open.
+    const { createWindow, setupQuitGuard } = await loadWindow();
+    createWindow();
+    setupQuitGuard();
+
+    const event = appMock.emit("before-quit");
+    await nextImmediate();
+
+    expect(event.defaultPrevented).toBe(true);
+    expect(shutdownBackend).toHaveBeenCalledTimes(1);
+    // the shutdown finished and asked electron to quit for real
+    expect(appMock.quit).toHaveBeenCalledTimes(1);
+  });
+
+  it("lets the quit through once the shutdown is running", async () => {
+    // quitApp() ends in app.quit(), which emits before-quit again; taking that
+    // one over would prevent the app from ever going away.
+    const { createWindow, setupQuitGuard } = await loadWindow();
+    createWindow();
+    setupQuitGuard();
+
+    appMock.emit("before-quit");
+    await nextImmediate();
+
+    // the quit electron sends from the end of the shutdown, i.e. the second one
+    const event = appMock.emit("before-quit");
+
+    expect(event.defaultPrevented).toBe(false);
+    expect(shutdownBackend).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not talk to a renderer that was never created", async () => {
+    // a quit can arrive before the window exists (a config error quits early)
+    const { setupQuitGuard } = await loadWindow();
+    setupQuitGuard();
+
+    const event = appMock.emit("before-quit");
+    await nextImmediate();
+
+    expect(event.defaultPrevented).toBe(true);
+    expect(appMock.quit).toHaveBeenCalledTimes(1);
   });
 });
