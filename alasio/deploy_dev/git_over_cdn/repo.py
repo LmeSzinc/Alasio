@@ -1,6 +1,6 @@
 """
-Generate one generation of a repo: the update packs, the info, the manifest and
-the barrier.
+Generate one generation of a repo: the update packs, the release tree, the info,
+the manifest and the barrier.
 
 One run generates one workspace, the folder of the repo in the pack folder of
 the run directory:
@@ -13,14 +13,17 @@ only when everything is on the disk.
 
     1. every pair of the window gets its update pack, kept when the zip on the
        disk proves itself or built by git (see repo_pack)
-    2. {latest}/info.json, the audit summary of the version (see repo_latest)
-    3. manifest.json, the contract of the generation, whose checksum is
+    2. the working tree of the latest version is exported to `.repo`, the folder
+       an operator copies into a release, with the deploy config of the version
+       when the version carries its template (see repo_export)
+    3. {latest}/info.json, the audit summary of the version (see repo_latest)
+    4. manifest.json, the contract of the generation, whose checksum is
        the SHA-1 of the barrier bytes (see pack_server.manifest.ManifestWriter)
-    4. latest.json, the barrier a client switches version at (see repo_latest)
-    5. every file of the workspace the run did not touch is removed (see
+    5. latest.json, the barrier a client switches version at (see repo_latest)
+    6. every file of the workspace the run did not touch is removed (see
        WorkspaceCleanup of the base)
 
-The split is not cosmetic. Steps 1 and 2 leave the previous generation serving:
+The split is not cosmetic. Steps 1 to 3 leave the previous generation serving:
 latest.json still names the previous version, and a client that reads it finds
 the zips it named. latest.json is the last file of the generation to land on the
 disk, so a client that reads a new commit always finds the info, the manifest
@@ -37,7 +40,7 @@ Usage:
 
     repo = PackRepo(config.data).run()
     gen = Repo(repo, config.data)
-    gen.run()        # the zips, kept or built
+    gen.run()        # the zips and the release tree, kept or built
     gen.commit()     # info, manifest, barrier and the cleanup
 """
 
@@ -45,6 +48,7 @@ import os
 
 from alasio.deploy_dev.git_over_cdn.base import GitOverCdnBase
 from alasio.deploy_dev.git_over_cdn.pack_git import GitPackTool
+from alasio.deploy_dev.git_over_cdn.repo_export import ReleaseExport
 from alasio.deploy_dev.git_over_cdn.repo_latest import RepoLatest
 from alasio.deploy_dev.git_over_cdn.repo_pack import RepoPack
 from alasio.deploy_dev.pack_server.cleanup import report_removal
@@ -117,13 +121,17 @@ class Repo:
 
     def run(self):
         """
-        Build every artifact of the window.
+        Build every artifact of the window, and the release tree of the version.
 
         A pair whose zip proves itself is kept (see RepoPack.kept), so a run that
         changes nothing builds no pack: every existing zip is read once and
         proven from its own bytes, and no git command runs. Every pair of the
         window is touched, kept or built, and that declaration is what the
         cleanup of the commit keeps.
+
+        The release tree is exported after the packs: it is the working tree of
+        the version the barrier will name, and every file of it is touched, so
+        the cleanup of the commit keeps it as well (see repo_export).
 
         The tmp files of an interrupted run are removed first, so a failed run
         does not leave them to the next generation. The manifest and the barrier
@@ -142,6 +150,11 @@ class Repo:
             GitPackError: If git fails on a pair
             PackNotSelfContained: If git answers a thin pack
             PackBroken: If the pack bytes are not a readable pack
+            KeyError: If an object of the version is not in the clone, see
+                repo_export
+            ValueError: If a path of the release tree is refused by the
+                workspace
+            OSError: If a release file cannot be written
         """
         self._generated = False
         check_run_dir()
@@ -150,6 +163,10 @@ class Repo:
         atomic_failure_cleanup(self.base.workspace, recursive=True)
         logger.hr('Update packs', level=2)
         RepoPack(self.base, self._pack_tool()).run()
+        # the working tree of the version, before the barrier and the cleanup:
+        # the cleanup keeps every file the export touched
+        logger.hr('Release export', level=2)
+        ReleaseExport(self.base).run()
         self._generated = True
 
     def plan(self):
@@ -160,8 +177,9 @@ class Repo:
         answer is exact for the packs of the version pairs: kept() is the same
         check run() makes, on the same zip, so the two cannot disagree. The
         files the commit step would write are declared through base.touch() in
-        memory only, and the tree of the workspace is walked, never written: the
-        cleanup of the base answers the set run() would keep.
+        memory only, and so are the files of the release tree: the tree of the
+        workspace is walked, never written, and the cleanup of the base answers
+        the set run() would keep.
 
         Returns:
             tuple[list[str], list[str]]: (kept, missing) old versions of the
@@ -170,6 +188,10 @@ class Repo:
         Raises:
             RunDirError: If env.PROJECT_ROOT is not a run directory
             GitPackError: If git fails on a pair
+            KeyError: If an object of the version is not in the clone, see
+                repo_export
+            ValueError: If a path of the release tree is refused by the
+                workspace
         """
         check_run_dir()
         base = self.base
@@ -180,6 +202,10 @@ class Repo:
         # plan speaks of the generation run() would leave behind
         for old in base.lookback_commit:
             base.touch(base.zip_file(old))
+        # the release tree is exported by run(): its files are declared here so
+        # the stale list below is the set a run would really remove
+        logger.hr('Release export', level=2)
+        ReleaseExport(base).plan()
         logger.hr('Records', level=2)
         self._plan_records()
         logger.hr('Stale files', level=2)

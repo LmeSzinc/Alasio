@@ -29,6 +29,7 @@ from alasio.deploy_dev.git_over_cdn.repo_latest import RepoLatest
 from alasio.deploy_dev.pack_server.manifest import LOCAL_MANIFEST_FILE, Manifest
 from alasio.deploy_dev.pack_server.model import LookbackConfig, RepoConfig
 from alasio.deploy_dev.pack_server.progress import SIZE_COLUMN
+from alasio.deploy_dev.pack_server.repo_export import REPO_DIR
 from alasio.ext import env
 from alasio.ext.concurrent.cmd import CmdlineError, run_cmd
 from alasio.ext.path import PathStr
@@ -186,7 +187,7 @@ class TestGeneration:
         assert gen.latest is gen.latest
 
     def test_the_shape_of_a_generation(self, repository):
-        """The workspace holds the barrier, the contract, the info and one zip."""
+        """The workspace holds the barrier, the contract, the info, one zip and the release tree."""
         repo, first, second, third = repository
         gen = make_gen(repo)
 
@@ -201,6 +202,30 @@ class TestGeneration:
         assert base.manifest_file.exists()
         assert base.workspace.joinpath('latest.json').exists()
         assert info.commit == third
+
+    def test_the_release_tree_is_the_version(self, repository):
+        """The working tree of the release is a checkout of the version in the clone."""
+        repo, first, second, third = repository
+        gen = make_gen(repo)
+        gen.run()
+        gen.commit()
+
+        root = gen.base.workspace.joinpath(REPO_DIR)
+        assert root.joinpath('a.txt').atomic_read_bytes() == b'third\n'
+        assert root.joinpath('b.txt').atomic_read_bytes() == b'new\n'
+        # the release folder is a working tree of the version, not a clone
+        assert not root.joinpath('.git').exists()
+
+    def test_the_release_tree_is_private(self, repository):
+        """The tree is recorded, and a mirror never publishes it."""
+        repo, first, second, third = repository
+        gen = make_gen(repo)
+        gen.run()
+        gen.commit()
+
+        files, private = gen.base.repo_manifest()
+        assert files == sorted(['latest.json', f'{third}/info.json', f'{third}/{second}.zip'])
+        assert f'{REPO_DIR}/a.txt' in private
 
     def test_the_contract_of_the_generation(self, repository):
         """The manifest names the files a client may download, and their barrier."""
@@ -341,12 +366,17 @@ class TestPlan:
             kept, missing = gen.plan()
 
         assert (kept, missing) == ([], [second])
+        root = gen.base.workspace.joinpath('.repo')
         assert capture.concat() == f"""\
 ------------------------------------------- UPDATE PACKS -------------------------------------------
 INFO | UPDATE PACKS
 INFO | Plan of update packs for "{CHANNEL}": 1 versions, latest={third}
 INFO |   BUILD 1/1          {third}/{second}.zip
 INFO | Plan of update packs for "{CHANNEL}": 0 kept, 1 to build
+------------------------------------------ RELEASE EXPORT ------------------------------------------
+INFO | RELEASE EXPORT
+INFO | Would export the working tree of {third} to "{root}": 2 files
+INFO | The version has no config/deploy.template.yaml, no deploy config is exported
 --------------------------------------------- RECORDS ----------------------------------------------
 INFO | RECORDS
 INFO |   WOULD WRITE 1/4          {third}/info.json
@@ -376,12 +406,17 @@ INFO | Plan of stale files for "{CHANNEL}": nothing to remove
             kept, missing = make_gen(repo).plan()
 
         assert (kept, missing) == ([second], [])
+        root = workspace.joinpath('.repo')
         assert capture.concat() == f"""\
 ------------------------------------------- UPDATE PACKS -------------------------------------------
 INFO | UPDATE PACKS
 INFO | Plan of update packs for "{CHANNEL}": 1 versions, latest={third}
 INFO |   SAME 1/1 {zip_size} {third}/{second}.zip
 INFO | Plan of update packs for "{CHANNEL}": 1 kept, 0 to build
+------------------------------------------ RELEASE EXPORT ------------------------------------------
+INFO | RELEASE EXPORT
+INFO | Would export the working tree of {third} to "{root}": 2 files
+INFO | The version has no config/deploy.template.yaml, no deploy config is exported
 --------------------------------------------- RECORDS ----------------------------------------------
 INFO | RECORDS
 INFO |   SAME 1/4 {sizes[f'{third}/info.json']} {third}/info.json
@@ -405,17 +440,24 @@ INFO | Plan of stale files for "{CHANNEL}": nothing to remove
         zip_size = pretty_size(os.stat(first_gen.base.zip_file(second)).st_size).rjust(SIZE_COLUMN)
         info_size = pretty_size(
             os.stat(workspace.joinpath(third).joinpath('info.json')).st_size).rjust(SIZE_COLUMN)
+        stale_size = pretty_size(
+            os.stat(workspace.joinpath('.repo').joinpath('b.txt')).st_size).rjust(SIZE_COLUMN)
 
         with logger.mock_capture_writer() as capture:
             kept, missing = make_gen(repo).plan()
 
         assert (kept, missing) == ([], [third])
+        root = workspace.joinpath('.repo')
         assert capture.concat() == f"""\
 ------------------------------------------- UPDATE PACKS -------------------------------------------
 INFO | UPDATE PACKS
 INFO | Plan of update packs for "{CHANNEL}": 1 versions, latest={fourth}
 INFO |   BUILD 1/1          {fourth}/{third}.zip
 INFO | Plan of update packs for "{CHANNEL}": 0 kept, 1 to build
+------------------------------------------ RELEASE EXPORT ------------------------------------------
+INFO | RELEASE EXPORT
+INFO | Would export the working tree of {fourth} to "{root}": 1 files
+INFO | The version has no config/deploy.template.yaml, no deploy config is exported
 --------------------------------------------- RECORDS ----------------------------------------------
 INFO | RECORDS
 INFO |   WOULD WRITE 1/4          {fourth}/info.json
@@ -424,10 +466,11 @@ INFO |   WOULD WRITE 3/4          manifest.json
 INFO |   WOULD WRITE 4/4          latest.json  barrier
 ------------------------------------------- STALE FILES --------------------------------------------
 INFO | STALE FILES
-INFO |   WOULD DELETE 1/3 {zip_size} {third}/{second}.zip
-INFO |   WOULD DELETE 2/3 {info_size} {third}/info.json
-INFO |   WOULD DELETE 3/3          {third}  folder
-INFO | Plan of stale files for "{CHANNEL}": 3 to remove
+INFO |   WOULD DELETE 1/4 {stale_size} .repo/b.txt
+INFO |   WOULD DELETE 2/4 {zip_size} {third}/{second}.zip
+INFO |   WOULD DELETE 3/4 {info_size} {third}/info.json
+INFO |   WOULD DELETE 4/4          {third}  folder
+INFO | Plan of stale files for "{CHANNEL}": 4 to remove
 """
 
     def test_the_cleanup_of_a_run_removes_the_planned_entries(self, repository):

@@ -314,15 +314,17 @@ class GitReset(GitObjectManager):
         if dict_task:
             yield dict_task
 
-    def _reset_task_validate_files(self, dict_file):
+    def _reset_task_validate_files(self, dict_file, target=None):
         """
         Args:
             dict_file (dict[str, FileEntry]): files that need validate
+            target (str, optional): Folder the tree is written into. Defaults
+                to None, the folder of the repo
 
         Returns:
             dict[str, FileEntry]: files that reset, keyed by file path
         """
-        root = self.path
+        root = self.path if target is None else target
         # validate files
         # need_reset is keyed by the file path: one blob can be the content of
         # several paths (the empty __init__.py of every folder for example),
@@ -354,30 +356,37 @@ class GitReset(GitObjectManager):
 
         return need_reset
 
-    def reset_validate_files(self, dict_file):
+    def reset_validate_files(self, dict_file, target=None):
         """
         Validate local files by given `dict_file`
 
         Args:
             dict_file (dict[str, FileEntry]): files that need validate
+            target (str, optional): Folder the tree is written into. Defaults
+                to None, the folder of the repo
         """
         tasks = list(self._reset_task_iter(dict_file))
         if not tasks:
             return
         if len(tasks) == 1:
-            self._reset_task_validate_files(tasks[0])
+            self._reset_task_validate_files(tasks[0], target)
         else:
             with THREAD_POOL.wait_jobs() as pool:
                 for task in tasks:
-                    pool.start_thread_soon(self._reset_task_validate_files, task)
+                    pool.start_thread_soon(self._reset_task_validate_files, task, target)
 
-    def git_reset_hard(self, sha1):
+    def git_reset_hard(self, sha1, target=None):
         """
         Equivalent to `git reset --hard {sha1}`
 
         Args:
             sha1 (str): commit sha1, or tree sha1, or tag sha1
+            target (str, optional): Folder the tree is written into. Defaults
+                to None, the folder of the working tree of the repo. A caller
+                that exports a version into another folder passes it: the
+                objects are still read from this repo, and the folder does not
+                have to be a repo of its own
         """
         self.read_lazy()
         dict_file = self.list_files(sha1)
-        self.reset_validate_files(dict_file)
+        self.reset_validate_files(dict_file, target=target)

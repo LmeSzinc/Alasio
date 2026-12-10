@@ -380,6 +380,12 @@ INFO | Generating update packs of "{CHANNEL}": 1 versions, latest=c1
 INFO |   BUILD 1/1          c1/c0.zip
 INFO | Writing update pack: c0 -> c1, "{workspace}/c1/c0.zip"
 INFO | Update packs of "{CHANNEL}" generated: 1 versions, 0 kept, 1 built, latest=c1
+------------------------------------------ RELEASE EXPORT ------------------------------------------
+INFO | RELEASE EXPORT
+INFO | Exporting the release tree of "{CHANNEL}": version=c1
+INFO | Exported the working tree of c1 to "{workspace}/.repo": 0 files
+INFO | The version has no config/deploy.template.yaml, no deploy config is exported
+INFO | Touched 0 release files of "{workspace}/.repo"
 ------------------------------------------- VERSION INFO -------------------------------------------
 INFO | VERSION INFO
 INFO | Writing version info of "{CHANNEL}": 1 update packs, "{workspace}/c1/info.json"
@@ -419,6 +425,10 @@ INFO | UPDATE PACKS
 INFO | Plan of update packs for "{CHANNEL}": 1 versions, latest=c1
 INFO |   BUILD 1/1          c1/c0.zip
 INFO | Plan of update packs for "{CHANNEL}": 0 kept, 1 to build
+------------------------------------------ RELEASE EXPORT ------------------------------------------
+INFO | RELEASE EXPORT
+INFO | Would export the working tree of c1 to "{workspace}/.repo": 0 files
+INFO | The version has no config/deploy.template.yaml, no deploy config is exported
 --------------------------------------------- RECORDS ----------------------------------------------
 INFO | RECORDS
 INFO |   WOULD WRITE 1/4          c1/info.json

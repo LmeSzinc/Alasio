@@ -15,9 +15,10 @@ The steps are the ones of the modules below:
    config folder.
 2. `PackRepo` clones or fetches the git repo of the config into
    repo/{Author}_{Repo}
-3. `Repo` builds every zip of the window, then writes info.json, the manifest,
-   and latest.json, the publication barrier, and removes the files the window
-   no longer serves (see repo.py)
+3. `Repo` builds every zip of the window, exports the working tree of the
+   version to `.repo` (the folder a release is copied from), then writes
+   info.json, the manifest, and latest.json, the publication barrier, and
+   removes the files the window no longer serves (see repo.py)
 4. `GenerationRun` mirrors the generation to every remote of the config (see
    pack_server.publish.upload): content, then the barrier, then the contract,
    and the generation the mirror no longer serves is retired after its grace
@@ -214,8 +215,8 @@ def _workspace_of(config):
 
 def _generate(config):
     """
-    Generate one generation of the repo: the zips, the info, the manifest and
-    the barrier.
+    Generate one generation of the repo: the zips, the release tree, the info,
+    the manifest and the barrier.
 
     Args:
         config (GitOverCdnConfig): The config of the repo
@@ -227,6 +228,7 @@ def _generate(config):
         RunDirError: If env.PROJECT_ROOT is not a run directory
         GitPackError: If git fails on a pair
         PackBroken: If the pack bytes are not a readable pack
+        KeyError: If an object of the version is not in the clone
         OSError: If a file cannot be written
     """
     repo = PackRepo(config.data).run()
@@ -250,6 +252,7 @@ def _plan(config):
     Raises:
         RunDirError: If env.PROJECT_ROOT is not a run directory
         GitPackError: If git fails on a pair
+        KeyError: If an object of the version is not in the clone, see repo
     """
     repo = PackRepo(config.data).run()
     return Repo(repo, config.data).plan()

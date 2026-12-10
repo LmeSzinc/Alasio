@@ -12,6 +12,8 @@ The workspace is a generation of update packs:
     manifest.json                   the contract of the generation
     {latest}/info.json              the audit summary, the client does not read it
     {latest}/{old}.zip              pack-{latest}.pack + pack-{latest}.idx
+    .repo/                          the working tree of the latest version, an
+                                    operator copies a release from it (private)
 
 This module only names the tree and the window of versions: it writes nothing.
 The steps of the flow read the folders from here, and they declare every file
@@ -19,6 +21,8 @@ they use through touch(), the record the cleanup of the base reads:
 
 - RepoPack builds or keeps {latest}/{old}.zip for every old version of the
   window, and touches it either way;
+- repo_export.ReleaseExport writes the working tree of the latest version to
+  .repo, and touches every file of it;
 - RepoLatest writes info.json and latest.json, and the manifest step writes
   manifest.json;
 - Repo.commit() ends with base.cleanup.run(), which removes every file and

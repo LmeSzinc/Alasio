@@ -1,6 +1,8 @@
 import msgspec
 
 from alasio.ext.cache import cached_property
+from alasio.ext.path.atomic import atomic_read_bytes, file_write
+from alasio.ext.path.calc import joinnormpath
 from alasio.git.attr.attr import GitAttributes
 from alasio.git.mock.mock_base import MockGitRepoBase
 from alasio.git.obj.obj import GitLooseObject
@@ -462,6 +464,31 @@ class MockGitObject(MockGitRepoBase):
         for path, entry in files.items():
             result[path] = FileEntry(sha1=entry.blob_sha1, mode=entry.mode, path=path)
         return result
+
+    def git_reset_hard(self, sha1, target=None):
+        """
+        Write the tree of a commit, the equivalent of `git reset --hard`.
+
+        The real reset writes the blobs of the version into a working tree and
+        leaves the files that already hold their content untouched; this mock
+        does the same, so a caller of the flow sees the same tree and the same
+        idempotency of a second run.
+
+        Args:
+            sha1 (str): Commit sha1
+            target (str, optional): Folder the tree is written into. Defaults
+                to None, the path of the repo
+        """
+        root = self.path if target is None else target
+        for path, entry in self.list_files(sha1).items():
+            file = joinnormpath(root, path)
+            content = self.cat(entry.sha1).decoded
+            try:
+                current = atomic_read_bytes(file)
+            except FileNotFoundError:
+                current = None
+            if current != content:
+                file_write(file, content)
 
     def list_commit_have(self, sha1, have_lookback=20):
         """

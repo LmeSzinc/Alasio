@@ -8,6 +8,11 @@ form only:
     Type: pack      pack_server: packrepo / packdep / wheel / latest.pack
     Type: git       git_over_cdn: latest.json / manifest.json / {old}.zip
 
+Both export `.repo`, the working tree of the latest version, a folder an
+operator copies into a release: the pack server next to its `.dep` tree, the
+git server from the clone it reads. Neither folder is published: a mirror skips
+the private paths of the workspace, see pack_server.manifest.PRIVATE_FOLDERS.
+
 Their configs live side by side in `config/`, the products of both live side by
 side in `pack/`, and this module is the one entry that runs the whole directory:
 
