@@ -392,7 +392,8 @@ class TestDashboardAmountSet:
             result = obj.set(200, error="cap")
         assert result is False
         assert obj.Value == 100
-        assert capture.backend.any_contains("out of range")
+        assert capture.concat() == (
+            'WARNING | _DashboardAmountLimited.set(200) is out of range 0~100, cap value to 100\n')
 
     def test_set_below_ge_cap(self):
         """set with value below ge caps to ge and returns False"""
@@ -401,7 +402,8 @@ class TestDashboardAmountSet:
             result = obj.set(-10, error="cap")
         assert result is False
         assert obj.Value == 0
-        assert capture.backend.any_contains("out of range")
+        assert capture.concat() == (
+            'WARNING | _DashboardAmountLimited.set(-10) is out of range 0~100, cap value to 0\n')
 
     def test_set_above_le_drop(self):
         """set with value above le and error='drop' does nothing and logs warning"""
@@ -410,7 +412,8 @@ class TestDashboardAmountSet:
             result = obj.set(200, error="drop")
         assert result is False
         assert obj.Value == 0
-        assert capture.backend.any_contains("out of range")
+        assert capture.concat() == (
+            'WARNING | _DashboardAmountLimited.set(200) is out of range 0~100, drop set operation\n')
 
     def test_set_below_ge_drop(self):
         """set with value below ge and error='drop' does nothing and logs warning"""
@@ -419,7 +422,8 @@ class TestDashboardAmountSet:
             result = obj.set(-10, error="drop")
         assert result is False
         assert obj.Value == 50
-        assert capture.backend.any_contains("out of range")
+        assert capture.concat() == (
+            'WARNING | _DashboardAmountLimited.set(-10) is out of range 0~100, drop set operation\n')
 
     def test_set_within_range_drop(self):
         """set with value within range and error='drop' succeeds"""
@@ -463,7 +467,8 @@ class TestDashboardAmountSet:
             result = obj.set(-5, error="cap")
         assert result is False
         assert obj.Value == 0
-        assert capture.backend.any_contains("out of range")
+        assert capture.concat() == (
+            'WARNING | _DashboardAmountOnlyGe.set(-5) is out of range 0~None, cap value to 0\n')
 
 
 # ---- Tests: DashboardAmount.add ----
@@ -500,7 +505,8 @@ class TestDashboardAmountAdd:
             result = obj.add(5, error="cap")
         assert result is False
         assert obj.Value == 100
-        assert capture.backend.any_contains("out of range")
+        assert capture.concat() == (
+            'WARNING | _DashboardAmountLimited.set(104) is out of range 0~100, cap value to 100\n')
 
     def test_add_above_le_drop(self):
         """add above le with error='drop' does nothing and logs warning"""
@@ -509,7 +515,8 @@ class TestDashboardAmountAdd:
             result = obj.add(5, error="drop")
         assert result is False
         assert obj.Value == 99
-        assert capture.backend.any_contains("out of range")
+        assert capture.concat() == (
+            'WARNING | _DashboardAmountLimited.set(104) is out of range 0~100, drop set operation\n')
 
     def test_add_above_le_raises(self):
         """add above le with error='raise' raises ValueError"""
@@ -552,7 +559,8 @@ class TestDashboardAmountSub:
             result = obj.sub(5, error="cap")
         assert result is False
         assert obj.Value == 0
-        assert capture.backend.any_contains("out of range")
+        assert capture.concat() == (
+            'WARNING | _DashboardAmountLimited.set(-4) is out of range 0~100, cap value to 0\n')
 
     def test_sub_below_ge_drop(self):
         """sub below ge with error='drop' does nothing and logs warning"""
@@ -561,7 +569,8 @@ class TestDashboardAmountSub:
             result = obj.sub(5, error="drop")
         assert result is False
         assert obj.Value == 1
-        assert capture.backend.any_contains("out of range")
+        assert capture.concat() == (
+            'WARNING | _DashboardAmountLimited.set(-4) is out of range 0~100, drop set operation\n')
 
     def test_sub_below_ge_raises(self):
         """sub below ge with error='raise' raises ValueError"""
@@ -678,7 +687,8 @@ class TestDashboardTotal:
             result = obj.set(200, error="drop")
         assert result is False
         assert obj.Value == 0
-        assert capture.backend.any_contains("out of range")
+        assert capture.concat() == (
+            'WARNING | _TestTotal.set(200) is out of range 0~100, drop set operation\n')
 
     def test_reset_resets_to_ge(self):
         """DashboardTotal.reset sets Value to meta.ge (inherited behavior)"""
@@ -815,7 +825,9 @@ class TestDashboardDynamicTotalSet:
         assert result is False
         assert obj.Value == 100
         assert obj.Total == 100
-        assert capture.backend.any_contains("greater than total")
+        assert capture.concat() == (
+            'WARNING | _DashboardDynamicTotalLimited.set(150, 100) is greater than total 100, '
+            'cap value to 100\n')
 
     def test_set_value_exceeds_total_raises(self):
         """set raises ValueError when value > total and error='raise'"""
@@ -831,7 +843,10 @@ class TestDashboardDynamicTotalSet:
         assert result is False
         assert obj.Value == 50
         assert obj.Total == 50
-        assert capture.backend.any_contains("out of range")
+        assert capture.concat() == """\
+WARNING | _DashboardDynamicTotalLimited.set(250, 50) is out of range 0~200, cap value to 200
+WARNING | _DashboardDynamicTotalLimited.set(250, 50) is greater than total 50, cap value to 50
+"""
 
     def test_set_total_above_le_caps_total_only(self):
         """set caps total to le when total > le, value within range stays"""
@@ -841,7 +856,9 @@ class TestDashboardDynamicTotalSet:
         assert result is False
         assert obj.Value == 150
         assert obj.Total == 200
-        assert capture.backend.any_contains("out of range")
+        assert capture.concat() == (
+            'WARNING | _DashboardDynamicTotalBothCapped.set(150, 300) is out of range 0~200, '
+            'cap total to 200\n')
 
     def test_set_both_above_le_caps(self):
         """set caps both value and total when both exceed le"""
@@ -851,7 +868,10 @@ class TestDashboardDynamicTotalSet:
         assert result is False
         assert obj.Value == 200
         assert obj.Total == 200
-        assert capture.backend.any_contains("out of range")
+        assert capture.concat() == """\
+WARNING | _DashboardDynamicTotalBothCapped.set(300, 300) is out of range 0~200, cap value to 200
+WARNING | _DashboardDynamicTotalBothCapped.set(300, 300) is out of range 0~200, cap total to 200
+"""
 
     def test_set_value_below_ge_caps(self):
         """set caps value to ge when value < ge"""
@@ -860,7 +880,8 @@ class TestDashboardDynamicTotalSet:
             result = obj.set(-5, 100, error="cap")
         assert result is False
         assert obj.Value == 0
-        assert capture.backend.any_contains("out of range")
+        assert capture.concat() == (
+            'WARNING | _DashboardDynamicTotalLimited.set(-5, 100) is out of range 0~200, cap value to 0\n')
 
     def test_set_value_exceeds_total_drop(self):
         """set with value > total and error='drop' does nothing and logs warning"""
@@ -870,7 +891,9 @@ class TestDashboardDynamicTotalSet:
         assert result is False
         assert obj.Value == 10
         assert obj.Total == 100
-        assert capture.backend.any_contains("greater than total")
+        assert capture.concat() == (
+            'WARNING | _DashboardDynamicTotalLimited.set(150, 50) is greater than total 50, '
+            'drop set operation\n')
 
     def test_set_value_above_le_drop(self):
         """set with value > le and error='drop' does nothing and logs warning"""
@@ -880,7 +903,8 @@ class TestDashboardDynamicTotalSet:
         assert result is False
         assert obj.Value == 0
         assert obj.Total == 50
-        assert capture.backend.any_contains("out of range")
+        assert capture.concat() == (
+            'WARNING | _DashboardDynamicTotalLimited.set(250, 50) is out of range 0~200, drop set operation\n')
 
     def test_set_total_above_le_drop(self):
         """set with total > le and error='drop' does nothing and logs warning"""
@@ -890,7 +914,9 @@ class TestDashboardDynamicTotalSet:
         assert result is False
         assert obj.Value == 0
         assert obj.Total == 0
-        assert capture.backend.any_contains("out of range")
+        assert capture.concat() == (
+            'WARNING | _DashboardDynamicTotalBothCapped.set(150, 300) is out of range 0~200, '
+            'drop set operation\n')
 
     def test_set_value_below_ge_drop(self):
         """set with value < ge and error='drop' does nothing and logs warning"""
@@ -900,7 +926,8 @@ class TestDashboardDynamicTotalSet:
         assert result is False
         assert obj.Value == 50
         assert obj.Total == 100
-        assert capture.backend.any_contains("out of range")
+        assert capture.concat() == (
+            'WARNING | _DashboardDynamicTotalLimited.set(-5, 100) is out of range 0~200, drop set operation\n')
 
     def test_set_within_range_drop(self):
         """set with value and total within range and error='drop' succeeds"""
@@ -1035,7 +1062,8 @@ class TestDashboardDynamicTotalInherited:
         assert result is False
         assert obj.Value == 200
         assert obj.Total == 200
-        assert capture.backend.any_contains("out of range")
+        assert capture.concat() == (
+            'WARNING | _DashboardDynamicTotalLimited.set(204, 200) is out of range 0~200, cap value to 200\n')
 
     def test_add_drop_at_limit(self):
         """add with error='drop' beyond limit does nothing and logs warning"""
@@ -1045,7 +1073,8 @@ class TestDashboardDynamicTotalInherited:
         assert result is False
         assert obj.Value == 199
         assert obj.Total == 200
-        assert capture.backend.any_contains("out of range")
+        assert capture.concat() == (
+            'WARNING | _DashboardDynamicTotalLimited.set(204, 200) is out of range 0~200, drop set operation\n')
 
     def test_reset_works(self):
         """DashboardDynamicTotal inherits DashboardAmount.reset"""
@@ -1074,7 +1103,8 @@ class TestDashboardDynamicTotalInherited:
         assert result is False
         assert obj.Value == 0
         assert obj.Total == 100
-        assert capture.backend.any_contains("out of range")
+        assert capture.concat() == (
+            'WARNING | _DashboardDynamicTotalLimited.set(-4, 100) is out of range 0~200, cap value to 0\n')
 
     def test_sub_drop_at_limit(self):
         """sub with error='drop' beyond limit does nothing and logs warning"""
@@ -1084,7 +1114,8 @@ class TestDashboardDynamicTotalInherited:
         assert result is False
         assert obj.Value == 1
         assert obj.Total == 100
-        assert capture.backend.any_contains("out of range")
+        assert capture.concat() == (
+            'WARNING | _DashboardDynamicTotalLimited.set(-4, 100) is out of range 0~200, drop set operation\n')
 
     def test_update_does_nothing_when_not_expired(self):
         """
@@ -1151,7 +1182,8 @@ class TestDashboardSoftTotalSet:
         assert result is False
         assert obj.Value == 200
         assert obj.Total == 100
-        assert capture.backend.any_contains("out of range")
+        assert capture.concat() == (
+            'WARNING | _DashboardSoftTotalLimited.set(250, 100) is out of range 0~200, cap value to 200\n')
 
     def test_set_value_above_hard_total_drop(self):
         """set drops the whole operation when Value is above the hard total"""
@@ -1161,7 +1193,8 @@ class TestDashboardSoftTotalSet:
         assert result is False
         assert obj.Value == 10
         assert obj.Total == 100
-        assert capture.backend.any_contains("out of range")
+        assert capture.concat() == (
+            'WARNING | _DashboardSoftTotalLimited.set(250, 100) is out of range 0~200, drop set operation\n')
 
     def test_set_value_above_hard_total_raises(self):
         """set raises when Value is above the hard total"""
@@ -1177,7 +1210,8 @@ class TestDashboardSoftTotalSet:
         assert result is False
         assert obj.Value == 50
         assert obj.Total == 200
-        assert capture.backend.any_contains("out of range")
+        assert capture.concat() == (
+            'WARNING | _DashboardSoftTotalLimited.set(50, 250) is out of range 0~200, cap total to 200\n')
 
     def test_set_total_above_hard_total_drop(self):
         """set drops the whole operation when Total is above the hard total"""
@@ -1187,7 +1221,8 @@ class TestDashboardSoftTotalSet:
         assert result is False
         assert obj.Value == 10
         assert obj.Total == 100
-        assert capture.backend.any_contains("out of range")
+        assert capture.concat() == (
+            'WARNING | _DashboardSoftTotalLimited.set(50, 250) is out of range 0~200, drop set operation\n')
 
     def test_set_total_above_hard_total_raises(self):
         """set raises when Total is above the hard total"""
@@ -1203,7 +1238,8 @@ class TestDashboardSoftTotalSet:
         assert result is False
         assert obj.Value == 50
         assert obj.Total == 200
-        assert capture.backend.any_contains("out of range")
+        assert capture.concat() == (
+            'WARNING | _DashboardSoftTotalTotalNoLe.set(50, 250) is out of range 0~200, cap total to 200\n')
 
     def test_set_value_below_ge_caps(self):
         """set caps Value when going below ge"""
@@ -1213,7 +1249,8 @@ class TestDashboardSoftTotalSet:
         assert result is False
         assert obj.Value == 0
         assert obj.Total == 100
-        assert capture.backend.any_contains("out of range")
+        assert capture.concat() == (
+            'WARNING | _DashboardSoftTotalLimited.set(-5, 100) is out of range 0~200, cap value to 0\n')
 
     def test_set_within_range_drop(self):
         """set within range does not log"""
@@ -1288,7 +1325,8 @@ class TestDashboardSoftTotalInherited:
         assert result is False
         assert obj.Value == 200
         assert obj.Total == 100
-        assert capture.backend.any_contains("out of range")
+        assert capture.concat() == (
+            'WARNING | _DashboardSoftTotalLimited.set(204, 100) is out of range 0~200, cap value to 200\n')
 
     def test_sub_preserves_total(self):
         obj = _DashboardSoftTotalLimited(Value=50, Total=100)
@@ -1304,7 +1342,8 @@ class TestDashboardSoftTotalInherited:
         assert result is False
         assert obj.Value == 0
         assert obj.Total == 100
-        assert capture.backend.any_contains("out of range")
+        assert capture.concat() == (
+            'WARNING | _DashboardSoftTotalLimited.set(-4, 100) is out of range 0~200, cap value to 0\n')
 
     def test_reset_keeps_total(self):
         """DashboardSoftTotal inherits DashboardAmount.reset"""

@@ -618,6 +618,9 @@ class TestSaveBroadcast:
             config.Campaign.Name = 'not_a_map'
 
             assert bridge.sent == []
+            # The whole log is not asserted here: resolving the model of a group
+            # of a mod that is not importable as a package logs a DataInconsistent
+            # warning of its own, which depends on how this machine runs the mod
             assert capture.fd.any_contains('Failed to save config')
 
         # the value on disk (and so the one the frontend displays) is unchanged
@@ -648,7 +651,9 @@ class TestSaveBroadcast:
             config.register_modify('Main', 'NoSuchGroup', 'Arg', 1)
 
             assert bridge.sent == []
-            assert capture.fd.any_contains('Failed to save config')
+            assert capture.concat() == """\
+INFO | Failed to save config ":memory:", key=Main.NoSuchGroup.Arg, error=ErrorInfo(msg='No such group: Main.NoSuchGroup', type=<ErrorType.INPUT_REJECTED>, loc=('Arg',), ctx=ErrorCtx())
+"""
 
 
 class TestRepairAtTaskStart:

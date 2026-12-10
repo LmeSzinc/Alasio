@@ -454,9 +454,9 @@ class TestUninstall:
         dist = create_dist(fs, {'demo/__init__.py': b''}, record=False)
         with logger.mock_capture_writer() as capture:
             assert dist.uninstall() is None
-        assert [(log['l'], log['m']) for log in capture.backend.logs] == [
-            ('WARNING', 'Cannot uninstall demo: no RECORD file, unknown files of the package')]
-        assert capture.fd.any_contains('no RECORD file, unknown files of the package')
+        assert capture.concat() == """\
+WARNING | Cannot uninstall demo: no RECORD file, unknown files of the package
+"""
         assert list_files(site) == ['demo-1.0.dist-info/METADATA', 'demo/__init__.py']
 
     def test_uninstall_with_empty_record(self, fs):
@@ -465,8 +465,9 @@ class TestUninstall:
         dist = create_dist(fs, {'demo/__init__.py': b''}, record=[])
         with logger.mock_capture_writer() as capture:
             assert dist.uninstall() is None
-        assert [(log['l'], log['m']) for log in capture.backend.logs] == [
-            ('WARNING', 'Cannot uninstall demo: the RECORD lists no file')]
+        assert capture.concat() == """\
+WARNING | Cannot uninstall demo: the RECORD lists no file
+"""
         assert list_files(site) == [
             'demo-1.0.dist-info/METADATA', 'demo-1.0.dist-info/RECORD', 'demo/__init__.py']
 
@@ -489,9 +490,9 @@ class TestUninstall:
         installed = list_files(abs_path(fs, '/env'))
         with logger.mock_capture_writer() as capture:
             assert dist.uninstall() is None
-        assert [(log['l'], log['m']) for log in capture.backend.logs] == [
-            ('WARNING', f'Cannot uninstall demo: the RECORD can not be read, {reason}')]
-        assert capture.fd.any_contains('the RECORD can not be read')
+        assert capture.concat() == f"""\
+WARNING | Cannot uninstall demo: the RECORD can not be read, {reason}
+"""
         assert list_files(abs_path(fs, '/env')) == installed
         assert list_files(site) == [
             'demo-1.0.dist-info/METADATA',
@@ -512,8 +513,9 @@ class TestUninstall:
         ])
         with logger.mock_capture_writer() as capture:
             assert dist.uninstall() == (3, 2)
-        assert [(log['l'], log['m']) for log in capture.backend.logs] == [
-            ('WARNING', f'Not removing {evil} of demo: outside of the environment {abs_path(fs, "/env")}')]
+        assert capture.concat() == f"""\
+WARNING | Not removing {evil} of demo: outside of the environment {abs_path(fs, "/env")}
+"""
         assert list_files(abs_path(fs, '/env')) == []
         with open(evil, 'rb') as f:
             assert f.read() == b'evil\n'
@@ -531,8 +533,9 @@ class TestUninstall:
         ])
         with logger.mock_capture_writer() as capture:
             assert dist.uninstall() == (3, 2)
-        assert [(log['l'], log['m']) for log in capture.backend.logs] == [
-            ('WARNING', f'Not removing {keep} of demo: outside of the environment {abs_path(fs, "/env")}')]
+        assert capture.concat() == f"""\
+WARNING | Not removing {keep} of demo: outside of the environment {abs_path(fs, "/env")}
+"""
         assert list_files(abs_path(fs, '/env')) == []
         with open(keep, 'rb') as f:
             assert f.read() == b'keep\n'

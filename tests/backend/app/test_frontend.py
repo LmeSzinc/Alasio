@@ -79,6 +79,9 @@ FILES = {
     'favicon.png': noise(1024),
 }
 
+# What a file of the build is written as when it is asked to not match its record
+CORRUPT_CONTENT = b'the content on disk does not match the manifest'
+
 
 # ════════════════════════════════════════════════════════════════════════════
 #  helpers
@@ -111,7 +114,7 @@ def write_frontend(fs, files=None, corrupt=(), extra=None, root=ROOT, manifest=T
     for path, content in files.items():
         encoder.add_file(f'{FRONTEND_FOLDER}/{path}', content)
         if path in corrupt:
-            content = b'the content on disk does not match the manifest'
+            content = CORRUPT_CONTENT
         fs.create_file(f'{root}/{FRONTEND_FOLDER}/{path}', contents=content)
     for path, content in (extra or {}).items():
         encoder.add_file(path, content)
@@ -216,6 +219,8 @@ class TestManifestLoad:
             with pytest.raises(HTTPException) as excinfo:
                 await get(site, '/')
         assert excinfo.value.status_code == 404
+        # The path inside the message is the one the operating system reports, so
+        # only the reason is asserted here
         assert capture.fd.any_contains('Failed to read the frontend manifest')
         assert site.manifest == {}
 
@@ -230,7 +235,9 @@ class TestManifestLoad:
             with pytest.raises(HTTPException) as excinfo:
                 await get(site, '/')
         assert excinfo.value.status_code == 404
-        assert capture.fd.any_contains('Failed to decode the frontend manifest')
+        assert capture.concat() == """\
+WARNING | Failed to decode the frontend manifest "/site/alasio/deploy_data/frontend-manifest.pack": Failed to validate manifest checksum: checksum mismatch, frontend not served
+"""
         assert site.manifest == {}
 
     @pytest.mark.trio
@@ -242,7 +249,9 @@ class TestManifestLoad:
             with pytest.raises(HTTPException) as excinfo:
                 await get(site, '/')
         assert excinfo.value.status_code == 404
-        assert capture.fd.any_contains('not a manifest file')
+        assert capture.concat() == """\
+WARNING | Failed to decode the frontend manifest "/site/alasio/deploy_data/frontend-manifest.pack": Failed to decode header: not a manifest file: b'PACK', frontend not served
+"""
 
     @pytest.mark.trio
     async def test_records_are_keyed_by_the_relative_path(self, site):
@@ -265,7 +274,9 @@ class TestManifestLoad:
             with pytest.raises(HTTPException) as excinfo:
                 await get(site, '/')
         assert excinfo.value.status_code == 404
-        assert capture.fd.any_contains('lists no file')
+        assert capture.concat() == """\
+WARNING | Frontend manifest lists no file of "alasio/deploy_data/frontend", frontend not served
+"""
 
     @pytest.mark.trio
     async def test_build_without_page_warns(self, fs):
@@ -274,7 +285,10 @@ class TestManifestLoad:
         site = make_site(fs, files=files)
         with logger.mock_capture_writer() as capture:
             await site.warm_up()
-        assert capture.fd.any_contains('routes cannot be served')
+        assert capture.concat() == """\
+WARNING | Frontend build "alasio/deploy_data/frontend" has no index.html, routes cannot be served
+INFO | Frontend warmed up: 3 files
+"""
         resp = await get(site, '/_app/immutable/entry/start.js')
         assert resp.status_code == 200
         with pytest.raises(HTTPException) as excinfo:
@@ -312,10 +326,7 @@ class TestWarmUp:
         """
         with logger.mock_capture_writer() as capture:
             await site.warm_up()
-        assert capture.fd.any_contains(f'Frontend warmed up: {len(FILES)} files')
-        # a clean warmup does not report a diagnostics counter at zero
-        assert not capture.fd.any_contains('mismatched')
-        assert not capture.fd.any_contains('unreadable')
+        assert capture.concat() == f'INFO | Frontend warmed up: {len(FILES)} files\n'
         assert sorted(site.bodies) == sorted(FILES)
 
         for path in FILES:
@@ -349,9 +360,11 @@ class TestWarmUp:
         fs.remove(f'{ROOT}/{FRONTEND_FOLDER}/favicon.png')
         with logger.mock_capture_writer() as capture:
             await site.warm_up()
+        # The path inside the message is the one the operating system reports, so
+        # only the two lines and their levels are asserted here
         assert capture.fd.any_contains('Failed to read the frontend file')
-        assert capture.fd.any_contains('1 unreadable')
-        assert not capture.fd.any_contains('mismatched')
+        assert capture.count_warning() == 1
+        assert capture.fd.any_contains('Frontend warmed up: 4 files, 1 unreadable')
         assert site.unreadable == {'favicon.png'}
         # the failure is published: no second read, no second warning
         assert site.bodies['favicon.png'] is frontend._FAILED
@@ -366,14 +379,13 @@ class TestWarmUp:
         site = make_site(fs, corrupt=['favicon.png'])
         with logger.mock_capture_writer() as capture:
             await site.warm_up()
-        assert capture.fd.any_contains('Frontend file does not match the manifest')
-        assert capture.fd.any_contains('favicon.png')
-        assert capture.fd.any_contains(sha1(FILES['favicon.png']).hexdigest())
-        assert capture.fd.any_contains('1 mismatched')
-        assert not capture.fd.any_contains('unreadable')
+        assert capture.concat() == f"""\
+WARNING | Frontend file does not match the manifest: "favicon.png" is {len(CORRUPT_CONTENT)} bytes with sha1 {sha1(CORRUPT_CONTENT).hexdigest()}, expected {len(FILES['favicon.png'])} bytes with sha1 {sha1(FILES['favicon.png']).hexdigest()}
+INFO | Frontend warmed up: 4 files, 1 mismatched
+"""
         assert site.mismatched == {'favicon.png'}
         resp = await get(site, '/favicon.png')
-        assert resp.body == b'the content on disk does not match the manifest'
+        assert resp.body == CORRUPT_CONTENT
 
     @pytest.mark.trio
     async def test_stopped_walk_leaves_the_files_to_the_requests(self, fs):
@@ -658,8 +670,10 @@ class TestRequest:
         site = make_site(fs, files=dict(FILES, **{INDEX_HTML: HTML_NO_META.encode()}))
         with logger.mock_capture_writer() as capture:
             await site.warm_up()
-        assert capture.fd.any_contains('carries no CSP meta')
-        assert capture.fd.any_contains('its inline scripts will not run')
+        assert capture.concat() == """\
+WARNING | Frontend page "index.html" carries no CSP meta, it is served with the fallback policy and its inline scripts will not run
+INFO | Frontend warmed up: 4 files
+"""
 
     @pytest.mark.trio
     async def test_asgi_call_serves_the_response(self, site):
