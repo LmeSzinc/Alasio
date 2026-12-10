@@ -2,10 +2,13 @@ from collections import deque
 
 import msgspec
 
+from alasio.backport import removesuffix
 from alasio.ext.concurrent.threadpool import THREAD_POOL
-from alasio.ext.path.atomic import file_write
+from alasio.ext.path.atomic import atomic_read_bytes, file_write
+from alasio.git.attr.attr import GitAttributes
+from alasio.git.eol import eol_convert_checkout, eol_is_text
 from alasio.git.file.gitobject import GitObjectManager
-from alasio.git.stage.hashobj import git_file_hash
+from alasio.git.stage.hashobj import blob_hash
 
 
 class FileEntry(msgspec.Struct):
@@ -288,6 +291,48 @@ class GitReset(GitObjectManager):
 
         return added, modified, deleted
 
+    def version_attrs(self, dict_file):
+        """
+        Rule engine of a version, built from the .gitattributes files of it
+
+        The builtin .gitattributes of the library is the base of the rules and
+        the files of the version override it: the same rules a pack export
+        resolves the eol of a record with, so a tree this class writes matches
+        the working tree a pack decodes to.
+
+        Args:
+            dict_file (dict[str, FileEntry]): Files of the version
+
+        Returns:
+            GitAttributes:
+        """
+        attr = GitAttributes()
+        for path, entry in dict_file.items():
+            if path == '.gitattributes':
+                root = ''
+            elif path.endswith('/.gitattributes'):
+                # "src/.gitattributes" holds the rules of "src/"
+                root = removesuffix(path, '.gitattributes')
+            else:
+                continue
+            attr.register(root=root, content=self.cat(entry.sha1).decoded)
+        return attr
+
+    def resolve_attrs(self, dict_file):
+        """
+        Resolve the attributes of every file of a version
+
+        Args:
+            dict_file (dict[str, FileEntry]): Files of the version
+
+        Returns:
+            dict[str, dict[str, str]]: {file path: attributes}, see
+                parse_gitattributes_line()
+        """
+        attr = self.version_attrs(dict_file)
+        # the keys of dict_file are the paths of the version, already unique
+        return {file.path: file.attrs_dict for file in attr.apply_files(dict_file)}
+
     @staticmethod
     def _reset_task_iter(dict_file):
         """
@@ -314,10 +359,12 @@ class GitReset(GitObjectManager):
         if dict_task:
             yield dict_task
 
-    def _reset_task_validate_files(self, dict_file, target=None):
+    def _reset_task_validate_files(self, dict_file, dict_attrs, target=None):
         """
         Args:
             dict_file (dict[str, FileEntry]): files that need validate
+            dict_attrs (dict[str, dict[str, str]]): attributes of every file,
+                see resolve_attrs()
             target (str, optional): Folder the tree is written into. Defaults
                 to None, the folder of the repo
 
@@ -332,13 +379,18 @@ class GitReset(GitObjectManager):
         need_reset = {}
         for path, file in dict_file.items():
             filepath = f'{root}/{file.path}'
+            attrs = dict_attrs[path]
             try:
-                sha1 = git_file_hash(filepath)
+                data = atomic_read_bytes(filepath)
             except FileNotFoundError:
                 # need to write new file
                 need_reset[path] = file
                 continue
-            if file.sha1 != sha1:
+            # the local content is compared in the form git stores it: a text
+            # file is hashed without its CRLF, a binary file byte by byte
+            if eol_is_text(attrs, data):
+                data = data.replace(b'\r\n', b'\n')
+            if file.sha1 != blob_hash(data):
                 # need to reset file
                 need_reset[path] = file
 
@@ -351,8 +403,7 @@ class GitReset(GitObjectManager):
                 # This shouldn't happen
                 continue
             # write, no need to be atomic
-            data = obj.decoded
-            file_write(filepath, data)
+            file_write(filepath, eol_convert_checkout(dict_attrs[path], obj.decoded))
 
         return need_reset
 
@@ -368,12 +419,15 @@ class GitReset(GitObjectManager):
         tasks = list(self._reset_task_iter(dict_file))
         if not tasks:
             return
+        # the attributes of the version decide the line ending a checkout
+        # writes and the form the local content is hashed in
+        dict_attrs = self.resolve_attrs(dict_file)
         if len(tasks) == 1:
-            self._reset_task_validate_files(tasks[0], target)
+            self._reset_task_validate_files(tasks[0], dict_attrs, target)
         else:
             with THREAD_POOL.wait_jobs() as pool:
                 for task in tasks:
-                    pool.start_thread_soon(self._reset_task_validate_files, task, target)
+                    pool.start_thread_soon(self._reset_task_validate_files, task, dict_attrs, target)
 
     def git_reset_hard(self, sha1, target=None):
         """

@@ -121,6 +121,54 @@ def eol_crlf_remove(path, data):
         return data.replace(b'\r\n', b'\n')
 
 
+def eol_is_text(attrs, data):
+    """
+    Decide whether a file is text by the attributes of its version
+
+    The text attribute decides, and "auto" leaves the decision to the content:
+    a NUL byte marks a binary file, like git sniffs it.
+
+    Args:
+        attrs (dict[str, str]): Attributes of the file, see
+            parse_gitattributes_line()
+        data (bytes): Content to sniff when the text attribute is "auto"
+
+    Returns:
+        bool: True if the file is text
+    """
+    mode = attrs.get('text', 'auto')
+    if mode == 'set':
+        return True
+    if mode == 'unset':
+        return False
+    return b'\x00' not in data
+
+
+def eol_convert_checkout(attrs, data):
+    """
+    Convert git blob content to the working tree content of a checkout
+
+    Git blobs hold LF for text files, while the working tree holds CRLF when
+    the eol attribute of the version says so. A binary file is checked out
+    byte for byte, whatever eol it declares.
+
+    Args:
+        attrs (dict[str, str]): Attributes of the file, see
+            parse_gitattributes_line()
+        data (bytes): Blob content
+
+    Returns:
+        bytes: Content of the working tree file
+    """
+    if attrs.get('eol') != 'crlf':
+        return data
+    if not eol_is_text(attrs, data):
+        return data
+    # a blob should hold LF, normalize a stray CRLF first so the result is
+    # never checked out with CRCRLF
+    return data.replace(b'\r\n', b'\n').replace(b'\n', b'\r\n')
+
+
 def eol_crlf_readd(path, data):
     """
     Args:

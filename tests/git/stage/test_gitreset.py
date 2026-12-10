@@ -9,6 +9,10 @@ from alasio.git.stage.gitreset import FileEntry, GitReset
 from alasio.git.stage.hashobj import blob_hash
 from alasio.testing.filesystem import fs  # noqa: F401
 
+# the builtin .gitattributes of the library, copied into the fake filesystem by
+# the tests that resolve attributes: the rules of a file start with it
+BUILTIN_GITATTRIBUTES = env.ALASIO_ROOT.joinpath('.gitattributes').atomic_read_bytes()
+
 # ── Test data: commit sha1s from the alasio repository itself ────────────
 
 HEAD_SHA = 'a9bdf4080475ac7e9f314df1fb2ba1262216c512'
@@ -487,17 +491,33 @@ class TestResetValidateFiles:
     ROOT = '/repo'
 
     @classmethod
-    def _make_repo(cls, objects):
+    def _make_repo(cls, fs, objects):
         """
         Args:
+            fs (FakeFilesystem): Fake filesystem the repo is built in
             objects (dict[str, bytes]): sha1 -> blob content
 
         Returns:
             FakeRepo: Repo rooted at ROOT, its object store holds the contents
         """
+        # the builtin .gitattributes of the library is the base rule of every
+        # repo, the fake filesystem has to carry it before the rules are read
+        fs.create_file(env.ALASIO_ROOT.joinpath('.gitattributes'), contents=BUILTIN_GITATTRIBUTES)
         repo = FakeRepo({sha1: FakeObject(3, content) for sha1, content in objects.items()})
         repo.path = cls.ROOT
         return repo
+
+    @staticmethod
+    def _run_task(repo, dict_file):
+        """
+        Args:
+            repo (FakeRepo): Repo the task runs in
+            dict_file (dict[str, FileEntry]): files that need validate
+
+        Returns:
+            dict[str, FileEntry]: files that reset, keyed by file path
+        """
+        return repo._reset_task_validate_files(dict_file, repo.resolve_attrs(dict_file))
 
     @staticmethod
     def _file(path, sha1, mode=b'100644'):
@@ -516,10 +536,10 @@ class TestResetValidateFiles:
         """A file that does not exist yet is written with the target content."""
         content = b'new content\n'
         sha1 = blob_hash(content)
-        repo = self._make_repo({sha1: content})
+        repo = self._make_repo(fs, {sha1: content})
         dict_file = {'a.txt': self._file('a.txt', sha1)}
 
-        need_reset = repo._reset_task_validate_files(dict_file)
+        need_reset = self._run_task(repo, dict_file)
 
         assert need_reset == dict_file
         with open(f'{self.ROOT}/a.txt', 'rb') as f:
@@ -529,11 +549,11 @@ class TestResetValidateFiles:
         """A file whose content differs is written with the target content."""
         content = b'target content\n'
         sha1 = blob_hash(content)
-        repo = self._make_repo({sha1: content})
+        repo = self._make_repo(fs, {sha1: content})
         fs.create_file(f'{self.ROOT}/a.txt', contents=b'local change\n')
         dict_file = {'a.txt': self._file('a.txt', sha1)}
 
-        need_reset = repo._reset_task_validate_files(dict_file)
+        need_reset = self._run_task(repo, dict_file)
 
         assert set(need_reset) == {'a.txt'}
         with open(f'{self.ROOT}/a.txt', 'rb') as f:
@@ -543,11 +563,11 @@ class TestResetValidateFiles:
         """A file that already holds the target content is left as it is."""
         content = b'same content\n'
         sha1 = blob_hash(content)
-        repo = self._make_repo({sha1: content})
+        repo = self._make_repo(fs, {sha1: content})
         fs.create_file(f'{self.ROOT}/a.txt', contents=content)
         dict_file = {'a.txt': self._file('a.txt', sha1)}
 
-        need_reset = repo._reset_task_validate_files(dict_file)
+        need_reset = self._run_task(repo, dict_file)
 
         assert need_reset == {}
 
@@ -559,13 +579,13 @@ class TestResetValidateFiles:
         """
         content = b'\n'
         sha1 = blob_hash(content)
-        repo = self._make_repo({sha1: content})
+        repo = self._make_repo(fs, {sha1: content})
         dict_file = {
             'a/__init__.py': self._file('a/__init__.py', sha1),
             'b/__init__.py': self._file('b/__init__.py', sha1),
         }
 
-        need_reset = repo._reset_task_validate_files(dict_file)
+        need_reset = self._run_task(repo, dict_file)
 
         assert set(need_reset) == set(dict_file)
         for path in dict_file:
@@ -580,7 +600,7 @@ class TestResetValidateFiles:
         """
         content = b'target content\n'
         sha1 = blob_hash(content)
-        repo = self._make_repo({sha1: content})
+        repo = self._make_repo(fs, {sha1: content})
         fs.create_file(f'{self.ROOT}/a.txt', contents=b'stale content\n')
         fs.create_file(f'{self.ROOT}/b.txt', contents=b'stale content\n')
         dict_file = {
@@ -588,7 +608,7 @@ class TestResetValidateFiles:
             'b.txt': self._file('b.txt', sha1),
         }
 
-        need_reset = repo._reset_task_validate_files(dict_file)
+        need_reset = self._run_task(repo, dict_file)
 
         assert set(need_reset) == {'a.txt', 'b.txt'}
         for path in dict_file:
@@ -599,7 +619,7 @@ class TestResetValidateFiles:
         """More than 50 files are validated on the thread pool, all written."""
         content = b'content\n'
         sha1 = blob_hash(content)
-        repo = self._make_repo({sha1: content})
+        repo = self._make_repo(fs, {sha1: content})
         dict_file = {
             f'folder/f{index}.txt': self._file(f'folder/f{index}.txt', sha1)
             for index in range(120)
@@ -610,3 +630,129 @@ class TestResetValidateFiles:
         for path in dict_file:
             with open(f'{self.ROOT}/{path}', 'rb') as f:
                 assert f.read() == content
+
+
+# ── Tests for the checkout line ending ──────────────────────────────────────
+
+
+class TestResetCheckoutEol:
+    """
+    The working tree form of a file: the .gitattributes of the version decides
+    the line ending of a text file, a binary file is written byte for byte.
+
+    The rules are the builtin .gitattributes of the library followed by the
+    files of the version, the rules a pack export applies as well, and the
+    validation hashes the local content in the form git stores it.
+    """
+
+    ROOT = '/repo'
+    # a .cfg is checked out with CRLF, a .bat that the builtin rules check out
+    # with CRLF is declared binary by the version
+    GITATTRIBUTES = b'*.cfg text eol=crlf\n*.bat -text\n'
+
+    @classmethod
+    def _version(cls, fs, files, attrs=GITATTRIBUTES):
+        """
+        Args:
+            fs (FakeFilesystem): The fake filesystem
+            files (dict[str, bytes]): {path: blob content} of the version
+            attrs (bytes): Content of the .gitattributes of the version.
+                Defaults to GITATTRIBUTES, None to ship no .gitattributes
+
+        Returns:
+            tuple[FakeRepo, dict[str, FileEntry]]: Repo of the version and the
+                files of it, keyed by path
+        """
+        fs.create_file(env.ALASIO_ROOT.joinpath('.gitattributes'), contents=BUILTIN_GITATTRIBUTES)
+        if attrs is not None:
+            files = {**files, '.gitattributes': attrs}
+        objects = {}
+        dict_file = {}
+        for path, content in files.items():
+            sha1 = blob_hash(content)
+            objects[sha1] = content
+            dict_file[path] = FileEntry(sha1=sha1, mode=b'100644', path=path)
+        repo = FakeRepo({sha1: FakeObject(3, content) for sha1, content in objects.items()})
+        repo.path = cls.ROOT
+        return repo, dict_file
+
+    def test_a_text_file_with_eol_crlf_is_written_with_crlf(self, fs):
+        """The blob holds LF, the working tree file holds CRLF."""
+        repo, dict_file = self._version(fs, {'a.cfg': b'one\ntwo\n'})
+
+        need_reset = repo._reset_task_validate_files(dict_file, repo.resolve_attrs(dict_file))
+
+        assert set(need_reset) == {'.gitattributes', 'a.cfg'}
+        with open(f'{self.ROOT}/a.cfg', 'rb') as f:
+            assert f.read() == b'one\r\ntwo\r\n'
+
+    def test_a_text_file_that_holds_crlf_is_current(self, fs):
+        """The local content is hashed without its CRLF, like git hashes it."""
+        repo, dict_file = self._version(fs, {'a.cfg': b'one\ntwo\n'})
+        fs.create_file(f'{self.ROOT}/.gitattributes', contents=self.GITATTRIBUTES)
+        fs.create_file(f'{self.ROOT}/a.cfg', contents=b'one\r\ntwo\r\n')
+
+        need_reset = repo._reset_task_validate_files(dict_file, repo.resolve_attrs(dict_file))
+
+        assert need_reset == {}
+
+    def test_a_second_reset_rewrites_nothing(self, fs):
+        """The working tree form written by the reset is its own validation."""
+        repo, dict_file = self._version(fs, {'a.cfg': b'one\ntwo\n', 'run.bat': b'@echo off\n'})
+        dict_attrs = repo.resolve_attrs(dict_file)
+        repo._reset_task_validate_files(dict_file, dict_attrs)
+
+        assert repo._reset_task_validate_files(dict_file, dict_attrs) == {}
+
+    def test_a_binary_file_is_written_byte_for_byte(self, fs):
+        """
+        The version declares the file binary, so the blob is the working tree
+        file: the CRLF is kept and the next reset finds the file current.
+        """
+        content = b'@echo off\r\necho hi\r\n'
+        repo, dict_file = self._version(fs, {'run.bat': content})
+        dict_attrs = repo.resolve_attrs(dict_file)
+
+        need_reset = repo._reset_task_validate_files(dict_file, dict_attrs)
+
+        assert 'run.bat' in need_reset
+        with open(f'{self.ROOT}/run.bat', 'rb') as f:
+            assert f.read() == content
+        assert repo._reset_task_validate_files(dict_file, dict_attrs) == {}
+
+    def test_the_builtin_rule_checks_out_bat_with_crlf(self, fs):
+        """A version without .gitattributes is checked out by the builtin rules."""
+        repo, dict_file = self._version(fs, {'run.bat': b'@echo off\necho hi\n'}, attrs=None)
+        dict_attrs = repo.resolve_attrs(dict_file)
+
+        repo._reset_task_validate_files(dict_file, dict_attrs)
+
+        with open(f'{self.ROOT}/run.bat', 'rb') as f:
+            assert f.read() == b'@echo off\r\necho hi\r\n'
+
+    def test_a_text_file_with_eol_lf_keeps_the_blob(self, fs):
+        """A text file checked out with LF holds the blob bytes."""
+        content = b'#!/bin/sh\necho hi\n'
+        repo, dict_file = self._version(fs, {'run.sh': content}, attrs=None)
+        dict_attrs = repo.resolve_attrs(dict_file)
+
+        repo._reset_task_validate_files(dict_file, dict_attrs)
+
+        with open(f'{self.ROOT}/run.sh', 'rb') as f:
+            assert f.read() == content
+
+    def test_rules_of_a_sub_directory(self, fs):
+        """A .gitattributes in a folder applies to the files of that folder."""
+        repo, dict_file = self._version(fs, {
+            'sub/.gitattributes': b'*.cfg text eol=crlf\n',
+            'sub/a.cfg': b'one\ntwo\n',
+            'a.cfg': b'one\ntwo\n',
+        }, attrs=None)
+        dict_attrs = repo.resolve_attrs(dict_file)
+
+        repo._reset_task_validate_files(dict_file, dict_attrs)
+
+        with open(f'{self.ROOT}/sub/a.cfg', 'rb') as f:
+            assert f.read() == b'one\r\ntwo\r\n'
+        with open(f'{self.ROOT}/a.cfg', 'rb') as f:
+            assert f.read() == b'one\ntwo\n'

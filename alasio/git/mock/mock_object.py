@@ -4,6 +4,7 @@ from alasio.ext.cache import cached_property
 from alasio.ext.path.atomic import atomic_read_bytes, file_write
 from alasio.ext.path.calc import joinnormpath
 from alasio.git.attr.attr import GitAttributes
+from alasio.git.eol import eol_convert_checkout
 from alasio.git.mock.mock_base import MockGitRepoBase
 from alasio.git.obj.obj import GitLooseObject
 from alasio.git.obj.objtag import TagObject
@@ -328,6 +329,20 @@ class MockGitObject(MockGitRepoBase):
             return content.replace(b'\r\n', b'\n')
         return content
 
+    def _checkout_content(self, path, content):
+        """
+        Convert the stored LF content to the working tree content of a checkout
+
+        Args:
+            path (str): File path relative to repo root
+            content (bytes): Content stored in the blob, LF for text files
+
+        Returns:
+            bytes: Content of the working tree file
+        """
+        attrs_dict = self._gitattr.apply_files([path])[0].attrs_dict
+        return eol_convert_checkout(attrs_dict, content)
+
     def compare_commit(self, old, new):
         """
         Compare two commits and return added, modified, and deleted files.
@@ -482,7 +497,7 @@ class MockGitObject(MockGitRepoBase):
         root = self.path if target is None else target
         for path, entry in self.list_files(sha1).items():
             file = joinnormpath(root, path)
-            content = self.cat(entry.sha1).decoded
+            content = self._checkout_content(path, self.cat(entry.sha1).decoded)
             try:
                 current = atomic_read_bytes(file)
             except FileNotFoundError:

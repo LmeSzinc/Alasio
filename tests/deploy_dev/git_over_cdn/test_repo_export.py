@@ -123,6 +123,20 @@ class TestTree:
         # a file of the older version is not a file of the version exported
         assert not root.joinpath('old.txt').exists()
 
+    def test_the_checkout_line_ending(self, run_dir):
+        """
+        A text file the rules check out with CRLF is exported with CRLF: the
+        release tree is the working tree a checkout of the version produces.
+        """
+        files = dict(FILES)
+        files['script/tool.bat'] = b'@echo off\necho hi\n'
+        base = GitOverCdnBase(make_repo(files=files), make_config())
+
+        ReleaseExport(base).run()
+
+        file = repo_root(base).joinpath('script/tool.bat')
+        assert file_read_bytes(file) == b'@echo off\r\necho hi\r\n'
+
     def test_the_deploy_config(self, base):
         """The deploy config is the template of the version, read from the repo."""
         ReleaseExport(base).run()
