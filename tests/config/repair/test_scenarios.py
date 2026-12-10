@@ -376,6 +376,7 @@ INFO | Config data compacted at ":memory:" Main.Group
         event, = result.events
         assert event.is_repair is False
         assert [error.loc for error in event.errors] == [('Legacy',)]
+        # The level says nothing a user has to act on, the reason says what went
         assert self.lines(passed) == """\
 INFO | Config data compacted at ":memory:" Main.Group: Object contains unknown field `Legacy`
 """

@@ -188,10 +188,36 @@ class TestConfigSet(ModConfigTestBase):
         event = ConfigSetEvent(
             task='Main', group='Scheduler', arg='NonExistentArg', value='some_value')
 
-        success, responses = example_mod.config_set(self.TEST_CONFIG_NAME, event)
+        with logger.mock_capture_writer() as capture:
+            success, responses = example_mod.config_set(self.TEST_CONFIG_NAME, event)
+
         assert success is False
         assert len(responses) == 1
-        assert responses[0].error is not None
+        # The arg has no setting to restore: the rollback carries no value, the
+        # same event a model that dropped the arg silently produced
+        assert responses[0].value is None
+        assert responses[0].error.msg == 'No such field: Main.Scheduler.NonExistentArg'
+        # A write that was rejected logs nothing, whatever it was rejected for
+        assert capture.concat() == ''
+
+    def test_config_set_nonexistent_arg_with_an_older_row(self, example_mod):
+        """A stored row holding an unknown arg is not a write to warn about"""
+        table = AlasioConfigTable(self.TEST_CONFIG_NAME)
+        table.upsert_row(
+            ConfigRow(task='Main', group='Scheduler', value=encode({'Enable': True, 'Legacy': 9})),
+            conflicts=('task', 'group'), updates='value')
+        event = ConfigSetEvent(
+            task='Main', group='Scheduler', arg='NonExistentArg', value='some_value')
+
+        with logger.mock_capture_writer() as capture:
+            success, responses = example_mod.config_set(self.TEST_CONFIG_NAME, event)
+
+        assert success is False
+        assert responses[0].value is None
+        assert responses[0].error.msg == 'No such field: Main.Scheduler.NonExistentArg'
+        # Reading the row for the rollback is not a repair: the pass that reports
+        # the unknown arg of the row is the worker's, in its own thread
+        assert capture.concat() == ''
 
     def test_config_set_preserves_unchanged_fields(self, example_mod, task_index_data):
         """
@@ -468,21 +494,44 @@ class TestConfigBatchSet(ModConfigTestBase):
         assert enable_events[0].error is None
 
     def test_config_batch_set_nonexistent_arg(self, example_mod):
-        """Test batch_set with non-existent arg returns all events in rollback"""
+        """Test batch_set with non-existent arg returns a rollback event"""
         events = [
             ConfigSetEvent(task='Main', group='Scheduler', arg='Enable', value=True),
             ConfigSetEvent(task='Main', group='Scheduler', arg='NonExistentArg', value='some_value'),
         ]
 
-        success, responses = example_mod.config_batch_set(self.TEST_CONFIG_NAME, events)
+        with logger.mock_capture_writer() as capture:
+            success, responses = example_mod.config_batch_set(self.TEST_CONFIG_NAME, events)
+
         assert success is False
-        assert len(responses) == 2
-        errors = [r.error for r in responses]
-        assert any(e is not None for e in errors)
-        enable_events = [r for r in responses if r.arg == 'Enable']
-        assert len(enable_events) == 1
-        assert enable_events[0].value is True
-        assert enable_events[0].error is None
+        # The model rejects the group as a whole on the first arg it does not
+        # declare, so the batch answers with that one rollback: nothing else of
+        # the group was validated, and the arg has no setting to restore
+        assert len(responses) == 1
+        assert responses[0].arg == 'NonExistentArg'
+        assert responses[0].value is None
+        assert responses[0].error.msg == 'No such field: Main.Scheduler.NonExistentArg'
+        # A write that was rejected logs nothing, whatever it was rejected for
+        assert capture.concat() == ''
+        # Nothing was written
+        row = AlasioConfigTable(self.TEST_CONFIG_NAME).select_one(task='Main', group='Scheduler')
+        assert row is None or 'Enable' not in decode(row.value)
+
+    def test_config_batch_set_nonexistent_arg_with_an_older_row(self, example_mod):
+        """A stored row holding an unknown arg is not a write to warn about"""
+        table = AlasioConfigTable(self.TEST_CONFIG_NAME)
+        table.upsert_row(
+            ConfigRow(task='Main', group='Scheduler', value=encode({'Enable': True, 'Legacy': 9})),
+            conflicts=('task', 'group'), updates='value')
+        events = [ConfigSetEvent(task='Main', group='Scheduler', arg='NonExistentArg', value=1)]
+
+        with logger.mock_capture_writer() as capture:
+            success, responses = example_mod.config_batch_set(self.TEST_CONFIG_NAME, events)
+
+        assert success is False
+        assert responses[0].value is None
+        assert responses[0].error.msg == 'No such field: Main.Scheduler.NonExistentArg'
+        assert capture.concat() == ''
 
     def test_config_batch_set_invalid_value(self, example_mod):
         """Test batch_set with a single invalid value event returns rollback"""
@@ -898,8 +947,10 @@ class TestConfigCorruptedData(ModConfigTestBase):
         assert [(event.arg, event.value, event.error) for event in responses] == [
             ('Enable', True, None)]
         # Why the old value was not merged is reported, not hidden
-        assert capture.fd.any_contains('Config data inconsistent at Main.Scheduler: ')
-        assert capture.fd.any_contains('INPUT_REJECTED')
+        assert capture.concat() == """\
+INFO | config_set ":memory:": Main.Scheduler.Enable=True
+WARNING | Config data inconsistent at Main.Scheduler: ErrorInfoDetail(msg="a bytes-like object is required, not 'str'", type=<ErrorType.INPUT_REJECTED>, loc=(), ctx=ErrorCtx(), error_value=UNSET, loc_resolved=False, error_value_resolved=False)
+"""
         # The TEXT value is replaced by the row this write produces
         row = table.select_one(task='Main', group='Scheduler')
         assert decode(row.value) == {'Enable': True}

@@ -774,7 +774,7 @@ class TestRepairAtTaskStart:
         assert len(writes) == 1
         assert writes[0].lstrip().upper().startswith('UPDATE')
         assert capture.concat() == """\
-INFO | Config data compacted at ":memory:" Main.Scheduler
+INFO | Config data compacted at ":memory:" Main.Scheduler: Object contains unknown field `NoSuchArg`
 """
 
     def test_a_row_without_defaults_is_left_alone(self, config, monkeypatch):

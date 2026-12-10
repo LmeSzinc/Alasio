@@ -190,23 +190,22 @@ class ModConfig(ModBase):
                 # this shouldn't happen, as dict_model is paired with dict_value
                 continue
             task, group = key
+            group_success: "list[ConfigSetEvent]" = []
+            group_has_error = False
             # note that value type might change after convert
             value_obj, error = convert_with_error(value, model)
             if error is not NODEFAULT:
+                # The first error is the whole answer: a strict model rejects the
+                # object for the first entry it cannot keep, so nothing after it
+                # was looked at and nothing about it is known
                 try:
                     arg = error.loc[0]
                 except IndexError:
                     # can't parse
                     raise DataInconsistent(f'Failed to parse error.loc from "{error.msg}"') from None
-                dict_convert_error[key] = (arg, error)
-                has_error = True
-                continue
-            # validate all args in this group
-            group_success: "list[ConfigSetEvent]" = []
-            group_has_error = False
-            for arg in value:
-                arg_value = getattr(value_obj, arg, NODEFAULT)
-                if arg_value is NODEFAULT:
+                if error.type is ErrorType.UNKNOWN_FIELD and len(error.loc) == 1:
+                    # An arg this model does not declare: no reader holds a
+                    # setting for it, so the rollback carries no value
                     rollback.append(ConfigSetEvent(
                         task=task, group=group, arg=arg, value=None,
                         error=ErrorInfo(
@@ -214,8 +213,26 @@ class ModConfig(ModBase):
                             type=ErrorType.INPUT_REJECTED,
                             loc=(arg,))))
                     group_has_error = True
-                    break
-                group_success.append(ConfigSetEvent(task=task, group=group, arg=arg, value=arg_value))
+                else:
+                    # A value this model would not store: the rollback restores
+                    # the setting the row holds now, and the error names why
+                    dict_convert_error[key] = (arg, error)
+                    has_error = True
+                    continue
+            if not group_has_error:
+                # validate all args in this group
+                for arg in value:
+                    arg_value = getattr(value_obj, arg, NODEFAULT)
+                    if arg_value is NODEFAULT:
+                        rollback.append(ConfigSetEvent(
+                            task=task, group=group, arg=arg, value=None,
+                            error=ErrorInfo(
+                                msg=f'No such field: {task}.{group}.{arg}',
+                                type=ErrorType.INPUT_REJECTED,
+                                loc=(arg,))))
+                        group_has_error = True
+                        break
+                    group_success.append(ConfigSetEvent(task=task, group=group, arg=arg, value=arg_value))
             if group_has_error:
                 # previous valid args in this group also go to rollback (no error)
                 rollback.extend(group_success)
@@ -373,12 +390,25 @@ class ModConfig(ModBase):
 
         # validate
         value = {event.arg: event.value}
+        # note that value type might change after convert
         value_obj, error = convert_with_error(value, model)
         if error is not NODEFAULT:
+            # The first error is the whole answer: a strict model rejects the
+            # object for the first entry it cannot keep
             try:
                 arg = error.loc[0]
             except IndexError:
                 raise DataInconsistent(f'Failed to parse error.loc from "{error.msg}"') from None
+            if error.type is ErrorType.UNKNOWN_FIELD and len(error.loc) == 1:
+                # An arg this model does not declare: no reader holds a setting
+                # for it, so the rollback carries no value
+                rollback = ConfigSetEvent(
+                    task=task, group=group, arg=arg, value=None,
+                    error=ErrorInfo(
+                        msg=f'No such field: {task}.{group}.{arg}',
+                        type=ErrorType.INPUT_REJECTED,
+                        loc=(arg,)))
+                return False, [rollback]
             # rollback event should restore to the current user setting, not the model default.
             # query user setting with a plain read without exclusive lock (nothing is written on failure),
             # but the stored data is still validated against the model after the read

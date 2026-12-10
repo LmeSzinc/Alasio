@@ -18,7 +18,18 @@ T_INT_GE0 = e.Annotated[int, m.Meta(ge=0)]
 T_TUPLE_STR = t.Tuple[str, ...]
 
 
-class GroupBase(m.Struct, omit_defaults=True, dict=True):
+class GroupBase(m.Struct, omit_defaults=True, dict=True, forbid_unknown_fields=True):
+    """
+    Base of every generated config group model.
+
+    ``forbid_unknown_fields`` is what makes an entry the model does not declare
+    an error instead of a silent drop. That error is what the repair can see: a
+    row holding such an entry is compacted and reported, instead of being
+    rewritten with no record of it. The strictness is declared here and not per
+    model because it can only be declared on the model (msgspec.convert() and
+    convert_with_default() take no such keyword) and because this base is the
+    single point every generated model inherits from.
+    """
     @classmethod
     def get_meta(cls, attr) -> m.Meta:
         """

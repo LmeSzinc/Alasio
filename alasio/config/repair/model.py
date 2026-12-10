@@ -124,6 +124,12 @@ class ConfigRepairEvent(Struct, omit_defaults=True, dict=True):
         is wrong. The messages of msgspecerror already name the value and its
         path, so a repaired row is described by the library that repaired it.
 
+        A compaction names no reason when nothing was reported at all: the row held
+        no value the model refused and no entry it dropped, so the only thing that
+        changed is bytes nobody reads differently. A row that lost an arg the model
+        does not declare does carry that arg, and the line names it: the arg is what
+        the write is about.
+
         Args:
             config_name (str): The config database the row belongs to.
 
@@ -138,10 +144,12 @@ class ConfigRepairEvent(Struct, omit_defaults=True, dict=True):
             return f'Config data repair failed at {where}: {self.error_text()}'
         if not self.errors:
             # Nothing was wrong with the value, only with the bytes it was stored
-            # as: no arg was rejected, so there is no error to quote
+            # as: no arg was rejected and none was dropped, so there is no error
+            # to quote
             return f'Config data compacted at {where}'
         if not self.is_repair:
-            # Only args the model does not declare: the bytes change, no value does
+            # Only args the model does not declare: no value a reader sees moves,
+            # and the arg that was dropped is what the write is about
             return f'Config data compacted at {where}: {self.error_text()}'
         return f'Config data repaired at {where}: {self.error_text()}'
 

@@ -112,6 +112,7 @@ class TestFormatLine:
             'Config data compacted at "example" Main.Group: Object contains unknown field `Mod`')
 
     def test_a_dropped_arg_next_to_a_rejected_value_is_a_repair(self):
+        """The row is repaired for the value, and the line names both reasons"""
         e = make_event(new=WRITTEN, errors=(
             make_unknown_field(('Mod',)), make_error(('Enable',))))
         assert e.format_line(CONFIG_NAME) == (

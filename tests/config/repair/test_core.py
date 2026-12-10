@@ -892,7 +892,8 @@ INFO | Config data compacted at ":memory:" Main.Group: Object contains unknown f
             statement.startswith(('BEGIN', 'UPDATE')) for statement in statements)
 
     def test_an_unknown_arg_next_to_a_rejected_value_is_a_repair(self):
-        """One value the model refused makes the whole row a warning"""
+        """One value the model refused makes the whole row a warning, and the
+        line names every reason the row carries"""
         self.put('Main', 'Group', msgpack_encode({'Enable': 'yes', 'Mod': 9}))
         with logger.mock_capture_writer() as capture:
             report = self.run_pass(model=Strict)
@@ -905,6 +906,8 @@ INFO | Config data compacted at ":memory:" Main.Group: Object contains unknown f
         assert capture.concat() == """\
 WARNING | Config data repaired at ":memory:" Main.Group: Expected `bool`, got `str` - at `$.Enable`; Object contains unknown field `Mod`
 """
+        # The row is written without the arg the model does not declare
+        assert self.get('Main', 'Group') == msgpack_encode({'Enable': False})
 
     def test_a_nested_unknown_arg_is_a_compaction_too(self):
         self.put('Main', 'Group', msgpack_encode({
