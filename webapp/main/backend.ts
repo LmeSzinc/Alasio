@@ -157,8 +157,8 @@ export function setMainWindow(window: BrowserWindow) {
 function recordStartupLog(line: string) {
   if (backendReady) return;
   startupLog.record(line);
-  if (startupLog.isSubscribed) {
-    mainWindow?.webContents.send(IPC_BACKEND_LOG, line);
+  if (startupLog.isSubscribed && mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send(IPC_BACKEND_LOG, line);
   }
 }
 
@@ -376,7 +376,9 @@ export function startBackend(
       if (settled) return;
       if (authToken && backendReady) {
         settle();
-        mainWindow?.webContents.send(IPC_BACKEND_READY);
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.send(IPC_BACKEND_READY);
+        }
         // The credential served its spawn: drop the copy this process holds,
         // so a later respawn of the backend cannot inject a consumed one.
         delete process.env.ALASIO_RESUME_TOKEN;

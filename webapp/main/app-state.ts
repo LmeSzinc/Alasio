@@ -58,8 +58,11 @@ class AppState {
   init(): void {
     nativeTheme.on("updated", () => {
       if (this.configTheme === "system") {
+        const prevTheme = this.displayTheme;
         this.deriveDisplay();
-        this.notify();
+        if (this.displayTheme !== prevTheme) {
+          this.notify();
+        }
       }
     });
     this.deriveDisplay();
@@ -155,10 +158,12 @@ class AppState {
     //
     // Order matters when the config is 'system': themeSource must be settled
     // first, otherwise shouldUseDarkColors below would answer for the previous
-    // override. The 'updated' listener is filtered on configTheme, so this
-    // assignment cannot feed back into deriveDisplay while the override is a
-    // concrete value.
-    nativeTheme.themeSource = this.configTheme;
+    // override. Guard against redundant same-value assignments because on macOS
+    // (Electron 22) assigning themeSource = 'system' unconditionally calls
+    // AppKit setAppearance: and re-emits 'updated', which would loop forever.
+    if (nativeTheme.themeSource !== this.configTheme) {
+      nativeTheme.themeSource = this.configTheme;
+    }
     this.displayTheme =
       this.configTheme === "system" ? (nativeTheme.shouldUseDarkColors ? "dark" : "light") : this.configTheme;
   }
