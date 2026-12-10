@@ -14,7 +14,7 @@ The steps are the ones of the modules below:
    it. The entry of the run directory reads it, this module never touches the
    config folder.
 2. `PackRepo` clones or fetches the git repo of the config into
-   repo/{Author}_{Repo}
+   repo/{config file name}
 3. `Repo` builds every zip of the window, exports the working tree of the
    version to `.repo` (the folder a release is copied from), then writes
    info.json, the manifest, and latest.json, the publication barrier, and
@@ -231,7 +231,7 @@ def _generate(config):
         KeyError: If an object of the version is not in the clone
         OSError: If a file cannot be written
     """
-    repo = PackRepo(config.data).run()
+    repo = PackRepo(config).run()
     gen = Repo(repo, config.data)
     gen.run()
     gen.commit()
@@ -254,5 +254,5 @@ def _plan(config):
         GitPackError: If git fails on a pair
         KeyError: If an object of the version is not in the clone, see repo
     """
-    repo = PackRepo(config.data).run()
+    repo = PackRepo(config).run()
     return Repo(repo, config.data).plan()

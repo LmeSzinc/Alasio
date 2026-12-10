@@ -155,6 +155,42 @@ def stub_generation(monkeypatch, calls=None, fail=()):
     return calls
 
 
+class TestTheClone:
+    """The clone is built from the config reader, whose file names its folder."""
+
+    def test_the_config_reader_reaches_the_clone(self, run_dir, monkeypatch):
+        """The generation hands the reader to the clone of its repo, and so does the plan."""
+        write_config(run_dir)
+        seen = []
+
+        class FakePackRepo:
+            def __init__(self, config):
+                seen.append(config)
+
+            def run(self):
+                return None
+
+        class FakeRepo:
+            def __init__(self, repo, config):
+                pass
+
+            def run(self):
+                pass
+
+            def plan(self):
+                return {}
+
+            def commit(self):
+                pass
+
+        monkeypatch.setattr(run_module, 'PackRepo', FakePackRepo)
+        monkeypatch.setattr(run_module, 'Repo', FakeRepo)
+        config = read_config(run_dir)
+        run_module._generate(config)
+        run_module._plan(config)
+        assert seen == [config, config]
+
+
 class TestPackRun:
     """Generate then publish, for the one config the caller read."""
 

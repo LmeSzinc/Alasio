@@ -60,6 +60,7 @@ from alasio.deploy_dev.pack_server.gate import RunDirError, check_run_dir
 from alasio.deploy_dev.pack_server.model import (
     CONFIG_FOLDER, STEPS, TEMPLATE_PREFIX, ConfigError, PackRepoConfig, RunSteps, read_config_type
 )
+from alasio.deploy_dev.pack_server.pack_repo import repo_folder_name
 from alasio.deploy_dev.pack_server.publish.lock import ChannelLock
 from alasio.deploy_dev.pack_server.repo_base import PACK_FOLDER, PACKREPO_FOLDER
 from alasio.deploy_dev.pack_server.repo_latest import LATEST_FILE as PACK_LATEST_FILE
@@ -232,7 +233,8 @@ class DeployServer:
         Raises:
             ConfigError: If a file is not readable yaml, declares an unknown
                 Type, is refused by its reader, has an output folder that is not
-                a single path component, or writes the folder of another config
+                a single path component, has a name that cannot name the folder
+                of its clone, or writes the folder of another config
         """
         configs = []
         for file, kind in self.iter_config():
@@ -248,6 +250,12 @@ class DeployServer:
             # the folder this config writes, validated here: a name that is not
             # a single path component fails before any config runs
             _ = config.data.workspace_name
+            # the clone of the config is named after its file, and a file that
+            # cannot name a folder is reported before any config runs too
+            try:
+                repo_folder_name(file)
+            except ValueError as e:
+                raise ConfigError(str(e)) from None
             configs.append((file, kind, config))
         self.check_workspace_unique(configs)
         return configs

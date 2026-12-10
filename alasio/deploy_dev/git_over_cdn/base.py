@@ -45,7 +45,7 @@ Usage:
     from alasio.deploy_dev.git_over_cdn.base import GitOverCdnBase
 
     config = GitOverCdnConfig('LmeSzinc_AzurLaneAutoScript_master.yaml')
-    repo = PackRepo(config.data).run()
+    repo = PackRepo(config).run()
     base = GitOverCdnBase(repo, config.data)
     base.zip_file(base.lookback_commit[0])
 """

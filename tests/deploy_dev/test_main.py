@@ -277,6 +277,12 @@ class TestConfigs:
         with pytest.raises(ConfigError, match='Invalid workspace name'):
             DeployServer().configs
 
+    def test_a_config_file_that_cannot_name_a_clone(self, fs, run_dir):
+        """A file that is all suffix has no name for the folder of its clone, and fails in the scan."""
+        write_config(run_dir, '.yaml', PACK_CONTENT)
+        with pytest.raises(ConfigError, match='cannot name the clone folder'):
+            DeployServer().configs
+
     def test_a_failed_scan_is_not_cached(self, fs, run_dir):
         """A folder that is refused is checked again by the next read."""
         write_config(run_dir, PACK_FILE, 'Type: pack\nRepo:\n  Repo: AzurLaneAutoScript\n')

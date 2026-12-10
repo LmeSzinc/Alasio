@@ -38,7 +38,7 @@ Usage:
     from alasio.deploy_dev.pack_server.pack_repo import PackRepo
     from alasio.deploy_dev.git_over_cdn.repo import Repo
 
-    repo = PackRepo(config.data).run()
+    repo = PackRepo(config).run()
     gen = Repo(repo, config.data)
     gen.run()        # the zips and the release tree, kept or built
     gen.commit()     # info, manifest, barrier and the cleanup

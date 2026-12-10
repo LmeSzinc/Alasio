@@ -197,7 +197,7 @@ def _generate(config):
     Raises:
         ValueError: If the repo of the config cannot be packed
     """
-    repo = PackRepo(config.data).run()
+    repo = PackRepo(config).run()
     gen = Repo(repo, config.data)
     gen.run()
     # latest.pack is the publication barrier: the uploader only mirrors a
@@ -220,5 +220,5 @@ def _plan(config):
     Raises:
         ValueError: If the repo of the config cannot be read
     """
-    repo = PackRepo(config.data).run()
+    repo = PackRepo(config).run()
     return Repo(repo, config.data).plan()

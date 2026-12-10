@@ -52,7 +52,7 @@ The repo itself is an input of the flow: the caller clones and fetches it
 Usage:
     from alasio.deploy_dev.pack_server.repo import Repo
 
-    repo = PackRepo(config.data).run()
+    repo = PackRepo(config).run()
     gen = Repo(repo, config.data)
     # generate the workspace
     gen.run()

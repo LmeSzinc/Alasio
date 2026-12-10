@@ -10,6 +10,7 @@ contract with git, a wrong flag would only show up on a real remote.
 """
 import os
 from hashlib import sha1
+from types import SimpleNamespace
 
 import pytest
 
@@ -33,6 +34,29 @@ REMOTE = 'https://github.com/Author/Repo'
 CONFIG = PackRepoModel(
     Repo=RepoConfig(Remote=REMOTE, Author='Author', Repo='Repo', Branch='master'),
 )
+
+# the config file of CONFIG, and the name of the clone folder it makes
+CONFIG_FILE = 'alas-master.yaml'
+NAME = 'alas-master'
+
+
+def reader(config=CONFIG, file=CONFIG_FILE):
+    """
+    The two things the clone takes of a config reader: its data and its file.
+
+    The real readers, PackRepoConfig and GitOverCdnConfig, read a yaml file of
+    the run directory; the tests of the clone build the model directly, so the
+    clone is handed the two values it uses of a reader: the data the git
+    commands read, and the config file that names the folder of the clone.
+
+    Args:
+        config (PackRepoModel): Config of the repo. Defaults to CONFIG
+        file (str): Config file of the repo. Defaults to CONFIG_FILE
+
+    Returns:
+        SimpleNamespace: The reader, as far as the clone is concerned
+    """
+    return SimpleNamespace(data=config, file=file)
 
 
 @pytest.fixture
@@ -126,7 +150,7 @@ def write_ref(root, ref, content):
         f.write(content)
 
 
-def run_repo(config=CONFIG):
+def run_repo(config=CONFIG, file=CONFIG_FILE):
     """
     Run PackRepo with its log captured in memory.
 
@@ -135,12 +159,13 @@ def run_repo(config=CONFIG):
 
     Args:
         config (PackRepoModel): Config of the run, CONFIG by default
+        file (str): Config file of the run, CONFIG_FILE by default
 
     Returns:
         GitRepo: The repo of the run
     """
     with logger.mock_capture_writer():
-        return PackRepo(config).run()
+        return PackRepo(reader(config, file)).run()
 
 
 def cmd_result(cmd, returncode, stdout=''):
@@ -197,13 +222,13 @@ class FakeGit:
         """
         self.branch_sha[name] = sha1
 
-    def make_clone(self, run_dir, name='Author_Repo'):
+    def make_clone(self, run_dir, name=NAME):
         """
         Create the folder of an existing clone of the fake remote.
 
         Args:
             run_dir (str): Run directory of the test
-            name (str): Name of the folder. Defaults to 'Author_Repo'.
+            name (str): Name of the folder. Defaults to NAME
 
         Returns:
             PathStr: Folder of the clone
@@ -437,18 +462,24 @@ class TestGitCmdline:
 
 
 class TestConfigAndFolder:
-    """Config validation and the run directory paths."""
+    """The folder of the clone, and the branches it keeps."""
 
-    def test_folder_with_path_separator(self, fs, run_dir):
-        """An Author that would nest the clone inside another config is refused."""
-        config = PackRepoModel(Repo=RepoConfig(Remote=REMOTE, Author='Author/extra', Repo='Repo', Branch='master'))
-        with pytest.raises(ValueError):
-            PackRepo(config)
+    def test_a_config_file_without_a_name(self, fs, run_dir):
+        """A file that is all suffix cannot name the folder of its clone."""
+        with pytest.raises(ValueError, match='cannot name the clone folder'):
+            PackRepo(reader(file='.yaml'))
 
     def test_repo_folder(self, fs, run_dir):
-        """The folder of the clone is named by the config, under the repo folder of the run directory."""
-        repo = PackRepo(CONFIG)
-        assert repo.repo_folder == join_path(run_dir, REPO_FOLDER, 'Author_Repo')
+        """The folder of the clone is named by the config file, under the repo folder of the run directory."""
+        repo = PackRepo(reader(file=f'config/{CONFIG_FILE}'))
+        assert repo.repo_folder == join_path(run_dir, REPO_FOLDER, NAME)
+
+    def test_one_folder_per_config_file(self, fs, run_dir):
+        """Two configs of one repo on two branches clone into a folder of their own."""
+        dev = PackRepoModel(Repo=RepoConfig(Remote=REMOTE, Author='Author', Repo='Repo', Branch='dev'))
+        assert PackRepo(reader()).repo_folder == join_path(run_dir, REPO_FOLDER, NAME)
+        assert PackRepo(reader(dev, 'alas-alas2026.yaml')).repo_folder == join_path(
+            run_dir, REPO_FOLDER, 'alas-alas2026')
 
     def test_branch_list(self, fs, run_dir):
         """The branch to pack comes first, the lookback branches follow without duplicates."""
@@ -456,7 +487,7 @@ class TestConfigAndFolder:
             Repo=RepoConfig(Remote=REMOTE, Author='Author', Repo='Repo', Branch='master'),
             Lookback=LookbackConfig(LookbackBranch=['dev', 'master', '', 'bug_fix', 'dev']),
         )
-        assert PackRepo(config).branch_list == ['master', 'dev', 'bug_fix']
+        assert PackRepo(reader(config)).branch_list == ['master', 'dev', 'bug_fix']
 
     def test_run_dir_is_a_mod(self, fs, run_dir, monkeypatch):
         """The class refuses to run in a mod, like the config reader and the generator."""
@@ -477,9 +508,9 @@ class TestClone:
     def test_clone_command(self, fs, run_dir, monkeypatch):
         """A missing repo is cloned without a checkout, then its branch is set."""
         fake = patch_git(monkeypatch, fs)
-        folder = join_path(run_dir, REPO_FOLDER, 'Author_Repo')
+        folder = join_path(run_dir, REPO_FOLDER, NAME)
         with logger.mock_capture_writer() as capture:
-            repo = PackRepo(CONFIG).run()
+            repo = PackRepo(reader()).run()
         assert capture.concat() == f"""\
 --------------------------------------------- GIT REPO ---------------------------------------------
 INFO | GIT REPO
@@ -515,7 +546,7 @@ INFO | Git command: git -C {folder} update-ref refs/heads/master refs/remotes/or
             Lookback=LookbackConfig(LookbackBranch=['dev']),
         )
         run_repo(config)
-        folder = join_path(run_dir, REPO_FOLDER, 'Author_Repo')
+        folder = join_path(run_dir, REPO_FOLDER, NAME)
         assert read_ref(folder, 'refs/heads/master') == sha1_of('master')
         assert read_ref(folder, 'refs/heads/dev') == sha1_of('dev')
 
@@ -533,30 +564,47 @@ INFO | Git command: git -C {folder} update-ref refs/heads/master refs/remotes/or
         with pytest.raises(CmdlineError):
             run_repo()
         assert len(fake.commands) == 1
-        assert not join_path(run_dir, REPO_FOLDER, 'Author_Repo', '.git').exists()
+        assert not join_path(run_dir, REPO_FOLDER, NAME, '.git').exists()
+
+    def test_two_configs_of_one_repo_get_two_clones(self, fs, run_dir, monkeypatch):
+        """The branch of one config is packed from the clone of its own file."""
+        fake = patch_git(monkeypatch, fs, branches=('master', 'alas2026'))
+        dev = PackRepoModel(Repo=RepoConfig(Remote=REMOTE, Author='Author', Repo='Repo', Branch='alas2026'))
+        with logger.mock_capture_writer():
+            PackRepo(reader()).run()
+            PackRepo(reader(dev, 'alas-alas2026.yaml')).run()
+        # every config cloned once, neither run fetched the clone of the other one
+        assert [cmd[1] for cmd in fake.commands if cmd[1] in ('clone', 'fetch')] == ['clone', 'clone']
+        master = join_path(run_dir, REPO_FOLDER, NAME)
+        dev_folder = join_path(run_dir, REPO_FOLDER, 'alas-alas2026')
+        assert read_ref(master, 'refs/heads/master') == sha1_of('master')
+        assert read_ref(dev_folder, 'refs/heads/alas2026') == sha1_of('alas2026')
+        # the branch of one config is not a branch of the clone of the other one
+        assert not ref_path(master, 'refs/heads/alas2026').exists()
+        assert not ref_path(dev_folder, 'refs/heads/master').exists()
 
     def test_empty_folder_is_cloned(self, fs, run_dir, monkeypatch):
         """An empty folder is the leftover of an interrupted run, the clone fills it."""
         fake = patch_git(monkeypatch, fs)
-        fs.create_dir(join_path(run_dir, REPO_FOLDER, 'Author_Repo'))
+        fs.create_dir(join_path(run_dir, REPO_FOLDER, NAME))
         run_repo()
         assert fake.commands[0][1] == 'clone'
-        assert read_ref(join_path(run_dir, REPO_FOLDER, 'Author_Repo'), 'refs/heads/master') == sha1_of('master')
+        assert read_ref(join_path(run_dir, REPO_FOLDER, NAME), 'refs/heads/master') == sha1_of('master')
 
     def test_folder_without_git_is_refused(self, fs, run_dir, monkeypatch):
         """A folder that holds something else is not removed, the run is refused."""
         fake = patch_git(monkeypatch, fs)
-        fs.create_file(join_path(run_dir, REPO_FOLDER, 'Author_Repo', 'readme.txt'), contents='keep me')
+        fs.create_file(join_path(run_dir, REPO_FOLDER, NAME, 'readme.txt'), contents='keep me')
         with pytest.raises(ValueError, match='not a git repo'):
             run_repo()
         assert fake.commands == []
         # the file of the operator is kept
-        assert join_path(run_dir, REPO_FOLDER, 'Author_Repo', 'readme.txt').exists()
+        assert join_path(run_dir, REPO_FOLDER, NAME, 'readme.txt').exists()
 
     def test_folder_is_a_file_refused(self, fs, run_dir, monkeypatch):
         """A file at the path of the clone is refused, the pack server removes nothing."""
         fake = patch_git(monkeypatch, fs)
-        fs.create_file(join_path(run_dir, REPO_FOLDER, 'Author_Repo'), contents='')
+        fs.create_file(join_path(run_dir, REPO_FOLDER, NAME), contents='')
         with pytest.raises(ValueError, match='not a folder'):
             run_repo()
         assert fake.commands == []
@@ -570,7 +618,7 @@ class TestUpdate:
         fake = patch_git(monkeypatch, fs)
         folder = fake.make_clone(run_dir)
         with logger.mock_capture_writer() as capture:
-            PackRepo(CONFIG).run()
+            PackRepo(reader()).run()
         assert capture.concat() == f"""\
 --------------------------------------------- GIT REPO ---------------------------------------------
 INFO | GIT REPO
@@ -626,7 +674,7 @@ INFO | Git command: git -C {folder} update-ref refs/heads/master refs/remotes/or
             Lookback=LookbackConfig(LookbackBranch=['dev']),
         )
         with logger.mock_capture_writer() as capture:
-            PackRepo(config).run()
+            PackRepo(reader(config)).run()
         assert capture.concat() == f"""\
 --------------------------------------------- GIT REPO ---------------------------------------------
 INFO | GIT REPO

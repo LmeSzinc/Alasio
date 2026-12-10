@@ -280,7 +280,7 @@ def check_config_type(file, expected):
 
 class RepoConfig(Struct):
     """
-    Clone repo to repo/{Author}_{Repo}
+    Clone repo to repo/{config file name}
     set git remote "origin" to {Remote}
     """
     Remote: Annotated[str, Meta(extra={"help": [

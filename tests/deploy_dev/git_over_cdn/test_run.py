@@ -289,6 +289,42 @@ WARNING | Config "{config.file}": the workspace holds no barrier, the upload is 
         assert not hasattr(GitOverCdnRun, 'run')
 
 
+class TestTheClone:
+    """The clone is built from the config reader, whose file names its folder."""
+
+    def test_the_config_reader_reaches_the_clone(self, run_dir, monkeypatch):
+        """The generation hands the reader to the clone of its repo, and so does the plan."""
+        write_config(run_dir, config_content())
+        seen = []
+
+        class FakePackRepo:
+            def __init__(self, config):
+                seen.append(config)
+
+            def run(self):
+                return None
+
+        class FakeRepo:
+            def __init__(self, repo, config):
+                pass
+
+            def run(self):
+                pass
+
+            def plan(self):
+                return [], []
+
+            def commit(self):
+                pass
+
+        monkeypatch.setattr(git_run, 'PackRepo', FakePackRepo)
+        monkeypatch.setattr(git_run, 'Repo', FakeRepo)
+        config = read_config(run_dir)
+        git_run._generate(config)
+        git_run._plan(config)
+        assert seen == [config, config]
+
+
 def model_of():
     """
     The config of the whole-flow tests: the mock repo, one lookback version.

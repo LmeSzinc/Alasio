@@ -1,10 +1,16 @@
 """
 Clone and update the git repo of a pack config in the run directory.
 
-The repo of a config lives in {run directory}/repo/{Author}_{Repo}, next to
-the config/ folder and the pack/ folder. The pack server clones it once and
-fetches it on every later run, then opens it with the pure python git of
-alasio.git and generates the packs from it, see repo.
+The repo of a config lives in {run directory}/repo/{config file name}, next to
+the config/ folder and the pack/ folder. One clone per config file: two configs
+that name one repo on two branches would otherwise fetch into one clone, and
+the fetch of one would move the refs the read of the other one stands on. The
+class is built from the reader of the config file, not from its data: the file
+is what names the folder, so the two cannot come from different configs.
+
+The pack server clones the repo once and fetches it on every later run, then
+opens it with the pure python git of alasio.git and generates the packs from it,
+see repo.
 
 The clone carries no working tree: the pack generation reads the git objects
 of the clone only, and a checked out working tree would be rewritten by every
@@ -32,7 +38,7 @@ Usage:
     from alasio.deploy_dev.pack_server.pack_repo import PackRepo
 
     config = PackRepoConfig('LmeSzinc_AzurLaneAutoScript_master.yaml')
-    repo = PackRepo(config.data).run()
+    repo = PackRepo(config).run()
 """
 
 import os
@@ -42,6 +48,7 @@ from alasio.deploy_dev.pack_server.gate import check_run_dir
 from alasio.ext import env
 from alasio.ext.cache import cached_property
 from alasio.ext.concurrent.cmd import run_cmd
+from alasio.ext.path import PathStr
 from alasio.ext.path.calc import joinnormpath
 from alasio.ext.path.validate import validate_filename
 from alasio.git.repo import GitRepo
@@ -49,6 +56,37 @@ from alasio.logger import logger
 
 # Folder of the cloned repos in the run directory, see PackRepo.repo_folder
 REPO_FOLDER = 'repo'
+
+
+def repo_folder_name(file):
+    """
+    Name of the clone folder of a config: the name of the config file itself.
+
+    One clone per config file, see PackRepo.repo_folder. The name a config file
+    has in the config folder is a single path component by construction, and it
+    is unique in the folder on every file system: two configs always get two
+    clones, and neither run reads the refs the other one fetches.
+
+    Args:
+        file (str): Path or name of a config file, e.g.
+            'config/alas-master.yaml' or 'alas-master.yaml'
+
+    Returns:
+        str: Name of the folder, e.g. 'alas-master'
+
+    Raises:
+        ValueError: If the file has no name without its suffix, e.g. a config
+            file named '.yaml', or the name is not a single safe path component
+    """
+    name = PathStr.new(file).stem
+    try:
+        validate_filename(name)
+    except ValueError as e:
+        raise ValueError(
+            f'Invalid config file name "{file}", cannot name the clone folder of the repo: {e}'
+        ) from None
+    return name
+
 
 # Timeout in seconds of a git command that calls the network, clone and fetch.
 # A clone of a repo with a long history can take minutes on a slow network, the
@@ -185,7 +223,7 @@ class PackRepo:
 
     Usage:
         repo = PackRepo(config).run()
-        gen = Repo(repo, config)
+        gen = Repo(repo, config.data)
         gen.run()
         gen.commit()
     """
@@ -193,34 +231,39 @@ class PackRepo:
     def __init__(self, config):
         """
         Args:
-            config (PackRepoModel): Config of the repo, read from a
-                PackRepoConfig: the config reader checks that Author, Repo,
-                Remote and Branch are not empty
+            config (PackRepoConfig | GitOverCdnConfig): Reader of the config
+                file of the repo. Its data is the config the git commands
+                read, and its file names the folder of the clone; the reader
+                checks that Author, Repo, Remote and Branch are not empty
 
         Raises:
-            ValueError: If the config makes a folder name that is not a
-                single safe path component (see repo_folder)
+            ValueError: If the name of the config file cannot name a folder,
+                see repo_folder_name
         """
-        self.config = config
+        self.file = config.file
+        self.config = config.data
         # the folder name is checked before anything is run, see repo_folder
         _ = self.repo_folder
 
     @cached_property
     def repo_folder(self):
         """
-        Folder of the clone: repo/{Author}_{Repo}
+        Folder of the clone: repo/{name of the config file}
 
-        Like the folder of the packs, the name must be a single path
-        component: an Author or a Repo that carries a path separator would
-        nest the clone inside the folder of another config. See
-        validate_filename.
+        One clone per config file: two configs of one repo on two branches
+        would share the refs of a clone, and the fetch of one run would move the
+        refs the read of the other one stands on. The folder is named the way
+        the operator names the config, e.g. repo/alas-master for
+        config/alas-master.yaml.
+
+        Like the folder of the packs, the name must be a single path component:
+        a config file name that carries a path separator would nest the clone
+        inside the folder of another config. See repo_folder_name.
 
         Returns:
             PathStr: Absolute path of the folder
         """
-        name = f'{self.config.Repo.Author}_{self.config.Repo.Repo}'
-        validate_filename(name)
-        return env.PROJECT_ROOT.joinpath(REPO_FOLDER).joinpath(name)
+        return env.PROJECT_ROOT.joinpath(REPO_FOLDER).joinpath(repo_folder_name(self.file))
 
     @cached_property
     def branch_list(self):
