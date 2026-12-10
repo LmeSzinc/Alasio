@@ -897,7 +897,7 @@ INFO | [ConfigMigration] ":memory:" example_mod v0 -> v1
         write_mod()
         write_row('Main', 'Emotion', {'Mode': 'ignore'})
         use_chain(monkeypatch, mod, {
-            1: ('def update_other() -> None:\n    pass\n', [('update_missing', {})]),
+            1: ('def helper_other() -> None:\n    pass\n', [('update_missing', {})]),
         })
 
         with logger.mock_capture_writer() as capture:

@@ -17,6 +17,8 @@ from alasio.ext.path.calc import subpath_to, to_posix
 # The bare name is a function too: `update` and `update_emotion` are both
 # update functions, so a file may use the plain name when one function is
 # enough and a suffixed name when the version holds several of them.
+# A name that starts with "_" is never an update function: a private helper is
+# not part of the chain, whatever it does.
 UPDATE_FUNC_PREFIX = 'update'
 # An argument is named after the storage key of the row it receives: the task
 # owning the group, then the group name, joined by "_":
@@ -43,7 +45,8 @@ def _parse_args(node, file):
     Parse the arguments of an update function.
 
     Every argument is `Task_Group: dict`, the name is the storage key of the row
-    the runner passes it.
+    the runner passes it. A function that takes no row has nothing to migrate,
+    so an empty signature is refused too.
 
     Args:
         node (ast.FunctionDef): Update function
@@ -65,6 +68,10 @@ def _parse_args(node, file):
         raise _error(f'Update function "{func}" must not have **kwargs', file, func)
     if args.kwonlyargs:
         raise _error(f'Update function "{func}" must not have keyword-only arguments', file, func)
+    if not args.args:
+        # a function without a row cannot do anything: the argument list is the
+        # declaration of what the version migrates, an empty one declares nothing
+        raise _error(f'Update function "{func}" must declare at least one row argument', file, func)
 
     parsed = {}
     for arg in args.args:
@@ -88,16 +95,23 @@ def parse_update_funcs(source, file=''):
     Only a module-level function whose name starts with `update` is an update
     function, every other function of the file is ignored. The bare `update` is
     one of them: a version that needs a single function may name it plainly.
+    A name that starts with `_` is never an update function, so a private helper
+    of any name is left alone.
+
+    A version file that declares no update function is an error: a file in the
+    update folder is shipped as a migration, and one that does nothing would
+    advance the version without changing a single row.
 
     Args:
         source (str): Python source of the version file
         file (str): Version file, for the error message
 
     Returns:
-        list[UpdateFuncRef]: Update functions, in source order
+        list[UpdateFuncRef]: Update functions, in source order, never empty
 
     Raises:
-        DefinitionError: The source does not parse or a function breaks the contract
+        DefinitionError: The source does not parse, a function breaks the
+            contract, or the file declares no update function
     """
     try:
         tree = ast.parse(source)
@@ -107,11 +121,19 @@ def parse_update_funcs(source, file=''):
     out = []
     seen = set()
     for node in tree.body:
-        if isinstance(node, ast.AsyncFunctionDef) and node.name.startswith(UPDATE_FUNC_PREFIX):
+        if isinstance(node, ast.AsyncFunctionDef):
+            if node.name.startswith('_'):
+                # a private helper is not an update function, whatever its body
+                continue
+            if not node.name.startswith(UPDATE_FUNC_PREFIX):
+                continue
             # an async function is not an update function down the line, it would
             # be missing from the index and the version would advance with no change
             raise _error(f'Update function "{node.name}" must not be async', file, node.name)
         if not isinstance(node, ast.FunctionDef):
+            continue
+        if node.name.startswith('_'):
+            # a private helper is not an update function, whatever its body
             continue
         if not node.name.startswith(UPDATE_FUNC_PREFIX):
             continue
@@ -119,6 +141,12 @@ def parse_update_funcs(source, file=''):
             raise _error(f'Duplicate update function "{node.name}"', file, node.name)
         seen.add(node.name)
         out.append(UpdateFuncRef(name=node.name, args=_parse_args(node, file)))
+
+    if not out:
+        raise DefinitionError(
+            f'No update function: a version file must declare a module-level function whose '
+            f'name starts with "{UPDATE_FUNC_PREFIX}" and takes at least one row argument',
+            file=file)
     return out
 
 

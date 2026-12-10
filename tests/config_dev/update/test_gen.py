@@ -76,11 +76,11 @@ class TestParseUpdateFuncs:
         assert funcs[0].args == {'Farming_Campaign': ('Farming', 'Campaign'),
                                  'Farming_StopCondition': ('Farming', 'StopCondition')}
 
-    def test_function_without_args(self):
-        funcs = parse_update_funcs('def update_nothing() -> None:\n    pass\n', file='v1.py')
-        assert funcs[0].args == {}
-
     @pytest.mark.parametrize('source, message', [
+        (
+            'def update_nothing() -> None:\n    pass\n',
+            'must declare at least one row argument',
+        ),
         (
             "def update_x(Main_Emotion: dict, /) -> None:\n    pass\n",
             'must not have positional-only arguments',
@@ -145,10 +145,42 @@ class TestParseUpdateFuncs:
 
     def test_a_function_outside_the_prefix_is_ignored(self):
         funcs = parse_update_funcs(
+            'def update_x(Farming_Campaign: dict) -> None:\n    pass\n'
             'def helper(value):\n    return value\n'
             'def refresh(not_a_row) -> str:\n    return ""\n',
             file='v1.py')
-        assert funcs == []
+        assert [func.name for func in funcs] == ['update_x']
+
+    @pytest.mark.parametrize('name', ['_update', '_update_x', '_helper'])
+    def test_a_private_function_is_not_an_update_function(self, name):
+        """A name that starts with "_" is never an update function"""
+        funcs = parse_update_funcs(
+            'def update_x(Farming_Campaign: dict) -> None:\n    pass\n'
+            f'def {name}(Farming_Campaign: dict) -> None:\n    pass\n',
+            file='v1.py')
+        assert [func.name for func in funcs] == ['update_x']
+
+    def test_a_file_without_an_update_function_is_rejected(self):
+        """A version file ships as a migration, it must migrate something"""
+        with pytest.raises(DefinitionError) as excinfo:
+            parse_update_funcs(
+                'def helper(value):\n    return value\n'
+                'def refresh() -> None:\n    pass\n',
+                file='v1.py')
+        error = excinfo.value
+        assert error.msg == (
+            'No update function: a version file must declare a module-level function whose '
+            'name starts with "update" and takes at least one row argument')
+        assert error.file == 'v1.py'
+
+    def test_a_file_with_only_private_functions_is_rejected(self):
+        """`_update` looks like an update function, it is not one"""
+        with pytest.raises(DefinitionError) as excinfo:
+            parse_update_funcs(
+                'def _update(Farming_Campaign: dict) -> None:\n    pass\n'
+                'def _update_x(Farming_Campaign: dict) -> None:\n    pass\n',
+                file='v1.py')
+        assert 'No update function' in excinfo.value.msg
 
 
 class TestDictGroupOwners:
@@ -272,15 +304,20 @@ def update_gems(GemsFarming_GemsCampaign: dict) -> None:
   }
 }"""
 
-    def test_a_version_file_without_update_function(self, fs, gen):
+    def test_a_version_file_without_update_function_is_rejected(self, fs, gen):
+        """A file in the update folder that migrates nothing stops the generation"""
         self.write(fs, gen, 1, source='def helper(value):\n    return value\n')
-        assert self.render(gen) == """\
-{
-  "1": {
-    "file": "_update/v1.py",
-    "func": []
-  }
-}"""
+        with pytest.raises(DefinitionError) as excinfo:
+            _ = gen.update_index_data
+        assert 'No update function' in excinfo.value.msg
+        assert excinfo.value.file.endswith('_update/v1.py')
+
+    def test_a_version_file_with_only_a_private_function_is_rejected(self, fs, gen):
+        """`_update` is a helper name, not an update function"""
+        self.write(fs, gen, 1, source='def _update(Farming_Campaign: dict) -> None:\n    pass\n')
+        with pytest.raises(DefinitionError) as excinfo:
+            _ = gen.update_index_data
+        assert 'No update function' in excinfo.value.msg
 
     def test_a_broken_chain_is_rejected(self, fs, gen):
         self.write(fs, gen, 1)

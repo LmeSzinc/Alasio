@@ -127,13 +127,29 @@ class TestUpdateIndex:
         for version in (1, 3):
             fs.create_file(
                 joinpath(gen.path_config, f'_update/v{version}.py'),
-                contents=f'def update_{version}() -> None:\n    pass\n')
+                contents=f'def update_{version}(Farming_Campaign: dict) -> None:\n    pass\n')
 
         with pytest.raises(DefinitionError) as excinfo:
             gen._generate()
 
         assert 'missing "v2.py"' in excinfo.value.msg
         # nothing of the generation landed, the update folder is checked first
+        assert not gen.model_index_file.exists()
+        assert not gen.task_index_file.exists()
+        assert not gen.config_index_file.exists()
+        assert not gen.update_index_file.exists()
+
+    def test_a_file_without_an_update_function_is_rejected_before_any_file_is_written(self, fs):
+        gen = self.build(fs)
+        fs.create_file(
+            joinpath(gen.path_config, '_update/v1.py'),
+            contents='def helper(value):\n    return value\n')
+
+        with pytest.raises(DefinitionError) as excinfo:
+            gen._generate()
+
+        assert 'No update function' in excinfo.value.msg
+        # the update folder is validated before the first write
         assert not gen.model_index_file.exists()
         assert not gen.task_index_file.exists()
         assert not gen.config_index_file.exists()
