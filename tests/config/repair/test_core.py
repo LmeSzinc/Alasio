@@ -522,7 +522,9 @@ class TestSettle(PassTestBase):
         """A nested struct the model rejects is written back without the entry"""
         self.put('Main', 'Group', msgpack_encode({
             'Enable': True, 'Count': 5, 'Inner': {'Value': 1, 'Flag': True, 'Legacy': 9}}))
-        report = self.run_pass(model=WithStrictInner)
+        # A nested entry the model does not declare is a compaction, so the row
+        # is only planned by a caller that asked for one
+        report = self.run_pass(model=WithStrictInner, compact=True)
         stored = msgpack_decode(self.get('Main', 'Group'))
         # the row written holds no key the model forbids, whatever the library kept
         assert 'Legacy' not in stored['Inner']
@@ -842,6 +844,82 @@ class TestCompaction(PassTestBase):
         assert capture.concat() == """\
 INFO | Config data compacted at ":memory:" Main.Group
 """
+
+
+class TestUnknownFieldIsACompaction(PassTestBase):
+    """
+    An arg the model does not declare is dropped, not repaired.
+
+    Only a strict model reports such an arg, and reporting it is what makes the
+    row visible to a pass. Every reader answered that arg from the model default
+    before the write and does so after it, so the row is counted and logged as a
+    compaction: nothing a user could act on happened to it.
+    """
+
+    def test_the_plan_drops_the_arg(self):
+        self.put('Main', 'Group', msgpack_encode({'Enable': True, 'Mod': 9}))
+        plan = plan_group_repair(
+            'Main', 'Group', Strict, self.get('Main', 'Group'), compact=True)
+        assert msgpack_decode(plan.new) == {'Enable': True}
+        assert plan.is_repair is False
+        assert [error.loc for error in plan.errors] == [('Mod',)]
+
+    def test_the_pass_counts_it_as_a_compaction(self):
+        """`repaired` is the count a user reads: an unknown arg is not part of it"""
+        self.put('Main', 'Group', msgpack_encode({'Enable': True, 'Mod': 9}))
+        with logger.mock_capture_writer() as capture:
+            report = self.run_pass(model=Strict, compact=True)
+            for event in report.events:
+                event.log(CONFIG_NAME)
+        assert (report.repaired, report.compacted) == (0, 1)
+        assert self.get('Main', 'Group') == msgpack_encode({'Enable': True})
+        assert capture.concat() == """\
+INFO | Config data compacted at ":memory:" Main.Group: Object contains unknown field `Mod`
+"""
+
+    def test_a_repair_only_caller_leaves_it_alone(self):
+        """Compaction off means a row no reader rejects is not written"""
+        stored = msgpack_encode({'Enable': True, 'Mod': 9})
+        self.put('Main', 'Group', stored)
+        statements, conn = self.start_trace()
+        try:
+            report = self.run_pass(model=Strict)
+        finally:
+            conn.set_trace_callback(None)
+        assert (report.repaired, report.compacted, report.events) == (0, 0, [])
+        assert self.get('Main', 'Group') == stored
+        assert not any(
+            statement.startswith(('BEGIN', 'UPDATE')) for statement in statements)
+
+    def test_an_unknown_arg_next_to_a_rejected_value_is_a_repair(self):
+        """One value the model refused makes the whole row a warning"""
+        self.put('Main', 'Group', msgpack_encode({'Enable': 'yes', 'Mod': 9}))
+        with logger.mock_capture_writer() as capture:
+            report = self.run_pass(model=Strict)
+            for event in report.events:
+                event.log(CONFIG_NAME)
+        assert (report.repaired, report.compacted) == (1, 0)
+        event, = report.events
+        assert event.is_repair is True
+        assert [error.type.name for error in event.errors] == ['TYPE_MISMATCH', 'UNKNOWN_FIELD']
+        assert capture.concat() == """\
+WARNING | Config data repaired at ":memory:" Main.Group: Expected `bool`, got `str` - at `$.Enable`; Object contains unknown field `Mod`
+"""
+
+    def test_a_nested_unknown_arg_is_a_compaction_too(self):
+        self.put('Main', 'Group', msgpack_encode({
+            'Enable': True, 'Count': 5, 'Inner': {'Value': 1, 'Flag': True, 'Legacy': 9}}))
+        plan = plan_group_repair(
+            'Main', 'Group', WithStrictInner, self.get('Main', 'Group'))
+        assert plan.is_repair is False
+        assert [error.loc for error in plan.errors] == [('Inner', 'Legacy')]
+
+    def test_a_loose_model_answers_the_same_row_without_an_error(self):
+        """The classification does not depend on the model reporting the arg"""
+        self.put('Main', 'Group', msgpack_encode({'Mod': 9}))
+        plan = plan_group_repair('Main', 'Group', Sample, self.get('Main', 'Group'))
+        assert plan.errors == ()
+        assert plan.is_repair is False
 
 
 class TestSnapshot(PassTestBase):

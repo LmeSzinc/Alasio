@@ -10,6 +10,7 @@ from types import SimpleNamespace
 
 import pytest
 from msgspec.msgpack import decode as msgpack_decode, encode as msgpack_encode
+from msgspec.structs import replace
 from msgspecerror import ErrorCtx, ErrorInfo, ErrorType
 
 from alasio.config.entry.model import ConfigSetEvent
@@ -38,6 +39,12 @@ def make_path(loc):
     for part in loc:
         path += f'[{part}]' if isinstance(part, int) else f'.{part}'
     return path
+
+
+def make_unknown_field(loc):
+    """An entry the model does not declare, as msgspecerror reports one"""
+    return ErrorInfo(msg=f'Object contains unknown field `{loc[-1]}`',
+                     type=ErrorType.UNKNOWN_FIELD, loc=loc, ctx=ErrorCtx())
 
 
 def make_event(**kwargs):
@@ -98,6 +105,19 @@ class TestFormatLine:
         assert e.format_line(CONFIG_NAME) == (
             'Config data compacted at "example" Main.Group')
 
+    def test_a_dropped_arg_is_named_but_is_not_a_repair(self):
+        """The line still says which arg went, the verb says nothing was wrong"""
+        e = make_event(new=WRITTEN, errors=(make_unknown_field(('Mod',)),))
+        assert e.format_line(CONFIG_NAME) == (
+            'Config data compacted at "example" Main.Group: Object contains unknown field `Mod`')
+
+    def test_a_dropped_arg_next_to_a_rejected_value_is_a_repair(self):
+        e = make_event(new=WRITTEN, errors=(
+            make_unknown_field(('Mod',)), make_error(('Enable',))))
+        assert e.format_line(CONFIG_NAME) == (
+            'Config data repaired at "example" Main.Group: '
+            'Object contains unknown field `Mod`; Expected `bool`, got `str` - at `$.Enable`')
+
     def test_failed_row_names_the_reason(self):
         e = make_event(errors=(make_error((), msg='the model cannot be default constructed'),))
         assert e.format_line(CONFIG_NAME) == (
@@ -137,6 +157,22 @@ WARNING | Config data repair failed at "example" Main.Group: the row was not wri
 INFO | Config data compacted at "example" Main.Group
 """
 
+    def test_a_dropped_arg_is_info(self):
+        """Nothing a reader saw moved, whatever the conversion reported"""
+        with logger.mock_capture_writer() as capture:
+            make_event(new=WRITTEN, errors=(make_unknown_field(('Mod',)),)).log(CONFIG_NAME)
+        assert capture.concat() == """\
+INFO | Config data compacted at "example" Main.Group: Object contains unknown field `Mod`
+"""
+
+    def test_a_dropped_arg_next_to_a_rejected_value_is_a_warning(self):
+        with logger.mock_capture_writer() as capture:
+            make_event(new=WRITTEN, errors=(
+                make_unknown_field(('Mod',)), make_error(('Enable',)))).log(CONFIG_NAME)
+        assert capture.concat() == """\
+WARNING | Config data repaired at "example" Main.Group: Object contains unknown field `Mod`; Expected `bool`, got `str` - at `$.Enable`
+"""
+
     def test_removed_row_is_info(self):
         """A group the mod no longer declares is a normal update, not a fault"""
         with logger.mock_capture_writer() as capture:
@@ -144,6 +180,65 @@ INFO | Config data compacted at "example" Main.Group
         assert capture.concat() == """\
 INFO | Config data removed at "example" Main.Gone
 """
+
+
+class TestIsRepair:
+    """A row the model had to drop an arg of is not a row it repaired"""
+
+    def test_no_error_is_not_a_repair(self):
+        """A row that only holds bytes a writer would not produce"""
+        assert make_event(new=WRITTEN).is_repair is False
+
+    def test_only_a_dropped_arg_is_not_a_repair(self):
+        assert make_event(new=WRITTEN, errors=(make_unknown_field(('Mod',)),)).is_repair is False
+
+    def test_a_dropped_arg_next_to_a_rejected_value_is_a_repair(self):
+        e = make_event(new=WRITTEN, errors=(make_unknown_field(('Mod',)), make_error(('Enable',))))
+        assert e.is_repair is True
+
+    def test_a_reason_of_this_package_is_a_repair(self):
+        """The safe direction: an error that is not the library's is a warning"""
+        e = make_event(new=WRITTEN, errors=(
+            ErrorInfo(msg='a model cannot be built', type=ErrorType.INPUT_REJECTED,
+                      loc=(), ctx=ErrorCtx()),))
+        assert e.is_repair is True
+
+    def test_the_answer_survives_the_pipe(self):
+        """Another process replays the result, so it reaches the same answer"""
+        result = ConfigRepairResult(
+            config=CONFIG_NAME, compacted=2, events=(
+                make_event(new=WRITTEN, errors=(make_unknown_field(('Mod',)),)),
+                make_event(group='Gone', removed=True)))
+        decoded = msgpack_decode(msgpack_encode(result), type=ConfigRepairResult)
+        assert [event.is_repair for event in decoded.events] == [False, False]
+        with logger.mock_capture_writer() as capture:
+            decoded.events[0].log(CONFIG_NAME)
+        assert capture.concat() == """\
+INFO | Config data compacted at "example" Main.Group: Object contains unknown field `Mod`
+"""
+
+    def test_the_cached_answer_is_not_part_of_the_payload(self):
+        """The cache lives on the instance, the bytes are still the field map"""
+        cached = make_event(new=WRITTEN, errors=(make_unknown_field(('Mod',)),))
+        assert cached.is_repair is False
+        assert cached.__dict__ == {'is_repair': False}
+        assert msgpack_encode(cached) == msgpack_encode(
+            make_event(new=WRITTEN, errors=(make_unknown_field(('Mod',)),)))
+        # A decoded event starts without a cache and answers for itself
+        decoded = msgpack_decode(msgpack_encode(cached), type=ConfigRepairEvent)
+        assert decoded.__dict__ == {}
+        assert decoded.is_repair is False
+
+    def test_a_replaced_event_answers_for_its_own_errors(self):
+        """`replace()` builds a new instance, so a cached answer never follows it"""
+        event = make_event(new=WRITTEN, errors=(make_error(('Enable',)),))
+        assert event.is_repair is True
+        assert replace(event, errors=(make_unknown_field(('Mod',)),)).is_repair is False
+        assert replace(event, errors=()).is_repair is False
+
+        compacted = make_event(new=WRITTEN, errors=(make_unknown_field(('Mod',)),))
+        assert compacted.is_repair is False
+        assert replace(compacted, errors=compacted.errors + (make_error(('Enable',)),)).is_repair is True
 
 
 class TestBuildResult:

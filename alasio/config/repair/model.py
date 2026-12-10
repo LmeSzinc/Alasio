@@ -21,8 +21,9 @@ from typing import Any, Tuple, Union
 from msgspec import DecodeError, Struct, ValidationError
 from msgspec.msgpack import decode as msgpack_decode
 from msgspec.structs import replace
-from msgspecerror import ErrorInfo
+from msgspecerror import ErrorInfo, ErrorType
 
+from alasio.ext.cache import cached_property
 from alasio.logger import logger
 from alasio.logger.utils import LOG_LEVELS
 
@@ -32,9 +33,35 @@ from alasio.logger.utils import LOG_LEVELS
 MAX_EVENTS = 200
 
 
-class ConfigRepairEvent(Struct, omit_defaults=True):
+def has_rejected_value(errors):
+    """
+    Whether these errors mean the model refused a value, rather than only bytes
+    it would not write.
+
+    An arg the model does not declare is dropped by the conversion without
+    changing a value a reader sees: every reader answered that arg from the
+    model default before the conversion and does so after it. Such an error is
+    therefore a compaction, and the row holding it is one a writer of this model
+    would have written differently, not one that holds a wrong value.
+
+    Args:
+        errors (tuple[ErrorInfo, ...]): Errors of one row, as msgspecerror
+            reported them, plus the reasons this package states itself.
+
+    Returns:
+        bool: True when at least one error is not UNKNOWN_FIELD
+    """
+    return any(error.type is not ErrorType.UNKNOWN_FIELD for error in errors)
+
+
+class ConfigRepairEvent(Struct, omit_defaults=True, dict=True):
     """
     One row a repair pass touched: what applying it changes, and what stopped it.
+
+    ``dict=True`` is what gives an instance a ``__dict__``, and that is where the
+    answer of `is_repair` is cached: the line, its level and the counter each ask
+    for it. It adds no field and changes no byte, because a struct is written as
+    the map of its fields either way.
 
     Attributes:
         task (str):
@@ -65,6 +92,29 @@ class ConfigRepairEvent(Struct, omit_defaults=True):
     errors: Tuple[ErrorInfo, ...] = ()
     removed: bool = False
 
+    @cached_property
+    def is_repair(self):
+        """
+        Whether the row held a value the model refused, rather than only bytes
+        it would not write.
+
+        An arg the model does not declare is dropped by the conversion without
+        changing a value a reader sees, so a row holding one is rewritten and
+        reported as a compaction, the same as an entry restating a default.
+
+        Not a field: the wire format stays the field map it always was, so a
+        result replayed by another process answers this the same way without the
+        payload carrying a second copy of the answer. Cached on the instance,
+        which is safe because `errors` is set when the event is built and never
+        rewritten in place: a later change goes through `replace()`, which builds
+        a new instance with an empty cache, and a decoded event is a new instance
+        too.
+
+        Returns:
+            bool: True when at least one error is not UNKNOWN_FIELD
+        """
+        return has_rejected_value(self.errors)
+
     def format_line(self, config_name):
         """
         The one line that describes this row, naming every reason it carries.
@@ -90,6 +140,9 @@ class ConfigRepairEvent(Struct, omit_defaults=True):
             # Nothing was wrong with the value, only with the bytes it was stored
             # as: no arg was rejected, so there is no error to quote
             return f'Config data compacted at {where}'
+        if not self.is_repair:
+            # Only args the model does not declare: the bytes change, no value does
+            return f'Config data compacted at {where}: {self.error_text()}'
         return f'Config data repaired at {where}: {self.error_text()}'
 
     def error_text(self):
@@ -111,13 +164,15 @@ class ConfigRepairEvent(Struct, omit_defaults=True):
         Only a row that failed is a warning: a user may have to act on one. A
         repair or a compaction that succeeded is information, and so is a removed
         leftover: the mod stopped declaring that group, which is a normal update,
-        not a fault of anything stored.
+        not a fault of anything stored. A row that only lost an arg the model does
+        not declare is a compaction too, whatever error the conversion reported
+        for it.
 
         Args:
             config_name (str): The config database the row belongs to.
         """
         message = self.format_line(config_name)
-        if self.removed or (self.new is not None and not self.errors):
+        if self.removed or (self.new is not None and not self.is_repair):
             logger.info(message)
             return
         logger.warning(message)

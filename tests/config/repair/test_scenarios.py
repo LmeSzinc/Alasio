@@ -369,12 +369,15 @@ INFO | Config data compacted at ":memory:" Main.Group
         """The library reports the unknown entry and answers the row without it"""
         passed = self.run_pass(StrictGroup, msgpack_encode({'Enable': True, 'Legacy': 1}))
         result = ConfigRepairResult.from_pass(CONFIG_NAME, passed)
-        assert (result.repaired, result.compacted) == (1, 0)
+        # An arg the model does not declare changes no value a reader sees, so the
+        # rewrite is a compaction and not a repair
+        assert (result.repaired, result.compacted) == (0, 1)
         assert self.get('Main', 'Group') == msgpack_encode(StrictGroup(Enable=True))
         event, = result.events
+        assert event.is_repair is False
         assert [error.loc for error in event.errors] == [('Legacy',)]
         assert self.lines(passed) == """\
-WARNING | Config data repaired at ":memory:" Main.Group: Object contains unknown field `Legacy`
+INFO | Config data compacted at ":memory:" Main.Group: Object contains unknown field `Legacy`
 """
 
 

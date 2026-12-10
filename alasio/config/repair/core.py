@@ -11,9 +11,9 @@ a second repair algorithm to keep in sync with it.
 
 A row a reader accepts is not necessarily written the way a writer would write
 it. Every writer stores `msgpack_encode(model instance)`, which omits the args
-holding their default, and the reader silently ignores an entry the model no
-longer declares; so a row keeps a deleted arg, or an entry restating a default,
-with no error at all. The same plan answers that too, without a second opinion
+holding their default, and the reader drops an entry the model no longer
+declares; so a row keeps a deleted arg, or an entry restating a default, with no
+value wrong in it. The same plan answers that too, without a second opinion
 about values: encode the object the library returned and compare it with the
 stored bytes. What differs is bytes nobody would write today, and writing them
 back changes no value a reader sees.
@@ -42,7 +42,7 @@ from msgspec.structs import replace
 from msgspecerror import ErrorCtx, ErrorInfo, ErrorType, load_msgpack_with_default
 
 from alasio.config.entry.model import ConfigSetEvent
-from alasio.config.repair.model import ConfigRepairEvent
+from alasio.config.repair.model import ConfigRepairEvent, has_rejected_value
 from alasio.config.table.config import AlasioConfigTable, ConfigRow
 
 # What msgspec raises for a payload it cannot read: not msgpack at all, cut off
@@ -97,13 +97,15 @@ def plan_group_repair(task, group, model, old, compact=True):
             default row of the model, so a value no reader could use is replaced
             instead of being reported again on every pass.
         compact (bool): True to also plan a row that is valid but not written
-            the way this model writes it.
+            the way this model writes it. An entry the model does not declare
+            counts here and not as a value error: it is dropped by the
+            conversion, and nothing a reader sees moves.
 
     Returns:
         ConfigRepairEvent | None:
             None when the row needs no write: it is the empty map, or it is valid
             and already holds the bytes this model writes, or compaction is off
-            and it has no error.
+            and it holds no value the model rejected.
             An event with `new=None` when the row must not be written; its
             `errors` say why.
             An event with the bytes to write otherwise, and the set events that
@@ -122,10 +124,10 @@ def plan_group_repair(task, group, model, old, compact=True):
     # replaces it like any other broken row. A model that cannot be built from
     # defaults answers NODEFAULT below, and then there is nothing to write.
     obj, errors = load_msgpack_with_default(old, model)
-    if not errors and not compact:
-        # Nothing is wrong with the row and the caller does not want the bytes
-        # cleaned up: stop before encoding, so a caller that only repairs pays
-        # nothing for a feature it does not use
+    if not compact and not has_rejected_value(errors):
+        # No value was rejected and the caller does not want the bytes cleaned
+        # up: an arg the model does not declare is a compaction like an entry
+        # restating a default, so a caller that only repairs is done here
         return None
     if obj is NODEFAULT:
         # msgspecerror reports "no result" when the model, or a field inside it,
@@ -455,10 +457,11 @@ class ConfigRepair:
                 self.events.append(replace(
                     settled, new=None, set_events=(), errors=settled.errors + (reason,)))
                 continue
-            # A row the library had an error for was repaired; a row it accepted
-            # was only rewritten into the bytes this model writes. What it
-            # changed travels on the event itself
-            if settled.errors:
+            # A row the library refused a value of was repaired; a row it only
+            # had to rewrite into the bytes this model writes was compacted. An
+            # arg the model does not declare is the second kind: it changes no
+            # value a reader sees. What it changed travels on the event itself
+            if settled.is_repair:
                 self.repaired += 1
             else:
                 self.compacted += 1
