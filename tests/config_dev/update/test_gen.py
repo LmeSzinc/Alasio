@@ -138,6 +138,48 @@ class TestParseUpdateFuncs:
         assert funcs == []
 
 
+class TestDictGroupOwners:
+    """
+    The reverse index of `dict_intask_group`, cached on the generator.
+    """
+
+    @pytest.fixture
+    def gen(self, fs):
+        return make_cross(fs, NAVS, TASKS, GenUpdateIndex)
+
+    def test_every_group_maps_to_the_tasks_declaring_it(self, gen):
+        assert gen.dict_group_owners == {
+            'Campaign': {'Farming'},
+            'StopCondition': {'Farming'},
+            'GemsCampaign': {'GemsFarming'},
+        }
+
+    def test_the_value_is_a_set_of_task_names(self, gen):
+        assert all(isinstance(owners, set) for owners in gen.dict_group_owners.values())
+        assert all(
+            isinstance(task, str)
+            for owners in gen.dict_group_owners.values() for task in owners)
+
+    def test_the_answer_is_cached(self, gen):
+        assert gen.dict_group_owners is gen.dict_group_owners
+
+    def test_a_group_of_two_tasks_keeps_both(self, fs):
+        gen = make_cross(fs, NAVS, {
+            'main': """\
+Farming:
+  groups:
+    Campaign:
+""",
+            'gems': """\
+GemsFarming:
+  groups:
+    Campaign:
+""",
+        }, GenUpdateIndex)
+
+        assert gen.dict_group_owners['Campaign'] == {'Farming', 'GemsFarming'}
+
+
 class TestGenUpdateIndex:
     """
     update.index.json is built from the `_update` folder of the mod.
@@ -220,16 +262,49 @@ def update_gems(GemsFarming_GemsCampaign: dict) -> None:
             _ = gen.update_index_data
         assert 'missing "v2.py"' in excinfo.value.msg
 
-    @pytest.mark.parametrize('arg, pair', [
-        # no task declares the group
-        ('Farming_Unknown', 'Farming.Unknown'),
-        # GemsCampaign is declared by GemsFarming, a row named here is never read
-        ('Farming_GemsCampaign', 'Farming.GemsCampaign'),
-    ])
-    def test_a_row_the_task_does_not_declare_is_rejected(self, fs, gen, arg, pair):
-        self.write(fs, gen, 1, source=f'def update_x({arg}: dict) -> None:\n    pass\n')
+    def test_a_group_of_another_task_is_rejected(self, fs, gen):
+        # GemsCampaign is declared by GemsFarming: a row named here is never read
+        self.write(fs, gen, 1, source='def update_x(Farming_GemsCampaign: dict) -> None:\n    pass\n')
         with pytest.raises(DefinitionError) as excinfo:
             _ = gen.update_index_data
         assert excinfo.value.msg == (
-            f'Argument "{arg}" of "update_x" refers to "{pair}", '
-            f'which is not a group of the task')
+            'Argument "Farming_GemsCampaign" of "update_x" refers to "Farming.GemsCampaign", '
+            'which is a group of "GemsFarming", not of "Farming"')
+
+    def test_a_group_no_task_declares_any_more_is_accepted(self, fs, gen):
+        """
+        A version file keeps the group names of the release that shipped it, and
+        a release after it may remove the group.
+
+        The key then writes a row no reader can reach, which the repair deletes as
+        a leftover: it is not an error of the file, and generation must not stop.
+        A typo looks the same here and is caught by the chain test of the mod, where
+        the row has no model.
+        """
+        self.write(fs, gen, 1, source='def update_x(Farming_Retired: dict) -> None:\n    pass\n')
+        assert self.render(gen) == """\
+{
+  "1": {
+    "file": "_update/v1.py",
+    "func": [{"name": "update_x", "args": {"Farming_Retired": ["Farming", "Retired"]}}]
+  }
+}"""
+
+    def test_a_group_a_later_release_removed_is_accepted(self, fs):
+        """The release that ships the file may also be the one that removes the group"""
+        gen = make_cross(fs, NAVS, {
+            'main': """\
+Farming:
+  groups:
+    StopCondition:
+""",
+        }, GenUpdateIndex)
+        self.write(fs, gen, 1)
+
+        assert self.render(gen) == """\
+{
+  "1": {
+    "file": "_update/v1.py",
+    "func": [{"name": "update_farming", "args": {"Farming_Campaign": ["Farming", "Campaign"], "Farming_StopCondition": ["Farming", "StopCondition"]}}]
+  }
+}"""

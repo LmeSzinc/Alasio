@@ -118,31 +118,6 @@ def parse_update_funcs(source, file=''):
     return out
 
 
-def _validate_args(func, intask_group, file):
-    """
-    Check that every argument names a group its task declares.
-
-    The argument name is the storage key of the row, and a row is stored under
-    the task declaring the group: a group borrowed from another task lives under
-    the task owning it, so naming it with the borrowing task would write a row
-    no one reads.
-
-    Args:
-        func (UpdateFuncRef): Update function
-        intask_group (dict[str, set[str]]): key: task name, value: the groups
-            the task declares, library groups included
-        file (str): Version file, for the error message
-
-    Raises:
-        DefinitionError: The pair is not a group declared by the task
-    """
-    for arg_name, (task, group) in func.args.items():
-        if group not in intask_group.get(task, ()):
-            raise _error(
-                f'Argument "{arg_name}" of "{func.name}" refers to "{task}.{group}", '
-                f'which is not a group of the task', file, func.name, arg_name)
-
-
 class GenUpdateIndex(CrossNavGenerator):
     """Generator for update.index.json."""
 
@@ -153,6 +128,69 @@ class GenUpdateIndex(CrossNavGenerator):
     @cached_property
     def update_index_file(self):
         return self.path_config.joinpath('_index/update.index.json')
+
+    @cached_property
+    def dict_group_owners(self):
+        """
+        The tasks declaring each group, the reverse of `dict_intask_group`.
+
+        `dict_intask_group` only holds the groups a task declares itself, a
+        cross-task reference is left out, so a group that moved owners is listed
+        under the task that declares it today.
+
+        Returns:
+            dict[str, set[str]]: key: group name, value: the tasks declaring it
+        """
+        out = {}
+        for task, groups in self.dict_intask_group.items():
+            for group in groups:
+                owners = out.get(group)
+                if owners is None:
+                    out[group] = {task}
+                else:
+                    owners.add(task)
+        return out
+
+    def _validate_update_args(self, func, file):
+        """
+        Check that every argument names a group its task declares, or one it did.
+
+        The argument name is the storage key of the row, and a row is stored under
+        the task declaring the group: a group borrowed from another task lives
+        under the task owning it, so naming it with the borrowing task would
+        write a row no one reads. A group that exists today under another task is
+        that mistake, and it is reported.
+
+        A group no task declares at all is accepted: a version file keeps the
+        group names of the release that shipped it, and a later release may
+        remove the group. The row such an argument names has no model and no
+        reader, so the chain still runs and the repair deletes the row as a
+        leftover. A typo is not distinguishable from a removal here, so it is
+        accepted too and caught by the test of the chain, where the row has no
+        model either.
+
+        Args:
+            func (UpdateFuncRef): Update function
+            file (str): Version file, for the error message
+
+        Raises:
+            DefinitionError: The group belongs to another task
+        """
+        intask_group = self.dict_intask_group
+        owners = self.dict_group_owners
+        for arg_name, (task, group) in func.args.items():
+            groups = intask_group.get(task)
+            if groups is not None and group in groups:
+                continue
+            declaring = owners.get(group)
+            if not declaring:
+                # No task declares the group any more: a release removed it, and
+                # the row the argument names is a leftover the repair deletes
+                continue
+            names = ' and '.join(f'"{name}"' for name in sorted(declaring))
+            raise _error(
+                f'Argument "{arg_name}" of "{func.name}" refers to "{task}.{group}", '
+                f'which is a group of {names}, not of "{task}"', file, func.name, arg_name)
 
     @cached_property
     def update_index_data(self):
@@ -170,7 +208,6 @@ class GenUpdateIndex(CrossNavGenerator):
         Raises:
             DefinitionError: The chain is broken, or a version file breaks the contract
         """
-        intask_group = self.dict_intask_group
         _target, steps = discover_versions(self.update_folder)
         out = {}
         for step in steps:
@@ -184,7 +221,7 @@ class GenUpdateIndex(CrossNavGenerator):
                 raise DefinitionError(f'Cannot read update file: {e}', file=step.file) from None
             funcs = parse_update_funcs(source, file=step.file)
             for func in funcs:
-                _validate_args(func, intask_group, step.file)
+                self._validate_update_args(func, step.file)
             # one line per function, the way task.index.json keeps a group row;
             # a single function needs no list of its own, it reads better inline
             func_data = [NoIndent(msgspec.to_builtins(func)) for func in funcs]
