@@ -20,11 +20,12 @@ import pytest
 
 from alasio.config.table.config import AlasioConfigTable
 from alasio.config.table.key import ConfigVersion
+from alasio.config.update.runner import migrate_config
 from alasio.db.table import AlasioTable
 from alasio.logger import logger
 from tests.config.update.helpers import (
-    DECODE_ERROR, MOD_NAME, TYPE_ERROR, forbid_index, migrate, read_row, read_version, row_value, step, update_ref,
-    update_source, use_chain, use_files, use_index, write_mod, write_row, write_version
+    DECODE_ERROR, MEMORY, MOD_NAME, TYPE_ERROR, forbid_index, migrate, read_row, read_version, row_value, step,
+    update_ref, update_source, use_chain, use_files, use_index, write_mod, write_row, write_version
 )
 
 
@@ -1338,3 +1339,49 @@ WARNING | [ConfigMigration] ":memory:" is left as it is: it belongs to mod "othe
 """
         assert result.status == 'skipped'
         assert read_version() is None
+
+
+class TestMigrateConfig:
+    """
+    The entry a caller that must not fail on a config uses: the backend startup
+    and the worker load both bring a config and never decide anything from it.
+    """
+
+    def test_a_converged_config_answers_its_result(self, mod):
+        write_version(3)
+
+        with logger.mock_capture_writer() as capture:
+            result = migrate_config(mod, MEMORY)
+
+        assert capture.concat() == ''
+        assert result.status == 'up_to_date'
+        assert result.config == MEMORY
+        assert result.mod == MOD_NAME
+
+    def test_an_old_config_is_migrated(self, mod):
+        write_mod()
+        write_row('Main', 'Emotion', {'Mode': 'ignore'})
+
+        result = migrate_config(mod, MEMORY)
+
+        assert result.status == 'migrated'
+        assert result.versions == (1, 2, 3)
+        assert row_value('Main', 'Emotion') == {'Mode': 'calculate_ignore'}
+
+    def test_a_raising_pass_is_reported_instead_of_raised(self, monkeypatch, mod):
+        """A bug of a version file or of the build must not reach the caller"""
+
+        class BrokenMigrator:
+            def __init__(self, *args, **kwargs):
+                raise OSError('the database is gone')
+
+        monkeypatch.setattr('alasio.config.update.runner.ConfigMigrator', BrokenMigrator)
+
+        with logger.mock_capture_writer() as capture:
+            result = migrate_config(mod, MEMORY)
+
+        assert result is None
+        lines = capture.concat().splitlines()
+        assert lines[0] == 'WARNING | [ConfigMigration] ":memory:": OSError: the database is gone'
+        # the traceback of the unexpected error follows the message
+        assert len(lines) > 1

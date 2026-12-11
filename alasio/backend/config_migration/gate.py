@@ -27,7 +27,7 @@ import trio
 
 from alasio.backend.topic.scan import ConfigScanSource
 from alasio.config.entry.loader import MOD_LOADER
-from alasio.config.update.runner import ConfigMigrator
+from alasio.config.update.runner import migrate_config
 from alasio.logger import logger
 from alasio.logger.utils import stringify_event
 
@@ -103,15 +103,10 @@ def migrate_configs(configs):
             logger.warning(f'[ConfigMigration] "{name}" belongs to mod "{info.mod}", which is not '
                            f'installed: the config is left as it is')
             continue
-        try:
-            result = ConfigMigrator(mod, name).ensure()
-        except Exception as e:
-            # ensure() reports the failures it expects (a version file that does
-            # not load, a database error); anything else is a bug of a version
-            # file or of this build. The config keeps working (its readers fall
-            # back to the defaults), so the startup goes on to the next one.
-            logger.warning(f'[ConfigMigration] "{name}": {stringify_event(e)}')
-            logger.exception(e)
+        result = migrate_config(mod, name)
+        if result is None:
+            # The pass raised instead of answering: it is logged, and the next
+            # config still migrates
             continue
         results.append(result)
 

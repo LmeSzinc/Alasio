@@ -760,3 +760,31 @@ class ConfigMigrator:
         if applied == target and alasio_applied == alasio_target:
             return ConfigMigrationResult.create(self.config_name, self.mod.name, 'up_to_date', started, applied)
         return _State(applied=applied, alasio_applied=alasio_applied)
+
+
+def migrate_config(mod, config_name):
+    """
+    Run the update chains of one config and contain every failure.
+
+    The chains are maintenance: a version that cannot run is reported and the
+    config is left as it is, so a caller never has to decide what a failed
+    migration means for the config it is about to read or serve. A config of
+    another mod is reported by ``ConfigMigrator.ensure()`` itself and skipped.
+
+    Args:
+        mod (ModBase): The mod that owns the config
+        config_name (str): Config database name
+
+    Returns:
+        ConfigMigrationResult | None: The result of the pass, None when the pass
+            raised instead of answering (already logged)
+    """
+    try:
+        return ConfigMigrator(mod, config_name).ensure()
+    except Exception as e:
+        # ensure() reports the failures it expects (a version file that does
+        # not load, a database error); anything else is a bug of a version file
+        # or of this build. The config keeps working either way
+        logger.warning(f'[ConfigMigration] "{config_name}": {stringify_event(e)}')
+        logger.exception(e)
+        return None

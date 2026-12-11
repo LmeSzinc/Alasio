@@ -356,7 +356,7 @@ class InMemoryConfigScan(ConfigScanSource):
 
 class InMemoryMigrator:
     """
-    The config migration of the runs: up to date, recorded instead of executed
+    The per-config migration of the runs: up to date, recorded instead of run
 
     The real migration reads and writes a config database through the sqlite C
     layer, which the in-memory filesystem cannot serve (the same seam as the
@@ -365,14 +365,10 @@ class InMemoryMigrator:
     """
     calls = []
 
-    def __init__(self, mod, config_name, on_step=None):
-        self.mod = mod
-        self.config_name = config_name
-
-    def ensure(self):
-        InMemoryMigrator.calls.append((self.config_name, self.mod.name))
+    def __call__(self, mod, config_name):
+        InMemoryMigrator.calls.append((config_name, mod.name))
         return ConfigMigrationResult.create(
-            self.config_name, self.mod.name, 'up_to_date', 0.0, 0)
+            config_name, mod.name, 'up_to_date', 0.0, 0)
 
 
 class RestartRequest:
@@ -741,7 +737,7 @@ def scan(monkeypatch):
 def migration(monkeypatch):
     """The config migration of the runs: up to date, without a config database"""
     InMemoryMigrator.calls = []
-    monkeypatch.setattr(migration_gate_module, 'ConfigMigrator', InMemoryMigrator)
+    monkeypatch.setattr(migration_gate_module, 'migrate_config', InMemoryMigrator())
     yield
 
 

@@ -17,6 +17,7 @@ from alasio.config.entry.model import ConfigSetEvent
 from alasio.config.repair.worker import WorkerRepair
 from alasio.config.table.config import AlasioConfigTable, ConfigRow
 from alasio.config.table.key import AlasioKeyTable
+from alasio.config.update.runner import migrate_config
 from alasio.db.conn import SQLITE_POOL
 from alasio.ext.cache import cached_property
 from alasio.ext.deep import deep_iter_depth1, deep_iter_depth2, deep_keys_depth1
@@ -212,6 +213,21 @@ class AlasioConfigBaseAccess(AlasioConfigGenerated):
                 return
             # reduce global pool size to 1, so sqlite connection can be consistent
             SQLITE_POOL.pool_size = 1
+            # The key table is the record the whole load trusts: it claims the
+            # config for this mod and records whether the rows belong to
+            # another one. Read before the rows (and before the migration
+            # below writes any), once per load; release() drops the answer with
+            # the rest of the cache
+            mismatch = self._mod_mismatch
+            # The stored data follows the files this process serves: the backend
+            # runs the same pass at its startup, a worker that starts between
+            # the update and the restart serving it brings the rows itself. The
+            # chains are idempotent (a converged config answers with a few key
+            # reads), and the pass never raises: a failure is logged and the
+            # rows are read as they are. It runs under this lock with the pool
+            # already reduced, so the snapshot below reads what it wrote
+            if not mismatch:
+                migrate_config(self.mod, self.config_name)
             # cache config rows
             table = AlasioConfigTable(self.config_name)
             with table.cursor() as c:
@@ -225,11 +241,6 @@ class AlasioConfigBaseAccess(AlasioConfigGenerated):
                 dict_row[key] = row.value
             self._dict_row = dict_row
             self._dict_group = {}
-            # check mod: claim a new config for this mod and record whether the
-            # rows belong to another one. Read here, under the lock and once per
-            # load, because the key table is the record the whole load trusts;
-            # release() drops the answer with the rest of the cache
-            _ = self._mod_mismatch
             # finish
             self._config_cached = True
 

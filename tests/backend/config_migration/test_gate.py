@@ -1,9 +1,8 @@
 """
 Tests for the startup config migration gate (config_migration/gate.py)
 
-The migrator of the chains and the mod loader are stand-ins: the gate decides
-which config runs against which mod and contains the failures, the chains
-themselves are tested with the runner.
+The per-config pass and the mod loader are stand-ins: the gate decides which
+config runs against which mod, the pass itself is tested with the runner.
 """
 import pytest
 
@@ -27,34 +26,23 @@ class FakeLoader:
         self.dict_mod = mods
 
 
-class FakeMigrator:
+class FakeMigrate:
     """
-    The migrator of one config: recorded instead of executed
+    The per-config pass of the gate: recorded instead of executed
 
-    ``results`` maps a config name to the status of its run, ``errors`` to the
-    exception its ``ensure()`` raises.
+    ``results`` maps a config name to the status of its pass; a config that is
+    not in it answers ``up_to_date``, and one mapped to None answers None, the
+    answer of a pass that raised (its failure is logged by the pass itself).
     """
     calls = []
     results = {}
-    errors = {}
 
-    def __init__(self, mod, config_name, on_step=None):
-        self.mod = mod
-        self.config_name = config_name
-
-    def ensure(self):
-        FakeMigrator.calls.append((self.mod.name, self.config_name))
-        error = FakeMigrator.errors.get(self.config_name)
-        if error is not None:
-            raise error
-        status = FakeMigrator.results.get(self.config_name, 'up_to_date')
-        return ConfigMigrationResult.create(
-            self.config_name, self.mod.name, status, 0.0, 0)
-
-
-def info(name, mod):
-    """The scan row of a config of a mod"""
-    return ConfigInfo(name=name, mod=mod, gid=1, iid=1)
+    def __call__(self, mod, config_name):
+        FakeMigrate.calls.append((mod.name, config_name))
+        status = FakeMigrate.results.get(config_name, 'up_to_date')
+        if status is None:
+            return None
+        return ConfigMigrationResult.create(config_name, mod.name, status, 0.0, 0)
 
 
 class FakeScan:
@@ -70,19 +58,23 @@ class FakeScan:
         FakeScan.forces.append(force)
 
 
+def info(name, mod):
+    """The scan row of a config of a mod"""
+    return ConfigInfo(name=name, mod=mod, gid=1, iid=1)
+
+
 @pytest.fixture(autouse=True)
 def setup(monkeypatch):
     """A loader with two mods, the fakes, no state of a former test"""
-    FakeMigrator.calls = []
-    FakeMigrator.results = {}
-    FakeMigrator.errors = {}
+    FakeMigrate.calls = []
+    FakeMigrate.results = {}
     FakeScan.data = {}
     FakeScan.forces = []
     monkeypatch.setattr(gate_module, 'MOD_LOADER', FakeLoader({
         'mod_a': FakeMod('mod_a'),
         'mod_b': FakeMod('mod_b'),
     }))
-    monkeypatch.setattr(gate_module, 'ConfigMigrator', FakeMigrator)
+    monkeypatch.setattr(gate_module, 'migrate_config', FakeMigrate())
     monkeypatch.setattr(gate_module, 'ConfigScanSource', FakeScan)
 
 
@@ -95,7 +87,7 @@ class TestMigrateConfigs:
             'cfg_a': info('cfg_a', 'mod_a'),
             'cfg_b': info('cfg_b', 'mod_b'),
         })
-        assert FakeMigrator.calls == [('mod_a', 'cfg_a'), ('mod_b', 'cfg_b')]
+        assert FakeMigrate.calls == [('mod_a', 'cfg_a'), ('mod_b', 'cfg_b')]
         assert [result.status for result in results] == ['up_to_date', 'up_to_date']
 
     def test_a_config_of_an_uninstalled_mod_is_left_alone(self):
@@ -108,31 +100,26 @@ class TestMigrateConfigs:
                 'cfg_a': info('cfg_a', 'gone'),
                 'cfg_b': info('cfg_b', 'mod_b'),
             })
-        assert FakeMigrator.calls == [('mod_b', 'cfg_b')]
+        assert FakeMigrate.calls == [('mod_b', 'cfg_b')]
         assert [result.config for result in results] == ['cfg_b']
         assert capture.concat() == """\
 WARNING | [ConfigMigration] "cfg_a" belongs to mod "gone", which is not installed: the config is left as it is
 """
 
-    def test_a_failed_config_does_not_stop_the_next_one(self):
-        """An error of one config is reported, the next config still migrates"""
-        FakeMigrator.errors['cfg_a'] = OSError('the database is broken')
-        with logger.mock_capture_writer() as capture:
-            results = gate_module.migrate_configs({
-                'cfg_a': info('cfg_a', 'mod_a'),
-                'cfg_b': info('cfg_b', 'mod_b'),
-            })
-        assert FakeMigrator.calls == [('mod_a', 'cfg_a'), ('mod_b', 'cfg_b')]
+    def test_a_config_whose_pass_raised_does_not_stop_the_next_one(self):
+        """A pass that answered None (it raised, and logged) is left out of the results"""
+        FakeMigrate.results['cfg_a'] = None
+        results = gate_module.migrate_configs({
+            'cfg_a': info('cfg_a', 'mod_a'),
+            'cfg_b': info('cfg_b', 'mod_b'),
+        })
+        assert FakeMigrate.calls == [('mod_a', 'cfg_a'), ('mod_b', 'cfg_b')]
         assert [result.config for result in results] == ['cfg_b']
-        lines = capture.concat().splitlines()
-        assert lines[0] == 'WARNING | [ConfigMigration] "cfg_a": OSError: the database is broken'
-        # the traceback of the unexpected error follows the message
-        assert len(lines) > 1
 
     def test_a_migrated_and_a_skipped_config_are_summarized(self):
         """One line reports the pass once a config moved or was left behind"""
-        FakeMigrator.results['cfg_a'] = 'migrated'
-        FakeMigrator.results['cfg_b'] = 'skipped'
+        FakeMigrate.results['cfg_a'] = 'migrated'
+        FakeMigrate.results['cfg_b'] = 'skipped'
         with logger.mock_capture_writer() as capture:
             gate_module.migrate_configs({
                 'cfg_a': info('cfg_a', 'mod_a'),
@@ -163,7 +150,7 @@ INFO | [ConfigMigration] Checked 2 configs: 1 migrated, 1 skipped
         with logger.mock_capture_writer() as capture:
             results = gate_module.migrate_configs({'cfg_a': info('cfg_a', 'mod_a')})
         assert results == []
-        assert FakeMigrator.calls == []
+        assert FakeMigrate.calls == []
         assert capture.concat() == """\
 WARNING | [ConfigMigration] The mods cannot be loaded: OSError: the declaration cannot be read
 """
@@ -182,7 +169,7 @@ class TestMigrateScannedConfigs:
         await gate_module.migrate_scanned_configs()
         # one forced refresh: the configs to migrate are the folder as it is now
         assert FakeScan.forces == [True]
-        assert FakeMigrator.calls == [('mod_a', 'cfg_a'), ('mod_b', 'cfg_b')]
+        assert FakeMigrate.calls == [('mod_a', 'cfg_a'), ('mod_b', 'cfg_b')]
 
     @pytest.mark.trio
     async def test_a_failed_scan_falls_back_to_the_current_data(self, monkeypatch):
@@ -195,7 +182,7 @@ class TestMigrateScannedConfigs:
         monkeypatch.setattr(gate_module, 'ConfigScanSource', FailingScan)
         with logger.mock_capture_writer() as capture:
             await gate_module.migrate_scanned_configs()
-        assert FakeMigrator.calls == [('mod_a', 'cfg_a')]
+        assert FakeMigrate.calls == [('mod_a', 'cfg_a')]
         assert capture.concat() == """\
 WARNING | [ConfigMigration] Config scan refresh failed, using the last scan: OSError: scan is broken
 """
@@ -205,14 +192,14 @@ WARNING | [ConfigMigration] Config scan refresh failed, using the last scan: OSE
         """An install without configs has nothing to migrate and writes one line"""
         with logger.mock_capture_writer() as capture:
             await gate_module.migrate_scanned_configs()
-        assert FakeMigrator.calls == []
+        assert FakeMigrate.calls == []
         assert capture.concat() == """\
 INFO | [ConfigMigration] No config to migrate
 """
 
     @pytest.mark.trio
     async def test_a_failed_pass_does_not_reach_the_startup(self, monkeypatch):
-        """An error of the pass itself is logged, the caller goes on"""
+        """An error of the whole pass is logged, the caller goes on"""
         class BrokenScan(FakeScan):
             async def reinit(self, force=False):
                 raise OSError('scan is broken')
