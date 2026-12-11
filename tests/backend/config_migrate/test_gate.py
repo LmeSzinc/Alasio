@@ -1,12 +1,12 @@
 """
-Tests for the startup config migration gate (config_migration/gate.py)
+Tests for the startup config migration gate (config_migrate/gate.py)
 
 The per-config pass and the mod loader are stand-ins: the gate decides which
 config runs against which mod, the pass itself is tested with the runner.
 """
 import pytest
 
-from alasio.backend.config_migration import gate as gate_module
+from alasio.backend.config_migrate import gate as gate_module
 from alasio.config.migrate.model import ConfigMigrationResult
 from alasio.config.table.scan import ConfigInfo
 from alasio.logger import logger

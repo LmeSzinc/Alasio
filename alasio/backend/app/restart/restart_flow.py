@@ -38,7 +38,7 @@ from typing import List
 from alasio.backend.app.restart.restart_base import INIT_FLOW, STARTING_UP, Flow
 from alasio.backend.app.restart.restart_step import HandoverFailed
 from alasio.backend.app.restart.update_check import CHECK_INTERVAL
-from alasio.backend.config_migration import gate as config_migration
+from alasio.backend.config_migrate import gate as config_migrate
 from alasio.backend.mpipe.mpipe_backend import has_supervisor
 from alasio.logger import logger
 
@@ -145,7 +145,7 @@ class FlowStartup(Flow):
             # handed over above): the stored rows are brought to the versions
             # they declare before any config is served or run. The pass needs
             # nothing of this manager, so it lives with the migration itself
-            await config_migration.migrate_scanned_configs()
+            await config_migrate.migrate_scanned_configs()
             manager.update_check.start()
             # the flow ends here: the manager drains the resume queue of the
             # configs marked in step 1 once the slot is released, so the starts

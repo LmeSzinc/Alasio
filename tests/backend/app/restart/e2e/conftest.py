@@ -66,7 +66,7 @@ from alasio.backend.app.restart.daily import DailyState
 from alasio.backend.app.restart.restart_manager import RESTART_MANAGER
 from alasio.backend.app.restart.resume_file import ResumeFiles, ResumeRecord
 from alasio.backend.app.restart.update_check import UpdateCheck
-from alasio.backend.config_migration import gate as migration_gate_module
+from alasio.backend.config_migrate import gate as migrate_gate_module
 from alasio.backend.topic import worker as topic_worker_module
 from alasio.backend.topic._worker import BackendWorkerManager
 from alasio.backend.topic.scan import ConfigScanSource
@@ -728,7 +728,7 @@ def scan(monkeypatch):
     monkeypatch.setattr(step_module, 'ConfigScanSource', InMemoryConfigScan)
     monkeypatch.setattr(topic_worker_module, 'ConfigScanSource', InMemoryConfigScan)
     # the migration reads the scan through its own module (it is no restart step)
-    monkeypatch.setattr(migration_gate_module, 'ConfigScanSource', InMemoryConfigScan)
+    monkeypatch.setattr(migrate_gate_module, 'ConfigScanSource', InMemoryConfigScan)
     yield
     InMemoryConfigScan.singleton_clear()
 
@@ -737,7 +737,7 @@ def scan(monkeypatch):
 def migration(monkeypatch):
     """The config migration of the runs: up to date, without a config database"""
     InMemoryMigrator.calls = []
-    monkeypatch.setattr(migration_gate_module, 'migrate_config', InMemoryMigrator())
+    monkeypatch.setattr(migrate_gate_module, 'migrate_config', InMemoryMigrator())
     yield
 
 

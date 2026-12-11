@@ -243,7 +243,7 @@ def migration(monkeypatch):
     The config migration of the startup, recorded instead of executed
 
     The pass needs nothing of the manager, so the flow calls it where it lives
-    (``config_migration.gate``) and the test replaces it there, the way
+    (``config_migrate.gate``) and the test replaces it there, the way
     ``has_supervisor`` is replaced for the flows without a supervisor.
 
     Returns:
@@ -254,7 +254,7 @@ def migration(monkeypatch):
     async def migrate_scanned_configs():
         calls.append(True)
 
-    monkeypatch.setattr(flow_module.config_migration, 'migrate_scanned_configs', migrate_scanned_configs)
+    monkeypatch.setattr(flow_module.config_migrate, 'migrate_scanned_configs', migrate_scanned_configs)
     return calls
 
 
@@ -581,7 +581,7 @@ class TestFlowStartup:
         async def migrate_scanned_configs():
             seen.append(list(manager.update_check.calls))
 
-        monkeypatch.setattr(flow_module.config_migration, 'migrate_scanned_configs', migrate_scanned_configs)
+        monkeypatch.setattr(flow_module.config_migrate, 'migrate_scanned_configs', migrate_scanned_configs)
         await FlowStartup(manager).run()
         assert seen == [['bind', 'set_initial_states']]
         assert manager.update_check.calls == ['bind', 'set_initial_states', 'start']
