@@ -36,6 +36,7 @@ from alasio.backend.config_repair.manager import REPAIR_NAME, ConfigRepairManage
 from alasio.config.table.config import AlasioConfigTable
 from alasio.config.table.key import AlasioKeyTable
 from alasio.ext import env
+from alasio.ext.path.atomic import atomic_remove
 from alasio.logger import logger
 
 pytestmark = [
@@ -158,13 +159,16 @@ def remove_config(config_name):
     """
     Delete the database of the run, and the folder when this test made it.
 
+    The file is removed through the atomic primitive, which retries on Windows:
+    the child that wrote it has ended by the time the run reports itself
+    stopped, but a handle of the ending process -- or the scan of a freshly
+    written file by the security software of the machine -- can outlive it for
+    a moment, and Windows refuses to unlink a file another handle holds.
+
     Args:
         config_name (str): Name of the config, also the name of its file
     """
-    try:
-        os.remove(str(config_file(config_name)))
-    except FileNotFoundError:
-        pass
+    atomic_remove(str(config_file(config_name)))
     try:
         # Only an empty folder goes away: a checkout that keeps configs of its
         # own keeps them, and this call is a no-op there
