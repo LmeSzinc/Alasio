@@ -38,6 +38,7 @@ from typing import List
 from alasio.backend.app.restart.restart_base import INIT_FLOW, STARTING_UP, Flow
 from alasio.backend.app.restart.restart_step import HandoverFailed
 from alasio.backend.app.restart.update_check import CHECK_INTERVAL
+from alasio.backend.config_migration import gate as config_migration
 from alasio.backend.mpipe.mpipe_backend import has_supervisor
 from alasio.logger import logger
 
@@ -61,15 +62,20 @@ class FlowStartup(Flow):
        false: every managed mod is 'disabled') or while the backend has no live
        supervisor (an applied update could only take effect in a new process,
        and no parent process can spawn one);
-    3. the daily crossing: the startup full update of step 2 serves it when it
+    3. the config migration: every config the backend scans is brought to the
+       versions the files of this process declare. The startup reaches this
+       only when it keeps the process (a changed tree hands over above): the
+       data follows the files in the process that serves them. The pass is best
+       effort -- a config it cannot migrate is logged and served as it is;
+    4. the daily crossing: the startup full update of step 2 serves it when it
        finished after the target moment (``mark_done_if_covered``); a crossing
        this process lived through is otherwise served by the daily flow, and
        the crossings before this process started belong to the past -- the
        startup itself is their restart half;
-    4. start the check sequences (the first check waits the standard spread: the
+    5. start the check sequences (the first check waits the standard spread: the
        full update just checked everything). A disabled mod has no sequence:
        nothing is checked while the mod updates are off;
-    5. release the slot: the manager drains the resume queue of the configs
+    6. release the slot: the manager drains the resume queue of the configs
        marked in step 1 once no flow owns the backend.
 
     No cancellable phase: the process has no checks yet, a cancel would leave
@@ -135,6 +141,11 @@ class FlowStartup(Flow):
                 # loaded and only a relaunch installs the new one
                 await manager.handover(self, 'startup convergence')
                 return
+            # The files this process serves are final from here (a change was
+            # handed over above): the stored rows are brought to the versions
+            # they declare before any config is served or run. The pass needs
+            # nothing of this manager, so it lives with the migration itself
+            await config_migration.migrate_scanned_configs()
             manager.update_check.start()
             # the flow ends here: the manager drains the resume queue of the
             # configs marked in step 1 once the slot is released, so the starts

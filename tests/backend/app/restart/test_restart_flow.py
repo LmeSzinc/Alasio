@@ -237,6 +237,27 @@ class FakeManager:
         self.views += 1
 
 
+@pytest.fixture
+def migration(monkeypatch):
+    """
+    The config migration of the startup, recorded instead of executed
+
+    The pass needs nothing of the manager, so the flow calls it where it lives
+    (``config_migration.gate``) and the test replaces it there, the way
+    ``has_supervisor`` is replaced for the flows without a supervisor.
+
+    Returns:
+        list: One marker per call
+    """
+    calls = []
+
+    async def migrate_scanned_configs():
+        calls.append(True)
+
+    monkeypatch.setattr(flow_module.config_migration, 'migrate_scanned_configs', migrate_scanned_configs)
+    return calls
+
+
 class TestFlowRestart:
     """The user restart flow"""
 
@@ -474,6 +495,7 @@ class TestFlowDaily:
         assert manager.calls == [('stop_all', 'daily'), ('wrap_up', [])]
 
 
+@pytest.mark.usefixtures('migration')
 class TestFlowStartup:
     """The process startup flow"""
 
@@ -545,6 +567,35 @@ class TestFlowStartup:
         assert manager.calls == ['read_resume_intent']
         assert manager.handed_over == []
         assert manager.update_check.calls == ['bind', 'set_initial_states', 'start']
+
+    @pytest.mark.trio
+    async def test_the_configs_are_migrated_before_the_checks_start(self, monkeypatch):
+        """
+        The stored config data follows the files in this process before any
+        config is served: the migration runs once the handover branch was
+        passed, and before the check sequences (which start the workers)
+        """
+        manager = FakeManager()
+        seen = []
+
+        async def migrate_scanned_configs():
+            seen.append(list(manager.update_check.calls))
+
+        monkeypatch.setattr(flow_module.config_migration, 'migrate_scanned_configs', migrate_scanned_configs)
+        await FlowStartup(manager).run()
+        assert seen == [['bind', 'set_initial_states']]
+        assert manager.update_check.calls == ['bind', 'set_initial_states', 'start']
+
+    @pytest.mark.trio
+    async def test_a_convergence_does_not_migrate(self, migration):
+        """
+        The changed tree hands the process over: the new process serves the new
+        files and runs the migration itself, so this one leaves the data to it
+        """
+        manager = FakeManager(changed=['m'])
+        await FlowStartup(manager).run()
+        assert manager.handed_over == ['startup']
+        assert migration == []
 
     @pytest.mark.trio
     async def test_a_convergence_hands_the_process_over(self):

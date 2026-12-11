@@ -66,6 +66,7 @@ from alasio.backend.app.restart.daily import DailyState
 from alasio.backend.app.restart.restart_manager import RESTART_MANAGER
 from alasio.backend.app.restart.resume_file import ResumeFiles, ResumeRecord
 from alasio.backend.app.restart.update_check import UpdateCheck
+from alasio.backend.config_migration import gate as migration_gate_module
 from alasio.backend.topic import worker as topic_worker_module
 from alasio.backend.topic._worker import BackendWorkerManager
 from alasio.backend.topic.scan import ConfigScanSource
@@ -74,6 +75,7 @@ from alasio.config.entry.loader import MOD_LOADER
 from alasio.config.entry.mod import Mod
 from alasio.config.entry.mod_entry import ModEntry, ModEntryModel
 from alasio.config.table.scan import ConfigInfo
+from alasio.config.update.model import ConfigMigrationResult
 from alasio.deploy.config import model as deploy_config_module
 from alasio.deploy.pack import job as job_module
 from alasio.deploy.pack.decode_base import PackDecodeBase
@@ -350,6 +352,27 @@ class InMemoryConfigScan(ConfigScanSource):
 
     def on_init(self):
         return dict(self.CONFIGS)
+
+
+class InMemoryMigrator:
+    """
+    The config migration of the runs: up to date, recorded instead of executed
+
+    The real migration reads and writes a config database through the sqlite C
+    layer, which the in-memory filesystem cannot serve (the same seam as the
+    config scan above): what these runs exercise is the gate wiring -- the
+    scanned config, the mod that owns it and the moment of the pass.
+    """
+    calls = []
+
+    def __init__(self, mod, config_name, on_step=None):
+        self.mod = mod
+        self.config_name = config_name
+
+    def ensure(self):
+        InMemoryMigrator.calls.append((self.config_name, self.mod.name))
+        return ConfigMigrationResult.create(
+            self.config_name, self.mod.name, 'up_to_date', 0.0, 0)
 
 
 class RestartRequest:
@@ -708,8 +731,18 @@ def scan(monkeypatch):
     InMemoryConfigScan.CONFIGS = {}
     monkeypatch.setattr(step_module, 'ConfigScanSource', InMemoryConfigScan)
     monkeypatch.setattr(topic_worker_module, 'ConfigScanSource', InMemoryConfigScan)
+    # the migration reads the scan through its own module (it is no restart step)
+    monkeypatch.setattr(migration_gate_module, 'ConfigScanSource', InMemoryConfigScan)
     yield
     InMemoryConfigScan.singleton_clear()
+
+
+@pytest.fixture(autouse=True)
+def migration(monkeypatch):
+    """The config migration of the runs: up to date, without a config database"""
+    InMemoryMigrator.calls = []
+    monkeypatch.setattr(migration_gate_module, 'ConfigMigrator', InMemoryMigrator)
+    yield
 
 
 @pytest.fixture(autouse=True)

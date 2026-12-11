@@ -379,6 +379,7 @@ INFO | Reset done
 INFO | Installed "stable==1.0"
 INFO | [Update] The dependencies of "DepsMod" are at their pinned versions
 INFO | [Update] Full update finished, changed mods: [], failed mods: []
+INFO | [ConfigMigration] No config to migrate
 INFO | [Restart] Flow "startup" finished
 INFO | [Restart] The resume queue is empty, nothing to start
 """)

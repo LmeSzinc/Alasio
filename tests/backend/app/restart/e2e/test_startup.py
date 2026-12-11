@@ -25,7 +25,8 @@ from alasio.backend.topic import worker as worker_module
 from alasio.logger import logger
 
 from .conftest import (
-    WORKER_REPORT_GATE, assert_logs, at, credential_of, read_record, rendered, wait_log, wait_until, write_resume
+    WORKER_REPORT_GATE, InMemoryMigrator, assert_logs, at, credential_of, read_record, rendered, wait_log, wait_until,
+    write_resume
 )
 
 
@@ -94,6 +95,37 @@ INFO | [Restart] The resume queue is empty, nothing to start
             assert backend.manager.frozen is False
             assert backend.restart.calls == 0
             assert backend.update_check.mods['WorkerTestScheduler'].running is True
+            nursery.cancel_scope.cancel()
+
+
+@pytest.mark.trio
+async def test_the_startup_migrates_the_config_data(make_backend):
+    """
+    The startup hands every scanned config to the migration after the full
+    update and before the check sequences start: the config is the one of the
+    scan, the mod is the owner of its row
+    """
+    backend = make_backend()
+    await backend.install('WorkerTestScheduler')
+    mod_root = backend.project.mod_root('WorkerTestScheduler')
+    with logger.mock_capture_writer() as capture:
+        async with trio.open_nursery() as nursery:
+            await backend.start(nursery)
+            assert InMemoryMigrator.calls == [('cfg_a', 'WorkerTestScheduler')]
+            assert backend.update_check.mods['WorkerTestScheduler'].running is True
+            assert_logs(capture, f"""\
+INFO | [Restart] Flow "init" accepted
+INFO | [Restart] Flow "startup" accepted
+INFO | [Update] Updating mod "WorkerTestScheduler"
+INFO | [CurrentVersion] v1
+INFO | [LatestVersion] v1
+INFO | Already up to date: v1
+INFO | Resetting files to "{mod_root}"
+INFO | Reset done
+INFO | [Update] Full update finished, changed mods: [], failed mods: []
+INFO | [Restart] Flow "startup" finished
+INFO | [Restart] The resume queue is empty, nothing to start
+""")
             nursery.cancel_scope.cancel()
 
 
