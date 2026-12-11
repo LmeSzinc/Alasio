@@ -1,4 +1,5 @@
 <script lang="ts">
+  import CircleQuestionMark from "@lucide/svelte/icons/circle-question-mark";
   import Copy from "@lucide/svelte/icons/copy";
   import TriangleAlert from "@lucide/svelte/icons/triangle-alert";
   import { type InputProps, useArgValue } from "$lib/components/arg/utils.svelte";
@@ -14,6 +15,7 @@
     duplicateIndexes,
     isRegex,
     isTwoLevel,
+    regexOutOfTable,
     splitOption,
     validItems,
   } from "./filterOrder";
@@ -89,6 +91,32 @@
     if (regex) return !isCommand(item) && regexValues(item) === null;
     if (twoLevel) return !valid.has(String(item));
     return options.length > 0 && !options.includes(item);
+  }
+
+  /**
+   * The items that decode but name a level value outside their candidate table
+   *
+   * Computed once per change like `decoded`: the pill line and its hidden probe
+   * both render every item, and each lookup walks the tables of every level.
+   */
+  const misfits = $derived.by(() => {
+    const out = new Set<string>();
+    if (!regex) return out;
+    for (const item of items) {
+      if (isCommand(item)) continue;
+      const values = decoded.get(String(item));
+      if (values && regexOutOfTable(levels, values)) out.add(String(item));
+    }
+    return out;
+  });
+
+  /**
+   * True for a decoded item that names a level value outside its candidate
+   * table. Such an item is legal and never matches, so it is not an error: the
+   * pill only carries a question mark, the tooltip lives in the editor.
+   */
+  function isMisfit(item: any): boolean {
+    return misfits.has(String(item));
   }
 
   /**
@@ -183,8 +211,19 @@
       {#if isInvalid(item)}
         <!-- The settings page only marks the item, the tooltip of the invalid
              item lives in the editor (see FilterOrderItem.svelte) -->
-        <span role="img" class="inline-flex shrink-0" aria-label={t.Input.FilterOrderInvalid()}>
+        <span
+          role="img"
+          class="inline-flex shrink-0"
+          aria-label={regex ? t.Input.FilterRegexUndecodable() : t.Input.FilterOrderInvalid()}
+        >
           <TriangleAlert class="size-3 shrink-0 text-destructive" />
+        </span>
+      {/if}
+      {#if isMisfit(item)}
+        <!-- A value outside the candidate tables never matches, it is not an
+             error: the question mark carries the reason in the editor -->
+        <span role="img" class="inline-flex shrink-0" aria-label={t.Input.FilterRegexOutOfTable()}>
+          <CircleQuestionMark class="size-3 shrink-0 text-sky-600 dark:text-sky-400" />
         </span>
       {/if}
       {#if duplicated.has(index)}

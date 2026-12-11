@@ -463,8 +463,10 @@
               {
                 name: "family",
                 option: [
-                  { key: {}, option: ["B", "C", "D", "Q"] },
-                  { key: { series: "S9" }, option: ["B", "C", "D", "Q", "agir"] },
+                  { key: {}, option: ["B", "C", "D", "Q", "DR"] },
+                  // "agir" is decoded by "pattern" but no table offers it: the
+                  // edge card uses it to demo an item outside the level tables
+                  { key: { series: "S9" }, option: ["B", "C", "D", "Q", "DR", "E"] },
                 ],
               },
               {
@@ -493,10 +495,12 @@
               "weekly",
               "extra",
             ],
-            option_i18n: { S9: "Series 9", DR: "DR ship", "0.5": "0.5 h", agir: "Agir", reset: "reset" },
+            option_i18n: { S9: "Series 9", DR: "DR ship", "0.5": "0.5 h", reset: "reset" },
             layout: "vert",
           }),
-          // A repeated item, an item the pattern can not read (S9-X-1), an
+          // A repeated item, an item the pattern can not read (S9-X-1), an item
+          // that decodes to a value outside the level tables (S8-agir-0.5: "agir"
+          // is decoded by "pattern" but is not declared in "levels" at all), an
           // undeclared command (shortest) and names long enough to truncate
           FilterEdge: arg(
             "FilterRegex",
@@ -506,6 +510,7 @@
               "S9-DR-0.5",
               "S9-DR-0.5",
               "S9-X-1",
+              "S8-agir-0.5",
               "S9-E-315",
               "reset",
               "shortest",
@@ -513,14 +518,14 @@
             ],
             {
               name: "filter-regex (edge)",
-              help: "S9-DR-0.5 repeats, S9-X-1 is not decoded by pattern, shortest is not a declared command",
+              help: "S9-DR-0.5 repeats, S9-X-1 is not decoded by pattern, S8-agir-0.5 names a family the level tables never offer, shortest is not a declared command",
               levels: [
                 { name: "series", option: [{ key: {}, option: ["S8", "S9"] }] },
                 {
                   name: "family",
                   option: [
-                    { key: {}, option: ["B", "C", "D", "Q"] },
-                    { key: { series: "S9" }, option: ["B", "C", "D", "Q", "agir"] },
+                    { key: {}, option: ["B", "C", "D", "Q", "DR"] },
+                    { key: { series: "S9" }, option: ["B", "C", "D", "Q", "DR", "E"] },
                   ],
                 },
                 {

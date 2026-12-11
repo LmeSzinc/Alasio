@@ -132,6 +132,13 @@
     "zh-TW": "新增",
     "es-ES": "Añadir"
   },
+  "FilterOrderInvalid": {
+    "en-US": "Invalid item, it is not in the option list",
+    "zh-CN": "无效项，不在可选项列表中",
+    "ja-JP": "無効な項目です（選択肢にありません）",
+    "zh-TW": "無效項目，不在可選項列表中",
+    "es-ES": "Elemento no válido, no está en la lista de opciones"
+  },
   "FilterOrderDuplicate": {
     "en-US": "Duplicate item, it appears more than once in the order",
     "zh-CN": "重复项，在顺序中出现了不止一次",
@@ -139,12 +146,19 @@
     "zh-TW": "重複項目，在順序中出現了不止一次",
     "es-ES": "Elemento duplicado, aparece más de una vez en el orden"
   },
-  "FilterOrderInvalid": {
-    "en-US": "Invalid item, it is not in the option list",
-    "zh-CN": "无效项，不在可选项列表中",
-    "ja-JP": "無効な項目です（選択肢にありません）",
-    "zh-TW": "無效項目，不在可選項列表中",
-    "es-ES": "Elemento no válido, no está en la lista de opciones"
+  "FilterRegexOutOfTable": {
+    "en-US": "Level value is not in its options, the item never matches",
+    "zh-CN": "层级值不在其可选项中，该项不会匹配任何内容",
+    "ja-JP": "レベル値が選択肢にないため、この項目は一致しません",
+    "zh-TW": "層級值不在其可選項中，該項不會匹配任何內容",
+    "es-ES": "El valor de nivel no está entre sus opciones, el elemento nunca coincide"
+  },
+  "FilterRegexUndecodable": {
+    "en-US": "Item is not decoded by the pattern",
+    "zh-CN": "该项无法被正则表达式解析",
+    "ja-JP": "項目が正規表現で解読できません",
+    "zh-TW": "該項無法被正規表達式解析",
+    "es-ES": "El elemento no se puede descifrar con la expresión regular"
   },
   "FilterOrderEmpty": {
     "en-US": "Not set",

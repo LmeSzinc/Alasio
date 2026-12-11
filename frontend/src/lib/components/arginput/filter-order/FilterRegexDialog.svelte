@@ -17,6 +17,7 @@
     insertRow,
     moveItem,
     moveRow,
+    regexOutOfTable,
     removeAt,
     sameList,
     setRegexLevel,
@@ -106,6 +107,29 @@
     return decoded.get(String(item)) ?? null;
   }
 
+  /**
+   * The items that decode but name a level value outside their candidate table
+   *
+   * Such an item is not an error: the backend accepts it and the predicate
+   * simply never matches, so it does not block saving. The mark explains why
+   * the row will never match, e.g. a family the pattern reads but the level
+   * tables never declare.
+   */
+  const misfits = $derived.by(() => {
+    const out = new Set<string>();
+    for (const item of draft) {
+      const text = String(item);
+      const values = decoded.get(text);
+      if (values && regexOutOfTable(levels, values)) out.add(text);
+    }
+    return out;
+  });
+
+  /** True when a level value of the row is not offered by its candidate table */
+  function isMisfit(item: FilterOrderItemValue): boolean {
+    return misfits.has(String(item));
+  }
+
   /** True when the row is not readable nor a command: only removing it helps */
   function isInvalid(item: FilterOrderItemValue): boolean {
     return valuesOf(item) === null && !commandSet.has(String(item));
@@ -141,6 +165,7 @@
   const duplicated = $derived(duplicateIndexes(draft.map(String)));
   const hasDuplicate = $derived(duplicated.size > 0);
   const hasInvalid = $derived(draft.some((item) => isInvalid(item)));
+  // An out-of-table item is not blocked: it is legal, it only never matches
   const blocked = $derived(hasInvalid || hasDuplicate);
 
   const isDirty = $derived(!sameList(draft, value));
@@ -247,6 +272,7 @@
               values={valuesOf(item)}
               text={textOf(item)}
               invalid={isInvalid(item)}
+              misfit={isMisfit(item)}
               duplicate={duplicated.has(index)}
               label={(value) => arg.getLabel(value)}
               onLevelChange={(name, value) => onLevelChange(index, name, value)}

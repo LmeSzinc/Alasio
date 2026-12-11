@@ -27,6 +27,7 @@ import {
   moveRow,
   primaryOf,
   regexCandidates,
+  regexOutOfTable,
   removeAt,
   removeItem,
   sameList,
@@ -365,8 +366,8 @@ const RESEARCH_LEVELS: RegexLevel[] = [
   {
     name: "family",
     option: [
-      { key: {}, option: ["B", "C", "D", "Q"] },
-      { key: { series: "S9" }, option: ["B", "C", "D", "Q", "agir"] },
+      { key: {}, option: ["B", "C", "D", "Q", "DR"] },
+      { key: { series: "S9" }, option: ["B", "C", "D", "Q", "DR", "agir", "E"] },
     ],
   },
   {
@@ -436,12 +437,12 @@ describe("TestRegexCandidates", () => {
   const detail = RESEARCH_LEVELS[2];
 
   it("offers the table of the most specific matching key", () => {
-    expect(regexCandidates(family, { series: "S9" })).toEqual(["B", "C", "D", "Q", "agir"]);
+    expect(regexCandidates(family, { series: "S9" })).toEqual(["B", "C", "D", "Q", "DR", "agir", "E"]);
   });
 
   it("falls back to the table of no key", () => {
-    expect(regexCandidates(family, { series: "S8" })).toEqual(["B", "C", "D", "Q"]);
-    expect(regexCandidates(family, {})).toEqual(["B", "C", "D", "Q"]);
+    expect(regexCandidates(family, { series: "S8" })).toEqual(["B", "C", "D", "Q", "DR"]);
+    expect(regexCandidates(family, {})).toEqual(["B", "C", "D", "Q", "DR"]);
   });
 
   it("prefers the key of two levels", () => {
@@ -452,6 +453,48 @@ describe("TestRegexCandidates", () => {
 
   it("offers nothing without a matching table", () => {
     expect(regexCandidates({ name: "x", option: [{ key: { series: "S9" }, option: ["a"] }] }, {})).toEqual([]);
+  });
+});
+
+describe("TestRegexOutOfTable", () => {
+  it("accepts an item whose every level value is offered", () => {
+    expect(regexOutOfTable(RESEARCH_LEVELS, { series: "S9", family: "E", detail: "315" })).toBe(false);
+    expect(regexOutOfTable(RESEARCH_LEVELS, { series: "S8", family: "Q", detail: "4" })).toBe(false);
+  });
+
+  it("accepts an unset level, it means any", () => {
+    expect(regexOutOfTable(RESEARCH_LEVELS, { series: "", family: "", detail: "0.5" })).toBe(false);
+    expect(regexOutOfTable(RESEARCH_LEVELS, {})).toBe(false);
+  });
+
+  it("rejects a value only another series offers", () => {
+    // "agir" is offered by the S9 table of the family level only, so it is a
+    // value left behind by an edit of the series
+    expect(regexOutOfTable(RESEARCH_LEVELS, { series: "S8", family: "agir", detail: "0.5" })).toBe(true);
+  });
+
+  it("rejects a value no table offers", () => {
+    // "PRY" is read by the pattern and declared by no table, whatever the
+    // other levels say: the predicate only ever never matches
+    expect(regexOutOfTable(RESEARCH_LEVELS, { series: "S8", family: "PRY", detail: "0.5" })).toBe(true);
+    expect(regexOutOfTable(RESEARCH_LEVELS, { series: "S9", family: "PRY", detail: "0.5" })).toBe(true);
+  });
+
+  it("reads the table of the most specific key", () => {
+    // The detail "4" is offered by the family Q table only, not by the fallback
+    expect(regexOutOfTable(RESEARCH_LEVELS, { series: "", family: "Q", detail: "4" })).toBe(false);
+    expect(regexOutOfTable(RESEARCH_LEVELS, { series: "", family: "B", detail: "4" })).toBe(true);
+  });
+
+  it("rejects every value of a level without a matching table", () => {
+    const levels: RegexLevel[] = [{ name: "x", option: [{ key: { series: "S9" }, option: ["a"] }] }];
+
+    expect(regexOutOfTable(levels, { series: "S8", x: "a" })).toBe(true);
+    expect(regexOutOfTable(levels, { series: "S9", x: "a" })).toBe(false);
+  });
+
+  it("has nothing to check without levels", () => {
+    expect(regexOutOfTable([], { x: "a" })).toBe(false);
   });
 });
 

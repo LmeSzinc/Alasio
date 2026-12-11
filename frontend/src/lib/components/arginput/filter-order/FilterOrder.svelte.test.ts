@@ -1006,6 +1006,68 @@ describe("TestFilterOrderSecondary", () => {
     expect(pills(target).querySelector(`[aria-label="${t.Input.FilterOrderInvalid()}"]`)).not.toBeNull();
   });
 
+  it("pins the marks to the right edge of the name column, left of the selector", async () => {
+    // A row reads "item [?] option": the mark closes the name column instead of
+    // following the selector, so it stays next to the item it is about
+    const { target } = await mountArg(makeSecondaryArg({ value: ["PlateT4-gun", "PlateT4"] }));
+    await openDialog(target);
+
+    const row = selectedRows()[1];
+    const label = row.querySelector<HTMLElement>('[data-slot="filter-order-label"]')!;
+    const mark = row.querySelector<HTMLElement>(`[aria-label="${t.Input.FilterOrderInvalid()}"]`)!;
+    const trigger = row.querySelector<HTMLElement>('[data-slot="select-trigger"]')!;
+    const nameColumn = label.parentElement!;
+
+    // The label and the mark share the name column, right aligned inside it
+    expect(nameColumn.contains(mark)).toBe(true);
+    expect(nameColumn.className).toContain("flex-1");
+    expect(label.compareDocumentPosition(mark) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    // The selector stays to the right of the whole name column
+    expect(nameColumn.contains(trigger)).toBe(false);
+    expect(mark.compareDocumentPosition(trigger) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("keeps the selector column on a row that carries no secondary option", async () => {
+    // "Chip" declares no secondary option: its name and its marks still end on
+    // the edge of the rows that have a selector, so the marks of the list line up
+    const { target } = await mountArg(makeSecondaryArg({ value: ["PlateT4-gun", "Chip"] }));
+    await openDialog(target);
+
+    const rows = selectedRows();
+    const trigger = regexTriggers(rows[0])[0];
+    expect(trigger).toBeDefined();
+    expect(regexTriggers(rows[1])).toHaveLength(0);
+
+    // The spacer is the last child of the row body, in the place of the selector
+    const spacer = [...rows[1].querySelectorAll<HTMLElement>('[aria-hidden="true"]')].find((el) =>
+      (el.getAttribute("class") ?? "").includes("w-2/5"),
+    );
+    expect(spacer).toBeDefined();
+    expect(spacer!.className).toContain("shrink-0");
+    expect(spacer!.parentElement!.lastElementChild).toBe(spacer);
+    // Both reserve the same 2/5 of the row body, which is what lines the name
+    // column (and the mark in it) up with the rows that carry a selector
+    expect(trigger.className).toContain("w-2/5");
+    expect(spacer!.className).toContain("w-2/5");
+    // The name column of the row is the first column of that body
+    const label = rows[1].querySelector('[data-slot="filter-order-label"]')!;
+    expect(spacer!.parentElement!.firstElementChild).toBe(label.parentElement);
+  });
+
+  it("reserves no selector column on a datatype without secondary options", async () => {
+    // Every row of a one level filter-order is wide: there is no selector
+    // column to line any mark up with
+    const { target } = await mountArg(makeArg({ value: ["Fleet-1", "Fleet-2"] }));
+    await openDialog(target);
+
+    for (const row of selectedRows()) {
+      const spacers = [...row.querySelectorAll<HTMLElement>('[aria-hidden="true"]')].filter((el) =>
+        (el.getAttribute("class") ?? "").includes("w-2/5"),
+      );
+      expect(spacers).toHaveLength(0);
+    }
+  });
+
   it("marks a secondary option that is not declared and blocks saving", async () => {
     // BookT2 declares red / blue / yellow, gold was removed from the yaml
     const { target } = await mountArg(
@@ -1100,8 +1162,8 @@ function makeRegexArg(overrides: Partial<ArgData> = {}): ArgData {
       {
         name: "family",
         option: [
-          { key: {}, option: ["B", "C", "D", "Q"] },
-          { key: { series: "S9" }, option: ["B", "C", "D", "Q", "agir"] },
+          { key: {}, option: ["B", "C", "D", "Q", "DR"] },
+          { key: { series: "S9" }, option: ["B", "C", "D", "Q", "DR", "E"] },
         ],
       },
       {
@@ -1170,6 +1232,11 @@ function regexLevelBoxes(scope: HTMLElement): HTMLElement[] {
   return [...scope.querySelectorAll<HTMLElement>('[data-slot="filter-regex-level"]')];
 }
 
+/** The empty level boxes of a row without selects, in the place of the levels */
+function regexLevelGaps(scope: HTMLElement): HTMLElement[] {
+  return [...scope.querySelectorAll<HTMLElement>('[data-slot="filter-regex-level-gap"]')];
+}
+
 /** The text of the preview of an unset item, set apart by its parentheses */
 function emptyPreviewText(): string {
   return `(${t.Input.FilterOrderEmpty()})`;
@@ -1231,14 +1298,121 @@ describe("TestFilterRegex", () => {
     expect(pillText(target)).toEqual(["Series 9-DR-0.5", "0.5", "reset"]);
   });
 
-  it("marks only the item the pattern can not read", async () => {
-    const { target } = await mountArg(makeRegexArg({ value: ["S9-E-315", "S9-X-1", "reset"] }));
+  it("marks an undecodable item and a value outside the level tables", async () => {
+    const { target } = await mountArg(makeRegexArg({ value: ["S9-E-315", "S9-X-1", "S8-agir-0.5", "reset"] }));
 
-    expect(pillMarks(target, `[role="img"][aria-label="${t.Input.FilterOrderInvalid()}"]`)).toEqual([
+    // The pattern reads the first item, does not read the second one, and the
+    // third decodes although "agir" is declared in no level table at all
+    expect(pillMarks(target, `[role="img"][aria-label="${t.Input.FilterRegexUndecodable()}"]`)).toEqual([
+      false,
+      true,
+      false,
+      false,
+    ]);
+    expect(pillMarks(target, `[role="img"][aria-label="${t.Input.FilterRegexOutOfTable()}"]`)).toEqual([
+      false,
       false,
       true,
       false,
     ]);
+  });
+
+  it("explains the two reasons with their own tooltips", async () => {
+    const { target } = await mountArg(makeRegexArg({ value: ["S9-X-1", "S8-agir-0.5"] }));
+    await openDialog(target);
+
+    const rows = regexRows();
+    // An undecodable item has no level to edit, it only shows why it is marked
+    expect(regexTriggers(rows[0])).toHaveLength(0);
+    expect(rows[0].querySelector(`[aria-label="${t.Input.FilterRegexUndecodable()}"]`)).not.toBeNull();
+    expect(rows[0].querySelector('[data-slot="tooltip-trigger"]')).not.toBeNull();
+    // It is not the generic "not in the option list" reason of filter-order
+    expect(rows[0].querySelector(`[aria-label="${t.Input.FilterOrderInvalid()}"]`)).toBeNull();
+
+    // An out-of-table item stays editable, and it is not an error: the row
+    // explains why it never matches, the dialog still saves
+    expect(regexTriggers(rows[1])).toHaveLength(3);
+    expect(rows[1].querySelector(`[aria-label="${t.Input.FilterRegexOutOfTable()}"]`)).not.toBeNull();
+    expect(rows[1].querySelector('[data-slot="tooltip-trigger"]')).not.toBeNull();
+  });
+
+  it("pins the marks to the right edge of the item column, left of the levels", async () => {
+    // A row reads "item [?] level level": the mark closes the preview column
+    // instead of trailing the levels, so it stays next to the item it is about
+    const { target } = await mountArg(makeRegexArg({ value: ["S9-DR-0.5", "S8-agir-0.5", "S9-X-1"] }));
+    await openDialog(target);
+
+    const rows = regexRows();
+    const preview = regexPreview(rows[1]);
+    const mark = rows[1].querySelector<HTMLElement>(`[aria-label="${t.Input.FilterRegexOutOfTable()}"]`)!;
+    const itemColumn = preview.parentElement!;
+    const triggers = regexTriggers(rows[1]);
+
+    // The preview and the mark share the item column, right aligned inside it
+    expect(itemColumn.contains(mark)).toBe(true);
+    expect(itemColumn.className).toContain("flex-1");
+    expect(preview.compareDocumentPosition(mark) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    // Every level select stays to the right of the whole item column
+    expect(triggers).toHaveLength(3);
+    for (const trigger of triggers) expect(itemColumn.contains(trigger)).toBe(false);
+    expect(mark.compareDocumentPosition(triggers[0]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+
+    // A row without a level keeps the same shape: the mark still follows the
+    // preview, the item column just ends earlier
+    const undecodable = regexRows()[2];
+    const text = regexPreview(undecodable);
+    const warning = undecodable.querySelector<HTMLElement>(`[aria-label="${t.Input.FilterRegexUndecodable()}"]`)!;
+    expect(text.parentElement!.contains(warning)).toBe(true);
+    expect(text.compareDocumentPosition(warning) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(regexTriggers(undecodable)).toHaveLength(0);
+  });
+
+  it("keeps an out-of-table value selectable and lets an edit repair it", async () => {
+    const { target, arg } = await mountArg(makeRegexArg({ value: ["S9-DR-0.5", "S8-agir-0.5"] }));
+    await openDialog(target);
+
+    // The family select of the second row reads the value no table offers, so
+    // the user can see what the row carries before changing it
+    expect(regexTriggers(regexRows()[1])[1].textContent).toContain("agir");
+    expect(regexPreview(regexRows()[1]).textContent?.trim()).toBe("S8-agir-0.5");
+    // A value outside the tables is legal, it only never matches: saving is not blocked
+    expect(footerButton(t.Input.Save()).disabled).toBe(false);
+
+    await pickLevel(regexTriggers(regexRows()[1])[1], "Q");
+    expect(regexPreview(regexRows()[1]).textContent?.trim()).toBe("S8-Q-0.5");
+    expect(regexRows()[1].querySelector(`[aria-label="${t.Input.FilterRegexOutOfTable()}"]`)).toBeNull();
+
+    footerButton(t.Input.Save()).click();
+    await settle();
+
+    expect(arg.value).toEqual(["S9-DR-0.5", "S8-Q-0.5"]);
+  });
+
+  it("keeps the level columns of a row that has no select", async () => {
+    // The empty box of every level takes the place and the width of its select,
+    // so the item column ends on the same edge on both rows and the marks of a
+    // readable and an unreadable row line up
+    const { target } = await mountArg(makeRegexArg({ value: ["S9-DR-0.5", "S9-X-1"] }));
+    await openDialog(target);
+
+    const [decoded, unreadable] = regexRows();
+    expect(regexLevelGaps(decoded)).toHaveLength(0);
+    expect(regexLevelGaps(unreadable)).toHaveLength(3);
+
+    const trigger = regexTriggers(decoded)[0];
+    expect(trigger.className).toContain("px-1.5");
+    for (const gap of regexLevelGaps(unreadable)) {
+      expect(gap.getAttribute("aria-hidden")).toBe("true");
+      expect(gap.className).toContain("flex-1");
+      // The padding is what enters the flex base of the column, so it is the
+      // one class the box has to share with a trigger
+      expect(gap.className).toContain("px-1.5");
+    }
+
+    // Both rows carry one column per level behind the item column
+    const body = (row: HTMLElement) => regexPreview(row).parentElement!.parentElement!;
+    expect(body(decoded).children).toHaveLength(1 + regexTriggers(decoded).length);
+    expect(body(unreadable).children).toHaveLength(1 + regexLevelGaps(unreadable).length);
   });
 
   it("opens a single column editor with a constructor row", async () => {
@@ -1645,7 +1819,7 @@ describe("TestFilterRegex", () => {
     await openDialog(target);
 
     expect(regexTriggers(regexRows()[0])).toHaveLength(0);
-    expect(regexRows()[0].querySelector(`[aria-label="${t.Input.FilterOrderInvalid()}"]`)).not.toBeNull();
+    expect(regexRows()[0].querySelector(`[aria-label="${t.Input.FilterRegexUndecodable()}"]`)).not.toBeNull();
     expect(footerButton(t.Input.Save()).disabled).toBe(true);
     deleteOf(regexRows()[0], "S9-X-1").click();
     await settle();

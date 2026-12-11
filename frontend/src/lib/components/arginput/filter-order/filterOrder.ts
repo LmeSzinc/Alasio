@@ -474,6 +474,28 @@ export function regexCandidates(level: RegexLevel, values: RegexValues): string[
 }
 
 /**
+ * True when a decoded item names a value its level's candidate table does not
+ * offer.
+ *
+ * A value outside the tables is not an error: the predicate simply never
+ * matches, and the backend accepts such a value as well. The editor marks it
+ * so a value left behind by an edit of another level is visible instead of
+ * looking like one the table offers.
+ *
+ * @param levels The levels of the arg, in the declared order
+ * @param values The value of every level
+ * @returns True when a set level value is not a candidate of its level
+ */
+export function regexOutOfTable(levels: readonly RegexLevel[], values: RegexValues): boolean {
+  return levels.some((level) => {
+    const value = values[level.name] ?? "";
+    // An unset level means "any", which every table offers
+    if (value === "") return false;
+    return !regexCandidates(level, values).includes(value);
+  });
+}
+
+/**
  * The item that results from changing one level of an item, the other levels
  * are kept as they are.
  *

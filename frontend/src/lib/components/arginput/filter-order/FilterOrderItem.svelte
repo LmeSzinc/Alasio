@@ -36,6 +36,11 @@
     secondaries?: string[];
     /** True when the secondary option of the row is not declared anymore */
     secondaryInvalid?: boolean;
+    /**
+     * True when the datatype declares secondary options, so a row without one
+     * still keeps the column: the marks of the rows then line up
+     */
+    reserveSecondary?: boolean;
     /** Label of a secondary option, translated through option_i18n by the caller */
     secondaryLabel?: (value: string) => string;
     /** Called with the new secondary option of the row */
@@ -58,6 +63,7 @@
     secondary = null,
     secondaries = [],
     secondaryInvalid = false,
+    reserveSecondary = false,
     secondaryLabel = (value: string) => value,
     onSecondaryChange,
     dropIndicator = null,
@@ -87,8 +93,14 @@
 >
   <!-- The name and its secondary option share one box, the selector takes 2/5 of
        that box: the order buttons and the grip are not part of it, so the columns
-       line up row by row -->
-  <span data-slot="filter-order-label" class="min-w-0 flex-1 truncate">{label}</span>
+       line up row by row. The marks of the row pin to the right edge of the name
+       column, so a row reads "item [?]" and the option keeps its own column -->
+  <div class="flex min-w-0 flex-1 items-center gap-1">
+    <span data-slot="filter-order-label" class="min-w-0 flex-1 truncate">{label}</span>
+    {#if duplicate || invalid}
+      <FilterItemMarks {duplicate} {invalid} />
+    {/if}
+  </div>
   {#if ordered && secondaries.length > 0}
     <!-- The secondary option of the row, edited in place: the item of the value
          is "item-option" and the position never moves -->
@@ -126,9 +138,9 @@
         </Select.Content>
       </Select.Root>
     {/if}
-  {/if}
-
-  {#if duplicate || invalid}
-    <FilterItemMarks {duplicate} {invalid} />
+  {:else if ordered && reserveSecondary}
+    <!-- A primary item without secondary options keeps the column of the
+         selector: the name and its marks end where they end on the rows above -->
+    <span aria-hidden="true" class="w-2/5 shrink-0"></span>
   {/if}
 </FilterItem>

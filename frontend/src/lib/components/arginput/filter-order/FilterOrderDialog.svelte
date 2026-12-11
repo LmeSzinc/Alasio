@@ -377,6 +377,7 @@
                 secondary={secondaryOf(item)}
                 secondaries={secondariesOf(item)}
                 secondaryInvalid={isSecondaryInvalid(item)}
+                reserveSecondary={hasSecondary}
                 secondaryLabel={(value) => arg.getLabel(value)}
                 onSecondaryChange={(next) => onSecondaryChange(index, next)}
                 onMoveUp={() => onMoveUp(index)}
