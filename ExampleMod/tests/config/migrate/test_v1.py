@@ -1,7 +1,7 @@
 """
 Tests of v1, the routing of the retired emotion mode.
 
-The version file is ``module/config/_update/v1.py``, so this file is the test
+The version file is ``module/config/_migrate/v1.py``, so this file is the test
 of that script and nothing else. The chain runs from v0, the state of a config
 that was never upgraded: the rows a v1 user has are the rows of v0.
 """

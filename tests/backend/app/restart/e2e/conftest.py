@@ -74,8 +74,8 @@ from alasio.backend.ws.context import GLOBAL_CONTEXT
 from alasio.config.entry.loader import MOD_LOADER
 from alasio.config.entry.mod import Mod
 from alasio.config.entry.mod_entry import ModEntry, ModEntryModel
+from alasio.config.migrate.model import ConfigMigrationResult
 from alasio.config.table.scan import ConfigInfo
-from alasio.config.update.model import ConfigMigrationResult
 from alasio.deploy.config import model as deploy_config_module
 from alasio.deploy.pack import job as job_module
 from alasio.deploy.pack.decode_base import PackDecodeBase

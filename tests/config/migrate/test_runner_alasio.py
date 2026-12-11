@@ -14,8 +14,8 @@ from alasio.config.table.config import AlasioConfigTable
 from alasio.config.table.key import ConfigVersion
 from alasio.db.table import AlasioTable
 from alasio.logger import logger
-from tests.config.update.helpers import (
-    MOD_NAME, migrate, read_version, row_value, step, update_source, use_alasio_chain, use_chain, write_mod, write_row,
+from tests.config.migrate.helpers import (
+    MOD_NAME, migrate, migrate_source, read_version, row_value, step, use_alasio_chain, use_chain, write_mod, write_row,
     write_version
 )
 
@@ -31,13 +31,13 @@ class TestAlasioChain:
         write_row('Main', 'Emotion', {'Mode': 'ignore'})
         events = []
         alasio = use_alasio_chain(monkeypatch, mod, {
-            1: step('update_alasio', {'Main_Emotion': ('Main', 'Emotion')},
+            1: step('migrate_alasio', {'Main_Emotion': ('Main', 'Emotion')},
                     "events.append('alasio')"),
         }, context={'events': events})
-        source = update_source('update_mod', {'Main_Emotion': ('Main', 'Emotion')},
+        source = migrate_source('migrate_mod', {'Main_Emotion': ('Main', 'Emotion')},
                                ["events.append('mod')"])
         use_chain(monkeypatch, mod, {
-            1: (source, [('update_mod', {'Main_Emotion': ('Main', 'Emotion')})]),
+            1: (source, [('migrate_mod', {'Main_Emotion': ('Main', 'Emotion')})]),
         }, context={'events': events})
 
         locks = []
@@ -62,11 +62,11 @@ class TestAlasioChain:
         write_row('Main', 'Emotion', {'Mode': 'ignore'})
         write_row('Main', 'Submarine', {'Fleet': 2})
         alasio = use_alasio_chain(monkeypatch, mod, {
-            1: step('update_alasio', {'Main_Emotion': ('Main', 'Emotion')},
+            1: step('migrate_alasio', {'Main_Emotion': ('Main', 'Emotion')},
                     "Main_Emotion['Mode'] = 'calculate_ignore'"),
         })
         use_chain(monkeypatch, mod, {
-            1: step('update_mod', {'Main_Submarine': ('Main', 'Submarine')},
+            1: step('migrate_mod', {'Main_Submarine': ('Main', 'Submarine')},
                     "Main_Submarine['Mode'] = 'hunt_only'"),
         })
 
@@ -76,8 +76,8 @@ class TestAlasioChain:
         # every line of alasio comes before the lines of the mod: the scripts of
         # the mod are written against the rows alasio produces
         assert capture.concat() == """\
-INFO | [ConfigMigration] ":memory:" alasio v1 update_alasio: set Main.Emotion.Mode='calculate_ignore'
-INFO | [ConfigMigration] ":memory:" example_mod v1 update_mod: add Main.Submarine.Mode='hunt_only'
+INFO | [ConfigMigration] ":memory:" alasio v1 migrate_alasio: set Main.Emotion.Mode='calculate_ignore'
+INFO | [ConfigMigration] ":memory:" example_mod v1 migrate_mod: add Main.Submarine.Mode='hunt_only'
 INFO | [ConfigMigration] ":memory:" alasio v0 -> v1
 INFO | [ConfigMigration] ":memory:" example_mod v0 -> v1
 """
@@ -94,11 +94,11 @@ INFO | [ConfigMigration] ":memory:" example_mod v0 -> v1
         write_mod()
         write_row('Main', 'Emotion', {'Mode': 'ignore'})
         alasio = use_alasio_chain(monkeypatch, mod, {
-            1: step('update_shared', {'Main_Emotion': ('Main', 'Emotion')},
+            1: step('migrate_shared', {'Main_Emotion': ('Main', 'Emotion')},
                     "Main_Emotion['Mode'] = 'calculate_ignore'"),
         })
         use_chain(monkeypatch, mod, {
-            1: step('update_mod', {'Main_Emotion': ('Main', 'Emotion')},
+            1: step('migrate_mod', {'Main_Emotion': ('Main', 'Emotion')},
                     "Main_Emotion['EnabledInFleet'] = True"),
         })
 
@@ -122,7 +122,7 @@ INFO | [ConfigMigration] ":memory:" example_mod v0 -> v1
         write_version(3)
         write_row('Main', 'Emotion', {'Mode': 'ignore'})
         alasio = use_alasio_chain(monkeypatch, mod, {
-            1: step('update_alasio', {'Main_Emotion': ('Main', 'Emotion')},
+            1: step('migrate_alasio', {'Main_Emotion': ('Main', 'Emotion')},
                     "Main_Emotion['Mode'] = 'calculate_ignore'"),
         })
 
@@ -130,7 +130,7 @@ INFO | [ConfigMigration] ":memory:" example_mod v0 -> v1
             result = migrate(mod, alasio)
 
         assert capture.concat() == """\
-INFO | [ConfigMigration] ":memory:" alasio v1 update_alasio: set Main.Emotion.Mode='calculate_ignore'
+INFO | [ConfigMigration] ":memory:" alasio v1 migrate_alasio: set Main.Emotion.Mode='calculate_ignore'
 INFO | [ConfigMigration] ":memory:" alasio v0 -> v1
 """
         assert result.status == 'migrated'
@@ -148,7 +148,7 @@ INFO | [ConfigMigration] ":memory:" alasio v0 -> v1
         write_row('Main', 'Emotion', {'Mode': 'ignore'})
         use_chain(monkeypatch, mod, {})
         alasio = use_alasio_chain(monkeypatch, mod, {
-            1: step('update_alasio', {'Main_Emotion': ('Main', 'Emotion')},
+            1: step('migrate_alasio', {'Main_Emotion': ('Main', 'Emotion')},
                     "Main_Emotion['Mode'] = 'calculate_ignore'"),
         })
 
@@ -156,7 +156,7 @@ INFO | [ConfigMigration] ":memory:" alasio v0 -> v1
             result = migrate(mod, alasio)
 
         assert capture.concat() == """\
-INFO | [ConfigMigration] ":memory:" alasio v1 update_alasio: set Main.Emotion.Mode='calculate_ignore'
+INFO | [ConfigMigration] ":memory:" alasio v1 migrate_alasio: set Main.Emotion.Mode='calculate_ignore'
 INFO | [ConfigMigration] ":memory:" alasio v0 -> v1
 """
         assert result.status == 'migrated'
@@ -173,9 +173,9 @@ INFO | [ConfigMigration] ":memory:" alasio v0 -> v1
         write_version(3)
         write_row('Main', 'Emotion', {'Mode': 'ignore'})
         alasio = use_alasio_chain(monkeypatch, mod, {
-            1: step('update_one', {'Main_Emotion': ('Main', 'Emotion')},
+            1: step('migrate_one', {'Main_Emotion': ('Main', 'Emotion')},
                     "Main_Emotion['Mode'] = 'calculate_ignore'"),
-            2: step('update_two', {'Main_Emotion': ('Main', 'Emotion')},
+            2: step('migrate_two', {'Main_Emotion': ('Main', 'Emotion')},
                     "Main_Emotion['EnabledInFleet'] = True"),
         })
 
@@ -189,7 +189,7 @@ INFO | [ConfigMigration] ":memory:" alasio v0 -> v1
         write_version(3, alasio_version=2)
         write_row('Main', 'Emotion', {'Mode': 'ignore'})
         alasio = use_alasio_chain(monkeypatch, mod, {
-            1: step('update_one', {'Main_Emotion': ('Main', 'Emotion')},
+            1: step('migrate_one', {'Main_Emotion': ('Main', 'Emotion')},
                     "Main_Emotion['Mode'] = 'calculate_ignore'"),
         })
 
@@ -210,12 +210,12 @@ WARNING | [ConfigMigration] ":memory:" is left as it is: {reason}
         write_row('Main', 'Emotion', {'Mode': 'ignore'})
         events = []
         alasio = use_alasio_chain(monkeypatch, mod, {
-            1: (update_source('update_bad', {'Main_Emotion': ('Main', 'Emotion')},
+            1: (migrate_source('migrate_bad', {'Main_Emotion': ('Main', 'Emotion')},
                               ["raise ValueError('boom')"]),
-                [('update_bad', {'Main_Emotion': ('Main', 'Emotion')})]),
+                [('migrate_bad', {'Main_Emotion': ('Main', 'Emotion')})]),
         }, context={'events': events})
         use_chain(monkeypatch, mod, {
-            1: step('update_mod', {'Main_Emotion': ('Main', 'Emotion')},
+            1: step('migrate_mod', {'Main_Emotion': ('Main', 'Emotion')},
                     "events.append('mod')"),
         }, context={'events': events})
 
@@ -223,7 +223,7 @@ WARNING | [ConfigMigration] ":memory:" is left as it is: {reason}
             result = migrate(mod, alasio)
 
         assert capture.concat() == """\
-WARNING | update/v1.py: update_bad() raised: ValueError: boom
+WARNING | migrate/v1.py: migrate_bad() raised: ValueError: boom
 WARNING | [ConfigMigration] ":memory:" alasio v1: failed
 WARNING | [ConfigMigration] ":memory:" is left as it is: the chain of alasio did not reach version 1
 """
@@ -236,11 +236,11 @@ WARNING | [ConfigMigration] ":memory:" is left as it is: the chain of alasio did
         write_version(3)
         write_row('Main', 'Emotion', {'Mode': 'ignore'})
         alasio = use_alasio_chain(monkeypatch, mod, {
-            1: step('update_one', {'Main_Emotion': ('Main', 'Emotion')},
+            1: step('migrate_one', {'Main_Emotion': ('Main', 'Emotion')},
                     "Main_Emotion['Mode'] = 'calculate_ignore'"),
-            2: (update_source('update_two', {'Main_Emotion': ('Main', 'Emotion')},
+            2: (migrate_source('migrate_two', {'Main_Emotion': ('Main', 'Emotion')},
                               ["raise ValueError('boom')"]),
-                [('update_two', {'Main_Emotion': ('Main', 'Emotion')})]),
+                [('migrate_two', {'Main_Emotion': ('Main', 'Emotion')})]),
         })
 
         result = migrate(mod, alasio)
@@ -263,7 +263,7 @@ WARNING | [ConfigMigration] ":memory:" is left as it is: the chain of alasio did
         # the index of alasio is missing in the installation, which is no
         # report: the chain of the mod runs as it did before
         assert capture.concat() == """\
-INFO | [ConfigMigration] ":memory:" example_mod v1 update: set Main.Emotion.Mode='calculate_ignore'
+INFO | [ConfigMigration] ":memory:" example_mod v1 migrate: set Main.Emotion.Mode='calculate_ignore'
 INFO | [ConfigMigration] ":memory:" example_mod v0 -> v3
 """
         assert result.status == 'migrated'
@@ -280,7 +280,7 @@ class TestRecord:
         write_row('Main', 'Emotion', {'Mode': 'ignore'})
         write_version(0)
         use_chain(monkeypatch, mod, {
-            1: step('update_mode', {'Main_Emotion': ('Main', 'Emotion')},
+            1: step('migrate_mode', {'Main_Emotion': ('Main', 'Emotion')},
                     "Main_Emotion['Mode'] = 'calculate_ignore'"),
         })
 

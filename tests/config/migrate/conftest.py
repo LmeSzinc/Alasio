@@ -5,7 +5,7 @@ from alasio.config.entry.mod_entry import ModEntry
 from alasio.db.conn import SQLITE_POOL
 from alasio.ext import env
 from alasio.logger import logger
-from tests.config.update.helpers import EXAMPLE_MOD
+from tests.config.migrate.helpers import EXAMPLE_MOD
 
 MEMORY = ':memory:'
 

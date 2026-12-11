@@ -12,7 +12,7 @@ from msgspecerror import ErrorCtx, ErrorInfo, ErrorType
 from alasio.config.repair.core import ConfigRepair
 from alasio.config.repair.model import ConfigRepairEvent
 from alasio.testing.migrate import MigrateFailure, MigrateReport
-from tests.config.update.helpers import step, use_chain
+from tests.config.migrate.helpers import step, use_chain
 
 EMOTION = ('Main', 'Emotion')
 
@@ -66,7 +66,7 @@ class TestRemovedGroup:
     def test_a_group_the_index_removed_is_not_a_row_the_chain_owns(
             self, synthetic, monkeypatch):
         use_chain(monkeypatch, synthetic.mod, {
-            1: step('update_retired', self.RETIRED, 'Retired_Group.clear()'),
+            1: step('migrate_retired', self.RETIRED, 'Retired_Group.clear()'),
         })
         synthetic.seed('Retired', 'Group', {'Old': 1})
 
@@ -86,7 +86,7 @@ class TestRemovedGroup:
             self, synthetic, monkeypatch):
         use_chain(monkeypatch, synthetic.mod, {
             1: step(
-                'update_both',
+                'migrate_both',
                 dict(self.RETIRED, Main_Emotion=EMOTION),
                 "Main_Emotion['Mode'] = 'calculate_ignore'",
                 'Retired_Group.clear()',
@@ -104,7 +104,7 @@ class TestRemovedGroup:
 
     def test_a_row_left_in_a_removed_group_is_a_warning(self, synthetic, monkeypatch):
         use_chain(monkeypatch, synthetic.mod, {
-            1: step('update_retired', self.RETIRED, "Retired_Group['Old'] = 2"),
+            1: step('migrate_retired', self.RETIRED, "Retired_Group['Old'] = 2"),
         })
         synthetic.seed('Retired', 'Group', {'Old': 1})
 
@@ -113,14 +113,14 @@ class TestRemovedGroup:
         with pytest.raises(MigrateFailure) as e:
             synthetic.run()
 
-        assert 'Retired.Group has no model, the row is stored the way the update wrote it' \
+        assert 'Retired.Group has no model, the row is stored the way the migration wrote it' \
             in str(e.value)
 
         report = synthetic.run(check_warnings=False)
 
         assert report.capture.concat() == """\
-INFO | [ConfigMigration] ":memory:" example_mod v1 update_retired: set Retired.Group.Old=2
-WARNING | Retired.Group has no model, the row is stored the way the update wrote it
+INFO | [ConfigMigration] ":memory:" example_mod v1 migrate_retired: set Retired.Group.Old=2
+WARNING | Retired.Group has no model, the row is stored the way the migration wrote it
 INFO | [ConfigMigration] ":memory:" example_mod v0 -> v1
 """
         assert report.value('Retired', 'Group') == {'Old': 2}

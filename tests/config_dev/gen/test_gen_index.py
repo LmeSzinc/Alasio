@@ -77,14 +77,14 @@ class TestValidateTaskIndex:
         gen.validate_task_index()
 
 
-class TestUpdateIndex:
+class TestMigrateIndex:
     """
-    update.index.json is built from `_update` and validated before any write.
+    migrate.index.json is built from `_migrate` and validated before any write.
     """
 
     @staticmethod
     def build(fs):
-        """A mod with one task and one group, the update folder left to the test"""
+        """A mod with one task and one group, the migration folder left to the test"""
         entry = make_entry(fs)
         folder = nav_dir(fs, 'main')
         fs.create_file(joinpath(folder, 'main.args.yaml'), contents='Campaign:\n  args:\n    Name: main\n')
@@ -94,16 +94,16 @@ class TestUpdateIndex:
     def test_written(self, fs):
         gen = self.build(fs)
         fs.create_file(
-            joinpath(gen.path_config, '_update/v1.py'),
-            contents='def update_campaign(Farming_Campaign: dict) -> None:\n    pass\n')
+            joinpath(gen.path_config, '_migrate/v1.py'),
+            contents='def migrate_campaign(Farming_Campaign: dict) -> None:\n    pass\n')
 
         gen._generate()
 
-        assert gen.update_index_file.atomic_read_text() == """\
+        assert gen.migrate_index_file.atomic_read_text() == """\
 {
   "1": {
-    "file": "_update/v1.py",
-    "func": [{"name": "update_campaign", "args": {"Farming_Campaign": ["Farming", "Campaign"]}}]
+    "file": "_migrate/v1.py",
+    "func": [{"name": "migrate_campaign", "args": {"Farming_Campaign": ["Farming", "Campaign"]}}]
   }
 }"""
 
@@ -112,48 +112,48 @@ class TestUpdateIndex:
 
         gen._generate()
 
-        assert not gen.update_index_file.exists()
+        assert not gen.migrate_index_file.exists()
 
     def test_stale_file_is_removed(self, fs):
         gen = self.build(fs)
-        fs.create_file(gen.update_index_file, contents='{"1": {"file": "_update/v1.py", "func": []}}')
+        fs.create_file(gen.migrate_index_file, contents='{"1": {"file": "_migrate/v1.py", "func": []}}')
 
         gen._generate()
 
-        assert not gen.update_index_file.exists()
+        assert not gen.migrate_index_file.exists()
 
     def test_a_broken_chain_is_rejected_before_any_file_is_written(self, fs):
         gen = self.build(fs)
         for version in (1, 3):
             fs.create_file(
-                joinpath(gen.path_config, f'_update/v{version}.py'),
-                contents=f'def update_{version}(Farming_Campaign: dict) -> None:\n    pass\n')
+                joinpath(gen.path_config, f'_migrate/v{version}.py'),
+                contents=f'def migrate_{version}(Farming_Campaign: dict) -> None:\n    pass\n')
 
         with pytest.raises(DefinitionError) as excinfo:
             gen._generate()
 
         assert 'missing "v2.py"' in excinfo.value.msg
-        # nothing of the generation landed, the update folder is checked first
+        # nothing of the generation landed, the migration folder is checked first
         assert not gen.model_index_file.exists()
         assert not gen.task_index_file.exists()
         assert not gen.config_index_file.exists()
-        assert not gen.update_index_file.exists()
+        assert not gen.migrate_index_file.exists()
 
-    def test_a_file_without_an_update_function_is_rejected_before_any_file_is_written(self, fs):
+    def test_a_file_without_a_migration_function_is_rejected_before_any_file_is_written(self, fs):
         gen = self.build(fs)
         fs.create_file(
-            joinpath(gen.path_config, '_update/v1.py'),
+            joinpath(gen.path_config, '_migrate/v1.py'),
             contents='def helper(value):\n    return value\n')
 
         with pytest.raises(DefinitionError) as excinfo:
             gen._generate()
 
-        assert 'No update function' in excinfo.value.msg
-        # the update folder is validated before the first write
+        assert 'No migration function' in excinfo.value.msg
+        # the migration folder is validated before the first write
         assert not gen.model_index_file.exists()
         assert not gen.task_index_file.exists()
         assert not gen.config_index_file.exists()
-        assert not gen.update_index_file.exists()
+        assert not gen.migrate_index_file.exists()
 
 
 class TestModelIndex:

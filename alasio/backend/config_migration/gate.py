@@ -1,5 +1,5 @@
 """
-The config migration of the backend: the update chains of every stored config
+The config migration of the backend: the migration chains of every stored config
 
 A config database carries the data of a mod and two versions of it -- the chain
 of alasio and the chain of the mod -- and the data has to be brought to the
@@ -27,7 +27,7 @@ import trio
 
 from alasio.backend.topic.scan import ConfigScanSource
 from alasio.config.entry.loader import MOD_LOADER
-from alasio.config.update.runner import migrate_config
+from alasio.config.migrate.runner import migrate_config
 from alasio.logger import logger
 from alasio.logger.utils import stringify_event
 
@@ -76,7 +76,7 @@ async def migrate_scanned_configs():
 
 def migrate_configs(configs):
     """
-    Run the config update chains of every scanned config (blocking).
+    Run the config migration chains of every scanned config (blocking).
 
     Args:
         configs (dict[str, ConfigInfo]): The scan of the config folder, key:

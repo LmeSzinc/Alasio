@@ -7,8 +7,8 @@ from msgspec.json import decode as json_decode
 from alasio.config.const import Const
 from alasio.config.entry.mod_entry import ALASIO_CONFIG, ModEntry
 from alasio.config.entry.model import (
-    DECODER_CACHE, JSON_PACK_CACHE, MOD_JSON_CACHE, MODEL_CONFIG_INDEX, MODEL_MODEL_INDEX, MODEL_TASK_INDEX,
-    MODEL_UPDATE_INDEX
+    DECODER_CACHE, JSON_PACK_CACHE, MOD_JSON_CACHE, MODEL_CONFIG_INDEX, MODEL_MIGRATE_INDEX, MODEL_MODEL_INDEX,
+    MODEL_TASK_INDEX
 )
 from alasio.ext import env
 from alasio.ext.cache import cached_property
@@ -112,9 +112,9 @@ class ModBase:
         decoder = DECODER_CACHE.MODEL_TASK_INDEX
         return MOD_JSON_CACHE.get(file, decoder=decoder)
 
-    def update_index_data(self) -> MODEL_UPDATE_INDEX:
+    def migrate_index_data(self) -> MODEL_MIGRATE_INDEX:
         """
-        Read _index/update.index.json, the config update chain of the mod.
+        Read _index/migrate.index.json, the config migration chain of the mod.
 
         A mod that ships no migration has no index: the generation removes the
         file of an empty chain, and the library ships no chain most of the time.
@@ -122,25 +122,25 @@ class ModBase:
         runs what the index names and nothing else.
 
         Returns:
-            dict[int, UpdateFileRef]:
+            dict[int, MigrateFileRef]:
                 key: version
-                value: the version file and its update functions
+                value: the version file and its migration functions
         """
-        file = self.path_config.joinpath('_index/update.index.json')
-        decoder = DECODER_CACHE.MODEL_UPDATE_INDEX
+        file = self.path_config.joinpath('_index/migrate.index.json')
+        decoder = DECODER_CACHE.MODEL_MIGRATE_INDEX
         try:
             return MOD_JSON_CACHE.get(file, decoder=decoder, log_missing=False)
         except (OSError, DecodeError) as e:
-            logger.warning(f'Config update index of "{self.name}" cannot be read: {e}')
+            logger.warning(f'Config migration index of "{self.name}" cannot be read: {e}')
             return {}
 
     @cached_property
     def config_version(self):
         """
-        Target version of the config update chain of the mod.
+        Target version of the config migration chain of the mod.
 
         The value is generated into ``mod_entry.yaml`` from the version files of
-        the update folder, so the runtime reads it without scanning a folder
+        the migration folder, so the runtime reads it without scanning a folder
         nor deriving it from the index of the chain.
 
         Returns:
@@ -151,7 +151,7 @@ class ModBase:
     @cached_property
     def alasio_config_version(self):
         """
-        Target version of the config update chain of the library.
+        Target version of the config migration chain of the library.
 
         The value is generated into ``mod_entry.yaml`` from the version files
         the library ships, so a mod knows how far its config data has to be
@@ -334,14 +334,14 @@ class ModBase:
             return None
         return module
 
-    def _import_update_module(self, file):
+    def _import_migrate_module(self, file):
         """
-        Import a version file of the config update chain as a module of its
+        Import a version file of the config migration chain as a module of its
         package, in a worker process.
 
         Args:
             file (str): Relative path to the version file from path_config,
-                e.g. "_update/v1.py" or, for the library, "update/v1.py"
+                e.g. "_migrate/v1.py" or, for the library, "migrate/v1.py"
 
         Returns:
             ModuleType | None: None when the file is not part of a package
@@ -349,7 +349,7 @@ class ModBase:
         """
         path = self.resolve_config_path(file)
         if not file.endswith('.py'):
-            logger.warning(f'DataInconsistent: update file "{path}" is not a python file')
+            logger.warning(f'DataInconsistent: migration file "{path}" is not a python file')
             return None
         if self.entry.path_config == ALASIO_CONFIG:
             # The chain of the library lives inside its package, next to the
@@ -365,9 +365,9 @@ class ModBase:
             return None
         return self._import_package_module(f'{self.entry.path_config}/{file}', path)
 
-    def get_update_module(self, file):
+    def get_migrate_module(self, file):
         """
-        Load a version file of the config update chain.
+        Load a version file of the config migration chain.
 
         The loader depends on the role of the process, the way the model loader
         does: a worker imports the file through the package of the mod, so a
@@ -377,7 +377,7 @@ class ModBase:
 
         Args:
             file (str): Relative path to the version file from path_config,
-                the "file" field of update.index.json, e.g. "_update/v1.py"
+                the "file" field of migrate.index.json, e.g. "_migrate/v1.py"
 
         Returns:
             ModuleType:
@@ -387,7 +387,7 @@ class ModBase:
         """
         module = None
         if env.PROCESS_ROLE != 'backend':
-            module = self._import_update_module(file)
+            module = self._import_migrate_module(file)
         if module is None:
             # the chain of one mod runs once per config, a version file is
             # loaded once and reused by the configs after it

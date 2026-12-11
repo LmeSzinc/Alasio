@@ -1,11 +1,11 @@
 """
-Run the config update chain of a mod in a sandbox, for the tests of the mod.
+Run the config migration chain of a mod in a sandbox, for the tests of the mod.
 
 The tool is a shell around the executor, not a second executor: it writes the
 user data of an old config into the memory database ``:memory:``, runs
 ``ConfigMigrator.ensure()`` over the real version files, the real
-``update.index.json`` and the real models, and reads the result back. Nothing
-is mocked and no update function is called directly: a shortcut like that
+``migrate.index.json`` and the real models, and reads the result back. Nothing
+is mocked and no migration function is called directly: a shortcut like that
 would skip the argument names, the storage keys, the dict every version hands
 to the next one, the model validation and the end of the chain, which is where
 the mistakes are.
@@ -29,7 +29,7 @@ The tool also never answers a question the executor already answers: the keys a
 chain of this run declares and the model of each of them are resolved there,
 before it takes the lock, and handed to the observer with the rows of every
 version. ``MigrateReport.models`` is that answer, so no part of the tool walks
-``update.index.json`` or ``task.index.json`` to re-derive it - a second
+``migrate.index.json`` or ``task.index.json`` to re-derive it - a second
 opinion about what a chain declares would be a second thing to keep in sync
 with the executor.
 
@@ -62,12 +62,12 @@ from msgspecerror import convert_with_default, load_msgpack_with_default
 
 from alasio.config.entry.mod import Mod
 from alasio.config.entry.mod_entry import ModEntry, ModEntryError
+from alasio.config.migrate.runner import ConfigMigrator
 from alasio.config.repair.core import ConfigRepair
 from alasio.config.table.config import AlasioConfigTable, ConfigRow
 from alasio.config.table.key import AlasioKeyTable, ConfigVersion
-from alasio.config.update.runner import ConfigMigrator
+from alasio.config_dev.migrate.discover import discover_versions
 from alasio.config_dev.parse.base import DefinitionError
-from alasio.config_dev.update.discover import discover_versions
 from alasio.db.conn import SQLITE_POOL
 from alasio.ext import env
 from alasio.ext.cache import cached_property
@@ -86,7 +86,7 @@ _UNSET = object()
 
 class MigrateFailure(AssertionError):
     """
-    Raised when a run of the update chain breaks a contract of the tool.
+    Raised when a run of the migration chain breaks a contract of the tool.
 
     It is an AssertionError, so pytest reports it like any failed assertion
     and pytest.raises(AssertionError) catches it, while the module itself does
@@ -452,7 +452,7 @@ class Migrate:
     Attributes:
         mod (ModBase): The mod under test
         check_generation (bool): True to check the generated index against the
-            update folder before the first run
+            migration folder before the first run
         version (int): Version the next run starts at, see at_version()
         alasio_version (int): Alasio version the next run starts at
         declared_target (int): Version the declaration of the mod states, read
@@ -555,7 +555,7 @@ class Migrate:
 
         The value is the dict a user config holds, not an effective value: a key
         that equals the default of the old model is not in the row (the writers
-        omit it), and 'not in the row' is what the update functions of a mod
+        omit it), and 'not in the row' is what the migration functions of a mod
         must handle. Seeding the same key twice keeps the second value.
 
         Args:
@@ -967,22 +967,22 @@ class Migrate:
             MigrateFailure: The folder and the declaration disagree, the index
                 misses a version, or the chain is broken
         """
-        folder = self.mod.path_config.joinpath('_update')
+        folder = self.mod.path_config.joinpath('_migrate')
         try:
             target, _steps = discover_versions(folder)
         except DefinitionError as e:
             raise MigrateFailure(
-                f'{self.mod.name}: the config update chain cannot run, "{e}"; '
+                f'{self.mod.name}: the config migration chain cannot run, "{e}"; '
                 f'the runtime refuses it too') from None
         declared = self.declared_target
         if target != declared:
             raise MigrateFailure(
-                f'the generated config of "{self.mod.name}" is stale: the update folder holds '
+                f'the generated config of "{self.mod.name}" is stale: the migration folder holds '
                 f'v{target}, mod_entry.yaml declares v{declared}; run the config generator of '
                 f'the mod (e.g. python -m module.config.gen)')
-        index = self.mod.update_index_data()
+        index = self.mod.migrate_index_data()
         missing = [version for version in range(1, declared + 1) if str(version) not in index]
         if missing:
             raise MigrateFailure(
-                f'update.index.json of "{self.mod.name}" is stale: missing {missing}; '
+                f'migrate.index.json of "{self.mod.name}" is stale: missing {missing}; '
                 f'run the config generator of the mod')

@@ -68,11 +68,11 @@ class ModelTaskRef(Struct):
 MODEL_TASK_INDEX = Dict[str, ModelTaskRef]
 
 
-class UpdateFuncRef(Struct):
+class MigrateFuncRef(Struct):
     """
-    {"name": "update_xxx", "args": {"emotion": ["Main", "Emotion"]}}
+    {"name": "migrate_xxx", "args": {"emotion": ["Main", "Emotion"]}}
 
-    name: an update function of a version file, named with the "update_" prefix
+    name: a migration function of a version file, named with the "migrate_" prefix
     args: key: argument name, free to choose
         value: (task, group), the storage key of the row passed to that argument
     """
@@ -80,19 +80,19 @@ class UpdateFuncRef(Struct):
     args: Dict[str, Tuple[str, str]]
 
 
-class UpdateFileRef(Struct):
+class MigrateFileRef(Struct):
     """
-    {"file": "_update/v1.py", "func": [UpdateFuncRef]}
+    {"file": "_migrate/v1.py", "func": [MigrateFuncRef]}
 
     file: path of the version file, relative to the config folder of the mod
     """
     file: str
-    func: List[UpdateFuncRef]
+    func: List[MigrateFuncRef]
 
 
-# update.index.json
+# migrate.index.json
 # key: {version} as a decimal string, the keys of a json object are strings
-MODEL_UPDATE_INDEX = Dict[str, UpdateFileRef]
+MODEL_MIGRATE_INDEX = Dict[str, MigrateFileRef]
 
 # {nav}_config.json:
 #   {card_name}.{arg_name}.{attr}
@@ -125,8 +125,8 @@ class DecoderCache(metaclass=Singleton):
         return MsgpackDecoder(MODEL_TASK_INDEX)
 
     @cached_property
-    def MODEL_UPDATE_INDEX(self):
-        return MsgpackDecoder(MODEL_UPDATE_INDEX)
+    def MODEL_MIGRATE_INDEX(self):
+        return MsgpackDecoder(MODEL_MIGRATE_INDEX)
 
     @cached_property
     def MODEL_DICT_DEPTH2_ANY(self):

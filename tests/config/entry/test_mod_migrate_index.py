@@ -1,7 +1,7 @@
 """
-Tests of the update index reader of a mod, ModBase.update_index_data().
+Tests of the migration index reader of a mod, ModBase.migrate_index_data().
 
-The chain of a mod is ``_index/update.index.json``. A mod that ships no
+The chain of a mod is ``_index/migrate.index.json``. A mod that ships no
 migration has no file at all: the generation removes the index of an empty
 chain, and alasio ships no chain most of the time. The reader therefore answers
 an empty chain without a report for a file that is not there, while a file that
@@ -11,16 +11,16 @@ import json
 import uuid
 
 from alasio.config.entry.mod_base import ModBase
-from alasio.config.entry.model import JSON_PACK_CACHE
 from alasio.config.entry.mod_entry import ModEntry, ModEntryModel
+from alasio.config.entry.model import JSON_PACK_CACHE
 from alasio.ext.path import PathStr
 from alasio.logger import logger
 from alasio.testing.filesystem import fs  # noqa: F401
 
 CHAIN = {
     '1': {
-        'file': '_update/v1.py',
-        'func': [{'name': 'update_mode', 'args': {'Main_Emotion': ['Main', 'Emotion']}}],
+        'file': '_migrate/v1.py',
+        'func': [{'name': 'migrate_mode', 'args': {'Main_Emotion': ['Main', 'Emotion']}}],
     },
 }
 
@@ -42,24 +42,24 @@ def make_mod(fs):
 
 def index_file(mod):
     """
-    Path of update.index.json of a mod.
+    Path of migrate.index.json of a mod.
 
     Returns:
         PathStr:
     """
-    return mod.path_config.joinpath('_index/update.index.json')
+    return mod.path_config.joinpath('_index/migrate.index.json')
 
 
-class TestUpdateIndex:
+class TestMigrateIndex:
     def test_a_shipped_chain_is_decoded(self, fs):
         mod = make_mod(fs)
         fs.create_file(index_file(mod), contents=json.dumps(CHAIN))
 
-        index = mod.update_index_data()
+        index = mod.migrate_index_data()
 
         assert list(index) == ['1']
-        assert index['1'].file == '_update/v1.py'
-        assert index['1'].func[0].name == 'update_mode'
+        assert index['1'].file == '_migrate/v1.py'
+        assert index['1'].func[0].name == 'migrate_mode'
         assert index['1'].func[0].args == {'Main_Emotion': ('Main', 'Emotion')}
 
     def test_a_missing_index_is_no_chain_and_no_report(self, fs):
@@ -67,7 +67,7 @@ class TestUpdateIndex:
         mod = make_mod(fs)
 
         with logger.mock_capture_writer() as capture:
-            index = mod.update_index_data()
+            index = mod.migrate_index_data()
 
         assert index == {}
         assert capture.concat() == ''
@@ -79,7 +79,7 @@ class TestUpdateIndex:
         fs.create_file(file, contents='{not json')
 
         with logger.mock_capture_writer() as capture:
-            index = mod.update_index_data()
+            index = mod.migrate_index_data()
 
         assert index == {}
         assert capture.concat() == f"""\
@@ -99,7 +99,7 @@ ERROR | Failed to read model json: "{file}": JSON is malformed: object keys must
 
         monkeypatch.setattr(JSON_PACK_CACHE, 'load_resource', spy)
 
-        mod.update_index_data()
-        mod.update_index_data()
+        mod.migrate_index_data()
+        mod.migrate_index_data()
 
         assert reads == [str(index_file(mod))]

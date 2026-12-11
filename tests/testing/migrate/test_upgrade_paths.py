@@ -8,7 +8,7 @@ settings; a step that leaves a row the next store rewrites breaks that.
 import pytest
 
 from alasio.testing.migrate import MigrateFailure
-from tests.config.update.helpers import step, use_chain
+from tests.config.migrate.helpers import step, use_chain
 
 EMOTION = {'Main_Emotion': ('Main', 'Emotion')}
 STOP = {'Main_StopCondition': ('Main', 'StopCondition')}
@@ -18,9 +18,9 @@ class TestBrokenPath:
     def test_a_temporary_arg_is_reported_at_the_step_that_left_it(
             self, synthetic, monkeypatch):
         use_chain(monkeypatch, synthetic.mod, {
-            1: step('update_temp', EMOTION, "Main_Emotion['Temp'] = 'hard'"),
+            1: step('migrate_temp', EMOTION, "Main_Emotion['Temp'] = 'hard'"),
             2: step(
-                'update_mode', EMOTION,
+                'migrate_mode', EMOTION,
                 "temp = Main_Emotion.pop('Temp', None)",
                 "Main_Emotion['Mode'] = 'calculate_ignore' if temp == 'hard' else 'ignore'",
             ),
@@ -39,9 +39,9 @@ class TestBrokenPath:
     def test_a_default_value_is_reported_at_the_step_that_wrote_it(
             self, synthetic, monkeypatch):
         use_chain(monkeypatch, synthetic.mod, {
-            1: step('update_default', EMOTION, "Main_Emotion['Mode'] = 'calculate'"),
+            1: step('migrate_default', EMOTION, "Main_Emotion['Mode'] = 'calculate'"),
             2: step(
-                'update_mode', EMOTION,
+                'migrate_mode', EMOTION,
                 "mode = Main_Emotion.get('Mode', 'ignore')",
                 "Main_Emotion['Mode'] = 'calculate_ignore' if mode == 'calculate' else 'ignore'",
             ),
@@ -60,8 +60,8 @@ class TestSamePath:
         v1_calls = []
         v2_calls = []
         use_chain(monkeypatch, synthetic.mod, {
-            1: step('update_limit', STOP, "Main_StopCondition['OilLimit'] = 2000"),
-            2: step('update_runs', STOP, "Main_StopCondition['RunCount'] = 3"),
+            1: step('migrate_limit', STOP, "Main_StopCondition['OilLimit'] = 2000"),
+            2: step('migrate_runs', STOP, "Main_StopCondition['RunCount'] = 3"),
         }, context={'v1_calls': v1_calls, 'v2_calls': v2_calls})
 
         report = synthetic.check_upgrade_paths()
@@ -78,12 +78,12 @@ class TestSamePath:
             self, synthetic, monkeypatch):
         seen = []
         use_chain(monkeypatch, synthetic.mod, {
-            1: step('update_limit', STOP, "Main_StopCondition['OilLimit'] = 2000"),
+            1: step('migrate_limit', STOP, "Main_StopCondition['OilLimit'] = 2000"),
             2: (
-                "def update_runs(Main_StopCondition: dict) -> None:\n"
+                "def migrate_runs(Main_StopCondition: dict) -> None:\n"
                 "    seen.append(dict(Main_StopCondition))\n"
                 "    Main_StopCondition['RunCount'] = 3\n",
-                [('update_runs', STOP)],
+                [('migrate_runs', STOP)],
             ),
         }, context={'seen': seen})
 
@@ -95,8 +95,8 @@ class TestSamePath:
 
     def test_a_key_of_an_earlier_version_is_compared_too(self, synthetic, monkeypatch):
         use_chain(monkeypatch, synthetic.mod, {
-            1: step('update_mode', EMOTION, "Main_Emotion['Mode'] = 'calculate_ignore'"),
-            2: step('update_limit', STOP, "Main_StopCondition['OilLimit'] = 2000"),
+            1: step('migrate_mode', EMOTION, "Main_Emotion['Mode'] = 'calculate_ignore'"),
+            2: step('migrate_limit', STOP, "Main_StopCondition['OilLimit'] = 2000"),
         })
         synthetic.seed('Main', 'Emotion', {'Mode': 'ignore'})
 
@@ -111,9 +111,9 @@ class TestSamePath:
     def test_a_stage_that_does_not_reach_its_target_fails(
             self, synthetic, monkeypatch):
         use_chain(monkeypatch, synthetic.mod, {
-            1: step('update_one', EMOTION, "Main_Emotion['Mode'] = 'calculate_ignore'"),
-            2: ("def update_two(Main_Emotion: dict) -> None:\n    raise RuntimeError('boom')\n",
-                [('update_two', EMOTION)]),
+            1: step('migrate_one', EMOTION, "Main_Emotion['Mode'] = 'calculate_ignore'"),
+            2: ("def migrate_two(Main_Emotion: dict) -> None:\n    raise RuntimeError('boom')\n",
+                [('migrate_two', EMOTION)]),
         })
         synthetic.seed('Main', 'Emotion', {'Mode': 'ignore'})
 

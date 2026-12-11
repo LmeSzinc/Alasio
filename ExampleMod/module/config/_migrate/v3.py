@@ -2,7 +2,7 @@
 the enemy priority weights, which the model no longer ranks the same way."""
 
 
-def update_main_submarine(Main_Submarine: dict) -> None:
+def migrate_main_submarine(Main_Submarine: dict) -> None:
     """
     DistanceToBoss used to be the number of grids to the boss, the options are
     named now.
@@ -23,7 +23,7 @@ def update_main_submarine(Main_Submarine: dict) -> None:
             Main_Submarine.pop('DistanceToBoss', None)
 
 
-def update_main_enemy_priority(Main_EnemyPriority: dict) -> None:
+def migrate_main_enemy_priority(Main_EnemyPriority: dict) -> None:
     """
     The enemy scale weights were rebalanced: an old weight is not comparable
     with a new one, so the row is cleared and the group falls back to its

@@ -1,16 +1,16 @@
 import pytest
 
-import alasio.config_dev.update.discover as discover
+import alasio.config_dev.migrate.discover as discover
+from alasio.config_dev.migrate.discover import VersionStep, discover_versions
 from alasio.config_dev.parse.base import DefinitionError
-from alasio.config_dev.update.discover import VersionStep, discover_versions
 from alasio.ext.path import PathStr
 from alasio.testing.filesystem import fs  # noqa: F401
 
 
 @pytest.fixture
 def folder(fs):
-    """The update folder of a mod, on the root of the fake filesystem."""
-    return str(PathStr.new(fs.root_dir.path).joinpath('mod/module/config/update'))
+    """The migration folder of a mod, on the root of the fake filesystem."""
+    return str(PathStr.new(fs.root_dir.path).joinpath('mod/module/config/_migrate'))
 
 
 def version_file(folder, version):
@@ -98,7 +98,7 @@ class TestBrokenChain:
             discover_versions(folder)
         error = excinfo.value
         assert error.msg == (
-            f'Config update chain is broken: missing {missing} for target version 3')
+            f'Config migration chain is broken: missing {missing} for target version 3')
         assert error.file == folder
 
 

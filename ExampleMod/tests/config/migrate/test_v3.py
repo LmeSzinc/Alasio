@@ -1,7 +1,7 @@
 """
 Tests of v3, the renamed submarine distance and the retired enemy priority.
 
-The version file is ``module/config/_update/v3.py``, so this file is the test
+The version file is ``module/config/_migrate/v3.py``, so this file is the test
 of that script and nothing else. The chain starts at v2: the rows a v2 user
 has are the rows v3 receives.
 """

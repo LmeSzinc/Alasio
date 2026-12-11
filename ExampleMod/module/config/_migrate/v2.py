@@ -3,8 +3,8 @@
 
 def _clamp(value, low, high):
     """
-    Unrelated helper, not an update function: it does not start with "update_",
-    so the config generator ignores it.
+    Unrelated helper, not a migration function: it does not start with
+    "migrate_", so the config generator ignores it.
 
     Args:
         value (int | float): Value to clamp
@@ -17,7 +17,7 @@ def _clamp(value, low, high):
     return max(low, min(high, value))
 
 
-def update_opsi_general(OpsiGeneral_OpsiGeneral: dict) -> None:
+def migrate_opsi_general(OpsiGeneral_OpsiGeneral: dict) -> None:
     """
     OilLimit used to accept any non-negative value, the model now requires the
     500~20000 of the range of the arg. An old 0 would be reset to the default on
@@ -30,7 +30,7 @@ def update_opsi_general(OpsiGeneral_OpsiGeneral: dict) -> None:
         OpsiGeneral_OpsiGeneral['OilLimit'] = _clamp(OpsiGeneral_OpsiGeneral['OilLimit'], 500, 20000)
 
 
-def update_main_stop_condition(Main_StopCondition: dict) -> None:
+def migrate_main_stop_condition(Main_StopCondition: dict) -> None:
     """
     RunCount = -1 used to mean "run until the oil runs out", the field counts
     runs now and never holds a negative number.

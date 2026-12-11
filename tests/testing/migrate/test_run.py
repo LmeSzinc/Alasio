@@ -2,16 +2,16 @@
 The shape of one run: generation, versions, role, sandbox and snapshot.
 
 The chain is the one ExampleMod ships; the tests that need another history
-declare it in memory, see ``tests.config.update.helpers.use_chain()``.
+declare it in memory, see ``tests.config.migrate.helpers.use_chain()``.
 """
 import pytest
 
+from alasio.config.migrate.runner import ConfigMigrator
 from alasio.config.table.key import AlasioKeyTable
-from alasio.config.update.runner import ConfigMigrator
 from alasio.ext import env
 from alasio.logger import logger
 from alasio.testing.migrate import Migrate, MigrateFailure
-from tests.config.update.helpers import EXAMPLE_MOD, step, use_chain
+from tests.config.migrate.helpers import EXAMPLE_MOD, step, use_chain
 
 MEMORY = ':memory:'
 
@@ -27,11 +27,11 @@ class TestShippedChain:
         report = migrate.run()
 
         assert report.capture.concat() == """\
-INFO | [ConfigMigration] ":memory:" example_mod v1 update: set Main.Emotion.Mode='calculate_ignore'
-INFO | [ConfigMigration] ":memory:" example_mod v2 update_opsi_general: set OpsiGeneral.OpsiGeneral.OilLimit=500
-INFO | [ConfigMigration] ":memory:" example_mod v2 update_main_stop_condition: del Main.StopCondition.RunCount
-INFO | [ConfigMigration] ":memory:" example_mod v3 update_main_submarine: set Main.Submarine.DistanceToBoss='1_grid_to_boss'
-INFO | [ConfigMigration] ":memory:" example_mod v3 update_main_enemy_priority: del Main.EnemyPriority.EnemyScaleBalanceWeight
+INFO | [ConfigMigration] ":memory:" example_mod v1 migrate: set Main.Emotion.Mode='calculate_ignore'
+INFO | [ConfigMigration] ":memory:" example_mod v2 migrate_opsi_general: set OpsiGeneral.OpsiGeneral.OilLimit=500
+INFO | [ConfigMigration] ":memory:" example_mod v2 migrate_main_stop_condition: del Main.StopCondition.RunCount
+INFO | [ConfigMigration] ":memory:" example_mod v3 migrate_main_submarine: set Main.Submarine.DistanceToBoss='1_grid_to_boss'
+INFO | [ConfigMigration] ":memory:" example_mod v3 migrate_main_enemy_priority: del Main.EnemyPriority.EnemyScaleBalanceWeight
 INFO | [ConfigMigration] ":memory:" example_mod v0 -> v3
 """
         assert report.result.status == 'migrated'
@@ -82,20 +82,20 @@ INFO | [ConfigMigration] ":memory:" example_mod v0 -> v3
             migrate.run()
 
         assert str(e.value) == (
-            'the generated config of "example_mod" is stale: the update folder holds v3, '
+            'the generated config of "example_mod" is stale: the migration folder holds v3, '
             'mod_entry.yaml declares v4; run the config generator of the mod '
             '(e.g. python -m module.config.gen)')
 
     def test_an_index_missing_a_declared_version_is_stale(self, mod, migrate, monkeypatch):
-        index = mod.update_index_data()
-        monkeypatch.setattr(mod, 'update_index_data', lambda: {
+        index = mod.migrate_index_data()
+        monkeypatch.setattr(mod, 'migrate_index_data', lambda: {
             key: ref for key, ref in index.items() if key != '3'})
 
         with pytest.raises(MigrateFailure) as e:
             migrate.run()
 
         assert str(e.value) == (
-            'update.index.json of "example_mod" is stale: missing [3]; '
+            'migrate.index.json of "example_mod" is stale: missing [3]; '
             'run the config generator of the mod')
 
     def test_one_tool_runs_the_same_seed_twice(self, migrate):
@@ -126,10 +126,10 @@ INFO | [ConfigMigration] ":memory:" example_mod v0 -> v3
         seen = []
         use_chain(monkeypatch, mod, {
             1: (
-                "def update_one(Main_Emotion: dict) -> None:\n"
+                "def migrate_one(Main_Emotion: dict) -> None:\n"
                 "    seen.append(env.PROCESS_ROLE)\n"
                 "    Main_Emotion['Mode'] = 'calculate_ignore'\n",
-                [('update_one', {'Main_Emotion': ('Main', 'Emotion')})],
+                [('migrate_one', {'Main_Emotion': ('Main', 'Emotion')})],
             ),
         }, context={'env': env, 'seen': seen})
         synthetic.seed('Main', 'Emotion', {'Mode': 'ignore'})
@@ -159,33 +159,33 @@ INFO | [ConfigMigration] ":memory:" example_mod v0 -> v3
 class TestSyntheticChain:
     def test_a_function_that_returns_a_value_fails_the_run(self, synthetic, monkeypatch):
         use_chain(monkeypatch, synthetic.mod, {
-            1: ("def update_one(Main_Emotion: dict) -> dict:\n    return {'Mode': 'ignore'}\n",
-                [('update_one', {'Main_Emotion': ('Main', 'Emotion')})]),
+            1: ("def migrate_one(Main_Emotion: dict) -> dict:\n    return {'Mode': 'ignore'}\n",
+                [('migrate_one', {'Main_Emotion': ('Main', 'Emotion')})]),
         })
 
         with pytest.raises(MigrateFailure) as e:
             synthetic.run()
 
-        assert 'update_one() returned dict, the value is ignored' in str(e.value)
+        assert 'migrate_one() returned dict, the value is ignored' in str(e.value)
 
     def test_a_function_that_raises_fails_the_run(self, synthetic, monkeypatch):
         use_chain(monkeypatch, synthetic.mod, {
-            1: ("def update_one(Main_Emotion: dict) -> None:\n    raise RuntimeError('boom')\n",
-                [('update_one', {'Main_Emotion': ('Main', 'Emotion')})]),
+            1: ("def migrate_one(Main_Emotion: dict) -> None:\n    raise RuntimeError('boom')\n",
+                [('migrate_one', {'Main_Emotion': ('Main', 'Emotion')})]),
         })
 
         with pytest.raises(MigrateFailure) as e:
             synthetic.run()
 
-        assert 'update_one() raised: RuntimeError: boom' in str(e.value)
+        assert 'migrate_one() raised: RuntimeError: boom' in str(e.value)
         assert e.value.report.result.versions == ()
 
     def test_an_incomplete_chain_is_accepted_on_request(self, synthetic, monkeypatch):
         use_chain(monkeypatch, synthetic.mod, {
-            1: step('update_one', {'Main_Emotion': ('Main', 'Emotion')},
+            1: step('migrate_one', {'Main_Emotion': ('Main', 'Emotion')},
                     "Main_Emotion['Mode'] = 'calculate_ignore'"),
-            2: ("def update_two(Main_Emotion: dict) -> None:\n    raise RuntimeError('boom')\n",
-                [('update_two', {'Main_Emotion': ('Main', 'Emotion')})]),
+            2: ("def migrate_two(Main_Emotion: dict) -> None:\n    raise RuntimeError('boom')\n",
+                [('migrate_two', {'Main_Emotion': ('Main', 'Emotion')})]),
         })
         synthetic.seed('Main', 'Emotion', {'Mode': 'ignore'})
 
@@ -203,10 +203,10 @@ class TestOnStep:
 
     def test_the_observer_sees_every_version(self, mod, monkeypatch):
         use_chain(monkeypatch, mod, {
-            1: ("def update_one(Main_Emotion: dict) -> None:\n    pass\n",
-                [('update_one', {'Main_Emotion': ('Main', 'Emotion')})]),
-            2: ("def update_two(Main_Emotion: dict) -> None:\n    pass\n",
-                [('update_two', {'Main_Emotion': ('Main', 'Emotion')})]),
+            1: ("def migrate_one(Main_Emotion: dict) -> None:\n    pass\n",
+                [('migrate_one', {'Main_Emotion': ('Main', 'Emotion')})]),
+            2: ("def migrate_two(Main_Emotion: dict) -> None:\n    pass\n",
+                [('migrate_two', {'Main_Emotion': ('Main', 'Emotion')})]),
         })
         calls = []
 

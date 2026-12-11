@@ -1,5 +1,5 @@
 """
-Fixtures of the tests of the config update test tool.
+Fixtures of the tests of the config migration test tool.
 
 The mod under test is the shipped ExampleMod, the same mod the tests of the
 executor use: its version files, its index and its models are the ones it
@@ -13,7 +13,7 @@ from alasio.db.conn import SQLITE_POOL
 from alasio.ext import env
 from alasio.logger import logger
 from alasio.testing.migrate import Migrate
-from tests.config.update.helpers import EXAMPLE_MOD
+from tests.config.migrate.helpers import EXAMPLE_MOD
 
 MEMORY = ':memory:'
 

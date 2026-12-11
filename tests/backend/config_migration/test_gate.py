@@ -7,8 +7,8 @@ config runs against which mod, the pass itself is tested with the runner.
 import pytest
 
 from alasio.backend.config_migration import gate as gate_module
+from alasio.config.migrate.model import ConfigMigrationResult
 from alasio.config.table.scan import ConfigInfo
-from alasio.config.update.model import ConfigMigrationResult
 from alasio.logger import logger
 
 

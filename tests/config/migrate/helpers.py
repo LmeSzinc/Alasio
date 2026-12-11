@@ -17,10 +17,10 @@ from types import SimpleNamespace
 import msgspec
 import pytest
 
-from alasio.config.entry.model import UpdateFileRef, UpdateFuncRef
+from alasio.config.entry.model import MigrateFileRef, MigrateFuncRef
+from alasio.config.migrate.runner import ConfigMigrator
 from alasio.config.table.config import AlasioConfigTable, ConfigRow
 from alasio.config.table.key import AlasioKeyTable, ConfigVersion
-from alasio.config.update.runner import ConfigMigrator
 from alasio.ext import env
 
 # The config of a test is the memory database, one per process
@@ -31,14 +31,14 @@ MOD_NAME = 'example_mod'
 EXAMPLE_MOD = env.ALASIO_ROOT.joinpath('ExampleMod')
 
 # The callback python answers for a keyword the function does not take
-TYPE_ERROR = "update_one() got an unexpected keyword argument 'Main_Fleet'"
+TYPE_ERROR = "migrate_one() got an unexpected keyword argument 'Main_Fleet'"
 # The message msgspec answers for a value that is not msgpack at all
 DECODE_ERROR = 'DecodeError: MessagePack data is malformed: trailing characters (byte 1)'
 
 
-def update_source(name, args, body=()):
+def migrate_source(name, args, body=()):
     """
-    Source of an update function over the rows it declares.
+    Source of a migration function over the rows it declares.
 
     Args:
         name (str): Function name
@@ -57,7 +57,7 @@ def update_source(name, args, body=()):
 
 def step(name, args, *body):
     """
-    Source and index entry of one update function, the value of a version.
+    Source and index entry of one migration function, the value of a version.
 
     Args:
         name (str): Function name
@@ -67,23 +67,23 @@ def step(name, args, *body):
     Returns:
         tuple: (source, [(name, args)])
     """
-    return update_source(name, args, body), [(name, args)]
+    return migrate_source(name, args, body), [(name, args)]
 
 
-def update_ref(file, funcs):
+def migrate_ref(file, funcs):
     """
-    One entry of update.index.json.
+    One entry of migrate.index.json.
 
     Args:
         file (str): Path of the version file, relative to the config folder
         funcs (list): key: function name, value: {argument: (task, group)}
 
     Returns:
-        UpdateFileRef:
+        MigrateFileRef:
     """
-    return UpdateFileRef(
+    return MigrateFileRef(
         file=file,
-        func=[UpdateFuncRef(name=name, args=args) for name, args in funcs])
+        func=[MigrateFuncRef(name=name, args=args) for name, args in funcs])
 
 
 def chain_target(index):
@@ -109,7 +109,7 @@ def chain_target(index):
 
 def use_index(monkeypatch, mod, index):
     """
-    Declare update.index.json of the mod and the version it reaches.
+    Declare migrate.index.json of the mod and the version it reaches.
 
     The target version of the chain is generated into the declaration of the
     mod, so a test that states its own chain states the target next to it.
@@ -117,9 +117,9 @@ def use_index(monkeypatch, mod, index):
     Args:
         monkeypatch (MonkeyPatch): The test fixture
         mod (Mod): The mod whose chain is declared
-        index (dict): key: version as the file holds it, value: UpdateFileRef
+        index (dict): key: version as the file holds it, value: MigrateFileRef
     """
-    monkeypatch.setattr(mod, 'update_index_data', lambda: index)
+    monkeypatch.setattr(mod, 'migrate_index_data', lambda: index)
     monkeypatch.setattr(mod, 'config_version', chain_target(index))
 
 
@@ -128,15 +128,15 @@ def forbid_index(monkeypatch, mod):
     Fail the test when the executor reads the chain of the mod.
 
     The target version is declared in the mod, so a config that needs no version
-    must never touch update.index.json: a read of it is a bug, not a slow path.
+    must never touch migrate.index.json: a read of it is a bug, not a slow path.
 
     Args:
         monkeypatch (MonkeyPatch): The test fixture
         mod (Mod): The mod whose chain must stay unread
     """
     monkeypatch.setattr(
-        mod, 'update_index_data',
-        lambda: pytest.fail('update.index.json must not be read'))
+        mod, 'migrate_index_data',
+        lambda: pytest.fail('migrate.index.json must not be read'))
 
 
 def make_loader(sources, events, context=None):
@@ -186,18 +186,18 @@ def use_files(monkeypatch, mod, sources, context=None):
         list[str]: Receives the name of every file the executor loads, in order
     """
     events = []
-    monkeypatch.setattr(mod, 'get_update_module', make_loader(sources, events, context))
+    monkeypatch.setattr(mod, 'get_migrate_module', make_loader(sources, events, context))
     return events
 
 
-def use_chain(monkeypatch, mod, updates, context=None):
+def use_chain(monkeypatch, mod, versions, context=None):
     """
     Declare a chain of versions of the mod and serve their files from source.
 
     Args:
         monkeypatch (MonkeyPatch): The test fixture
         mod (Mod): The mod whose chain is declared
-        updates (dict): key: version, value: (source, [(function, args)])
+        versions (dict): key: version, value: (source, [(function, args)])
             source (str | None): python source of the version file
             args (dict): key: argument name, value: (task, group)
         context (dict): Names the version files can read
@@ -207,26 +207,26 @@ def use_chain(monkeypatch, mod, updates, context=None):
     """
     index = {}
     sources = {}
-    for version, (source, funcs) in updates.items():
-        file = f'_update/v{version}.py'
+    for version, (source, funcs) in versions.items():
+        file = f'_migrate/v{version}.py'
         sources[f'v{version}.py'] = source
-        index[str(version)] = update_ref(file, funcs)
+        index[str(version)] = migrate_ref(file, funcs)
     use_index(monkeypatch, mod, index)
     return use_files(monkeypatch, mod, sources, context)
 
 
-def use_alasio_chain(monkeypatch, mod, updates, context=None):
+def use_alasio_chain(monkeypatch, mod, versions, context=None):
     """
     Declare the chain of alasio and the version the mod declares for it.
 
     The alasio chain of the installation under test is read through a stand-in:
-    the interface is the one the executor reads, ``update_index_data()`` and
-    ``get_update_module()``.
+    the interface is the one the executor reads, ``migrate_index_data()`` and
+    ``get_migrate_module()``.
 
     Args:
         monkeypatch (MonkeyPatch): The test fixture
         mod (Mod): The mod whose declared alasio version is set
-        updates (dict): key: version, value: (source, [(function, args)])
+        versions (dict): key: version, value: (source, [(function, args)])
         context (dict): Names the version files can read
 
     Returns:
@@ -234,15 +234,15 @@ def use_alasio_chain(monkeypatch, mod, updates, context=None):
     """
     index = {}
     sources = {}
-    for version, (source, funcs) in updates.items():
-        file = f'update/v{version}.py'
+    for version, (source, funcs) in versions.items():
+        file = f'migrate/v{version}.py'
         sources[f'v{version}.py'] = source
-        index[str(version)] = update_ref(file, funcs)
+        index[str(version)] = migrate_ref(file, funcs)
     monkeypatch.setattr(mod, 'alasio_config_version', chain_target(index))
     return SimpleNamespace(
         name='alasio',
-        update_index_data=lambda: index,
-        get_update_module=make_loader(sources, [], context),
+        migrate_index_data=lambda: index,
+        get_migrate_module=make_loader(sources, [], context),
     )
 
 

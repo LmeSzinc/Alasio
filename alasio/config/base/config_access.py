@@ -14,10 +14,10 @@ from alasio.config.const import DataInconsistent
 from alasio.config.entry.mod import Mod
 from alasio.config.entry.mod_entry import ModEntry
 from alasio.config.entry.model import ConfigSetEvent
+from alasio.config.migrate.runner import migrate_config
 from alasio.config.repair.worker import WorkerRepair
 from alasio.config.table.config import AlasioConfigTable, ConfigRow
 from alasio.config.table.key import AlasioKeyTable
-from alasio.config.update.runner import migrate_config
 from alasio.db.conn import SQLITE_POOL
 from alasio.ext.cache import cached_property
 from alasio.ext.deep import deep_iter_depth1, deep_iter_depth2, deep_keys_depth1

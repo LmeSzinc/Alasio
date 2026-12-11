@@ -6,7 +6,7 @@ from alasio.config_dev.parse.base import DefinitionError
 from alasio.ext.path.calc import get_name, to_posix
 from alasio.ext.path.iter import iter_files
 
-# A version file of the config update chain: `v1.py`, `v2.py`, ...
+# A version file of the config migration chain: `v1.py`, `v2.py`, ...
 # The number starts at 1, because version 0 is the state with no migration, so
 # it has no file. A leading zero is not a version number either. Any other file
 # of the folder, `v0.py` and `v01.py` included, is not a version file.
@@ -15,10 +15,10 @@ RE_VERSION_FILE = re.compile(r'^v([1-9][0-9]*)\.py$')
 
 class VersionStep(m.Struct):
     """
-    One version file of the config update chain.
+    One version file of the config migration chain.
 
     Attributes:
-        version (int): Version this step upgrades to, starting at 1
+        version (int): Version this step migrates to, starting at 1
         file (str): Path of the version file
     """
     version: int
@@ -27,16 +27,16 @@ class VersionStep(m.Struct):
 
 def discover_versions(folder):
     """
-    Discover the config update chain of a folder by file name only.
+    Discover the config migration chain of a folder by file name only.
 
     The version files are never imported nor read. Only `v{i}.py` is a version
     file, every other file of the folder is treated as if it were not there.
     The chain is validated here, in the generator, so a broken chain never
-    ships; the runtime runs the versions of `update.index.json` in order.
+    ships; the runtime runs the versions of `migrate.index.json` in order.
 
     Args:
         folder (str): Folder holding the version files, usually
-            `<mod>/module/config/update`
+            `<mod>/module/config/_migrate`
 
     Returns:
         tuple[int, tuple[VersionStep, ...]]:
@@ -63,7 +63,7 @@ def discover_versions(folder):
     if missing:
         names = ', '.join(f'"v{version}.py"' for version in missing)
         raise DefinitionError(
-            f'Config update chain is broken: missing {names} for target version {target}',
+            f'Config migration chain is broken: missing {names} for target version {target}',
             file=folder)
     steps = tuple(VersionStep(version, found[version]) for version in range(1, target + 1))
     return target, steps

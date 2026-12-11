@@ -1,0 +1,20 @@
+{
+  "1": {
+    "file": "_migrate/v1.py",
+    "func": [{"name": "migrate", "args": {"Main_Emotion": ["Main", "Emotion"]}}]
+  },
+  "2": {
+    "file": "_migrate/v2.py",
+    "func": [
+      {"name": "migrate_opsi_general", "args": {"OpsiGeneral_OpsiGeneral": ["OpsiGeneral", "OpsiGeneral"]}},
+      {"name": "migrate_main_stop_condition", "args": {"Main_StopCondition": ["Main", "StopCondition"]}}
+    ]
+  },
+  "3": {
+    "file": "_migrate/v3.py",
+    "func": [
+      {"name": "migrate_main_submarine", "args": {"Main_Submarine": ["Main", "Submarine"]}},
+      {"name": "migrate_main_enemy_priority", "args": {"Main_EnemyPriority": ["Main", "EnemyPriority"]}}
+    ]
+  }
+}

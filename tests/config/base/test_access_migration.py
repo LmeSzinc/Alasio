@@ -3,7 +3,7 @@ Tests of the config migration a worker runs when it loads a config
 
 The config under test is the shipped ExampleMod over the memory database of the
 config tests: the rows are stated in the keys the mod really has and the chain
-that converts them is the one the mod ships (see tests/config/update).
+that converts them is the one the mod ships (see tests/config/migrate).
 
 The backend runs the same chains for every config at its startup. The worker
 runs them here because it may start between the moment the new files land and
@@ -17,7 +17,9 @@ from alasio.config.table.key import ConfigVersion
 from alasio.db.conn import SQLITE_POOL
 from alasio.ext import env
 from alasio.logger import logger
-from tests.config.update.helpers import MOD_NAME, read_row, read_version, row_value, write_mod, write_row, write_version
+from tests.config.migrate.helpers import (
+    MOD_NAME, read_row, read_version, row_value, write_mod, write_row, write_version
+)
 
 
 class TestConfigMigrationOnLoad:
@@ -46,7 +48,7 @@ class TestConfigMigrationOnLoad:
             config = config_cls(':memory:', task='Main')
 
         assert capture.concat() == """\
-INFO | [ConfigMigration] ":memory:" example_mod v1 update: set Main.Emotion.Mode='calculate_ignore'
+INFO | [ConfigMigration] ":memory:" example_mod v1 migrate: set Main.Emotion.Mode='calculate_ignore'
 INFO | [ConfigMigration] ":memory:" example_mod v0 -> v3
 """
         assert read_version() == ConfigVersion(mod=MOD_NAME, version=3, alasio_version=0)

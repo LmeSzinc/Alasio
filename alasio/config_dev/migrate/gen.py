@@ -3,27 +3,27 @@ import re
 
 import msgspec
 
-from alasio.config.entry.model import UpdateFuncRef
+from alasio.config.entry.model import MigrateFuncRef
 from alasio.config_dev.gen.gen_cross import CrossNavGenerator
+from alasio.config_dev.migrate.discover import discover_versions
 from alasio.config_dev.parse.base import DefinitionError
-from alasio.config_dev.update.discover import discover_versions
 from alasio.ext.cache import cached_property
 from alasio.ext.file.jsonfile import NoIndent
 from alasio.ext.path.atomic import atomic_read_text
 from alasio.ext.path.calc import subpath_to, to_posix
 
 # Only a module-level function of a version file whose name starts with this
-# prefix is an update function, every other function of the file is ignored.
-# The bare name is a function too: `update` and `update_emotion` are both
-# update functions, so a file may use the plain name when one function is
+# prefix is a migration function, every other function of the file is ignored.
+# The bare name is a function too: `migrate` and `migrate_emotion` are both
+# migration functions, so a file may use the plain name when one function is
 # enough and a suffixed name when the version holds several of them.
-# A name that starts with "_" is never an update function: a private helper is
+# A name that starts with "_" is never a migration function: a private helper is
 # not part of the chain, whatever it does.
-UPDATE_FUNC_PREFIX = 'update'
+MIGRATE_FUNC_PREFIX = 'migrate'
 # An argument is named after the storage key of the row it receives: the task
 # owning the group, then the group name, joined by "_":
 #
-#     def update_emotion(Main_Emotion: dict, Main_Fleet: dict) -> None:
+#     def migrate_emotion(Main_Emotion: dict, Main_Fleet: dict) -> None:
 #         Main_Emotion['EnabledInFleet'] = Main_Emotion.get('Enable') and ...
 #
 # The name is the whole declaration: no default value, no import, no second
@@ -42,14 +42,14 @@ def _error(msg, file, func='', arg=''):
 
 def _parse_args(node, file):
     """
-    Parse the arguments of an update function.
+    Parse the arguments of a migration function.
 
     Every argument is `Task_Group: dict`, the name is the storage key of the row
     the runner passes it. A function that takes no row has nothing to migrate,
     so an empty signature is refused too.
 
     Args:
-        node (ast.FunctionDef): Update function
+        node (ast.FunctionDef): Migration function
         file (str): Version file, for the error message
 
     Returns:
@@ -61,17 +61,17 @@ def _parse_args(node, file):
     func = node.name
     args = node.args
     if args.posonlyargs:
-        raise _error(f'Update function "{func}" must not have positional-only arguments', file, func)
+        raise _error(f'Migration function "{func}" must not have positional-only arguments', file, func)
     if args.vararg:
-        raise _error(f'Update function "{func}" must not have *args', file, func)
+        raise _error(f'Migration function "{func}" must not have *args', file, func)
     if args.kwarg:
-        raise _error(f'Update function "{func}" must not have **kwargs', file, func)
+        raise _error(f'Migration function "{func}" must not have **kwargs', file, func)
     if args.kwonlyargs:
-        raise _error(f'Update function "{func}" must not have keyword-only arguments', file, func)
+        raise _error(f'Migration function "{func}" must not have keyword-only arguments', file, func)
     if not args.args:
         # a function without a row cannot do anything: the argument list is the
         # declaration of what the version migrates, an empty one declares nothing
-        raise _error(f'Update function "{func}" must declare at least one row argument', file, func)
+        raise _error(f'Migration function "{func}" must declare at least one row argument', file, func)
 
     parsed = {}
     for arg in args.args:
@@ -88,78 +88,79 @@ def _parse_args(node, file):
     return parsed
 
 
-def parse_update_funcs(source, file=''):
+def parse_migrate_funcs(source, file=''):
     """
-    Parse the update functions of a version file.
+    Parse the migration functions of a version file.
 
-    Only a module-level function whose name starts with `update` is an update
-    function, every other function of the file is ignored. The bare `update` is
+    Only a module-level function whose name starts with `migrate` is a migration
+    function, every other function of the file is ignored. The bare `migrate` is
     one of them: a version that needs a single function may name it plainly.
-    A name that starts with `_` is never an update function, so a private helper
-    of any name is left alone.
+    A name that starts with `_` is never a migration function, so a private
+    helper of any name is left alone.
 
-    A version file that declares no update function is an error: a file in the
-    update folder is shipped as a migration, and one that does nothing would
-    advance the version without changing a single row.
+    A version file that declares no migration function is an error: a file in
+    the migration folder is shipped as a migration, and one that does nothing
+    would advance the version without changing a single row.
 
     Args:
         source (str): Python source of the version file
         file (str): Version file, for the error message
 
     Returns:
-        list[UpdateFuncRef]: Update functions, in source order, never empty
+        list[MigrateFuncRef]: Migration functions, in source order, never empty
 
     Raises:
         DefinitionError: The source does not parse, a function breaks the
-            contract, or the file declares no update function
+            contract, or the file declares no migration function
     """
     try:
         tree = ast.parse(source)
     except SyntaxError as e:
-        raise DefinitionError(f'SyntaxError in update file: {e}', file=file) from None
+        raise DefinitionError(f'SyntaxError in migration file: {e}', file=file) from None
 
     out = []
     seen = set()
     for node in tree.body:
         if isinstance(node, ast.AsyncFunctionDef):
             if node.name.startswith('_'):
-                # a private helper is not an update function, whatever its body
+                # a private helper is not a migration function, whatever its body
                 continue
-            if not node.name.startswith(UPDATE_FUNC_PREFIX):
+            if not node.name.startswith(MIGRATE_FUNC_PREFIX):
                 continue
-            # an async function is not an update function down the line, it would
-            # be missing from the index and the version would advance with no change
-            raise _error(f'Update function "{node.name}" must not be async', file, node.name)
+            # an async function is not a migration function down the line, it
+            # would be missing from the index and the version would advance with
+            # no change
+            raise _error(f'Migration function "{node.name}" must not be async', file, node.name)
         if not isinstance(node, ast.FunctionDef):
             continue
         if node.name.startswith('_'):
-            # a private helper is not an update function, whatever its body
+            # a private helper is not a migration function, whatever its body
             continue
-        if not node.name.startswith(UPDATE_FUNC_PREFIX):
+        if not node.name.startswith(MIGRATE_FUNC_PREFIX):
             continue
         if node.name in seen:
-            raise _error(f'Duplicate update function "{node.name}"', file, node.name)
+            raise _error(f'Duplicate migration function "{node.name}"', file, node.name)
         seen.add(node.name)
-        out.append(UpdateFuncRef(name=node.name, args=_parse_args(node, file)))
+        out.append(MigrateFuncRef(name=node.name, args=_parse_args(node, file)))
 
     if not out:
         raise DefinitionError(
-            f'No update function: a version file must declare a module-level function whose '
-            f'name starts with "{UPDATE_FUNC_PREFIX}" and takes at least one row argument',
+            f'No migration function: a version file must declare a module-level function whose '
+            f'name starts with "{MIGRATE_FUNC_PREFIX}" and takes at least one row argument',
             file=file)
     return out
 
 
-class GenUpdateIndex(CrossNavGenerator):
-    """Generator for update.index.json."""
+class GenMigrateIndex(CrossNavGenerator):
+    """Generator for migrate.index.json."""
 
     @cached_property
-    def update_folder(self):
-        return self.path_config.joinpath('_update')
+    def migrate_folder(self):
+        return self.path_config.joinpath('_migrate')
 
     @cached_property
-    def update_index_file(self):
-        return self.path_config.joinpath('_index/update.index.json')
+    def migrate_index_file(self):
+        return self.path_config.joinpath('_index/migrate.index.json')
 
     @cached_property
     def dict_group_owners(self):
@@ -183,7 +184,7 @@ class GenUpdateIndex(CrossNavGenerator):
                     owners.add(task)
         return out
 
-    def _validate_update_args(self, func, file):
+    def _validate_migrate_args(self, func, file):
         """
         Check that every argument names a group its task declares, or one it did.
 
@@ -202,7 +203,7 @@ class GenUpdateIndex(CrossNavGenerator):
         model either.
 
         Args:
-            func (UpdateFuncRef): Update function
+            func (MigrateFuncRef): Migration function
             file (str): Version file, for the error message
 
         Raises:
@@ -225,13 +226,13 @@ class GenUpdateIndex(CrossNavGenerator):
                 f'which is a group of {names}, not of "{task}"', file, func.name, arg_name)
 
     @cached_property
-    def update_index_data(self):
+    def migrate_index_data(self):
         """
-        data of update.index.json, empty when the mod has no update rule.
+        data of migrate.index.json, empty when the mod has no migration chain.
 
         The chain is discovered and validated first, then every version file is
-        parsed for its update functions. The file of an entry is relative to the
-        config folder, the way the runtime resolves it.
+        parsed for its migration functions. The file of an entry is relative to
+        the config folder, the way the runtime resolves it.
 
         Returns:
             dict[str, dict]: key: version as a decimal string, value:
@@ -240,20 +241,20 @@ class GenUpdateIndex(CrossNavGenerator):
         Raises:
             DefinitionError: The chain is broken, or a version file breaks the contract
         """
-        _target, steps = discover_versions(self.update_folder)
+        _target, steps = discover_versions(self.migrate_folder)
         out = {}
         for step in steps:
             file = subpath_to(step.file, to_posix(self.path_config))
             if file is None:
                 raise DefinitionError(
-                    f'Update file is not inside the config folder: "{step.file}"', file=step.file)
+                    f'Migration file is not inside the config folder: "{step.file}"', file=step.file)
             try:
                 source = atomic_read_text(step.file)
             except (OSError, UnicodeDecodeError) as e:
-                raise DefinitionError(f'Cannot read update file: {e}', file=step.file) from None
-            funcs = parse_update_funcs(source, file=step.file)
+                raise DefinitionError(f'Cannot read migration file: {e}', file=step.file) from None
+            funcs = parse_migrate_funcs(source, file=step.file)
             for func in funcs:
-                self._validate_update_args(func, step.file)
+                self._validate_migrate_args(func, step.file)
             # one line per function, the way task.index.json keeps a group row;
             # a single function needs no list of its own, it reads better inline
             func_data = [NoIndent(msgspec.to_builtins(func)) for func in funcs]

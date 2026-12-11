@@ -1,7 +1,7 @@
 """
 Tests of v2, the two values an old config could hold outside the model range.
 
-The version file is ``module/config/_update/v2.py``, so this file is the test
+The version file is ``module/config/_migrate/v2.py``, so this file is the test
 of that script and nothing else. The chain starts at v1: the rows a v1 user
 has are the rows v2 receives, and a v0 row would be an input no v2 user has
 (RunCount = -1 was repaired by v2 itself, not before it).

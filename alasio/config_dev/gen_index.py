@@ -4,7 +4,7 @@ from alasio.config_dev.gen.gen_config_index import GenConfigIndex
 from alasio.config_dev.gen.gen_mod_entry import GenModEntry
 from alasio.config_dev.gen.gen_queue_index import GenQueueIndex
 from alasio.config_dev.gen.gen_task_entry import GenTaskEntry
-from alasio.config_dev.update.gen import GenUpdateIndex
+from alasio.config_dev.migrate.gen import GenMigrateIndex
 from alasio.deploy.config.model import DeployModel
 from alasio.ext import env
 from alasio.ext.file.jsonfile import write_json_custom_indent
@@ -20,7 +20,7 @@ class IndexGenerator(
     GenConfigGenerated,
     GenTaskEntry,
     GenModEntry,
-    GenUpdateIndex,
+    GenMigrateIndex,
 ):
     """
     维护一个MOD下所有设置文件的数据一致性，生成json索引文件。
@@ -70,10 +70,10 @@ class IndexGenerator(
         # files of the navs must not import each other in a cycle
         self.validate_nav_model_parents()
 
-        # update.index.json: the chain and the update signatures are validated
-        # before any file is written, so a broken update folder is reported on
-        # its own instead of after a partial generation
-        _ = self.update_index_data
+        # migrate.index.json: the chain and the migration signatures are
+        # validated before any file is written, so a broken migration folder is
+        # reported on its own instead of after a partial generation
+        _ = self.migrate_index_data
 
         # update nav configs
         for nav in self.dict_nav_config.values():
@@ -107,8 +107,8 @@ class IndexGenerator(
         self.validate_task_index()
         write(self.task_index_file, self.task_index_data)
 
-        # update.index.json
-        write(self.update_index_file, self.update_index_data)
+        # migrate.index.json
+        write(self.migrate_index_file, self.migrate_index_data)
 
         # config.index.json
         write(self.config_index_file, self.config_index_data)

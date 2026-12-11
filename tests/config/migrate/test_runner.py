@@ -1,5 +1,5 @@
 """
-Tests of ConfigMigrator, the executor of the config update chain of a mod.
+Tests of ConfigMigrator, the executor of the config migration chain of a mod.
 
 The chain of alasio, and the chain of a mod together with the chain of alasio,
 are tested in ``test_runner_alasio.py``.
@@ -8,7 +8,7 @@ The mod under test is the shipped ExampleMod: its settings are the data the
 tests migrate, so a test states the user data of an old config in the keys the
 mod really has (``Main_Emotion``, ``OpsiGeneral_OpsiGeneral``, ...) and reads
 back what the chain of the mod made of it. The models, the task index and the
-update files of the mod are the ones it ships, nothing of the mod is restated
+version files of the mod are the ones it ships, nothing of the mod is restated
 here.
 
 A test that needs a chain of its own declares the index and the sources of the
@@ -18,14 +18,14 @@ still the ones of the mod, only its history differs.
 import msgspec
 import pytest
 
+from alasio.config.migrate.runner import migrate_config
 from alasio.config.table.config import AlasioConfigTable
 from alasio.config.table.key import ConfigVersion
-from alasio.config.update.runner import migrate_config
 from alasio.db.table import AlasioTable
 from alasio.logger import logger
-from tests.config.update.helpers import (
-    DECODE_ERROR, MEMORY, MOD_NAME, TYPE_ERROR, forbid_index, migrate, read_row, read_version, row_value, step,
-    update_ref, update_source, use_chain, use_files, use_index, write_mod, write_row, write_version
+from tests.config.migrate.helpers import (
+    DECODE_ERROR, MEMORY, MOD_NAME, TYPE_ERROR, forbid_index, migrate, migrate_ref, migrate_source, read_row,
+    read_version, row_value, step, use_chain, use_files, use_index, write_mod, write_row, write_version
 )
 
 
@@ -45,11 +45,11 @@ class TestShippedChain:
             result = migrate(mod)
 
         assert capture.concat() == """\
-INFO | [ConfigMigration] ":memory:" example_mod v1 update: set Main.Emotion.Mode='calculate_ignore'
-INFO | [ConfigMigration] ":memory:" example_mod v2 update_opsi_general: set OpsiGeneral.OpsiGeneral.OilLimit=500
-INFO | [ConfigMigration] ":memory:" example_mod v2 update_main_stop_condition: del Main.StopCondition.RunCount
-INFO | [ConfigMigration] ":memory:" example_mod v3 update_main_submarine: set Main.Submarine.DistanceToBoss='1_grid_to_boss'
-INFO | [ConfigMigration] ":memory:" example_mod v3 update_main_enemy_priority: del Main.EnemyPriority.EnemyScaleBalanceWeight
+INFO | [ConfigMigration] ":memory:" example_mod v1 migrate: set Main.Emotion.Mode='calculate_ignore'
+INFO | [ConfigMigration] ":memory:" example_mod v2 migrate_opsi_general: set OpsiGeneral.OpsiGeneral.OilLimit=500
+INFO | [ConfigMigration] ":memory:" example_mod v2 migrate_main_stop_condition: del Main.StopCondition.RunCount
+INFO | [ConfigMigration] ":memory:" example_mod v3 migrate_main_submarine: set Main.Submarine.DistanceToBoss='1_grid_to_boss'
+INFO | [ConfigMigration] ":memory:" example_mod v3 migrate_main_enemy_priority: del Main.EnemyPriority.EnemyScaleBalanceWeight
 INFO | [ConfigMigration] ":memory:" example_mod v0 -> v3
 """
         assert result.status == 'migrated'
@@ -103,8 +103,8 @@ INFO | [ConfigMigration] ":memory:" example_mod v0 -> v3
             result = migrate(mod)
 
         assert capture.concat() == """\
-INFO | [ConfigMigration] ":memory:" example_mod v2 update_opsi_general: set OpsiGeneral.OpsiGeneral.OilLimit=500
-INFO | [ConfigMigration] ":memory:" example_mod v2 update_main_stop_condition: del Main.StopCondition.RunCount
+INFO | [ConfigMigration] ":memory:" example_mod v2 migrate_opsi_general: set OpsiGeneral.OpsiGeneral.OilLimit=500
+INFO | [ConfigMigration] ":memory:" example_mod v2 migrate_main_stop_condition: del Main.StopCondition.RunCount
 INFO | [ConfigMigration] ":memory:" example_mod v1 -> v3
 """
         assert result.from_version == 1
@@ -136,7 +136,7 @@ class TestNoUpdate:
 
     The target version is generated into the declaration of the mod, so a config
     that is already there (or past it, or not ours) is answered from the key
-    table alone: update.index.json is not read, no version file is loaded and no
+    table alone: migrate.index.json is not read, no version file is loaded and no
     lock is taken. The chain is read only when there is something to run.
     """
 
@@ -193,13 +193,13 @@ WARNING | [ConfigMigration] ":memory:" is left as it is: it belongs to mod "othe
         write_mod()
         write_row('Main', 'Emotion', {'Mode': 'ignore'})
         reads = []
-        original = type(mod).update_index_data
+        original = type(mod).migrate_index_data
 
         def spy(self):
             reads.append(self.name)
             return original(self)
 
-        monkeypatch.setattr(type(mod), 'update_index_data', spy)
+        monkeypatch.setattr(type(mod), 'migrate_index_data', spy)
         migrate(mod)
 
         assert reads == [MOD_NAME]
@@ -207,7 +207,7 @@ WARNING | [ConfigMigration] ":memory:" is left as it is: it belongs to mod "othe
 
 class TestChainIndex:
     """
-    The chain is update.index.json, and only what it lists runs.
+    The chain is migrate.index.json, and only what it lists runs.
     """
 
     def test_a_version_missing_from_the_index_is_skipped(self, monkeypatch, mod):
@@ -215,9 +215,9 @@ class TestChainIndex:
         write_row('Main', 'Emotion', {'Mode': 'ignore'})
         write_row('Main', 'StopCondition', {'RunCount': 5})
         use_chain(monkeypatch, mod, {
-            1: step('update_mode', {'Main_Emotion': ('Main', 'Emotion')},
+            1: step('migrate_mode', {'Main_Emotion': ('Main', 'Emotion')},
                     "Main_Emotion['Mode'] = 'calculate_ignore'"),
-            3: step('update_oil', {'Main_StopCondition': ('Main', 'StopCondition')},
+            3: step('migrate_oil', {'Main_StopCondition': ('Main', 'StopCondition')},
                     "Main_StopCondition['OilLimit'] = 2000"),
         })
 
@@ -225,9 +225,9 @@ class TestChainIndex:
             result = migrate(mod)
 
         assert capture.concat() == """\
-WARNING | Config update v2 of "example_mod" is not in the index, skipped
-INFO | [ConfigMigration] ":memory:" example_mod v1 update_mode: set Main.Emotion.Mode='calculate_ignore'
-INFO | [ConfigMigration] ":memory:" example_mod v3 update_oil: add Main.StopCondition.OilLimit=2000
+WARNING | Config migration v2 of "example_mod" is not in the index, skipped
+INFO | [ConfigMigration] ":memory:" example_mod v1 migrate_mode: set Main.Emotion.Mode='calculate_ignore'
+INFO | [ConfigMigration] ":memory:" example_mod v3 migrate_oil: add Main.StopCondition.OilLimit=2000
 INFO | [ConfigMigration] ":memory:" example_mod v0 -> v3
 """
         assert result.versions == (1, 3)
@@ -240,7 +240,7 @@ INFO | [ConfigMigration] ":memory:" example_mod v0 -> v3
         write_row('Main', 'Emotion', {'Mode': 'ignore'})
         use_chain(monkeypatch, mod, {
             1: (None, []),
-            2: step('update_mode', {'Main_Emotion': ('Main', 'Emotion')},
+            2: step('migrate_mode', {'Main_Emotion': ('Main', 'Emotion')},
                     "Main_Emotion['Mode'] = 'calculate_ignore'"),
         })
 
@@ -248,8 +248,8 @@ INFO | [ConfigMigration] ":memory:" example_mod v0 -> v3
             result = migrate(mod)
 
         assert capture.concat() == """\
-WARNING | Config update v1 ("_update/v1.py") cannot load: ImportError: file "v1.py" cannot be loaded
-INFO | [ConfigMigration] ":memory:" example_mod v2 update_mode: set Main.Emotion.Mode='calculate_ignore'
+WARNING | Config migration v1 ("_migrate/v1.py") cannot load: ImportError: file "v1.py" cannot be loaded
+INFO | [ConfigMigration] ":memory:" example_mod v2 migrate_mode: set Main.Emotion.Mode='calculate_ignore'
 INFO | [ConfigMigration] ":memory:" example_mod v0 -> v2
 """
         assert result.versions == (2,)
@@ -267,11 +267,11 @@ INFO | [ConfigMigration] ":memory:" example_mod v0 -> v2
             result = migrate(mod)
 
         assert capture.concat() == """\
-WARNING | Config update v1 ("_update/v1.py") cannot load: ImportError: file "v1.py" cannot be loaded
-WARNING | [ConfigMigration] ":memory:" is left at version 0: no update file could run
+WARNING | Config migration v1 ("_migrate/v1.py") cannot load: ImportError: file "v1.py" cannot be loaded
+WARNING | [ConfigMigration] ":memory:" is left at version 0: no migration file could run
 """
         assert result.status == 'skipped'
-        assert result.reason == 'no update file could run'
+        assert result.reason == 'no migration file could run'
         assert result.to_version == 0
         assert read_version() is None
         assert row_value('Main', 'Emotion') == {'Mode': 'ignore'}
@@ -280,7 +280,7 @@ WARNING | [ConfigMigration] ":memory:" is left at version 0: no update file coul
         write_mod()
         write_row('Main', 'Emotion', {'Mode': 'ignore'})
         use_chain(monkeypatch, mod, {
-            1: step('update_mode', {'Main_Emotion': ('Main', 'Emotion')},
+            1: step('migrate_mode', {'Main_Emotion': ('Main', 'Emotion')},
                     "Main_Emotion['Mode'] = 'calculate_ignore'"),
             2: (None, []),
             3: (None, []),
@@ -290,9 +290,9 @@ WARNING | [ConfigMigration] ":memory:" is left at version 0: no update file coul
             result = migrate(mod)
 
         assert capture.concat() == """\
-WARNING | Config update v2 ("_update/v2.py") cannot load: ImportError: file "v2.py" cannot be loaded
-WARNING | Config update v3 ("_update/v3.py") cannot load: ImportError: file "v3.py" cannot be loaded
-INFO | [ConfigMigration] ":memory:" example_mod v1 update_mode: set Main.Emotion.Mode='calculate_ignore'
+WARNING | Config migration v2 ("_migrate/v2.py") cannot load: ImportError: file "v2.py" cannot be loaded
+WARNING | Config migration v3 ("_migrate/v3.py") cannot load: ImportError: file "v3.py" cannot be loaded
+INFO | [ConfigMigration] ":memory:" example_mod v1 migrate_mode: set Main.Emotion.Mode='calculate_ignore'
 INFO | [ConfigMigration] ":memory:" example_mod v0 -> v1
 """
         assert result.versions == (1,)
@@ -306,7 +306,7 @@ INFO | [ConfigMigration] ":memory:" example_mod v0 -> v1
         write_mod()
         write_row('Main', 'Emotion', {'Mode': 'ignore'})
         use_index(monkeypatch, mod, {
-            key: update_ref('_update/v1.py', [('update_mode', {'Main_Emotion': ('Main', 'Emotion')})]),
+            key: migrate_ref('_migrate/v1.py', [('migrate_mode', {'Main_Emotion': ('Main', 'Emotion')})]),
         })
 
         with logger.mock_capture_writer() as capture:
@@ -322,19 +322,19 @@ INFO | [ConfigMigration] ":memory:" example_mod v0 -> v1
         write_mod()
         write_row('Main', 'Emotion', {'Mode': 'ignore'})
         use_index(monkeypatch, mod, {
-            'one': update_ref('_update/v1.py', []),
-            '1': update_ref('_update/v1.py', [('update_mode', {'Main_Emotion': ('Main', 'Emotion')})]),
+            'one': migrate_ref('_migrate/v1.py', []),
+            '1': migrate_ref('_migrate/v1.py', [('migrate_mode', {'Main_Emotion': ('Main', 'Emotion')})]),
         })
-        use_files(monkeypatch, mod, {'v1.py': update_source(
-            'update_mode', {'Main_Emotion': ('Main', 'Emotion')},
+        use_files(monkeypatch, mod, {'v1.py': migrate_source(
+            'migrate_mode', {'Main_Emotion': ('Main', 'Emotion')},
             ["Main_Emotion['Mode'] = 'calculate_ignore'"])})
 
         with logger.mock_capture_writer() as capture:
             result = migrate(mod)
 
         assert capture.concat() == """\
-WARNING | Config update index of "example_mod": invalid version "one", skipped
-INFO | [ConfigMigration] ":memory:" example_mod v1 update_mode: set Main.Emotion.Mode='calculate_ignore'
+WARNING | Config migration index of "example_mod": invalid version "one", skipped
+INFO | [ConfigMigration] ":memory:" example_mod v1 migrate_mode: set Main.Emotion.Mode='calculate_ignore'
 INFO | [ConfigMigration] ":memory:" example_mod v0 -> v1
 """
         assert result.versions == (1,)
@@ -344,13 +344,13 @@ INFO | [ConfigMigration] ":memory:" example_mod v0 -> v1
         write_mod()
         write_row('Main', 'Emotion', {'Mode': 'ignore'})
         use_index(monkeypatch, mod, {
-            '1': update_ref('_update/v1.py', [('update_mode', {'Main_Emotion': ('Main', 'Emotion')})]),
-            '01': update_ref('_update/dup.py', [('update_dup', {'Main_Emotion': ('Main', 'Emotion')})]),
+            '1': migrate_ref('_migrate/v1.py', [('migrate_mode', {'Main_Emotion': ('Main', 'Emotion')})]),
+            '01': migrate_ref('_migrate/dup.py', [('migrate_dup', {'Main_Emotion': ('Main', 'Emotion')})]),
         })
         use_files(monkeypatch, mod, {
-            'v1.py': update_source('update_mode', {'Main_Emotion': ('Main', 'Emotion')},
+            'v1.py': migrate_source('migrate_mode', {'Main_Emotion': ('Main', 'Emotion')},
                                    ["Main_Emotion['Mode'] = 'calculate_ignore'"]),
-            'dup.py': update_source('update_dup', {'Main_Emotion': ('Main', 'Emotion')},
+            'dup.py': migrate_source('migrate_dup', {'Main_Emotion': ('Main', 'Emotion')},
                                     ["Main_Emotion['Mode'] = 'calculate'"]),
         })
 
@@ -358,8 +358,8 @@ INFO | [ConfigMigration] ":memory:" example_mod v0 -> v1
             result = migrate(mod)
 
         assert capture.concat() == """\
-WARNING | Config update index of "example_mod": duplicate version 1, skipped
-INFO | [ConfigMigration] ":memory:" example_mod v1 update_mode: set Main.Emotion.Mode='calculate_ignore'
+WARNING | Config migration index of "example_mod": duplicate version 1, skipped
+INFO | [ConfigMigration] ":memory:" example_mod v1 migrate_mode: set Main.Emotion.Mode='calculate_ignore'
 INFO | [ConfigMigration] ":memory:" example_mod v0 -> v1
 """
         assert result.versions == (1,)
@@ -394,7 +394,7 @@ class TestInPlace:
         write_mod()
         write_row('Main', 'Submarine', {'Fleet': 2, 'Mode': 'hunt_only'})
         use_chain(monkeypatch, mod, {
-            1: step('update_distance', {'Main_Submarine': ('Main', 'Submarine')},
+            1: step('migrate_distance', {'Main_Submarine': ('Main', 'Submarine')},
                     "Main_Submarine['DistanceToBoss'] = '1_grid_to_boss'"),
         })
 
@@ -402,7 +402,7 @@ class TestInPlace:
             result = migrate(mod)
 
         assert capture.concat() == """\
-INFO | [ConfigMigration] ":memory:" example_mod v1 update_distance: add Main.Submarine.DistanceToBoss='1_grid_to_boss'
+INFO | [ConfigMigration] ":memory:" example_mod v1 migrate_distance: add Main.Submarine.DistanceToBoss='1_grid_to_boss'
 INFO | [ConfigMigration] ":memory:" example_mod v0 -> v1
 """
         assert row_value('Main', 'Submarine') == {
@@ -416,7 +416,7 @@ INFO | [ConfigMigration] ":memory:" example_mod v0 -> v1
         write_mod()
         write_row('OpsiGeneral', 'OpsiGeneral', {'AkashiShopFilter': ('ActionPoint100',)})
         use_chain(monkeypatch, mod, {
-            1: step('update_filter', {'OpsiGeneral_OpsiGeneral': ('OpsiGeneral', 'OpsiGeneral')},
+            1: step('migrate_filter', {'OpsiGeneral_OpsiGeneral': ('OpsiGeneral', 'OpsiGeneral')},
                     "OpsiGeneral_OpsiGeneral['AkashiShopFilter'] = ('ActionPoint100', 'RepairPack')"),
         })
 
@@ -430,7 +430,7 @@ INFO | [ConfigMigration] ":memory:" example_mod v0 -> v1
         write_mod()
         write_row('Main', 'StopCondition', {'OilLimit': 2000, 'RunCount': 5})
         use_chain(monkeypatch, mod, {
-            1: step('update_pop', {'Main_StopCondition': ('Main', 'StopCondition')},
+            1: step('migrate_pop', {'Main_StopCondition': ('Main', 'StopCondition')},
                     "Main_StopCondition.pop('RunCount', None)"),
         })
 
@@ -442,14 +442,14 @@ INFO | [ConfigMigration] ":memory:" example_mod v0 -> v1
         write_mod()
         write_row('Main', 'Emotion', {'Mode': 'ignore'})
         use_chain(monkeypatch, mod, {
-            1: step('update_default', {'Main_Emotion': ('Main', 'Emotion')},
+            1: step('migrate_default', {'Main_Emotion': ('Main', 'Emotion')},
                     "Main_Emotion['Mode'] = 'calculate'"),
         })
 
         result = migrate(mod)
 
         # the model writes a field at its default by leaving it out, so a
-        # setting the update reset to the default is stored as the empty map
+        # setting the migration reset to the default is stored as the empty map
         assert read_row('Main', 'Emotion').value == b'\x80'
         assert result.rows_written == 1
 
@@ -461,7 +461,7 @@ INFO | [ConfigMigration] ":memory:" example_mod v0 -> v1
             'DistanceToBoss': '1_grid_to_boss',
         })
         use_chain(monkeypatch, mod, {
-            1: step('update_back', {'Main_Submarine': ('Main', 'Submarine')},
+            1: step('migrate_back', {'Main_Submarine': ('Main', 'Submarine')},
                     "Main_Submarine['Mode'] = 'do_not_use'",
                     "Main_Submarine['DistanceToBoss'] = '2_grid_to_boss'"),
         })
@@ -476,7 +476,7 @@ INFO | [ConfigMigration] ":memory:" example_mod v0 -> v1
         write_mod()
         write_row('Main', 'EnemyPriority', {'EnemyScaleBalanceWeight': 'S3_enemy_first'})
         use_chain(monkeypatch, mod, {
-            1: step('update_clear', {'Main_EnemyPriority': ('Main', 'EnemyPriority')},
+            1: step('migrate_clear', {'Main_EnemyPriority': ('Main', 'EnemyPriority')},
                     'Main_EnemyPriority.clear()'),
         })
 
@@ -484,7 +484,7 @@ INFO | [ConfigMigration] ":memory:" example_mod v0 -> v1
             result = migrate(mod)
 
         assert capture.concat() == """\
-INFO | [ConfigMigration] ":memory:" example_mod v1 update_clear: del Main.EnemyPriority.EnemyScaleBalanceWeight
+INFO | [ConfigMigration] ":memory:" example_mod v1 migrate_clear: del Main.EnemyPriority.EnemyScaleBalanceWeight
 INFO | [ConfigMigration] ":memory:" example_mod v0 -> v1
 """
         # the row is not deleted: the empty map is what every reader treats as
@@ -496,7 +496,7 @@ INFO | [ConfigMigration] ":memory:" example_mod v0 -> v1
         write_mod()
         write_row('Main', 'Emotion', {'Mode': 'ignore'})
         use_chain(monkeypatch, mod, {
-            1: step('update_nothing', {'Main_HpControl': ('Main', 'HpControl')}),
+            1: step('migrate_nothing', {'Main_HpControl': ('Main', 'HpControl')}),
         })
 
         with logger.mock_capture_writer() as capture:
@@ -515,7 +515,7 @@ INFO | [ConfigMigration] ":memory:" example_mod v0 -> v1
         raw = write_row('Main', 'Emotion', b'\x80')
         before = read_row('Main', 'Emotion')
         use_chain(monkeypatch, mod, {
-            1: step('update_nothing', {'Main_Emotion': ('Main', 'Emotion')}),
+            1: step('migrate_nothing', {'Main_Emotion': ('Main', 'Emotion')}),
         })
 
         result = migrate(mod)
@@ -531,12 +531,12 @@ INFO | [ConfigMigration] ":memory:" example_mod v0 -> v1
         raw = write_row('Main', 'Emotion', b'\x80')
         before = read_row('Main', 'Emotion')
         use_chain(monkeypatch, mod, {
-            1: step('update_clear', {'Main_Emotion': ('Main', 'Emotion')}, 'Main_Emotion.clear()'),
+            1: step('migrate_clear', {'Main_Emotion': ('Main', 'Emotion')}, 'Main_Emotion.clear()'),
         })
 
         result = migrate(mod)
 
-        # the empty map and a deleted row read the same, so an update that
+        # the empty map and a deleted row read the same, so a migration that
         # empties an empty map leaves the row where it is
         after = read_row('Main', 'Emotion')
         assert after.value == raw
@@ -544,11 +544,11 @@ INFO | [ConfigMigration] ":memory:" example_mod v0 -> v1
         assert result.rows_written == 0
         assert result.rows_unchanged == 1
 
-    def test_a_row_without_content_is_created_by_an_update(self, monkeypatch, mod):
+    def test_a_row_without_content_is_created_by_a_migration(self, monkeypatch, mod):
         write_mod()
         write_row('Main', 'Emotion', {'Mode': 'ignore'})
         use_chain(monkeypatch, mod, {
-            1: step('update_create', {'Main_HpControl': ('Main', 'HpControl')},
+            1: step('migrate_create', {'Main_HpControl': ('Main', 'HpControl')},
                     "Main_HpControl['UseHpBalance'] = True"),
         })
 
@@ -560,9 +560,9 @@ INFO | [ConfigMigration] ":memory:" example_mod v0 -> v1
         write_mod()
         write_row('Main', 'Submarine', {'Mode': 'do_not_use'})
         use_chain(monkeypatch, mod, {
-            1: step('update_mode', {'Main_Submarine': ('Main', 'Submarine')},
+            1: step('migrate_mode', {'Main_Submarine': ('Main', 'Submarine')},
                     "Main_Submarine['Mode'] = 'hunt_only'"),
-            2: step('update_distance', {'Main_Submarine': ('Main', 'Submarine')},
+            2: step('migrate_distance', {'Main_Submarine': ('Main', 'Submarine')},
                     "Main_Submarine['DistanceToBoss'] = '1_grid_to_boss' "
                     "if Main_Submarine.get('Mode') == 'hunt_only' else '2_grid_to_boss'"),
         })
@@ -578,9 +578,9 @@ INFO | [ConfigMigration] ":memory:" example_mod v0 -> v1
         write_mod()
         write_row('Main', 'Emotion', {'Mode': 'ignore'})
         use_chain(monkeypatch, mod, {
-            1: step('update_temp', {'Main_Emotion': ('Main', 'Emotion')},
+            1: step('migrate_temp', {'Main_Emotion': ('Main', 'Emotion')},
                     "Main_Emotion['Temp'] = 'x'"),
-            2: step('update_final', {'Main_Emotion': ('Main', 'Emotion')},
+            2: step('migrate_final', {'Main_Emotion': ('Main', 'Emotion')},
                     "Main_Emotion.pop('Temp', None)",
                     "Main_Emotion['Mode'] = 'calculate_ignore'"),
         })
@@ -594,7 +594,7 @@ INFO | [ConfigMigration] ":memory:" example_mod v0 -> v1
 
 class TestOneVersionManyFunctions:
     """
-    A version file holds several update functions, and the version runs them all.
+    A version file holds several migration functions, and the version runs them all.
     """
 
     def test_every_function_of_a_version_runs_in_index_order(self, monkeypatch, mod):
@@ -603,18 +603,18 @@ class TestOneVersionManyFunctions:
         write_row('Main', 'Submarine', {'Fleet': 2})
         events = []
         source = (
-            "def update_emotion(Main_Emotion: dict) -> None:\n"
+            "def migrate_emotion(Main_Emotion: dict) -> None:\n"
             "    events.append('emotion')\n"
             "    Main_Emotion['Mode'] = 'calculate_ignore'\n"
             "\n"
-            "def update_submarine(Main_Submarine: dict) -> None:\n"
+            "def migrate_submarine(Main_Submarine: dict) -> None:\n"
             "    events.append('submarine')\n"
             "    Main_Submarine['Mode'] = 'hunt_only'\n"
         )
         use_chain(monkeypatch, mod, {
             1: (source, [
-                ('update_emotion', {'Main_Emotion': ('Main', 'Emotion')}),
-                ('update_submarine', {'Main_Submarine': ('Main', 'Submarine')}),
+                ('migrate_emotion', {'Main_Emotion': ('Main', 'Emotion')}),
+                ('migrate_submarine', {'Main_Submarine': ('Main', 'Submarine')}),
             ]),
         }, context={'events': events})
 
@@ -622,8 +622,8 @@ class TestOneVersionManyFunctions:
             result = migrate(mod)
 
         assert capture.concat() == """\
-INFO | [ConfigMigration] ":memory:" example_mod v1 update_emotion: set Main.Emotion.Mode='calculate_ignore'
-INFO | [ConfigMigration] ":memory:" example_mod v1 update_submarine: add Main.Submarine.Mode='hunt_only'
+INFO | [ConfigMigration] ":memory:" example_mod v1 migrate_emotion: set Main.Emotion.Mode='calculate_ignore'
+INFO | [ConfigMigration] ":memory:" example_mod v1 migrate_submarine: add Main.Submarine.Mode='hunt_only'
 INFO | [ConfigMigration] ":memory:" example_mod v0 -> v1
 """
         # the entry order of the index is the order of the functions
@@ -637,17 +637,17 @@ INFO | [ConfigMigration] ":memory:" example_mod v0 -> v1
         write_mod()
         write_row('Main', 'Submarine', {'Mode': 'do_not_use'})
         source = (
-            "def update_mode(Main_Submarine: dict) -> None:\n"
+            "def migrate_mode(Main_Submarine: dict) -> None:\n"
             "    Main_Submarine['Mode'] = 'hunt_only'\n"
             "\n"
-            "def update_distance(Main_Submarine: dict) -> None:\n"
+            "def migrate_distance(Main_Submarine: dict) -> None:\n"
             "    Main_Submarine['DistanceToBoss'] = (\n"
             "        '1_grid_to_boss' if Main_Submarine.get('Mode') == 'hunt_only' else '2_grid_to_boss')\n"
         )
         use_chain(monkeypatch, mod, {
             1: (source, [
-                ('update_mode', {'Main_Submarine': ('Main', 'Submarine')}),
-                ('update_distance', {'Main_Submarine': ('Main', 'Submarine')}),
+                ('migrate_mode', {'Main_Submarine': ('Main', 'Submarine')}),
+                ('migrate_distance', {'Main_Submarine': ('Main', 'Submarine')}),
             ]),
         })
 
@@ -666,18 +666,18 @@ INFO | [ConfigMigration] ":memory:" example_mod v0 -> v1
         write_row('Main', 'Submarine', {'Fleet': 2})
         events = []
         source = (
-            "def update_bad(Main_Emotion: dict) -> None:\n"
+            "def migrate_bad(Main_Emotion: dict) -> None:\n"
             "    events.append('bad')\n"
             "    raise ValueError('boom')\n"
             "\n"
-            "def update_good(Main_Submarine: dict) -> None:\n"
+            "def migrate_good(Main_Submarine: dict) -> None:\n"
             "    events.append('good')\n"
             "    Main_Submarine['Mode'] = 'hunt_only'\n"
         )
         use_chain(monkeypatch, mod, {
             1: (source, [
-                ('update_bad', {'Main_Emotion': ('Main', 'Emotion')}),
-                ('update_good', {'Main_Submarine': ('Main', 'Submarine')}),
+                ('migrate_bad', {'Main_Emotion': ('Main', 'Emotion')}),
+                ('migrate_good', {'Main_Submarine': ('Main', 'Submarine')}),
             ]),
         }, context={'events': events})
 
@@ -685,10 +685,10 @@ INFO | [ConfigMigration] ":memory:" example_mod v0 -> v1
             result = migrate(mod)
 
         assert capture.concat() == """\
-WARNING | _update/v1.py: update_bad() raised: ValueError: boom
-INFO | [ConfigMigration] ":memory:" example_mod v1 update_good: add Main.Submarine.Mode='hunt_only'
+WARNING | _migrate/v1.py: migrate_bad() raised: ValueError: boom
+INFO | [ConfigMigration] ":memory:" example_mod v1 migrate_good: add Main.Submarine.Mode='hunt_only'
 WARNING | [ConfigMigration] ":memory:" example_mod v1: failed
-WARNING | [ConfigMigration] ":memory:" is left at version 0: no update file could run
+WARNING | [ConfigMigration] ":memory:" is left at version 0: no migration file could run
 """
         # the failed function only fails its version: the next function of the
         # same file still runs, and nothing is written because the version as a
@@ -708,7 +708,7 @@ class TestChangeLog:
         write_mod()
         write_row('Legacy', 'Retirement', {'Nested': {'Enable': False, 'Keep': 'custom'}})
         use_chain(monkeypatch, mod, {
-            1: step('update_nested', {'Legacy_Retirement': ('Legacy', 'Retirement')},
+            1: step('migrate_nested', {'Legacy_Retirement': ('Legacy', 'Retirement')},
                     "Legacy_Retirement['Nested']['Enable'] = True"),
         })
 
@@ -716,8 +716,8 @@ class TestChangeLog:
             result = migrate(mod)
 
         assert capture.concat() == """\
-INFO | [ConfigMigration] ":memory:" example_mod v1 update_nested: set Legacy.Retirement.Nested.Enable=True
-WARNING | Legacy.Retirement has no model, the row is stored the way the update wrote it
+INFO | [ConfigMigration] ":memory:" example_mod v1 migrate_nested: set Legacy.Retirement.Nested.Enable=True
+WARNING | Legacy.Retirement has no model, the row is stored the way the migration wrote it
 INFO | [ConfigMigration] ":memory:" example_mod v0 -> v1
 """
         assert result.rows_written == 1
@@ -728,7 +728,7 @@ INFO | [ConfigMigration] ":memory:" example_mod v0 -> v1
         write_mod()
         write_row('Main', 'Submarine', {'Mode': 'do_not_use'})
         use_chain(monkeypatch, mod, {
-            1: step('update_both', {'Main_Submarine': ('Main', 'Submarine')},
+            1: step('migrate_both', {'Main_Submarine': ('Main', 'Submarine')},
                     "Main_Submarine['Mode'] = 'hunt_only'",
                     "Main_Submarine['DistanceToBoss'] = '1_grid_to_boss'"),
         })
@@ -739,8 +739,8 @@ INFO | [ConfigMigration] ":memory:" example_mod v0 -> v1
         # the patch walk visits the keys of a level in the order of a set, the
         # log sorts them so the same change writes the same lines
         assert capture.concat() == """\
-INFO | [ConfigMigration] ":memory:" example_mod v1 update_both: add Main.Submarine.DistanceToBoss='1_grid_to_boss'
-INFO | [ConfigMigration] ":memory:" example_mod v1 update_both: set Main.Submarine.Mode='hunt_only'
+INFO | [ConfigMigration] ":memory:" example_mod v1 migrate_both: add Main.Submarine.DistanceToBoss='1_grid_to_boss'
+INFO | [ConfigMigration] ":memory:" example_mod v1 migrate_both: set Main.Submarine.Mode='hunt_only'
 INFO | [ConfigMigration] ":memory:" example_mod v0 -> v1
 """
         assert result.rows_written == 1
@@ -749,7 +749,7 @@ INFO | [ConfigMigration] ":memory:" example_mod v0 -> v1
         write_mod()
         write_row('Legacy', 'Retirement', {1: 'old'})
         use_chain(monkeypatch, mod, {
-            1: step('update_key', {'Legacy_Retirement': ('Legacy', 'Retirement')},
+            1: step('migrate_key', {'Legacy_Retirement': ('Legacy', 'Retirement')},
                     "Legacy_Retirement[1] = 'new'"),
         })
 
@@ -757,8 +757,8 @@ INFO | [ConfigMigration] ":memory:" example_mod v0 -> v1
             result = migrate(mod)
 
         assert capture.concat() == """\
-INFO | [ConfigMigration] ":memory:" example_mod v1 update_key: set Legacy.Retirement.1='new'
-WARNING | Legacy.Retirement has no model, the row is stored the way the update wrote it
+INFO | [ConfigMigration] ":memory:" example_mod v1 migrate_key: set Legacy.Retirement.1='new'
+WARNING | Legacy.Retirement has no model, the row is stored the way the migration wrote it
 INFO | [ConfigMigration] ":memory:" example_mod v0 -> v1
 """
         assert result.rows_written == 1
@@ -774,10 +774,10 @@ class TestLenient:
         write_row('Main', 'Emotion', {'Mode': 'ignore'})
         use_chain(monkeypatch, mod, {
             1: (
-                "def update_bad(Main_Emotion: dict) -> dict:\n"
+                "def migrate_bad(Main_Emotion: dict) -> dict:\n"
                 "    Main_Emotion['Mode'] = 'calculate_ignore'\n"
                 "    return Main_Emotion\n",
-                [('update_bad', {'Main_Emotion': ('Main', 'Emotion')})],
+                [('migrate_bad', {'Main_Emotion': ('Main', 'Emotion')})],
             ),
         })
 
@@ -785,19 +785,19 @@ class TestLenient:
             result = migrate(mod)
 
         assert capture.concat() == """\
-WARNING | _update/v1.py: update_bad() returned dict, the value is ignored
-INFO | [ConfigMigration] ":memory:" example_mod v1 update_bad: set Main.Emotion.Mode='calculate_ignore'
+WARNING | _migrate/v1.py: migrate_bad() returned dict, the value is ignored
+INFO | [ConfigMigration] ":memory:" example_mod v1 migrate_bad: set Main.Emotion.Mode='calculate_ignore'
 INFO | [ConfigMigration] ":memory:" example_mod v0 -> v1
 """
         assert result.status == 'migrated'
         assert row_value('Main', 'Emotion') == {'Mode': 'calculate_ignore'}
         assert read_version().version == 1
 
-    def test_a_group_without_a_model_is_stored_as_the_update_wrote_it(self, monkeypatch, mod):
+    def test_a_group_without_a_model_is_stored_as_the_migrate_wrote_it(self, monkeypatch, mod):
         write_mod()
         write_row('Main', 'Emotion', {'Mode': 'ignore'})
         use_chain(monkeypatch, mod, {
-            1: step('update_ghost', {'Main_Ghost': ('Main', 'Ghost')},
+            1: step('migrate_ghost', {'Main_Ghost': ('Main', 'Ghost')},
                     "Main_Ghost['Mode'] = 'ghost'"),
         })
 
@@ -805,8 +805,8 @@ INFO | [ConfigMigration] ":memory:" example_mod v0 -> v1
             result = migrate(mod)
 
         assert capture.concat() == """\
-INFO | [ConfigMigration] ":memory:" example_mod v1 update_ghost: add Main.Ghost.Mode='ghost'
-WARNING | Main.Ghost has no model, the row is stored the way the update wrote it
+INFO | [ConfigMigration] ":memory:" example_mod v1 migrate_ghost: add Main.Ghost.Mode='ghost'
+WARNING | Main.Ghost has no model, the row is stored the way the migration wrote it
 INFO | [ConfigMigration] ":memory:" example_mod v0 -> v1
 """
         assert result.status == 'migrated'
@@ -816,7 +816,7 @@ INFO | [ConfigMigration] ":memory:" example_mod v0 -> v1
         write_mod()
         write_row('Main', 'Emotion', {'Mode': 'ignore'})
         use_chain(monkeypatch, mod, {
-            1: step('update_typo', {'Main_Emotion': ('Main', 'Emotion')},
+            1: step('migrate_typo', {'Main_Emotion': ('Main', 'Emotion')},
                     "Main_Emotion['Mod'] = 'calculate'",
                     "Main_Emotion['Mode'] = 'calculate_ignore'"),
         })
@@ -831,8 +831,8 @@ INFO | [ConfigMigration] ":memory:" example_mod v0 -> v1
         # row it is about to store, and the unknown arg is named there. Without it
         # the arg would be dropped with no record of it
         assert capture.concat() == """\
-INFO | [ConfigMigration] ":memory:" example_mod v1 update_typo: add Main.Emotion.Mod='calculate'
-INFO | [ConfigMigration] ":memory:" example_mod v1 update_typo: set Main.Emotion.Mode='calculate_ignore'
+INFO | [ConfigMigration] ":memory:" example_mod v1 migrate_typo: add Main.Emotion.Mod='calculate'
+INFO | [ConfigMigration] ":memory:" example_mod v1 migrate_typo: set Main.Emotion.Mode='calculate_ignore'
 WARNING | Config data inconsistent at ":memory:" Main.Emotion: Object contains unknown field `Mod`
 INFO | [ConfigMigration] ":memory:" example_mod v0 -> v1
 """
@@ -842,11 +842,11 @@ INFO | [ConfigMigration] ":memory:" example_mod v0 -> v1
         write_row('Main', 'Emotion', {'Mode': 'ignore'})
         use_chain(monkeypatch, mod, {
             1: (
-                "def update_one(Main_Emotion: dict) -> None:\n"
+                "def migrate_one(Main_Emotion: dict) -> None:\n"
                 "    Main_Emotion['Mode'] = 'calculate'\n",
-                [('update_one', {'Main_Fleet': ('Main', 'Fleet1')})],
+                [('migrate_one', {'Main_Fleet': ('Main', 'Fleet1')})],
             ),
-            2: step('update_mode', {'Main_Emotion': ('Main', 'Emotion')},
+            2: step('migrate_mode', {'Main_Emotion': ('Main', 'Emotion')},
                     "Main_Emotion['Mode'] = 'calculate_ignore'"),
         })
 
@@ -854,9 +854,9 @@ INFO | [ConfigMigration] ":memory:" example_mod v0 -> v1
             result = migrate(mod)
 
         assert capture.concat() == f"""\
-WARNING | _update/v1.py: update_one() was not run, TypeError: {TYPE_ERROR}
+WARNING | _migrate/v1.py: migrate_one() was not run, TypeError: {TYPE_ERROR}
 WARNING | [ConfigMigration] ":memory:" example_mod v1: failed
-INFO | [ConfigMigration] ":memory:" example_mod v2 update_mode: set Main.Emotion.Mode='calculate_ignore'
+INFO | [ConfigMigration] ":memory:" example_mod v2 migrate_mode: set Main.Emotion.Mode='calculate_ignore'
 INFO | [ConfigMigration] ":memory:" example_mod v0 -> v2
 """
         assert result.versions == (2,)
@@ -867,13 +867,13 @@ INFO | [ConfigMigration] ":memory:" example_mod v0 -> v2
         write_mod()
         write_row('Main', 'StopCondition', {'OilLimit': 1000})
         use_chain(monkeypatch, mod, {
-            1: step('update_one', {'Main_StopCondition': ('Main', 'StopCondition')},
+            1: step('migrate_one', {'Main_StopCondition': ('Main', 'StopCondition')},
                     "Main_StopCondition['OilLimit'] = 2000"),
             2: (
-                "def update_two(Main_StopCondition: dict) -> None:\n"
+                "def migrate_two(Main_StopCondition: dict) -> None:\n"
                 "    Main_StopCondition['RunCount'] = 5\n"
                 "    raise ValueError('boom')\n",
-                [('update_two', {'Main_StopCondition': ('Main', 'StopCondition')})],
+                [('migrate_two', {'Main_StopCondition': ('Main', 'StopCondition')})],
             ),
         })
 
@@ -881,9 +881,9 @@ INFO | [ConfigMigration] ":memory:" example_mod v0 -> v2
             result = migrate(mod)
 
         assert capture.concat() == """\
-INFO | [ConfigMigration] ":memory:" example_mod v1 update_one: set Main.StopCondition.OilLimit=2000
-WARNING | _update/v2.py: update_two() raised: ValueError: boom
-INFO | [ConfigMigration] ":memory:" example_mod v2 update_two: add Main.StopCondition.RunCount=5
+INFO | [ConfigMigration] ":memory:" example_mod v1 migrate_one: set Main.StopCondition.OilLimit=2000
+WARNING | _migrate/v2.py: migrate_two() raised: ValueError: boom
+INFO | [ConfigMigration] ":memory:" example_mod v2 migrate_two: add Main.StopCondition.RunCount=5
 WARNING | [ConfigMigration] ":memory:" example_mod v2: failed
 INFO | [ConfigMigration] ":memory:" example_mod v0 -> v1
 """
@@ -898,19 +898,19 @@ INFO | [ConfigMigration] ":memory:" example_mod v0 -> v1
         write_mod()
         write_row('Main', 'Emotion', {'Mode': 'ignore'})
         use_chain(monkeypatch, mod, {
-            1: ('def helper_other() -> None:\n    pass\n', [('update_missing', {})]),
+            1: ('def helper_other() -> None:\n    pass\n', [('migrate_missing', {})]),
         })
 
         with logger.mock_capture_writer() as capture:
             result = migrate(mod)
 
         assert capture.concat() == """\
-WARNING | _update/v1.py: no function "update_missing", the entry is skipped
+WARNING | _migrate/v1.py: no function "migrate_missing", the entry is skipped
 WARNING | [ConfigMigration] ":memory:" example_mod v1: failed
-WARNING | [ConfigMigration] ":memory:" is left at version 0: no update file could run
+WARNING | [ConfigMigration] ":memory:" is left at version 0: no migration file could run
 """
         assert result.status == 'skipped'
-        assert result.reason == 'no update file could run'
+        assert result.reason == 'no migration file could run'
         assert read_version() is None
 
     def test_an_async_function_is_not_run(self, monkeypatch, mod):
@@ -918,9 +918,9 @@ WARNING | [ConfigMigration] ":memory:" is left at version 0: no update file coul
         write_row('Main', 'Emotion', {'Mode': 'ignore'})
         use_chain(monkeypatch, mod, {
             1: (
-                "async def update_async(Main_Emotion: dict) -> None:\n"
+                "async def migrate_async(Main_Emotion: dict) -> None:\n"
                 "    Main_Emotion['Mode'] = 'calculate_ignore'\n",
-                [('update_async', {'Main_Emotion': ('Main', 'Emotion')})],
+                [('migrate_async', {'Main_Emotion': ('Main', 'Emotion')})],
             ),
         })
 
@@ -928,7 +928,7 @@ WARNING | [ConfigMigration] ":memory:" is left at version 0: no update file coul
             result = migrate(mod)
 
         assert capture.concat() == """\
-WARNING | _update/v1.py: update_async() returned coroutine, the value is ignored
+WARNING | _migrate/v1.py: migrate_async() returned coroutine, the value is ignored
 INFO | [ConfigMigration] ":memory:" example_mod v0 -> v1
 """
         assert result.status == 'migrated'
@@ -944,7 +944,7 @@ class TestData:
         write_mod()
         write_row('Main', 'Emotion', b'not msgpack')
         use_chain(monkeypatch, mod, {
-            1: step('update_nothing', {'Main_Emotion': ('Main', 'Emotion')}),
+            1: step('migrate_nothing', {'Main_Emotion': ('Main', 'Emotion')}),
         })
 
         with logger.mock_capture_writer() as capture:
@@ -960,11 +960,11 @@ INFO | [ConfigMigration] ":memory:" example_mod v0 -> v1
         assert read_row('Main', 'Emotion').value == b'\x80'
         assert read_version().version == 1
 
-    def test_a_broken_declared_row_accepts_the_value_of_the_update(self, monkeypatch, mod):
+    def test_a_broken_declared_row_accepts_the_value_of_the_migration(self, monkeypatch, mod):
         write_mod()
         write_row('Main', 'Emotion', b'not msgpack')
         use_chain(monkeypatch, mod, {
-            1: step('update_mode', {'Main_Emotion': ('Main', 'Emotion')},
+            1: step('migrate_mode', {'Main_Emotion': ('Main', 'Emotion')},
                     "Main_Emotion['Mode'] = 'calculate_ignore'"),
         })
 
@@ -973,7 +973,7 @@ INFO | [ConfigMigration] ":memory:" example_mod v0 -> v1
 
         assert capture.concat() == f"""\
 WARNING | Main.Emotion is stored as an unreadable value, read as an empty row: {DECODE_ERROR}
-INFO | [ConfigMigration] ":memory:" example_mod v1 update_mode: add Main.Emotion.Mode='calculate_ignore'
+INFO | [ConfigMigration] ":memory:" example_mod v1 migrate_mode: add Main.Emotion.Mode='calculate_ignore'
 INFO | [ConfigMigration] ":memory:" example_mod v0 -> v1
 """
         assert result.status == 'migrated'
@@ -984,7 +984,7 @@ INFO | [ConfigMigration] ":memory:" example_mod v0 -> v1
         write_row('Main', 'Emotion', {'Mode': 'ignore'})
         write_row('General', 'Retirement', b'not msgpack')
         use_chain(monkeypatch, mod, {
-            1: step('update_mode', {'Main_Emotion': ('Main', 'Emotion')},
+            1: step('migrate_mode', {'Main_Emotion': ('Main', 'Emotion')},
                     "Main_Emotion['Mode'] = 'calculate_ignore'"),
         })
 
@@ -992,7 +992,7 @@ INFO | [ConfigMigration] ":memory:" example_mod v0 -> v1
             result = migrate(mod)
 
         assert capture.concat() == """\
-INFO | [ConfigMigration] ":memory:" example_mod v1 update_mode: set Main.Emotion.Mode='calculate_ignore'
+INFO | [ConfigMigration] ":memory:" example_mod v1 migrate_mode: set Main.Emotion.Mode='calculate_ignore'
 INFO | [ConfigMigration] ":memory:" example_mod v0 -> v1
 """
         assert result.status == 'migrated'
@@ -1004,7 +1004,7 @@ INFO | [ConfigMigration] ":memory:" example_mod v0 -> v1
         write_row('Main', 'Emotion', {'Mode': 'ignore'})
         write_row('Legacy', 'Retirement', {'RetireMode': 'old_retire'})
         use_chain(monkeypatch, mod, {
-            1: step('update_legacy', {'Legacy_Retirement': ('Legacy', 'Retirement')},
+            1: step('migrate_legacy', {'Legacy_Retirement': ('Legacy', 'Retirement')},
                     "Legacy_Retirement['RetireMode'] = 'enhance'"),
         })
 
@@ -1012,8 +1012,8 @@ INFO | [ConfigMigration] ":memory:" example_mod v0 -> v1
             result = migrate(mod)
 
         assert capture.concat() == """\
-INFO | [ConfigMigration] ":memory:" example_mod v1 update_legacy: set Legacy.Retirement.RetireMode='enhance'
-WARNING | Legacy.Retirement has no model, the row is stored the way the update wrote it
+INFO | [ConfigMigration] ":memory:" example_mod v1 migrate_legacy: set Legacy.Retirement.RetireMode='enhance'
+WARNING | Legacy.Retirement has no model, the row is stored the way the migration wrote it
 INFO | [ConfigMigration] ":memory:" example_mod v0 -> v1
 """
         assert result.status == 'migrated'
@@ -1024,7 +1024,7 @@ INFO | [ConfigMigration] ":memory:" example_mod v0 -> v1
         write_row('Main', 'Emotion', {'Mode': 'ignore'})
         write_row('Legacy', 'Retirement', {'RetireMode': 'old_retire'})
         use_chain(monkeypatch, mod, {
-            1: step('update_legacy', {'Legacy_Retirement': ('Legacy', 'Retirement')},
+            1: step('migrate_legacy', {'Legacy_Retirement': ('Legacy', 'Retirement')},
                     'Legacy_Retirement.clear()'),
         })
 
@@ -1032,7 +1032,7 @@ INFO | [ConfigMigration] ":memory:" example_mod v0 -> v1
             result = migrate(mod)
 
         assert capture.concat() == """\
-INFO | [ConfigMigration] ":memory:" example_mod v1 update_legacy: del Legacy.Retirement.RetireMode
+INFO | [ConfigMigration] ":memory:" example_mod v1 migrate_legacy: del Legacy.Retirement.RetireMode
 INFO | [ConfigMigration] ":memory:" example_mod v0 -> v1
 """
         # an undeclared row is still a row: clearing it stores the empty map
@@ -1045,7 +1045,7 @@ INFO | [ConfigMigration] ":memory:" example_mod v0 -> v1
         # holds the default of Mode and nothing else
         write_row('Main', 'Emotion', {'Mode': 'calculate'})
         use_chain(monkeypatch, mod, {
-            1: step('update_nothing', {'Main_Emotion': ('Main', 'Emotion')}),
+            1: step('migrate_nothing', {'Main_Emotion': ('Main', 'Emotion')}),
         })
 
         result = migrate(mod)
@@ -1059,7 +1059,7 @@ INFO | [ConfigMigration] ":memory:" example_mod v0 -> v1
         write_mod()
         write_row('Main', 'StopCondition', {'RunCount': 'many'})
         use_chain(monkeypatch, mod, {
-            1: step('update_nothing', {'Main_StopCondition': ('Main', 'StopCondition')}),
+            1: step('migrate_nothing', {'Main_StopCondition': ('Main', 'StopCondition')}),
         })
 
         with logger.mock_capture_writer() as capture:
@@ -1080,7 +1080,7 @@ INFO | [ConfigMigration] ":memory:" example_mod v0 -> v1
         write_mod()
         write_row('OpsiGeneral', 'OpsiGeneral', {'OilLimit': 1000})
         use_chain(monkeypatch, mod, {
-            1: step('update_oil', {'OpsiGeneral_OpsiGeneral': ('OpsiGeneral', 'OpsiGeneral')},
+            1: step('migrate_oil', {'OpsiGeneral_OpsiGeneral': ('OpsiGeneral', 'OpsiGeneral')},
                     "OpsiGeneral_OpsiGeneral['OilLimit'] = 0"),
         })
 
@@ -1088,7 +1088,7 @@ INFO | [ConfigMigration] ":memory:" example_mod v0 -> v1
             result = migrate(mod)
 
         assert capture.concat() == """\
-INFO | [ConfigMigration] ":memory:" example_mod v1 update_oil: set OpsiGeneral.OpsiGeneral.OilLimit=0
+INFO | [ConfigMigration] ":memory:" example_mod v1 migrate_oil: set OpsiGeneral.OpsiGeneral.OilLimit=0
 WARNING | Config data inconsistent at ":memory:" OpsiGeneral.OpsiGeneral: Expected `int` >= 500 - at `$.OilLimit`
 INFO | [ConfigMigration] ":memory:" example_mod v0 -> v1
 """
@@ -1106,7 +1106,7 @@ class TestTransaction:
         write_mod()
         write_row('Main', 'Emotion', {'Mode': 'ignore'})
         use_chain(monkeypatch, mod, {
-            1: step('update_mode', {'Main_Emotion': ('Main', 'Emotion')},
+            1: step('migrate_mode', {'Main_Emotion': ('Main', 'Emotion')},
                     "Main_Emotion['Mode'] = 'calculate_ignore'"),
         })
 
@@ -1130,7 +1130,7 @@ class TestTransaction:
         write_mod()
         write_row('Main', 'Emotion', {'Mode': 'ignore'})
         events = use_chain(monkeypatch, mod, {
-            1: step('update_mode', {'Main_Emotion': ('Main', 'Emotion')},
+            1: step('migrate_mode', {'Main_Emotion': ('Main', 'Emotion')},
                     "Main_Emotion['Mode'] = 'calculate_ignore'"),
         })
         original = AlasioTable.exclusive_transaction
@@ -1149,7 +1149,7 @@ class TestTransaction:
         write_row('Main', 'Emotion', {'Mode': 'ignore'})
         write_row('Main', 'Submarine', {'Fleet': 2})
         use_chain(monkeypatch, mod, {
-            1: step('update_both',
+            1: step('migrate_both',
                     {'Main_Emotion': ('Main', 'Emotion'), 'Main_Submarine': ('Main', 'Submarine')},
                     "Main_Emotion['Mode'] = 'calculate_ignore'",
                     "Main_Submarine['Mode'] = 'hunt_only'"),
@@ -1190,11 +1190,11 @@ class TestTransaction:
         write_mod()
         write_row('Main', 'Emotion', {'Mode': 'ignore'})
         events = []
-        source = update_source('update_step', {'Main_Emotion': ('Main', 'Emotion')},
+        source = migrate_source('migrate_step', {'Main_Emotion': ('Main', 'Emotion')},
                                ["events.append('step')", "Main_Emotion['Mode'] = 'calculate_ignore'"])
         use_chain(monkeypatch, mod, {
-            1: (source, [('update_step', {'Main_Emotion': ('Main', 'Emotion')})]),
-            2: (source, [('update_step', {'Main_Emotion': ('Main', 'Emotion')})]),
+            1: (source, [('migrate_step', {'Main_Emotion': ('Main', 'Emotion')})]),
+            2: (source, [('migrate_step', {'Main_Emotion': ('Main', 'Emotion')})]),
         }, context={'events': events})
         original = AlasioTable.upsert_row
 
@@ -1220,7 +1220,7 @@ class TestOwnership:
             result = migrate(mod)
 
         assert capture.concat() == """\
-INFO | [ConfigMigration] ":memory:" example_mod v1 update: set Main.Emotion.Mode='calculate_ignore'
+INFO | [ConfigMigration] ":memory:" example_mod v1 migrate: set Main.Emotion.Mode='calculate_ignore'
 INFO | [ConfigMigration] ":memory:" example_mod v0 -> v3
 """
         assert result.status == 'migrated'
@@ -1261,7 +1261,7 @@ WARNING | [ConfigMigration] ":memory:" is left as it is: its version record belo
         write_version(0)
         write_row('Main', 'Emotion', {'Mode': 'ignore'})
         use_chain(monkeypatch, mod, {
-            1: step('update_mode', {'Main_Emotion': ('Main', 'Emotion')},
+            1: step('migrate_mode', {'Main_Emotion': ('Main', 'Emotion')},
                     "Main_Emotion['Mode'] = 'calculate_ignore'"),
         })
 
@@ -1274,7 +1274,7 @@ WARNING | [ConfigMigration] ":memory:" is left as it is: its version record belo
         write_version(0, mod='')
         write_row('Main', 'Emotion', {'Mode': 'ignore'})
         use_chain(monkeypatch, mod, {
-            1: step('update_mode', {'Main_Emotion': ('Main', 'Emotion')},
+            1: step('migrate_mode', {'Main_Emotion': ('Main', 'Emotion')},
                     "Main_Emotion['Mode'] = 'calculate_ignore'"),
         })
 
@@ -1297,7 +1297,7 @@ class TestOldConfig:
             result = migrate(mod)
 
         assert capture.concat() == """\
-INFO | [ConfigMigration] ":memory:" example_mod v1 update: set Main.Emotion.Mode='calculate_ignore'
+INFO | [ConfigMigration] ":memory:" example_mod v1 migrate: set Main.Emotion.Mode='calculate_ignore'
 INFO | [ConfigMigration] ":memory:" example_mod v0 -> v3
 """
         assert result.status == 'migrated'
@@ -1375,7 +1375,7 @@ class TestMigrateConfig:
             def __init__(self, *args, **kwargs):
                 raise OSError('the database is gone')
 
-        monkeypatch.setattr('alasio.config.update.runner.ConfigMigrator', BrokenMigrator)
+        monkeypatch.setattr('alasio.config.migrate.runner.ConfigMigrator', BrokenMigrator)
 
         with logger.mock_capture_writer() as capture:
             result = migrate_config(mod, MEMORY)

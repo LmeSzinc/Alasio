@@ -1,9 +1,9 @@
 """
-Tests of the update script loader of a mod, ModBase.get_update_module().
+Tests of the migration script loader of a mod, ModBase.get_migrate_module().
 
-A version file of the config update chain lives in the config folder of the mod,
-next to the model files. The loader follows the role of the process, the same
-way the model loader does:
+A version file of the config migration chain lives in the config folder of the
+mod, next to the model files. The loader follows the role of the process, the
+same way the model loader does:
 
 - a worker imports the file through the package of the mod, so a helper or a
   constant the script reads is the one the rest of the mod uses;
@@ -24,8 +24,8 @@ from alasio.config.entry.mod_entry import ModEntry, ModEntryModel
 from alasio.ext import env
 from alasio.ext.path import PathStr
 
-VERSION_FILE = '_update/v1.py'
-MODULE_NAME = 'module.config._update.v1'
+VERSION_FILE = '_migrate/v1.py'
+MODULE_NAME = 'module.config._migrate.v1'
 MOD_ROOT = os.path.abspath('ExampleMod')
 
 
@@ -81,16 +81,16 @@ class TestWorkerRole:
     def test_is_the_module_of_the_package(self, monkeypatch, worker_package):
         """The module is the one the package import gives, not a second copy."""
         monkeypatch.setattr(env, 'PROCESS_ROLE', 'worker')
-        module = make_mod().get_update_module(VERSION_FILE)
+        module = make_mod().get_migrate_module(VERSION_FILE)
         assert module is importlib.import_module(MODULE_NAME)
-        assert callable(module.update)
+        assert callable(module.migrate)
 
-    def test_the_function_updates_a_row(self, monkeypatch, worker_package):
+    def test_the_function_migrates_a_row(self, monkeypatch, worker_package):
         """The loaded file is the shipped version file of the mod."""
         monkeypatch.setattr(env, 'PROCESS_ROLE', 'worker')
-        module = make_mod().get_update_module(VERSION_FILE)
+        module = make_mod().get_migrate_module(VERSION_FILE)
         row = {'Mode': 'ignore'}
-        module.update(row)
+        module.migrate(row)
         assert row == {'Mode': 'calculate_ignore'}
 
     def test_falls_back_to_loadpy_without_a_package(self, monkeypatch, worker_package):
@@ -98,10 +98,10 @@ class TestWorkerRole:
         monkeypatch.setattr(env, 'PROCESS_ROLE', 'worker')
         mod = make_mod()
         monkeypatch.setattr(type(mod), 'package_name', property(lambda self: ''), raising=False)
-        module = mod.get_update_module(VERSION_FILE)
+        module = mod.get_migrate_module(VERSION_FILE)
         assert MODULE_NAME not in sys.modules
         row = {'Mode': 'ignore'}
-        module.update(row)
+        module.migrate(row)
         assert row == {'Mode': 'calculate_ignore'}
 
 
@@ -114,47 +114,47 @@ class TestBackendRole:
         """The file of a mod is never imported under a package name."""
         monkeypatch.setattr(env, 'PROCESS_ROLE', 'backend')
         monkeypatch.delitem(sys.modules, MODULE_NAME, raising=False)
-        module = make_mod().get_update_module(VERSION_FILE)
+        module = make_mod().get_migrate_module(VERSION_FILE)
         assert MODULE_NAME not in sys.modules
-        assert callable(module.update)
+        assert callable(module.migrate)
 
     def test_a_file_is_loaded_once_per_process(self, monkeypatch):
         """Two configs of one mod share the module of a version file."""
         monkeypatch.setattr(env, 'PROCESS_ROLE', 'backend')
-        first = make_mod().get_update_module(VERSION_FILE)
-        second = make_mod().get_update_module(VERSION_FILE)
+        first = make_mod().get_migrate_module(VERSION_FILE)
+        second = make_mod().get_migrate_module(VERSION_FILE)
         assert first is second
 
     def test_a_missing_file_raises(self, monkeypatch):
         monkeypatch.setattr(env, 'PROCESS_ROLE', 'backend')
         with pytest.raises(ImportError):
-            make_mod().get_update_module('_update/v99.py')
+            make_mod().get_migrate_module('_migrate/v99.py')
 
     def test_a_file_that_is_not_python_raises(self, monkeypatch):
         monkeypatch.setattr(env, 'PROCESS_ROLE', 'backend')
         with pytest.raises(ImportError):
-            make_mod().get_update_module('_update/v1.txt')
+            make_mod().get_migrate_module('_migrate/v1.txt')
 
 
 class TestLibrary:
     """
-    The chain of the library lives inside its package, ``alasio/config/update``,
+    The chain of the library lives inside its package, ``alasio/config/migrate``,
     next to the code that runs it, and is loaded like a file of the library.
     """
 
-    LIBRARY_FILE = 'update/runner.py'
-    LIBRARY_MODULE = 'alasio.config.update.runner'
+    LIBRARY_FILE = 'migrate/runner.py'
+    LIBRARY_MODULE = 'alasio.config.migrate.runner'
 
     def test_a_worker_imports_it_through_the_library(self, monkeypatch):
         """The module is the one the library itself imports, not a copy"""
         monkeypatch.setattr(env, 'PROCESS_ROLE', 'worker')
-        module = make_library().get_update_module(self.LIBRARY_FILE)
+        module = make_library().get_migrate_module(self.LIBRARY_FILE)
         assert module is importlib.import_module(self.LIBRARY_MODULE)
 
     def test_the_backend_loads_it_on_its_own(self, monkeypatch):
         """Nothing of the library enters sys.modules beyond what the process has"""
         monkeypatch.setattr(env, 'PROCESS_ROLE', 'backend')
-        module = make_library().get_update_module(self.LIBRARY_FILE)
+        module = make_library().get_migrate_module(self.LIBRARY_FILE)
         assert callable(module.ConfigMigrator)
         # a separate copy of the file, the class of the process is another one
         assert module.ConfigMigrator is not importlib.import_module(self.LIBRARY_MODULE).ConfigMigrator

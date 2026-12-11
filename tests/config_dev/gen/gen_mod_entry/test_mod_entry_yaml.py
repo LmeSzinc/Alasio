@@ -163,13 +163,13 @@ class TestGenerateModEntry:
 
 class TestConfigVersions:
     """
-    The generator writes the targets of the update chains into the declaration.
+    The generator writes the targets of the migration chains into the declaration.
     """
 
     def test_the_chain_of_the_mod_is_written(self, fs):
-        """The target of the mod is the highest version file of its update folder."""
+        """The target of the mod is the highest version file of its migration folder."""
         gen = build(fs)
-        folder = gen.path_config.joinpath('_update')
+        folder = gen.path_config.joinpath('_migrate')
         fs.create_file(f'{folder}/v1.py', contents='')
         fs.create_file(f'{folder}/v2.py', contents='')
 
@@ -181,9 +181,9 @@ class TestConfigVersions:
         """The library ships the target its own version files reach."""
         gen = build(fs)
         library = '/library'
-        fs.create_file(f'{library}/alasio/config/update/v1.py', contents='')
-        fs.create_file(f'{library}/alasio/config/update/v3.py', contents='')
-        fs.create_file(f'{library}/alasio/config/update/v2.py', contents='')
+        fs.create_file(f'{library}/alasio/config/migrate/v1.py', contents='')
+        fs.create_file(f'{library}/alasio/config/migrate/v3.py', contents='')
+        fs.create_file(f'{library}/alasio/config/migrate/v2.py', contents='')
         monkeypatch.setattr(gen_mod_entry.env, 'ALASIO_ROOT', PathStr.new(library))
 
         gen.generate_mod_entry()
