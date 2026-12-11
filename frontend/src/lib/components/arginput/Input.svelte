@@ -198,7 +198,7 @@
         // dt="input" is a flat row with a bottom accent line instead of a border,
         // dt="input-line" keeps the border and takes the textarea box colors
         "peer truncate shadow-none",
-        isBox ? "bg-accent font-mono" : "border-0 bg-card p-1 px-2 dark:bg-card",
+        isBox ? "bg-accent font-mono text-xs md:text-xs" : "border-0 bg-card p-1 px-2 dark:bg-card",
         isDatetime ? "pr-12 focus-visible:pr-12" : "focus-visible:pr-6",
         isDesc ? "py-0 text-muted-foreground" : "",
         "focus-visible:shadow-none",

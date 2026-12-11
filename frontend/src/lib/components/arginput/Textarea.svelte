@@ -46,7 +46,7 @@
 <div class={cn("group relative flex w-full items-start focus-within:z-10", className)}>
   <Textarea
     class={cn(
-      "peer font-sm min-h-[80px] resize-y bg-accent font-mono shadow-none",
+      "peer min-h-[80px] resize-y bg-accent font-mono text-xs shadow-none md:text-xs",
       "focus-visible:shadow-none",
       "focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-5 focus-visible:ring-offset-background",
     )}
