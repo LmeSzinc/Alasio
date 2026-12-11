@@ -399,7 +399,7 @@ class RestartBase:
             process keeps running. A startup that handed over never sets it:
             the process is being replaced and the next one announces its own
             startup. The callers that cannot run before the configs of the
-            install are settled (the startup repair) wait on it
+            install are settled (the startup sweep) wait on it
     """
 
     def __init__(self):

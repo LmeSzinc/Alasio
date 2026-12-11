@@ -10,7 +10,7 @@ from alasio.backend.app.restart.daily import DAILY
 from alasio.backend.app.restart.restart_manager import RESTART_MANAGER
 from alasio.backend.app.restart.update_check import UPDATE_CHECK
 from alasio.backend.auth import auth
-from alasio.backend.config_repair.service import CONFIG_REPAIR
+from alasio.backend.config_sweep.service import CONFIG_SWEEP
 from alasio.backend.dev import golden_test
 from alasio.backend.dev.assets import ImageStaticFiles
 from alasio.backend.middleware.gate import DeploymentGateMiddleware
@@ -239,11 +239,11 @@ async def lifespan(app):
         # alasio.backend.pyc_warm). Best effort: the spawn costs tens of
         # milliseconds and a failure is a warning, the backend starts either way
         PYC_WARM_MANAGER.start()
-        # The repair of the stored config rows: every config of this install
+        # The sweep of the stored config rows: every config of this install
         # once, in one child process at the lowest priority. It waits for the two
         # warmups above before it spawns, so the CPU work of a fresh start is not
-        # added to theirs (see alasio.backend.config_repair.service)
-        nursery.start_soon(CONFIG_REPAIR.run)
+        # added to theirs (see alasio.backend.config_sweep.service)
+        nursery.start_soon(CONFIG_SWEEP.run)
         # daily maintenance (Deploy.Update.AutoRestartTime): the bookkeeping owns
         # the schedule task, a no-op when the config disables it or the backend
         # runs without a supervisor. The task only decides WHEN the daily action
@@ -279,9 +279,9 @@ async def lifespan(app):
     # Stop the warmup first: it is an optimization, the workers get the rest
     # of the shutdown budget
     PYC_WARM_MANAGER.close()
-    # The repair is an optimization of the read path as well: it gets the same
+    # The sweep is an optimization of the read path as well: it gets the same
     # place in the shutdown, before the workers that need the rest of the budget
-    CONFIG_REPAIR.close()
+    CONFIG_SWEEP.close()
     # Terminate all workers
     BACKEND_WORKER_MANAGER.close()
     # release db connections

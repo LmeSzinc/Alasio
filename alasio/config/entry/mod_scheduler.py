@@ -87,7 +87,7 @@ class ModScheduler(ModBase):
             for group, group_ref in task_ref.group.items():
                 yield group, group_ref
 
-    def get_repair_refs(self, raise_on_conflict=False):
+    def get_sweep_refs(self, raise_on_conflict=False):
         """
         The group references a config row is read with, keyed by storage key.
 
@@ -152,7 +152,7 @@ class ModScheduler(ModBase):
             message = _conflict_message(key, entry)
             if raise_on_conflict:
                 raise DataInconsistent(message)
-            # The row is still declared, it just is not repaired: neither model
+            # The row is still declared, it just is not swept: neither model
             # is the right one to write it with
             logger.warning(f'DataInconsistent: {message}')
         return refs

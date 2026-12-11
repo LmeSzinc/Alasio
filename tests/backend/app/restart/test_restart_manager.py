@@ -341,7 +341,7 @@ class TestStartupCompleted:
     The event the startup announces its end with.
 
     The work that must not run before the configs of the install are settled
-    waits on it (the startup repair): the event says "the startup ended and this
+    waits on it (the startup sweep): the event says "the startup ended and this
     process keeps running", so a startup that handed over never sets it.
     """
 

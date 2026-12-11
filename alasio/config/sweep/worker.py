@@ -1,7 +1,7 @@
 """
-Repair the stored rows of one config once per worker process.
+Sweep the stored rows of one config once per worker process.
 
-A worker starts a task with the values it has just read, and a repair writes
+A worker starts a task with the values it has just read, and a sweep writes
 back exactly those values: the read path replaces an argument it cannot
 validate with the model default, and a pass stores that object. The write-back
 is therefore database hygiene, not preparation of the task, and it has no
@@ -18,9 +18,9 @@ nothing a task does, and the process is not worth the extra lock on every task
 switch. The one pass covers every row of the config, not the groups of the task
 it happened to start with.
 
-The pass runs with ``compact=True``, the same repair and compaction as the
-background sweep: an older row is rewritten into the bytes this model writes at
-the first task start of the process, instead of waiting for the sweep. Writing
+The pass runs with ``compact=True``, the same validate and compact actions as
+the background sweep: an older row is rewritten into the bytes this model writes
+at the first task start of the process, instead of waiting for the sweep. Writing
 it back changes no value a reader sees, and a row that is already stored the
 way its model writes it produces no plan, so a clean config takes no lock and
 pays only one decode per row in the background. The pass never deletes: the
@@ -29,13 +29,13 @@ live row needs a full table scan, which is the sweep's job.
 """
 from threading import Lock, Thread
 
-from alasio.config.repair.core import ConfigRepair
+from alasio.config.sweep.core import ConfigSweep
 from alasio.logger import logger
 
 
-class WorkerRepair:
+class WorkerSweep:
     """
-    The repair of one config, run in a daemon thread at the first task start.
+    The sweep of one config, run in a daemon thread at the first task start.
 
     The caller hands over the snapshot of the config table it already holds, so
     the pass never queries the table to find the rows: the worker read them to
@@ -62,7 +62,7 @@ class WorkerRepair:
         """
         self.mod = mod
         self.config_name = config_name
-        # True once a pass was started: this process repairs its config once
+        # True once a pass was started: this process sweeps its config once
         self._started = False
         # The running pass, None before the first request and after it ends
         self._thread = None
@@ -72,7 +72,7 @@ class WorkerRepair:
 
     def request(self, rows):
         """
-        Repair the config from this snapshot, if this process has not done so.
+        Sweep the config from this snapshot, if this process has not done so.
 
         Returns immediately: the task starts with the values it has already
         read, and those are the values the pass would write. A request after
@@ -104,13 +104,13 @@ class WorkerRepair:
             # The caller releases the config right after the task start, which
             # clears the snapshot it handed over: the pass reads its own copy,
             # so a release can never leave it with an empty or half table.
-            # request_repair() calls this under the config lock and
+            # request_sweep() calls this under the config lock and
             # release() takes the same lock, so the copy cannot interleave with
             # a clear
             snapshot = dict(rows)
             self._thread = Thread(
                 target=self._run, args=(snapshot,),
-                name=f'ConfigRepair-{self.config_name}', daemon=True)
+                name=f'ConfigSweep-{self.config_name}', daemon=True)
             self._thread.start()
             return True
 
@@ -142,7 +142,7 @@ class WorkerRepair:
         Run the one pass, then drop the rows it was handed.
 
         A failure is logged and dropped as well: the values the task already
-        holds are the ones the pass would have written, so a repair that cannot
+        holds are the ones the pass would have written, so a sweep that cannot
         run must not take the task with it. There is no retry: the next task
         start reads the fallback value anyway.
 
@@ -150,7 +150,7 @@ class WorkerRepair:
             rows (dict[tuple[str, str], bytes]): The rows of the config table.
         """
         try:
-            self._repair(rows)
+            self._sweep(rows)
         finally:
             with self._lock:
                 # A thread object keeps the arguments it was started with, and
@@ -160,7 +160,7 @@ class WorkerRepair:
                 # goes with the thread
                 self._thread = None
 
-    def _repair(self, rows):
+    def _sweep(self, rows):
         """
         Run the pass and write its events to the log of this process.
 
@@ -168,12 +168,12 @@ class WorkerRepair:
             rows (dict[tuple[str, str], bytes]): The rows of the config table.
         """
         try:
-            repair = ConfigRepair(
+            sweep = ConfigSweep(
                 self.mod, self.config_name, clean=False, compact=True).run(rows=rows)
         except Exception as e:
-            logger.warning(f'Config data repair failed at "{self.config_name}": {e}')
+            logger.warning(f'Config data sweep failed at "{self.config_name}": {e}')
             return
         # A pass is silent: only the rows it wrote, removed or failed produce a
         # line, and each event names its own reason
-        for event in repair.events:
+        for event in sweep.events:
             event.log(self.config_name)

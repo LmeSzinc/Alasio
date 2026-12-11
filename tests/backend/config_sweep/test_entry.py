@@ -1,15 +1,15 @@
 """
-Tests of the repair process entry, see alasio/backend/config_repair/entry.py.
+Tests of the sweep process entry, see alasio/backend/config_sweep/entry.py.
 
-The entry prepares the process the repair runs in -- its root, its role, its
-logger -- and hands over to the repair runtime. What a run does and what the pipe
-carries is the business of alasio.backend.config_repair.runner, tested there.
+The entry prepares the process the sweep runs in -- its root, its role, its
+logger -- and hands over to the sweep runtime. What a run does and what the pipe
+carries is the business of alasio.backend.config_sweep.runner, tested there.
 """
 import ast
 
 import pytest
 
-from alasio.backend.config_repair import entry as entry_module, runner as runner_module
+from alasio.backend.config_sweep import entry as entry_module, runner as runner_module
 from alasio.ext import env
 from alasio.logger import logger
 from alasio.logger.writer import PseudoStream
@@ -44,7 +44,7 @@ def restore():
 @pytest.fixture
 def runner(monkeypatch):
     """
-    Stand in for the repair runtime, recording what the entry handed over.
+    Stand in for the sweep runtime, recording what the entry handed over.
 
     Returns:
         list: One (jobs, conn) pair per call of main()
@@ -60,14 +60,14 @@ def runner(monkeypatch):
 
 def call_entry(conn, job_names=('a',), project_root='/the/root'):
     """
-    Run the repair entry the way the manager spawns it.
+    Run the sweep entry the way the manager spawns it.
 
     Args:
         conn (FakeConn): The parent end of the pipe
         job_names (tuple[str, ...]): Config names of the run
         project_root (str): Project root the manager passes
     """
-    return entry_module.config_repair_entry(job_names, conn, project_root)
+    return entry_module.config_sweep_entry(job_names, conn, project_root)
 
 
 class TestProcessBoundary:
@@ -91,7 +91,7 @@ class TestProcessBoundary:
 
 class TestEntry:
     """
-    Tests of config_repair_entry().
+    Tests of config_sweep_entry().
     """
 
     def test_sets_the_root_and_the_role(self, restore, runner):

@@ -1,9 +1,9 @@
 """
-Tests of the whole repair chain on the shipped mod, run on CI.
+Tests of the whole sweep chain on the shipped mod, run on CI.
 
 The rest of the suite stands in for one end of the chain or the other: the
 manager tests replace the spawn target, and the runner tests stub the loader.
-Here the chain runs as it does in production -- the manager spawns the repair
+Here the chain runs as it does in production -- the manager spawns the sweep
 entry, the entry prepares a second interpreter and imports the runtime, the
 pass reads the real indexes and model files, writes the config on the real
 disk, and the parent replays the result that comes back through the pipe.
@@ -23,7 +23,7 @@ database to the real disk, the parts the rest of the suite deliberately keeps
 away from a developer machine.
 
 The rows of the config are named after groups the real task index declares, so a
-broken index, a missing model file or a change of the repair chain fails here
+broken index, a missing model file or a change of the sweep chain fails here
 even though every stubbed test still passes.
 """
 import os
@@ -32,7 +32,7 @@ import sqlite3
 import msgspec
 import pytest
 
-from alasio.backend.config_repair.manager import REPAIR_NAME, ConfigRepairManager
+from alasio.backend.config_sweep.manager import SWEEP_NAME, ConfigSweepManager
 from alasio.config.table.config import AlasioConfigTable
 from alasio.config.table.key import AlasioKeyTable
 from alasio.ext import env
@@ -49,7 +49,7 @@ pytestmark = [
 
 # Name of the folder of the mod of the repository, next to the project root
 EXAMPLE_MOD_FOLDER = 'ExampleMod'
-# Name the mod declares, i.e. the name a repair result carries
+# Name the mod declares, i.e. the name a sweep result carries
 EXAMPLE_MOD_NAME = 'example_mod'
 
 # The empty map: what a group reset writes and what a reader uses for a row that
@@ -185,19 +185,19 @@ def wait_for_end(manager, timeout=60):
     stopped event of the entry is set by every state an entry stops in, so a
     child that crashed ends the wait at once instead of running the budget out.
 
-    The budget covers the first import of the repair runtime in a fresh
+    The budget covers the first import of the sweep runtime in a fresh
     interpreter, which is what a spawn child pays and the test process does not.
 
     Args:
-        manager (ConfigRepairManager): The manager of the test
+        manager (ConfigSweepManager): The manager of the test
         timeout (float): Seconds to wait for the run to end
 
     Returns:
         str: '' when the child stopped cleanly, and the state it is still in
             when the wait ran out
     """
-    manager.worker_wait_stopped(REPAIR_NAME, timeout)
-    state = manager.state.get(REPAIR_NAME, None)
+    manager.worker_wait_stopped(SWEEP_NAME, timeout)
+    state = manager.state.get(SWEEP_NAME, None)
     if state is None or state.state == 'idle':
         return ''
     return state.state
@@ -209,10 +209,10 @@ def manager():
     A fresh manager, closed on the way out.
 
     Yields:
-        ConfigRepairManager: The manager of the test
+        ConfigSweepManager: The manager of the test
     """
-    ConfigRepairManager.singleton_clear()
-    mgr = ConfigRepairManager()
+    ConfigSweepManager.singleton_clear()
+    mgr = ConfigSweepManager()
     yield mgr
     mgr.close()
 
@@ -231,29 +231,29 @@ def capture():
 
 class TestExampleModInstall:
     """
-    The repair child, the shipped mod and a config file, all on the real disk.
+    The sweep child, the shipped mod and a config file, all on the real disk.
     """
 
-    def test_the_child_repairs_the_shipped_mod_under_the_root_it_was_handed(
+    def test_the_child_sweeps_the_shipped_mod_under_the_root_it_was_handed(
             self, manager, capture, monkeypatch):
-        """The rows of the config are repaired by the models of ExampleMod."""
+        """The rows of the config are validated by the models of ExampleMod."""
         # The child is a second interpreter and it loads the model files of the
         # checkout: the flag keeps it from dropping bytecode caches next to
         # them, so the mod is only ever read
         monkeypatch.setenv('PYTHONDONTWRITEBYTECODE', '1')
-        config_name = f'repair_real_{os.getpid()}'
+        config_name = f'sweep_real_{os.getpid()}'
         try:
             db_file = make_config(config_name)
             mod_tree = env.ALASIO_ROOT.joinpath(f'{EXAMPLE_MOD_FOLDER}/module/config')
             before = snapshot_tree(mod_tree)
 
-            started, reason = manager.repair_start((config_name,), project_root=str(env.ALASIO_ROOT))
+            started, reason = manager.sweep_start((config_name,), project_root=str(env.ALASIO_ROOT))
             assert (started, reason) == (True, 'Success')
             assert wait_for_end(manager) == '', capture.concat()
 
             result, = manager.take_results()
             assert (result.config, result.mod, result.error) == (config_name, EXAMPLE_MOD_NAME, '')
-            assert (result.scanned, result.checked, result.repaired, result.compacted,
+            assert (result.scanned, result.checked, result.validated, result.compacted,
                     result.removed, result.failed, result.skipped) == (4, 3, 1, 1, 1, 0, 0)
 
             # One event per row that was written, removed or failed, in table order
@@ -281,12 +281,12 @@ class TestExampleModInstall:
 
             lines = capture.concat()
             assert lines == f"""\
-INFO | [ConfigRepair] Starting repair: 1 configs
-WARNING | Config data repaired at "{config_name}" RestartDevice.Scheduler: MessagePack data is malformed: trailing characters (byte 1)
+INFO | [ConfigSweep] Starting sweep: 1 configs
+WARNING | Config data validated at "{config_name}" RestartDevice.Scheduler: MessagePack data is malformed: trailing characters (byte 1)
 INFO | Config data compacted at "{config_name}" Alas.Game
 INFO | Config data removed at "{config_name}" NoSuchTask.NoSuchGroup
-INFO | [ConfigRepair] "{config_name}" (mod="{EXAMPLE_MOD_NAME}"): rows=4 checked=3 repaired=1 compacted=1 removed=1 skipped=0 failed=0 {result.seconds:.2f}s
-INFO | [WorkerManager] Worker stopped: config_repair, exitcode=0
+INFO | [ConfigSweep] "{config_name}" (mod="{EXAMPLE_MOD_NAME}"): rows=4 checked=3 validated=1 compacted=1 removed=1 skipped=0 failed=0 {result.seconds:.2f}s
+INFO | [WorkerManager] Worker stopped: config_sweep, exitcode=0
 """
 
             # The pass only read the mod: no model file rewritten there, and no

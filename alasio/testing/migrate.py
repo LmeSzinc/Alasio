@@ -63,7 +63,7 @@ from msgspecerror import convert_with_default, load_msgpack_with_default
 from alasio.config.entry.mod import Mod
 from alasio.config.entry.mod_entry import ModEntry, ModEntryError
 from alasio.config.migrate.runner import ConfigMigrator
-from alasio.config.repair.core import ConfigRepair
+from alasio.config.sweep.core import ConfigSweep
 from alasio.config.table.config import AlasioConfigTable, ConfigRow
 from alasio.config.table.key import AlasioKeyTable, ConfigVersion
 from alasio.config_dev.migrate.discover import discover_versions
@@ -247,7 +247,7 @@ class MigrateReport:
 
     The report is built from the rows and the version record read after the
     run, so it does not hold a connection and survives the drop of the memory
-    database. ``repair`` is the one pass of ``ConfigRepair`` the tool ran over
+    database. ``sweep`` is the one pass of ``ConfigSweep`` the tool ran over
     the snapshot after it was taken: the scan may write and delete rows, and
     the report describes the output of the migration, not of the scan.
 
@@ -268,7 +268,7 @@ class MigrateReport:
             key mapped to None is declared by the chain but the task index of
             the mod no longer holds a group for it: a release removed it, and
             its row is a leftover
-        repair (ConfigRepair): The scan of the snapshot
+        sweep (ConfigSweep): The scan of the snapshot
     """
 
     def __init__(self, mod, result, stages, capture, record, rows, models):
@@ -289,7 +289,7 @@ class MigrateReport:
         self.record = record
         self.rows = rows
         self.models = dict(models)
-        self.repair = None
+        self.sweep = None
         # Set by Migrate.run(), read by the assertions of the run
         self._observer = None
 
@@ -410,33 +410,33 @@ class MigrateReport:
         A row the migration owns is one a version of this run declares and the
         task index still holds a group for, both of which are on ``models``: a
         key mapped to None is a row no model owns, and it is not a migration
-        failure that the repair scan deletes it as a leftover.
+        failure that the sweep scan deletes it as a leftover.
 
-        The check is the one of the repair scan, not a second opinion: a row the
-        scan could not repair, and a row it repaired from a value the model
-        rejected, are failures when the chain declared that row. A repaired row
-        the chain does not declare is old user data the runtime repair owns; the
-        full counts and events stay on ``repair``, so a caller that wants the
-        whole config clean can assert ``report.repair.repaired == 0`` itself.
+        The check is the one of the sweep scan, not a second opinion: a row the
+        scan could not write, and a row it wrote because the model rejected its
+        value, are failures when the chain declared that row. A rewritten row the
+        chain does not declare is old user data the runtime sweep owns; the full
+        counts and events stay on ``sweep``, so a caller that wants the whole
+        config clean can assert ``report.sweep.validated == 0`` itself.
 
         Raises:
-            MigrateFailure: A row could not be repaired, or a declared row held
+            MigrateFailure: A row could not be written, or a declared row held
                 a value the model rejects
         """
-        repair = self.repair
-        if repair is None:
-            raise MigrateFailure(f'{self._mod.name}: the report holds no repair scan')
-        if repair.failed:
+        sweep = self.sweep
+        if sweep is None:
+            raise MigrateFailure(f'{self._mod.name}: the report holds no sweep scan')
+        if sweep.failed:
             rows = ', '.join(
                 f'{event.task}.{event.group}'
-                for event in repair.events
+                for event in sweep.events
                 if event.new is None and not event.removed)
             raise MigrateFailure(
-                f'{self._mod.name}: the repair scan failed on {repair.failed} row(s): {rows}')
+                f'{self._mod.name}: the sweep scan failed on {sweep.failed} row(s): {rows}')
         touched = [
             event
-            for event in repair.events
-            if event.new is not None and event.is_repair
+            for event in sweep.events
+            if event.new is not None and event.is_validation
             and self.models.get((event.task, event.group)) is not None
         ]
         if touched:
@@ -604,7 +604,7 @@ class Migrate:
         check_warnings is False); every declared row survives one store after
         every version; the chain reached the target (unless allow_incomplete);
         the version record agrees with the result and with the mod; and the
-        repair scan finds no row the migration broke.
+        sweep scan finds no row the migration broke.
 
         Args:
             check_warnings (bool): Fail on any log entry at WARNING or above.
@@ -677,7 +677,7 @@ class Migrate:
             report._observer = observer
             # The scan runs after the snapshot: what it writes and deletes does
             # not reach the report, which describes the output of the chain
-            report.repair = ConfigRepair(self.mod, MEMORY, clean=True, compact=False).run()
+            report.sweep = ConfigSweep(self.mod, MEMORY, clean=True, compact=False).run()
         finally:
             SQLITE_POOL.delete_file(MEMORY)
 

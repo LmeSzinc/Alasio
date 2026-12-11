@@ -121,7 +121,7 @@ INFO | [ConfigMigration] ":memory:" example_mod v0 -> v3
             config = config_cls(':memory:', task='Main')
 
         assert capture.concat() == """\
-WARNING | Loading config=":memory:" mod="other_mod" as mod="example_mod", maybe wrong config? Config data repair is skipped for it.
+WARNING | Loading config=":memory:" mod="other_mod" as mod="example_mod", maybe wrong config? Config data sweep is skipped for it.
 """
         assert read_version() is None
         assert row_value('Main', 'Emotion') == {'Mode': 'ignore'}

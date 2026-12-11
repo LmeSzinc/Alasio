@@ -1,8 +1,8 @@
 """
-Tests of the startup repair service, see alasio/backend/config_repair/service.py.
+Tests of the startup sweep service, see alasio/backend/config_sweep/service.py.
 
 The service is the policy of the run: when it starts, which configs it hands to
-the child, and what it does when the child never arrives. The repair itself is not
+the child, and what it does when the child never arrives. The sweep itself is not
 here, so a stand-in manager and a stand-in scan are enough to state that policy.
 """
 import pytest
@@ -10,10 +10,10 @@ import trio
 
 from alasio.backend.app.restart.restart_flow import FlowStartup
 from alasio.backend.app.restart.restart_manager import RESTART_MANAGER
-from alasio.backend.config_repair import service as service_module
-from alasio.backend.config_repair.manager import CONFIG_REPAIR_MANAGER
-from alasio.backend.config_repair.service import CONFIG_REPAIR, ConfigRepairService
-from alasio.config.repair.model import ConfigRepairResult
+from alasio.backend.config_sweep import service as service_module
+from alasio.backend.config_sweep.manager import CONFIG_SWEEP_MANAGER
+from alasio.backend.config_sweep.service import CONFIG_SWEEP, ConfigSweepService
+from alasio.config.sweep.model import ConfigSweepResult
 from alasio.ext.path import PathStr
 from alasio.logger import logger
 
@@ -30,8 +30,8 @@ class FakeManager:
         jobs (tuple[str, ...]): Jobs the service handed over
         force_killed (bool): Whether the service killed the child
         close_calls (int): How many times the service closed the child
-        started (tuple[bool, str]): What repair_start answers
-        raises (Exception | None): Raised by repair_start instead
+        started (tuple[bool, str]): What sweep_start answers
+        raises (Exception | None): Raised by sweep_start instead
         finished (bool): Whether the child ended in time
         finished_after (int | None): When set, the run ends on the nth wait
             instead of at once
@@ -39,7 +39,7 @@ class FakeManager:
             one per call; the script replaces finished / finished_after
         waits (list[float]): The timeouts the service waited with, in order
         seen (list[int]): The count each wait was told the caller had seen
-        results (list[ConfigRepairResult]): What take_results answers
+        results (list[ConfigSweepResult]): What take_results answers
     """
 
     def __init__(self, started=(True, 'Success'), finished=True, results=(), raises=None,
@@ -57,7 +57,7 @@ class FakeManager:
         self.force_killed = False
         self.close_calls = 0
 
-    def repair_start(self, jobs, project_root=''):
+    def sweep_start(self, jobs, project_root=''):
         """
         Args:
             jobs (tuple[str, ...]): Config names of the run
@@ -98,7 +98,7 @@ class FakeManager:
     def take_results(self):
         """
         Returns:
-            list[ConfigRepairResult]: What the test decided the run answered
+            list[ConfigSweepResult]: What the test decided the run answered
         """
         return list(self.results)
 
@@ -119,13 +119,13 @@ def configs(monkeypatch):
         async def _configs(self):
             return tuple(names)
 
-        monkeypatch.setattr(ConfigRepairService, '_configs', _configs)
+        monkeypatch.setattr(ConfigSweepService, '_configs', _configs)
 
     return answer
 
 
 class TestConfigs:
-    """The configs a run repairs are the ones the backend scanned"""
+    """The configs a run sweeps are the ones the backend scanned"""
 
     @pytest.mark.trio
     async def test_the_scan_is_refreshed_and_read(self, monkeypatch):
@@ -133,7 +133,7 @@ class TestConfigs:
         seen = []
         monkeypatch.setattr(
             service_module, 'ConfigScanSource', lambda: _Scan(['a', 'b'], seen))
-        assert await ConfigRepairService(FakeManager())._configs() == ('a', 'b')
+        assert await ConfigSweepService(FakeManager())._configs() == ('a', 'b')
         # The refresh reuses a scan younger than its freshness window
         assert seen == ['reinit']
 
@@ -142,28 +142,28 @@ class TestRunOnce:
     """One pass of the service over the configs of the install"""
 
     @pytest.mark.trio
-    async def test_a_config_that_was_repaired(self, configs, frozen_clock):
+    async def test_a_config_that_was_validated(self, configs, frozen_clock):
         """The configs go to the child in one job each, and the run is summed.
 
         The summary line carries the elapsed of the run, which the service reads
         off the wall clock, so the clock is frozen for it: the assertion is the
         whole line, and a real clock would put the speed of the runner in it.
         How `log_finished()` renders an elapsed is tested in
-        tests/config/repair/test_model.py.
+        tests/config/sweep/test_model.py.
         """
         configs(['a', 'b'])
         manager = FakeManager(results=[
-            ConfigRepairResult(config='a', scanned=2, checked=2, repaired=1),
-            ConfigRepairResult(config='b', scanned=1, checked=1),
+            ConfigSweepResult(config='a', scanned=2, checked=2, validated=1),
+            ConfigSweepResult(config='b', scanned=1, checked=1),
         ])
-        service = ConfigRepairService(manager)
+        service = ConfigSweepService(manager)
         with logger.mock_capture_writer() as capture:
             await service.run_once()
         assert manager.jobs == ('a', 'b')
         # The per-config line arrives with the result, the summary when the
         # child ended: the total here is what the results said
         assert capture.concat() == """\
-INFO | [ConfigRepair] Finished: configs=2 rows=3 repaired=1 compacted=0 removed=0 skipped=0 failed=0 0.00s
+INFO | [ConfigSweep] Finished: configs=2 rows=3 validated=1 compacted=0 removed=0 skipped=0 failed=0 0.00s
 """
 
     @pytest.mark.trio
@@ -173,20 +173,20 @@ INFO | [ConfigRepair] Finished: configs=2 rows=3 repaired=1 compacted=0 removed=
         monkeypatch.setattr(service_module.env, 'PROJECT_ROOT', root)
         configs(['a'])
         manager = FakeManager()
-        await ConfigRepairService(manager).run_once()
+        await ConfigSweepService(manager).run_once()
         assert manager.project_root == str(root)
 
     @pytest.mark.trio
-    async def test_nothing_to_repair(self, configs):
+    async def test_nothing_to_sweep(self, configs):
         """No config means no child at all."""
         configs([])
         manager = FakeManager()
-        service = ConfigRepairService(manager)
+        service = ConfigSweepService(manager)
         with logger.mock_capture_writer() as capture:
             await service.run_once()
         assert manager.jobs is None
         assert capture.concat() == """\
-INFO | [ConfigRepair] No config to repair
+INFO | [ConfigSweep] No config to sweep
 """
 
     @pytest.mark.trio
@@ -194,11 +194,11 @@ INFO | [ConfigRepair] No config to repair
         """A backend that is restarting says so, and claims no summary."""
         configs(['a'])
         manager = FakeManager(started=(False, 'backend is restarting'))
-        service = ConfigRepairService(manager)
+        service = ConfigSweepService(manager)
         with logger.mock_capture_writer() as capture:
             await service.run_once()
         assert capture.concat() == """\
-INFO | [ConfigRepair] Skip this run: backend is restarting
+INFO | [ConfigSweep] Skip this run: backend is restarting
 """
 
     @pytest.mark.trio
@@ -206,11 +206,11 @@ INFO | [ConfigRepair] Skip this run: backend is restarting
         """A child that could not be created is a warning, not a failed run."""
         configs(['a'])
         manager = FakeManager(raises=OSError('cannot create process'))
-        service = ConfigRepairService(manager)
+        service = ConfigSweepService(manager)
         with logger.mock_capture_writer() as capture:
             await service.run_once()
         assert capture.concat() == """\
-WARNING | [ConfigRepair] Failed to start: cannot create process
+WARNING | [ConfigSweep] Failed to start: cannot create process
 """
 
     @pytest.mark.trio
@@ -219,15 +219,15 @@ WARNING | [ConfigRepair] Failed to start: cannot create process
         before is still the outcome of the run"""
         configs(['a', 'b'])
         manager = FakeManager(finished=False, results=[
-            ConfigRepairResult(config='a', scanned=1)])
-        service = ConfigRepairService(manager)
+            ConfigSweepResult(config='a', scanned=1)])
+        service = ConfigSweepService(manager)
         with logger.mock_capture_writer() as capture:
             await service.run_once()
         assert manager.force_killed is True
         assert capture.concat() == """\
-WARNING | [ConfigRepair] No result for 30s, killed
-WARNING | [ConfigRepair] Process ended without a result for 1 of 2 configs
-INFO | [ConfigRepair] Finished: configs=1 rows=1 repaired=0 compacted=0 removed=0 skipped=0 failed=0 0.00s
+WARNING | [ConfigSweep] No result for 30s, killed
+WARNING | [ConfigSweep] Process ended without a result for 1 of 2 configs
+INFO | [ConfigSweep] Finished: configs=1 rows=1 validated=0 compacted=0 removed=0 skipped=0 failed=0 0.00s
 """
 
     @pytest.mark.trio
@@ -236,15 +236,15 @@ INFO | [ConfigRepair] Finished: configs=1 rows=1 repaired=0 compacted=0 removed=
         configs(['a'])
         manager = FakeManager(finished=False)
         with logger.mock_capture_writer() as capture:
-            await ConfigRepairService(manager).run_once()
+            await ConfigSweepService(manager).run_once()
         # One blocking wait of the whole budget: the wait ends on the silence
         # itself, so there is nothing to look at in between
         assert (manager.force_killed, manager.waits) == (True, [30.0])
         assert manager.seen == [0]
         assert capture.concat() == """\
-WARNING | [ConfigRepair] No result for 30s, killed
-WARNING | [ConfigRepair] Process ended without a result for 1 of 1 configs
-INFO | [ConfigRepair] Finished: configs=0 rows=0 repaired=0 compacted=0 removed=0 skipped=0 failed=0 0.00s
+WARNING | [ConfigSweep] No result for 30s, killed
+WARNING | [ConfigSweep] Process ended without a result for 1 of 1 configs
+INFO | [ConfigSweep] Finished: configs=0 rows=0 validated=0 compacted=0 removed=0 skipped=0 failed=0 0.00s
 """
 
     @pytest.mark.trio
@@ -259,22 +259,22 @@ INFO | [ConfigRepair] Finished: configs=0 rows=0 repaired=0 compacted=0 removed=
         manager = FakeManager(
             replies=[(1, False), (2, False), (2, True)],
             results=[
-                ConfigRepairResult(config='a', scanned=1),
-                ConfigRepairResult(config='b', scanned=1),
+                ConfigSweepResult(config='a', scanned=1),
+                ConfigSweepResult(config='b', scanned=1),
             ])
         with logger.mock_capture_writer() as capture:
-            await ConfigRepairService(manager).run_once()
+            await ConfigSweepService(manager).run_once()
         assert manager.force_killed is False
         # Every wait is the whole budget, and each asks about the last result
         assert manager.waits == [30.0, 30.0, 30.0]
         assert manager.seen == [0, 1, 2]
         assert capture.concat() == """\
-INFO | [ConfigRepair] Finished: configs=2 rows=2 repaired=0 compacted=0 removed=0 skipped=0 failed=0 0.00s
+INFO | [ConfigSweep] Finished: configs=2 rows=2 validated=0 compacted=0 removed=0 skipped=0 failed=0 0.00s
 """
 
 
 class TestWaitIdle:
-    """The repair yields the CPU of a fresh start to the startup work"""
+    """The sweep yields the CPU of a fresh start to the startup work"""
 
     @pytest.mark.trio
     async def test_waits_for_the_warmups(self, monkeypatch):
@@ -284,7 +284,7 @@ class TestWaitIdle:
         monkeypatch.setattr(service_module, 'PYC_WARM_MANAGER', warmup)
         monkeypatch.setattr(service_module, 'MOD_PRELOAD', _Preload(seen))
         with logger.mock_capture_writer() as capture:
-            await ConfigRepairService(FakeManager())._wait_idle()
+            await ConfigSweepService(FakeManager())._wait_idle()
         assert capture.concat() == ''
         # The warmup is waited for without a deadline: it is the heaviest thing
         # a fresh start does
@@ -293,13 +293,13 @@ class TestWaitIdle:
 
     @pytest.mark.trio
     async def test_the_preload_has_a_ceiling(self, monkeypatch, autojump_clock):
-        """A warmup of the models that is stuck must not hold the repair forever"""
+        """A warmup of the models that is stuck must not hold the sweep forever"""
         monkeypatch.setattr(service_module, 'PYC_WARM_MANAGER', _WarmUp())
         monkeypatch.setattr(service_module, 'MOD_PRELOAD', _Preload([], hang=True))
         started = service_module.trio.current_time()
         # Returns instead of hanging, and says nothing: the timeout is not a fault
         with logger.mock_capture_writer() as capture:
-            await ConfigRepairService(FakeManager())._wait_idle()
+            await ConfigSweepService(FakeManager())._wait_idle()
         assert capture.concat() == ''
         # The ceiling of that wait is written where the wait is made
         assert service_module.trio.current_time() - started == 30
@@ -310,7 +310,7 @@ class TestRun:
 
     @pytest.mark.trio
     async def test_the_startup_work_is_waited_for_first(self, monkeypatch):
-        """The repair must not compete with the warmups of a fresh start."""
+        """The sweep must not compete with the warmups of a fresh start."""
         order = []
 
         async def wait_idle(self):
@@ -322,10 +322,10 @@ class TestRun:
         async def run_once(self):
             order.append('run')
 
-        monkeypatch.setattr(ConfigRepairService, '_wait_idle', wait_idle)
-        monkeypatch.setattr(ConfigRepairService, '_wait_startup', wait_startup)
-        monkeypatch.setattr(ConfigRepairService, 'run_once', run_once)
-        await ConfigRepairService(FakeManager()).run()
+        monkeypatch.setattr(ConfigSweepService, '_wait_idle', wait_idle)
+        monkeypatch.setattr(ConfigSweepService, '_wait_startup', wait_startup)
+        monkeypatch.setattr(ConfigSweepService, 'run_once', run_once)
+        await ConfigSweepService(FakeManager()).run()
         assert order == ['idle', 'startup', 'run']
 
     @pytest.mark.trio
@@ -334,21 +334,21 @@ class TestRun:
         async def breaking(self):
             raise RuntimeError('boom')
 
-        monkeypatch.setattr(ConfigRepairService, '_wait_idle', breaking)
+        monkeypatch.setattr(ConfigSweepService, '_wait_idle', breaking)
         with logger.mock_capture_writer() as capture:
-            await ConfigRepairService(FakeManager()).run()
+            await ConfigSweepService(FakeManager()).run()
         lines = capture.concat().splitlines()
-        assert lines[0] == 'WARNING | [ConfigRepair] Run failed: boom'
-        # The traceback follows, and a repair that failed leaves the configs as
+        assert lines[0] == 'WARNING | [ConfigSweep] Run failed: boom'
+        # The traceback follows, and a sweep that failed leaves the configs as
         # they were
         assert len(lines) > 1
 
 
 class TestWaitStartup:
-    """The repair follows the startup flow, the update check included"""
+    """The sweep follows the startup flow, the update check included"""
 
     @pytest.mark.trio
-    async def test_the_startup_event_wakes_the_repair(self, autojump_clock):
+    async def test_the_startup_event_wakes_the_sweep(self, autojump_clock):
         """The wait ends on the event of the startup, not on a timer."""
         async def finish():
             await trio.sleep(5)
@@ -357,14 +357,14 @@ class TestWaitStartup:
         async with trio.open_nursery() as nursery:
             nursery.start_soon(finish)
             started = trio.current_time()
-            assert await ConfigRepairService(FakeManager())._wait_startup() is None
+            assert await ConfigSweepService(FakeManager())._wait_startup() is None
             assert trio.current_time() - started == 5
 
     @pytest.mark.trio
-    async def test_an_already_finished_startup_starts_the_repair(self):
-        """A startup that ended before the repair asked does not hold it."""
+    async def test_an_already_finished_startup_starts_the_sweep(self):
+        """A startup that ended before the sweep asked does not hold it."""
         RESTART_MANAGER.startup_completed.set()
-        assert await ConfigRepairService(FakeManager())._wait_startup() is None
+        assert await ConfigSweepService(FakeManager())._wait_startup() is None
 
     @pytest.mark.trio
     async def test_a_startup_that_restarts_never_wakes_it(self, autojump_clock):
@@ -372,7 +372,7 @@ class TestWaitStartup:
         RESTART_MANAGER.claim(FlowStartup())
         started = trio.current_time()
         with trio.move_on_after(3600) as scope:
-            await ConfigRepairService(FakeManager())._wait_startup()
+            await ConfigSweepService(FakeManager())._wait_startup()
         # No timeout of its own: only the end of the process (the cancellation
         # of the task) ends the wait
         assert scope.cancelled_caught is True
@@ -385,13 +385,13 @@ class TestClose:
     def test_it_stops_the_child(self):
         """A backend that shuts down mid-run does not leave the process behind"""
         manager = FakeManager()
-        ConfigRepairService(manager).close()
+        ConfigSweepService(manager).close()
         assert manager.close_calls == 1
 
     def test_the_service_is_the_entry_point(self):
-        """One object of the repair reaches the lifespan, not the manager too"""
-        assert isinstance(CONFIG_REPAIR, ConfigRepairService)
-        assert CONFIG_REPAIR.manager is CONFIG_REPAIR_MANAGER
+        """One object of the sweep reaches the lifespan, not the manager too"""
+        assert isinstance(CONFIG_SWEEP, ConfigSweepService)
+        assert CONFIG_SWEEP.manager is CONFIG_SWEEP_MANAGER
 
 
 class _Scan:

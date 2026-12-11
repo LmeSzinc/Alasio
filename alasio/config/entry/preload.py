@@ -138,7 +138,7 @@ class ModPreload:
         """
         [trio] Wait until the models and the json of every mod are ready
 
-        A caller that serves every mod (the config repair validates the configs
+        A caller that serves every mod (the config sweep validates the configs
         of all of them) waits on this instead of walking the jobs itself. The
         events are set whatever the outcome of a warmup, so a mod that failed to
         warm up does not hold the caller: it loads what it needs by itself.

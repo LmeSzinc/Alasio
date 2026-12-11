@@ -1,12 +1,12 @@
 """
-Spawn targets of the tests of the repair manager.
+Spawn targets of the tests of the sweep manager.
 
 They live in their own module because multiprocessing spawn pickles a target by
 its qualified name: the child re-imports the module, so the target has to be
 importable from a module of the project, not a closure of a test.
 
-Every target takes the arguments of the repair entry, see
-ConfigRepairManager._spawn_process: the jobs, the pipe, and the project root.
+Every target takes the arguments of the sweep entry, see
+ConfigSweepManager._spawn_process: the jobs, the pipe, and the project root.
 """
 import time
 
@@ -19,18 +19,18 @@ def _result(config_name, mod='example', error='', events=()):
         config_name (str): Config the job ran over
         mod (str): Mod the job resolved
         error (str): Why the job failed, '' for a job that ran
-        events (tuple[ConfigRepairEvent, ...]): Events of the pass
+        events (tuple[ConfigSweepEvent, ...]): Events of the pass
 
     Returns:
-        ConfigRepairResult: The result of the job
+        ConfigSweepResult: The result of the job
     """
-    from alasio.config.repair.model import ConfigRepairResult
+    from alasio.config.sweep.model import ConfigSweepResult
 
     if error:
-        return ConfigRepairResult.failed_job(config_name, error, mod=mod)
-    return ConfigRepairResult(
+        return ConfigSweepResult.failed_job(config_name, error, mod=mod)
+    return ConfigSweepResult(
         config=config_name, mod=mod, seconds=0.1,
-        scanned=2, checked=1, repaired=1 if events else 0, events=tuple(events))
+        scanned=2, checked=1, validated=1 if events else 0, events=tuple(events))
 
 
 def report_target(jobs, child_conn, project_root='', mod_root='', path_main=''):
@@ -150,7 +150,7 @@ def slow_exit_target(jobs, child_conn, project_root='', mod_root='', path_main='
     The shape of a child whose work ended and that is only slow to be reaped:
     its pipe is already closed, so the manager reads the end of the run and
     starts waiting for the exit status. The wait is longer than the budget of a
-    worker (0.5s) and well inside the one of the repair.
+    worker (0.5s) and well inside the one of the sweep.
 
     Args:
         jobs (tuple[str, ...]): Unused

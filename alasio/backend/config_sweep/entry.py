@@ -1,16 +1,16 @@
 # =============================================================================
 # PROCESS BOUNDARY -- the entry has no module-level import at all.
 #
-# This module is the repair spawn target: the backend imports it to spawn, and
+# This module is the sweep spawn target: the backend imports it to spawn, and
 # the spawn child imports it to resolve the pickled target. Every import the
-# entry needs must stay a local import (inside config_repair_entry), or the
-# backend would load the repair runtime and every model it needs just to be able
+# entry needs must stay a local import (inside config_sweep_entry), or the
+# backend would load the sweep runtime and every model it needs just to be able
 # to spawn it.
 # =============================================================================
 
-# Repair process entry point.
+# Sweep process entry point.
 #
-# A backend start repairs every config of the install once: the rows a reader
+# A backend start sweeps every config of the install once: the rows a reader
 # would fall back on are written back, so the read path stops paying the repair
 # of msgspecerror on every access, and the rows no task declares any more are
 # deleted. The work is CPU bound (one decode per row) and it happens after the
@@ -18,26 +18,26 @@
 # priority, one config at a time.
 #
 # This file only prepares the process -- its root, its role, its logger -- and
-# hands over to the repair runtime: what a run does and what the pipe carries is
-# the business of alasio.backend.config_repair.runner.
+# hands over to the sweep runtime: what a run does and what the pipe carries is
+# the business of alasio.backend.config_sweep.runner.
 
 
-def config_repair_entry(jobs, child_conn, project_root='', mod_root='', path_main=''):
+def config_sweep_entry(jobs, child_conn, project_root='', mod_root='', path_main=''):
     """
-    Prepare this process and repair every job, reporting each one as it ends.
+    Prepare this process and sweep every job, reporting each one as it ends.
 
     The arguments are the ones of every child the manager spawns, see
     WorkerManager._spawn_process: the jobs take the place of the mod and the
-    config of a worker, and the last two are unused because a repair opens the
+    config of a worker, and the last two are unused because a sweep opens the
     config it is given instead of running an entry file.
 
     Args:
-        jobs (tuple[str, ...]): Config names to repair, in order.
+        jobs (tuple[str, ...]): Config names to sweep, in order.
         child_conn (Connection): Pipe to the backend, one result per config.
         project_root (str): Root of the install, set as env.PROJECT_ROOT before
             the loader is imported.
-        mod_root (str): Unused, the repair runs no mod entry file.
-        path_main (str): Unused, the repair runs no mod entry file.
+        mod_root (str): Unused, the sweep runs no mod entry file.
+        path_main (str): Unused, the sweep runs no mod entry file.
     """
     from alasio.ext import env
 
@@ -58,9 +58,9 @@ def config_repair_entry(jobs, child_conn, project_root='', mod_root='', path_mai
     # of the run is replayed by the parent instead.
     logger.mute(all=True)
 
-    # Imported here, not at module level: only this child needs the repair, and
+    # Imported here, not at module level: only this child needs the sweep, and
     # only once the root and the role above are set (the loader binds the root
     # when it is imported)
-    from alasio.backend.config_repair.runner import main
+    from alasio.backend.config_sweep.runner import main
 
     main(jobs, child_conn)

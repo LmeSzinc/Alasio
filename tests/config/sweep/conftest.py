@@ -6,7 +6,7 @@ from alasio.db.conn import SQLITE_POOL
 from alasio.ext import env
 from alasio.logger import logger
 
-# The mod the repair tests run on
+# The mod the sweep tests run on
 entry = ModEntry(env.ALASIO_ROOT.joinpath('ExampleMod'))
 # Importing the mod set the project root to the mod, the tests rely on the
 # value, so it is set here without importing the mod
@@ -29,6 +29,6 @@ def cleanup_memory_db():
     # delete_file(':memory:') will release the pool and clear the database, and
     # the pool logs what it drops: that line belongs to the teardown. The writer
     # is not captured while the test runs, so a test can drive it itself (the
-    # repair entry mutes the logger of its spawn child)
+    # sweep entry mutes the logger of its spawn child)
     with logger.mock_capture_writer():
         SQLITE_POOL.delete_file(':memory:')

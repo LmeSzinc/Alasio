@@ -1,13 +1,17 @@
 """
-Validate stored config rows, write back what msgspecerror repaired, delete
-unused rows, and keep the bytes of a row in the form the writers produce.
+Validate stored config rows, compact the rows a writer would store differently,
+delete unused rows, and keep the bytes of a row in the form the writers produce.
 
-The repair itself is not implemented here: `load_msgpack_with_default()` walks
-the error path, deletes or replaces the failing entry and re-validates until the
-model accepts the row, which is far more than a patcher of this module could do.
-A plan stores what that call returned and nothing else: deciding what a broken
-row is worth is the business of the library, and a second opinion here would be
-a second repair algorithm to keep in sync with it.
+A sweep has two actions per row: validate and compact. Validation writes back the
+model instance `msgspecerror.load_msgpack_with_default()` built, so a value a
+reader would reject becomes a value a reader accepts; compaction rewrites a row
+whose bytes no writer of this model would produce. The repair algorithm is not
+implemented here: `load_msgpack_with_default()` walks the error path, deletes or
+replaces the failing entry and re-validates until the model accepts the row, which
+is far more than a patcher of this module could do. A plan stores what that call
+returned and nothing else: deciding what a broken row is worth is the business of
+the library, and a second algorithm here would be a second implementation to keep
+in sync with it.
 
 A row a reader accepts is not necessarily written the way a writer would write
 it. Every writer stores `msgpack_encode(model instance)`, which omits the args
@@ -18,7 +22,7 @@ about values: encode the object the library returned and compare it with the
 stored bytes. What differs is bytes nobody would write today, and writing them
 back changes no value a reader sees.
 
-A pass is one object, `ConfigRepair`. It scans outside any transaction, then
+A pass is one object, `ConfigSweep`. It scans outside any transaction, then
 settles the whole config in a single ``BEGIN IMMEDIATE``: every planned row is
 re-read under the lock, a value that changed since the scan is validated again
 from the bytes that are actually stored, and the leftovers are deleted in the
@@ -26,14 +30,14 @@ same transaction. No reader sees half of a pass, a failure leaves the config
 exactly as it was, and there is no window where the lock is dropped between a
 read and the write that depends on it.
 
-The plan of a row and the outcome of it are one object, `ConfigRepairEvent`:
+The plan of a row and the outcome of it are one object, `ConfigSweepEvent`:
 the scan fills in what to write and what that write changes, the lock settles it
 in place, and the caller reads the outcome off the same instance. A row therefore
 never has two records that can disagree. A row that turns out to need nothing
 produces no event at all: it is a count, not a fact worth reporting.
 
-The class takes the mod instead of being a method of it: a repair is not part of
-the runtime API of a mod, and a process that only spawns the repair never
+The class takes the mod instead of being a method of it: a sweep is not part of
+the runtime API of a mod, and a process that only spawns the sweep never
 imports this module.
 """
 from msgspec import NODEFAULT, DecodeError, EncodeError, ValidationError
@@ -42,7 +46,7 @@ from msgspec.structs import replace
 from msgspecerror import ErrorCtx, ErrorInfo, ErrorType, load_msgpack_with_default
 
 from alasio.config.entry.model import ConfigSetEvent
-from alasio.config.repair.model import ConfigRepairEvent, has_rejected_value
+from alasio.config.sweep.model import ConfigSweepEvent, has_rejected_value
 from alasio.config.table.config import AlasioConfigTable, ConfigRow
 
 # What msgspec raises for a payload it cannot read: not msgpack at all, cut off
@@ -53,7 +57,7 @@ DECODE_ERRORS = (ValidationError, DecodeError, UnicodeDecodeError)
 ENCODE_ERRORS = (EncodeError, UnicodeEncodeError, TypeError)
 
 
-class ConfigRepairError(Exception):
+class ConfigSweepError(Exception):
     """
     Raised when a write cannot be trusted to have written what it read.
 
@@ -64,20 +68,21 @@ class ConfigRepairError(Exception):
     pass
 
 
-def plan_group_repair(task, group, model, old, compact=True):
+def plan_group_validate(task, group, model, old, compact=True):
     """
     Plan the write that makes a stored row match its model.
 
-    The repair comes from `msgspecerror.load_msgpack_with_default()`: with
-    ``guess_default=False`` it drops the failing entry as the minimal repair and
-    returns the model instance the row is worth. That instance is what gets
-    stored, so a row that a reader would fall back on becomes a row a reader
-    accepts, and nothing in this module decides what the repaired value is.
+    The write comes from `msgspecerror.load_msgpack_with_default()`: with
+    ``guess_default=False`` it drops only the failing entry, the minimal change
+    that makes the row valid, and returns the model instance the row is worth.
+    That instance is what gets stored, so a row that a reader would fall back on
+    becomes a row a reader accepts, and nothing in this module decides what the
+    validated value is.
 
-    A row the library accepts needs no repair, but its bytes can still be ones
-    no writer would produce: an entry the model no longer declares, or an entry
-    restating the default of its arg. `compact` plans those too, using nothing
-    but the object the library returned: what the writers store is
+    A row the library accepts needs no validation write, but its bytes can still
+    be ones no writer would produce: an entry the model no longer declares, or an
+    entry restating the default of its arg. `compact` plans those too, using
+    nothing but the object the library returned: what the writers store is
     `encode(model instance)`, so a row whose bytes differ from that is a row
     written by an older model. Writing it back changes no value a reader sees:
     an entry that is dropped was either unreadable or equal to the default the
@@ -102,7 +107,7 @@ def plan_group_repair(task, group, model, old, compact=True):
             conversion, and nothing a reader sees moves.
 
     Returns:
-        ConfigRepairEvent | None:
+        ConfigSweepEvent | None:
             None when the row needs no write: it is the empty map, or it is valid
             and already holds the bytes this model writes, or compaction is off
             and it holds no value the model rejected.
@@ -127,7 +132,7 @@ def plan_group_repair(task, group, model, old, compact=True):
     if not compact and not has_rejected_value(errors):
         # No value was rejected and the caller does not want the bytes cleaned
         # up: an arg the model does not declare is a compaction like an entry
-        # restating a default, so a caller that only repairs is done here
+        # restating a default, so a caller that only validates is done here
         return None
     if obj is NODEFAULT:
         # msgspecerror reports "no result" when the model, or a field inside it,
@@ -135,15 +140,15 @@ def plan_group_repair(task, group, model, old, compact=True):
         # would not even satisfy the model
         if not errors:
             return None
-        return ConfigRepairEvent(task=task, group=group, model=model, old=old, errors=tuple(errors))
+        return ConfigSweepEvent(task=task, group=group, model=model, old=old, errors=tuple(errors))
     try:
         new = msgpack_encode(obj)
     except ENCODE_ERRORS as e:
         # A field the encoder cannot write, e.g. a raw object: keep the row as
         # it is rather than failing the whole pass
-        return ConfigRepairEvent(
+        return ConfigSweepEvent(
             task=task, group=group, model=model, old=old,
-            errors=tuple(errors) + (_reason(f'the repaired row cannot be encoded: {e}'),))
+            errors=tuple(errors) + (_reason(f'the validated row cannot be encoded: {e}'),))
     if new == old:
         # The stored row already is the row this model writes
         return None
@@ -173,11 +178,11 @@ def plan_group_repair(task, group, model, old, compact=True):
         for name, value in msgpack_decode(new).items()
         if name not in before or before[name] != value
     )
-    return ConfigRepairEvent(
+    return ConfigSweepEvent(
         task=task, group=group, model=model, old=old, new=new, errors=tuple(errors), set_events=set_events)
 
 
-class ConfigRepair:
+class ConfigSweep:
     """
     One pass over one config database: scan it, then settle it in one lock.
 
@@ -188,7 +193,7 @@ class ConfigRepair:
 
     The scan runs outside any transaction: one plain SELECT, then every stored
     row worth a write is planned. The settle phase is one ``BEGIN IMMEDIATE``
-    for the whole config, repairs and leftover deletions together. That one
+    for the whole config, writes and leftover deletions together. That one
     transaction is what makes a pass atomic: a reader never sees half of it, and
     a failure leaves every row holding the value it had.
 
@@ -199,24 +204,24 @@ class ConfigRepair:
         compact (bool): True to rewrite a valid row stored the way an older
             model wrote it, i.e. to drop a deleted arg and an entry restating a
             default.
-        plans (list[ConfigRepairEvent]): Rows worth a lock, filled by prepare().
+        plans (list[ConfigSweepEvent]): Rows worth a lock, filled by prepare().
             A row that cannot be written is already counted and reported there,
             so everything in this list has bytes to put in the database.
         orphans (list[ConfigRow]): Rows the scan found undeclared, in table
             order.
         scanned (int): Rows the pass saw.
-        checked (int): Rows the pass accepted: validated against a model, or
-            holding the empty map a group reset writes, which already means every
-            arg at its default.
-        repaired (int): Rows written back to replace a value the model rejected.
+        checked (int): Rows the pass checked: a model was resolved for the row,
+            or it holds the empty map a group reset writes, which already means
+            every arg at its default.
+        validated (int): Rows written back to replace a value the model rejected.
         compacted (int): Rows written back only to drop bytes this model would
             not write.
         skipped (int): Rows the lock found nothing to do for: the row was gone,
             or what sits there now needs no write.
         replanned (int): Rows whose plan was rebuilt from the in-lock read.
-        failed (int): Rows that could not be repaired.
+        failed (int): Rows that could not be validated.
         removed (int): Leftovers deleted.
-        events (list[ConfigRepairEvent]): One per row that was written, removed
+        events (list[ConfigSweepEvent]): One per row that was written, removed
             or failed, in the order the pass saw them. A row with nothing to do
             has no event: it is a count. What was written and what it changed is
             on those events, so the pass keeps no second copy.
@@ -240,11 +245,11 @@ class ConfigRepair:
         self.table = AlasioConfigTable(config_name)
         self.plans = []
         self.orphans = []
-        # The pass accumulates its outcome while it runs: a pass is one repair,
+        # The pass accumulates its outcome while it runs: a pass is one sweep,
         # so these are the only place the counts and the events of it live
         self.scanned = 0
         self.checked = 0
-        self.repaired = 0
+        self.validated = 0
         self.compacted = 0
         self.skipped = 0
         self.replanned = 0
@@ -264,7 +269,7 @@ class ConfigRepair:
                 the table again.
 
         Returns:
-            ConfigRepair: This pass, holding the whole outcome. A pass runs
+            ConfigSweep: This pass, holding the whole outcome. A pass runs
                 once: a second run() would count the same rows again.
         """
         if not self._prepared:
@@ -306,7 +311,7 @@ class ConfigRepair:
         # Every key a reader can reach. A key declared with two models answers
         # the list of those declarations: it is still declared, so its row is
         # kept, but there is no one model to write it with
-        refs = self.mod.get_repair_refs()
+        refs = self.mod.get_sweep_refs()
         if not refs:
             # Nothing is declared, so nothing can be told from a leftover and
             # no row has a model to be planned with: the pass does nothing
@@ -328,7 +333,7 @@ class ConfigRepair:
                 # Declared with different models: there is no one model to write
                 # the row with. A reader still uses it, so it stays where it is
                 self.failed += 1
-                self.events.append(ConfigRepairEvent(
+                self.events.append(ConfigSweepEvent(
                     task=task, group=group,
                     errors=(_reason('DataInconsistent: the row is declared with different models'),)))
                 continue
@@ -338,13 +343,13 @@ class ConfigRepair:
                 # model: the index and the models disagree, which is an error of
                 # the generation, not a row a cleanup may delete
                 self.failed += 1
-                self.events.append(ConfigRepairEvent(
+                self.events.append(ConfigSweepEvent(
                     task=task, group=group,
                     errors=(_reason(
                         f'DataInconsistent: no model for group "{ref.cls}" in "{ref.file}"'),)))
                 continue
             self.checked += 1
-            plan = plan_group_repair(task, group, model, value, compact=self.compact)
+            plan = plan_group_validate(task, group, model, value, compact=self.compact)
             if plan is None:
                 # Valid, and already stored the way this model writes it
                 continue
@@ -360,11 +365,11 @@ class ConfigRepair:
 
     def settle(self):
         """
-        Repair every planned row and delete every leftover, in one transaction.
+        Settle every planned row and delete every leftover, in one transaction.
 
         The scan only decides which rows are worth a lock: every value is read
         again inside the transaction, and a row that changed since the scan is
-        judged again from the bytes that are actually stored. Repairs and
+        judged again from the bytes that are actually stored. Writes and
         deletions share the transaction, so a failure rolls the whole config
         back and the next pass sees exactly the rows this one did.
 
@@ -418,7 +423,7 @@ class ConfigRepair:
         What a row is follows from its record; whether that holds follows from
         whether the transaction committed. Only a row whose write the transaction
         took down with it changes what it is: a row the lock found nothing to do
-        for is a skip either way, and a row no write can repair is a failure
+        for is a skip either way, and a row no write can validate is a failure
         either way.
 
         Args:
@@ -445,7 +450,7 @@ class ConfigRepair:
                 continue
             if settled.new is None:
                 # No write was asked for, so the transaction has nothing to say
-                # about this row: it is as unrepairable after it as before
+                # about this row: it is as unwritable after it as before
                 self.failed += 1
                 self.events.append(settled)
                 continue
@@ -457,12 +462,13 @@ class ConfigRepair:
                 self.events.append(replace(
                     settled, new=None, set_events=(), errors=settled.errors + (reason,)))
                 continue
-            # A row the library refused a value of was repaired; a row it only
-            # had to rewrite into the bytes this model writes was compacted. An
-            # arg the model does not declare is the second kind: it changes no
-            # value a reader sees. What it changed travels on the event itself
-            if settled.is_repair:
-                self.repaired += 1
+            # A row the library refused a value of is a validation; a row it
+            # only had to rewrite into the bytes this model writes is a
+            # compaction. An arg the model does not declare is the second kind:
+            # it changes no value a reader sees. What it changed travels on the
+            # event itself
+            if settled.is_validation:
+                self.validated += 1
             else:
                 self.compacted += 1
             self.events.append(settled)
@@ -479,7 +485,7 @@ class ConfigRepair:
                 continue
             if reason is not None:
                 self.failed += 1
-                self.events.append(ConfigRepairEvent(
+                self.events.append(ConfigSweepEvent(
                     task=event.task, group=event.group, errors=(reason,)))
                 continue
             self.removed += 1
@@ -488,7 +494,7 @@ class ConfigRepair:
             # The deletions the transaction never reached left the rows in place
             self.failed += len(self.orphans) - len(leftovers)
             self.events.extend(
-                ConfigRepairEvent(task=row.task, group=row.group, errors=(reason,))
+                ConfigSweepEvent(task=row.task, group=row.group, errors=(reason,))
                 for row in self.orphans[len(leftovers):])
 
     def settle_plan(self, cursor, plan):
@@ -503,15 +509,15 @@ class ConfigRepair:
         Args:
             cursor (SqlitePoolCursor): Cursor of the transaction that holds the
                 lock.
-            plan (ConfigRepairEvent): From the scan, never applied unchecked.
+            plan (ConfigSweepEvent): From the scan, never applied unchecked.
 
         Returns:
-            tuple[ConfigRepairEvent | None, bool]: The event of the row that was
+            tuple[ConfigSweepEvent | None, bool]: The event of the row that was
                 written, or None when there was nothing to write, and True when
                 the plan was rebuilt from the in-lock read.
 
         Raises:
-            ConfigRepairError: The row did not hold the bytes just read, which
+            ConfigSweepError: The row did not hold the bytes just read, which
                 means the transaction was not exclusive (a bug, not a race).
         """
         value = read_value(cursor, plan.task, plan.group)
@@ -522,7 +528,7 @@ class ConfigRepair:
         if value != plan.old:
             # The snapshot is stale. Rebuild the plan from the bytes that are
             # actually stored, in this same lock, and write before releasing it.
-            fresh = plan_group_repair(plan.task, plan.group, plan.model, value, compact=self.compact)
+            fresh = plan_group_validate(plan.task, plan.group, plan.model, value, compact=self.compact)
             if fresh is None:
                 return None, True
             if fresh.new is None:
@@ -534,7 +540,7 @@ class ConfigRepair:
             plan = fresh
             replanned = True
         if not write_value(cursor, plan.task, plan.group, value, plan.new):
-            raise ConfigRepairError(
+            raise ConfigSweepError(
                 f'Row {plan.task}.{plan.group} did not hold the bytes read in the same transaction')
         return plan, replanned
 
@@ -555,19 +561,19 @@ class ConfigRepair:
             row (ConfigRow): Row of the scan.
 
         Returns:
-            ConfigRepairEvent | None: Removal, or None when the row was already
+            ConfigSweepEvent | None: Removal, or None when the row was already
                 gone and there is nothing to report.
 
         Raises:
-            ConfigRepairError: The delete matched no row although one was just
+            ConfigSweepError: The delete matched no row although one was just
                 read, which means the transaction was not exclusive (a bug).
         """
         if read_value(cursor, row.task, row.group) is None:
             return None
         if not delete_value(cursor, row.task, row.group):
-            raise ConfigRepairError(
+            raise ConfigSweepError(
                 f'Row {row.task}.{row.group} disappeared under the lock that just read it')
-        return ConfigRepairEvent(task=row.task, group=row.group, removed=True)
+        return ConfigSweepEvent(task=row.task, group=row.group, removed=True)
 
 
 def read_value(cursor, task, group):
@@ -582,7 +588,7 @@ def read_value(cursor, task, group):
 
     Returns:
         bytes | str | None: None when the row does not exist. A row whose column
-            holds TEXT is returned as that text: the repair replaces it like any
+            holds TEXT is returned as that text: the sweep replaces it like any
             other value no decoder reads.
     """
     sql = f'SELECT "value" FROM "{cursor.TABLE_NAME}" WHERE "task"=? AND "group"=?'
@@ -600,7 +606,7 @@ def write_value(cursor, task, group, old, new):
         group (str):
         old (bytes | str): Value read in this transaction, whatever type the
             column holds.
-        new (bytes): Repaired value.
+        new (bytes): Value to write.
 
     Returns:
         bool: True when the row was replaced. False means the WHERE clause

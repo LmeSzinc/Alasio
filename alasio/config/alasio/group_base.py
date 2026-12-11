@@ -23,7 +23,7 @@ class GroupBase(m.Struct, omit_defaults=True, dict=True, forbid_unknown_fields=T
     Base of every generated config group model.
 
     ``forbid_unknown_fields`` is what makes an entry the model does not declare
-    an error instead of a silent drop. That error is what the repair can see: a
+    an error instead of a silent drop. That error is what the sweep can see: a
     row holding such an entry is compacted and reported, instead of being
     rewritten with no record of it. The strictness is declared here and not per
     model because it can only be declared on the model (msgspec.convert() and

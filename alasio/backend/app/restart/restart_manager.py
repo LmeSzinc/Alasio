@@ -359,7 +359,7 @@ class RestartManager(RestartStep):
                 logger.exception(e)
         if isinstance(flow, FlowStartup) and not self.frozen:
             # The startup is over and this process keeps running: the work that
-            # waits for it (the repair of the configs) may go on. A startup that
+            # waits for it (the sweep of the configs) may go on. A startup that
             # handed over set `frozen` instead and never sets this -- the next
             # process announces a startup of its own
             self.startup_completed.set()

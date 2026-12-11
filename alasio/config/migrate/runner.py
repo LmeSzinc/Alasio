@@ -86,7 +86,7 @@ class ConfigMigrator:
     - a row that cannot be decoded as a map is read as an empty dict, so a
       version can still write into it;
     - a value the model refuses falls back to the model default, the way the
-      read path and the repair pass do.
+      read path and the sweep pass do.
 
     Attributes:
         mod (ModBase): The mod that owns the config, provides the migration index.
@@ -525,7 +525,7 @@ class ConfigMigrator:
             return None
         for error in errors:
             # A value the current model rejects falls back to the model default,
-            # the way the read path and the repair pass do
+            # the way the read path and the sweep pass do
             logger.warning(f'Config data inconsistent at "{self.config_name}" {task}.{group}: {error.msg}')
         try:
             return msgpack_encode(obj)

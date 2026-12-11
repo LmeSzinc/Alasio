@@ -1,19 +1,19 @@
 """
-The result of one repair job, and the shapes it is counted and sent in.
+The result of one sweep job, and the shapes it is counted and sent in.
 
-These structs are the only thing that leaves the repair: a worker logs the events
-of the pass it ran, and the repair subprocess encodes the result of each config
+These structs are the only thing that leaves the sweep: a worker logs the events
+of the pass it ran, and the sweep subprocess encodes the result of each config
 for the backend to replay. Nothing here talks to the database, so a process that
 only re-logs a result pays for no more than this module.
 
-`ConfigRepairEvent` is both the plan of a row and the outcome of it: the scan
+`ConfigSweepEvent` is both the plan of a row and the outcome of it: the scan
 fills in what to write and what that write changes, the lock settles the same
 instance, and the caller reads the result off it. A row that turns out to need
 nothing produces no event at all.
 
 A struct also knows how to describe itself: the line a user reads for a row lives
 on the row, the line of a whole config lives on the result of that job, so the
-worker that repaired it and the backend that replays its result write the same
+worker that swept it and the backend that replays its result write the same
 text without sharing a formatter.
 """
 from typing import Any, Tuple, Union
@@ -54,12 +54,12 @@ def has_rejected_value(errors):
     return any(error.type is not ErrorType.UNKNOWN_FIELD for error in errors)
 
 
-class ConfigRepairEvent(Struct, omit_defaults=True, dict=True):
+class ConfigSweepEvent(Struct, omit_defaults=True, dict=True):
     """
-    One row a repair pass touched: what applying it changes, and what stopped it.
+    One row a sweep pass touched: what applying it changes, and what stopped it.
 
     ``dict=True`` is what gives an instance a ``__dict__``, and that is where the
-    answer of `is_repair` is cached: the line, its level and the counter each ask
+    answer of `is_validation` is cached: the line, its level and the counter each ask
     for it. It adds no field and changes no byte, because a struct is written as
     the map of its fields either way.
 
@@ -93,7 +93,7 @@ class ConfigRepairEvent(Struct, omit_defaults=True, dict=True):
     removed: bool = False
 
     @cached_property
-    def is_repair(self):
+    def is_validation(self):
         """
         Whether the row held a value the model refused, rather than only bytes
         it would not write.
@@ -122,7 +122,8 @@ class ConfigRepairEvent(Struct, omit_defaults=True, dict=True):
         Nothing is summarised: a row can fail for a handful of reasons and all of
         them are what a user needs to decide whether the model or the stored value
         is wrong. The messages of msgspecerror already name the value and its
-        path, so a repaired row is described by the library that repaired it.
+        path, so a validated row is described by the library that produced the
+        value.
 
         A compaction names no reason when nothing was reported at all: the row held
         no value the model refused and no entry it dropped, so the only thing that
@@ -134,24 +135,24 @@ class ConfigRepairEvent(Struct, omit_defaults=True, dict=True):
             config_name (str): The config database the row belongs to.
 
         Returns:
-            str: e.g. ``Config data repaired at "example" Main.Scheduler:
+            str: e.g. ``Config data validated at "example" Main.Scheduler:
                 Expected `bool`, got `str` - at `$.Enable` ``
         """
         where = f'"{config_name}" {self.task}.{self.group}'
         if self.removed:
             return f'Config data removed at {where}'
         if self.new is None:
-            return f'Config data repair failed at {where}: {self.error_text()}'
+            return f'Config data validation failed at {where}: {self.error_text()}'
         if not self.errors:
             # Nothing was wrong with the value, only with the bytes it was stored
             # as: no arg was rejected and none was dropped, so there is no error
             # to quote
             return f'Config data compacted at {where}'
-        if not self.is_repair:
+        if not self.is_validation:
             # Only args the model does not declare: no value a reader sees moves,
             # and the arg that was dropped is what the write is about
             return f'Config data compacted at {where}: {self.error_text()}'
-        return f'Config data repaired at {where}: {self.error_text()}'
+        return f'Config data validated at {where}: {self.error_text()}'
 
     def error_text(self):
         """
@@ -170,27 +171,27 @@ class ConfigRepairEvent(Struct, omit_defaults=True, dict=True):
         Write the line of this row to the log of this process.
 
         Only a row that failed is a warning: a user may have to act on one. A
-        repair or a compaction that succeeded is information, and so is a removed
-        leftover: the mod stopped declaring that group, which is a normal update,
-        not a fault of anything stored. A row that only lost an arg the model does
-        not declare is a compaction too, whatever error the conversion reported
-        for it.
+        validated row or a compaction that succeeded is information, and so is a
+        removed leftover: the mod stopped declaring that group, which is a normal
+        update, not a fault of anything stored. A row that only lost an arg the
+        model does not declare is a compaction too, whatever error the conversion
+        reported for it.
 
         Args:
             config_name (str): The config database the row belongs to.
         """
         message = self.format_line(config_name)
-        if self.removed or (self.new is not None and not self.is_repair):
+        if self.removed or (self.new is not None and not self.is_validation):
             logger.info(message)
             return
         logger.warning(message)
 
 
-class ConfigRepairResult(Struct, omit_defaults=True):
+class ConfigSweepResult(Struct, omit_defaults=True):
     """
-    What one repair job answered: the pass it ran, and where it ran.
+    What one sweep job answered: the pass it ran, and where it ran.
 
-    A config is repaired by another process, so its whole outcome goes back to
+    A config is swept by another process, so its whole outcome goes back to
     the caller in this one struct: which config it was, which mod owned it, how
     long it took, the counts of the pass, and the events that explain them. A job
     that could not run a pass at all carries the reason instead.
@@ -203,21 +204,21 @@ class ConfigRepairResult(Struct, omit_defaults=True):
             that failed is counted in `failed` and explained by its event; this
             field is about the config as a whole.
         scanned (int): Rows the pass saw.
-        checked (int): Rows the pass accepted: validated against a model, or
-            holding the empty map a group reset writes, which already means every
-            arg at its default.
-        repaired (int): Rows written back to replace a value the model rejected.
+        checked (int): Rows the pass checked: a model was resolved for the row,
+            or it holds the empty map a group reset writes, which already means
+            every arg at its default.
+        validated (int): Rows written back to replace a value the model rejected.
         compacted (int): Rows written back only to drop bytes this model would
             not write.
         skipped (int): Rows the lock found nothing to do for.
         replanned (int): Rows whose plan was rebuilt from the in-lock read.
-        failed (int): Rows that could not be repaired.
+        failed (int): Rows that could not be validated.
         removed (int): Leftover rows deleted.
         dropped (int): Events left out of `events` because of MAX_EVENTS.
-        events (Tuple[ConfigRepairEvent, ...]): One per row that was written,
+        events (Tuple[ConfigSweepEvent, ...]): One per row that was written,
             removed or failed, in the order the pass saw them.
         log_messages (Tuple[Tuple[str, str], ...]): Lines the job logged while it
-            ran, as (level, message) pairs. The child of a repair runs with a
+            ran, as (level, message) pairs. The child of a sweep runs with a
             muted logger, so these lines travel with the result and the backend
             writes them again at the level they were logged with.
     """
@@ -227,29 +228,29 @@ class ConfigRepairResult(Struct, omit_defaults=True):
     error: str = ''
     scanned: int = 0
     checked: int = 0
-    repaired: int = 0
+    validated: int = 0
     compacted: int = 0
     skipped: int = 0
     replanned: int = 0
     failed: int = 0
     removed: int = 0
     dropped: int = 0
-    events: Tuple[ConfigRepairEvent, ...] = ()
+    events: Tuple[ConfigSweepEvent, ...] = ()
     log_messages: Tuple[Tuple[str, str], ...] = ()
 
     @classmethod
-    def from_pass(cls, config_name, repair, mod='', seconds=0.0):
+    def from_pass(cls, config_name, sweep, mod='', seconds=0.0):
         """
         The result of one job, from the pass it ran.
 
         Args:
             config_name (str): Config database the job ran over.
-            repair (ConfigRepair): A pass that has settled.
+            sweep (ConfigSweep): A pass that has settled.
             mod (str): Mod the child resolved for it.
             seconds (float): Wall clock of the pass.
 
         Returns:
-            ConfigRepairResult: The counts and events of the pass. What a row was
+            ConfigSweepResult: The counts and events of the pass. What a row was
                 planned from is cleared: a model can not be encoded at all, and
                 the bytes of the scan mean nothing to the process that only logs
                 the outcome. The bytes to write stay, they are how a written row
@@ -258,7 +259,7 @@ class ConfigRepairResult(Struct, omit_defaults=True):
                 listed: a config where every row is broken must not fill the log
                 of the backend by itself.
         """
-        events = tuple(replace(event, model=None, old=None) for event in repair.events)
+        events = tuple(replace(event, model=None, old=None) for event in sweep.events)
         dropped = 0
         if len(events) > MAX_EVENTS:
             dropped = len(events) - MAX_EVENTS
@@ -267,14 +268,14 @@ class ConfigRepairResult(Struct, omit_defaults=True):
             config=config_name,
             mod=mod,
             seconds=seconds,
-            scanned=repair.scanned,
-            checked=repair.checked,
-            repaired=repair.repaired,
-            compacted=repair.compacted,
-            skipped=repair.skipped,
-            replanned=repair.replanned,
-            failed=repair.failed,
-            removed=repair.removed,
+            scanned=sweep.scanned,
+            checked=sweep.checked,
+            validated=sweep.validated,
+            compacted=sweep.compacted,
+            skipped=sweep.skipped,
+            replanned=sweep.replanned,
+            failed=sweep.failed,
+            removed=sweep.removed,
             dropped=dropped,
             events=events,
         )
@@ -285,8 +286,8 @@ class ConfigRepairResult(Struct, omit_defaults=True):
         The result of a job that could not run at all.
 
         Named after the job and not after `failed`: that attribute is the count
-        of rows the pass could not repair, and a struct field wins over a method
-        of the same name.
+        of rows the pass could not validate, and a struct field wins over a
+        method of the same name.
 
         Args:
             config_name (str): Config database the job was for.
@@ -294,7 +295,7 @@ class ConfigRepairResult(Struct, omit_defaults=True):
             mod (str): Mod the child resolved before it stopped, '' when unknown.
 
         Returns:
-            ConfigRepairResult: A result with no pass behind it.
+            ConfigSweepResult: A result with no pass behind it.
         """
         return cls(config=config_name, mod=mod, error=error)
 
@@ -307,21 +308,21 @@ class ConfigRepairResult(Struct, omit_defaults=True):
             data (bytes): The msgpack payload of the child.
 
         Returns:
-            ConfigRepairResult | None: None when the bytes are not a result,
-                which is a warning and never an error: the run still repaired
-                what it repaired.
+            ConfigSweepResult | None: None when the bytes are not a result,
+                which is a warning and never an error: the run still wrote what it
+                wrote.
         """
         try:
             return msgpack_decode(data, type=cls)
         except (DecodeError, ValidationError) as e:
-            logger.warning(f'[ConfigRepair] Unreadable result: {e}')
+            logger.warning(f'[ConfigSweep] Unreadable result: {e}')
             return None
 
     def log(self):
         """
         Write what this job did: what it logged, its events, then its line.
 
-        The lines the job itself logged come first: the repair subprocess runs
+        The lines the job itself logged come first: the sweep subprocess runs
         with a muted logger, so a cleanup that was skipped or a key declared
         with two models would otherwise never reach the backend log. Each line
         is written again at the level it was logged with, before the events
@@ -336,16 +337,16 @@ class ConfigRepairResult(Struct, omit_defaults=True):
         for event in self.events:
             event.log(self.config)
         if self.error:
-            logger.warning(f'[ConfigRepair] "{self.config}" failed: {self.error}')
+            logger.warning(f'[ConfigSweep] "{self.config}" failed: {self.error}')
             return
         logger.info(
-            f'[ConfigRepair] "{self.config}" (mod="{self.mod}"): '
-            f'rows={self.scanned} checked={self.checked} repaired={self.repaired} '
+            f'[ConfigSweep] "{self.config}" (mod="{self.mod}"): '
+            f'rows={self.scanned} checked={self.checked} validated={self.validated} '
             f'compacted={self.compacted} removed={self.removed} skipped={self.skipped} '
             f'failed={self.failed} {self.seconds:.2f}s')
         if self.dropped:
             logger.warning(
-                f'[ConfigRepair] "{self.config}": {self.dropped} more events were not listed')
+                f'[ConfigSweep] "{self.config}": {self.dropped} more events were not listed')
 
     @classmethod
     def log_finished(cls, results, seconds, expected=0):
@@ -353,16 +354,16 @@ class ConfigRepairResult(Struct, omit_defaults=True):
         Write the line of a whole run, and say what never reported.
 
         Args:
-            results (list[ConfigRepairResult]): Results the caller received, in
+            results (list[ConfigSweepResult]): Results the caller received, in
                 the order the child sent them.
             seconds (float): Wall clock of the run in the caller.
             expected (int): Jobs of the run, to tell a missing result from a run
                 that ended early.
         """
         if expected > len(results):
-            logger.warning(f'[ConfigRepair] Process ended without a result for '
+            logger.warning(f'[ConfigSweep] Process ended without a result for '
                            f'{expected - len(results)} of {expected} configs')
-        rows = repaired = compacted = removed = skipped = failed = 0
+        rows = validated = compacted = removed = skipped = failed = 0
         for result in results:
             if result.error:
                 # The job never ran a pass: the config is exactly as broken as
@@ -370,11 +371,11 @@ class ConfigRepairResult(Struct, omit_defaults=True):
                 failed += 1
                 continue
             rows += result.scanned
-            repaired += result.repaired
+            validated += result.validated
             compacted += result.compacted
             removed += result.removed
             skipped += result.skipped
             failed += result.failed
         logger.info(
-            f'[ConfigRepair] Finished: configs={len(results)} rows={rows} repaired={repaired} '
+            f'[ConfigSweep] Finished: configs={len(results)} rows={rows} validated={validated} '
             f'compacted={compacted} removed={removed} skipped={skipped} failed={failed} {seconds:.2f}s')

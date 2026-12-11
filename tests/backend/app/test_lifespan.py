@@ -312,10 +312,10 @@ class TestMpipeRecvLoopAbort:
         assert calls == ['abort']
 
 
-class TestConfigRepairWiring:
-    """The lifespan owns the startup repair: it schedules it and closes it"""
+class TestConfigSweepWiring:
+    """The lifespan owns the startup sweep: it schedules it and closes it"""
 
-    def test_the_repair_is_started_with_the_lifespan_and_closed_after_it(self, monkeypatch):
+    def test_the_sweep_is_started_with_the_lifespan_and_closed_after_it(self, monkeypatch):
         """The task runs beside the lifespan and the child is stopped on the way out"""
         from types import SimpleNamespace
 
@@ -336,8 +336,8 @@ class TestConfigRepairWiring:
             started = trio.Event()
             closed = []
 
-            class Repair:
-                """The repair service of the lifespan"""
+            class Sweep:
+                """The sweep service of the lifespan"""
 
                 async def run(self):
                     started.set()
@@ -357,14 +357,14 @@ class TestConfigRepairWiring:
                 app_module, 'ConfigScanSource',
                 SimpleNamespace(create_default_config=background.run))
             monkeypatch.setattr(app_module, 'SITE', SimpleNamespace(warm_up=background.run))
-            # The two warmups the repair waits for are imported by the lifespan
+            # The two warmups the sweep waits for are imported by the lifespan
             # itself, after the project root is set
             monkeypatch.setattr(loader_module, 'MOD_LOADER', SimpleNamespace(dict_mod={}))
             monkeypatch.setattr(preload_module, 'MOD_PRELOAD', background)
             monkeypatch.setattr(
                 app_module, 'PYC_WARM_MANAGER',
                 SimpleNamespace(start=lambda: None, close=lambda: None))
-            monkeypatch.setattr(app_module, 'CONFIG_REPAIR', Repair())
+            monkeypatch.setattr(app_module, 'CONFIG_SWEEP', Sweep())
             monkeypatch.setattr(app_module, 'DAILY', background)
             monkeypatch.setattr(app_module, 'UPDATE_CHECK', background)
             monkeypatch.setattr(app_module, 'RESTART_MANAGER', background)
@@ -379,7 +379,7 @@ class TestConfigRepairWiring:
             async with app_module.lifespan(None):
                 with trio.fail_after(5):
                     await started.wait()
-                # The repair is a task of the lifespan, not a call that blocks it
+                # The sweep is a task of the lifespan, not a call that blocks it
                 assert closed == []
 
             assert closed == ['close']

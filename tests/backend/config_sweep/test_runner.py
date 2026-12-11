@@ -1,8 +1,8 @@
 """
-Tests of the repair runtime, see alasio/backend/config_repair/runner.py.
+Tests of the sweep runtime, see alasio/backend/config_sweep/runner.py.
 
 A job is a config name: the mod is what the config records about itself, so every
-reason a config cannot be repaired (no file, no mod, a mod that is not loaded, an
+reason a config cannot be swept (no file, no mod, a mod that is not loaded, an
 index that cannot be read) is a result of that job instead of an exception that
 would end the run. `main()` is the whole child: lower the process, walk the jobs,
 send each result through the pipe.
@@ -15,14 +15,12 @@ import pytest
 from msgspec import Struct
 from msgspec.msgpack import decode as msgpack_decode, encode as msgpack_encode
 
-from alasio.backend.config_repair import runner as runner_module
-from alasio.config.repair.model import ConfigRepairResult
+from alasio.backend.config_sweep import runner as runner_module
+from alasio.config.sweep.model import ConfigSweepResult
 from alasio.ext import env
 from alasio.ext.path import PathStr
 from alasio.testing.filesystem import fs  # noqa: F401
-from tests.config.repair.stubs import (
-    CONFIG_NAME, EMPTY_ROW, GARBAGE, RepairTestBase, StubGroupRef, StubMod, StubTaskRef
-)
+from tests.config.sweep.stubs import CONFIG_NAME, EMPTY_ROW, GARBAGE, StubGroupRef, StubMod, StubTaskRef, SweepTestBase
 
 pytestmark = [
     pytest.mark.parallel,
@@ -32,7 +30,7 @@ MOD_NAME = 'stub'
 
 
 class Group(Struct, omit_defaults=True, dict=True):
-    """The model of the group the jobs below repair"""
+    """The model of the group the jobs below sweep"""
     Enable: bool = False
 
 
@@ -61,7 +59,7 @@ def stub_mod(index=None, models=None):
     return StubMod(index, models=models)
 
 
-class RunnerTestBase(RepairTestBase):
+class RunnerTestBase(SweepTestBase):
     """A job whose config, mod and key table are the ones of the test"""
 
     @pytest.fixture(autouse=True)
@@ -90,7 +88,7 @@ class RunnerTestBase(RepairTestBase):
             runner_module, 'MOD_LOADER', SimpleNamespace(dict_mod={MOD_NAME: mod}))
 
 
-class TestRepairConfig(RunnerTestBase):
+class TestSweepConfig(RunnerTestBase):
     """One config, from the name to the result"""
 
     def test_a_config_that_needs_nothing(self):
@@ -98,19 +96,19 @@ class TestRepairConfig(RunnerTestBase):
         stored = msgpack_encode(Group(Enable=True))
         self.put('Main', 'Group', stored)
 
-        result = runner_module.repair_config(CONFIG_NAME)
+        result = runner_module.sweep_config(CONFIG_NAME)
 
         assert (result.config, result.mod) == (CONFIG_NAME, MOD_NAME)
         assert result.error == ''
         assert (result.scanned, result.checked) == (1, 1)
-        assert (result.repaired, result.events) == (0, ())
+        assert (result.validated, result.events) == (0, ())
         assert self.get('Main', 'Group') == stored
 
     def test_a_config_whose_file_is_gone(self):
         """Opening the table would create the file, so the job stops before it"""
         self.monkeypatch.setattr(runner_module, 'config_exists', lambda name: False)
 
-        result = runner_module.repair_config('gone')
+        result = runner_module.sweep_config('gone')
 
         assert (result.error, result.events) == ('no such config file', ())
 
@@ -119,7 +117,7 @@ class TestRepairConfig(RunnerTestBase):
         self.monkeypatch.setattr(
             runner_module, 'AlasioKeyTable', lambda name: SimpleNamespace(mod_get=lambda: ''))
 
-        result = runner_module.repair_config(CONFIG_NAME)
+        result = runner_module.sweep_config(CONFIG_NAME)
 
         assert (result.error, result.mod) == ('config has no mod recorded', '')
 
@@ -128,7 +126,7 @@ class TestRepairConfig(RunnerTestBase):
         # The loader answers no mod at all
         self.monkeypatch.setattr(runner_module, 'MOD_LOADER', SimpleNamespace(dict_mod={}))
 
-        result = runner_module.repair_config(CONFIG_NAME)
+        result = runner_module.sweep_config(CONFIG_NAME)
 
         assert result.error == 'no such mod: "stub"'
 
@@ -139,17 +137,17 @@ class TestRepairConfig(RunnerTestBase):
 
         self.monkeypatch.setattr(runner_module, 'AlasioKeyTable', raising)
 
-        result = runner_module.repair_config(CONFIG_NAME)
+        result = runner_module.sweep_config(CONFIG_NAME)
 
         assert result.error == 'RuntimeError: file is not a database'
 
-    def test_the_row_is_repaired_and_written_back(self):
-        """The job is the pass of the repair, not a second implementation"""
+    def test_the_row_is_validated_and_written_back(self):
+        """The job is the pass of the sweep, not a second implementation"""
         self.put('Main', 'Group', GARBAGE)
 
-        result = runner_module.repair_config(CONFIG_NAME)
+        result = runner_module.sweep_config(CONFIG_NAME)
 
-        assert (result.scanned, result.repaired) == (1, 1)
+        assert (result.scanned, result.validated) == (1, 1)
         assert self.get('Main', 'Group') == EMPTY_ROW
         assert [event.group for event in result.events] == ['Group']
 
@@ -158,7 +156,7 @@ class TestRepairConfig(RunnerTestBase):
         self.put('Main', 'Group', msgpack_encode(Group()))
         self.put('Main', 'Gone', msgpack_encode(Group()))
 
-        result = runner_module.repair_config(CONFIG_NAME)
+        result = runner_module.sweep_config(CONFIG_NAME)
 
         assert (result.scanned, result.removed) == (2, 1)
         assert self.get('Main', 'Gone') is None
@@ -167,18 +165,18 @@ class TestRepairConfig(RunnerTestBase):
         """A mod that cannot say which rows it declares validates nothing"""
         self.use_mod(BrokenMod({}))
 
-        result = runner_module.repair_config(CONFIG_NAME)
+        result = runner_module.sweep_config(CONFIG_NAME)
 
         assert (result.mod, result.error) == (MOD_NAME, 'RuntimeError: the index cannot be read')
         assert (result.scanned, result.events) == (0, ())
 
     def test_a_mod_without_a_task_declares_no_row(self):
-        """An empty index is a mod without tasks, and it repairs nothing at all"""
+        """An empty index is a mod without tasks, and it sweeps nothing at all"""
         self.use_mod(StubMod({'_global_bind': StubTaskRef({})}))
         stored = msgpack_encode(Group(Enable=True))
         self.put('Main', 'Group', stored)
 
-        result = runner_module.repair_config(CONFIG_NAME)
+        result = runner_module.sweep_config(CONFIG_NAME)
 
         assert (result.mod, result.error) == (MOD_NAME, '')
         # With no ref every row would look like a leftover, so nothing is deleted
@@ -187,7 +185,7 @@ class TestRepairConfig(RunnerTestBase):
         assert self.get('Main', 'Group') == stored
 
     def test_a_key_declared_with_two_models_is_carried(self):
-        """A row that cannot be repaired is visible to the backend too"""
+        """A row that cannot be validated is visible to the backend too"""
         index = {
             'Main': StubTaskRef({'Group': StubGroupRef('Main', cls='Group')}),
             'Alas': StubTaskRef({'Group': StubGroupRef('Main', cls='OtherGroup')}),
@@ -196,7 +194,7 @@ class TestRepairConfig(RunnerTestBase):
         stored = msgpack_encode(Group(Enable=True))
         self.put('Main', 'Group', stored)
 
-        result = runner_module.repair_config(CONFIG_NAME)
+        result = runner_module.sweep_config(CONFIG_NAME)
 
         assert result.log_messages == (
             ('WARNING', 'DataInconsistent: "Group" of task "Main" is declared with '
@@ -214,7 +212,7 @@ class TestRepairConfig(RunnerTestBase):
 
         self.monkeypatch.setattr(runner_module, 'config_exists', gone)
 
-        result = runner_module.repair_config('gone')
+        result = runner_module.sweep_config('gone')
 
         assert result.error == 'no such config file'
         assert result.log_messages == (('WARNING', 'the config file is gone'),)
@@ -230,7 +228,7 @@ class TestRepairConfig(RunnerTestBase):
 
         self.monkeypatch.setattr(runner_module, 'config_exists', gone)
 
-        result = runner_module.repair_config('gone')
+        result = runner_module.sweep_config('gone')
 
         level, message = result.log_messages[0]
         assert level == 'ERROR'
@@ -264,12 +262,12 @@ class TestConfigExists:
 
 
 def test_the_result_crosses_the_pipe_as_msgpack():
-    """The child sends the result of the repair domain, not a copy of it"""
-    result = ConfigRepairResult(
-        config=CONFIG_NAME, mod=MOD_NAME, seconds=0.5, scanned=1, checked=1, repaired=1)
-    decoded = msgpack_decode(msgpack_encode(result), type=ConfigRepairResult)
+    """The child sends the result of the sweep domain, not a copy of it"""
+    result = ConfigSweepResult(
+        config=CONFIG_NAME, mod=MOD_NAME, seconds=0.5, scanned=1, checked=1, validated=1)
+    decoded = msgpack_decode(msgpack_encode(result), type=ConfigSweepResult)
     assert decoded == result
-    assert decoded.repaired == 1
+    assert decoded.validated == 1
 
 
 class FakeConn:
@@ -328,13 +326,13 @@ class FakeConnBroken(FakeConn):
 def make_result(config_name, error=''):
     """A result of one job, as a run answers one"""
     if error:
-        return ConfigRepairResult.failed_job(config_name, error)
-    return ConfigRepairResult(config=config_name)
+        return ConfigSweepResult.failed_job(config_name, error)
+    return ConfigSweepResult(config=config_name)
 
 
 def decoded(conn):
     """The results the pipe carried, in order"""
-    return [msgpack_decode(data, type=ConfigRepairResult) for data in conn.sent]
+    return [msgpack_decode(data, type=ConfigSweepResult) for data in conn.sent]
 
 
 class TestMain:
@@ -353,7 +351,7 @@ class TestMain:
     @pytest.fixture
     def jobs(self, monkeypatch):
         """
-        Stand in for the repair of one config.
+        Stand in for the sweep of one config.
 
         Returns:
             callable: Takes the results main() has to answer, in order
@@ -361,11 +359,11 @@ class TestMain:
         def answer(results):
             by_name = {result.config: result for result in results}
 
-            def repair_config(config_name):
+            def sweep_config(config_name):
                 assert config_name in by_name, f'unexpected job: {config_name}'
                 return by_name[config_name]
 
-            monkeypatch.setattr(runner_module, 'repair_config', repair_config)
+            monkeypatch.setattr(runner_module, 'sweep_config', sweep_config)
 
         return answer
 
@@ -403,7 +401,7 @@ class TestMain:
         assert (conn.sent, conn.closed) == ([], True)
 
     def test_a_failing_job_does_not_end_the_run(self, jobs):
-        """Every config is offered to the repair, in order"""
+        """Every config is offered to the sweep, in order"""
         jobs([make_result('bad', error='RuntimeError: boom'), make_result('good')])
         conn = FakeConn()
         runner_module.main(('bad', 'good'), conn)
@@ -412,15 +410,15 @@ class TestMain:
             ('bad', 'RuntimeError: boom'), ('good', '')]
 
     def test_the_process_is_lowered_before_the_first_job(self, monkeypatch):
-        """The repair asks for the lowest priority before it touches a config"""
+        """The sweep asks for the lowest priority before it touches a config"""
         seen = []
         monkeypatch.setattr(runner_module, 'set_lowest_priority', lambda: seen.append('lowered'))
 
-        def repair_config(config_name):
+        def sweep_config(config_name):
             seen.append('run')
             return make_result(config_name)
 
-        monkeypatch.setattr(runner_module, 'repair_config', repair_config)
+        monkeypatch.setattr(runner_module, 'sweep_config', sweep_config)
         runner_module.main(('a',), FakeConn())
         assert seen == ['lowered', 'run']
 
@@ -445,7 +443,7 @@ class TestMain:
         monkeypatch.setattr(runner_module, 'set_lowest_priority', lambda: 5)
         monkeypatch.setattr(
             runner_module, 'restore_priority', lambda saved: order.append(('restore', saved)))
-        monkeypatch.setattr(runner_module, 'repair_config', make_result)
+        monkeypatch.setattr(runner_module, 'sweep_config', make_result)
 
         runner_module.main(('a',), RecordingConn())
 
@@ -453,12 +451,12 @@ class TestMain:
 
     def test_a_job_that_raises_becomes_a_result(self, monkeypatch):
         """A broken config does not take the ones after it down"""
-        def repair_config(config_name):
+        def sweep_config(config_name):
             if config_name == 'bad':
                 raise RuntimeError('boom')
             return make_result(config_name)
 
-        monkeypatch.setattr(runner_module, 'repair_config', repair_config)
+        monkeypatch.setattr(runner_module, 'sweep_config', sweep_config)
         conn = FakeConn()
         runner_module.main(('bad', 'good'), conn)
 
@@ -480,7 +478,7 @@ class TestSetLowestPriority:
         """
         Run the cases below as windows, the only platform that is lowered.
 
-        A posix system cannot raise its own nice value back, so the repair keeps
+        A posix system cannot raise its own nice value back, so the sweep keeps
         the priority it inherited there and none of the calls below is made;
         TestThePlatform is the other half of the contract.
 
@@ -540,7 +538,7 @@ class TestSetLowestPriority:
         The class is only lowered when the one it is in is known
 
         The value read is the only thing that can hand the class back, so taking
-        the lowest class without it would leave the repair in a class it cannot
+        the lowest class without it would leave the sweep in a class it cannot
         leave, and the idle class is not scheduled at all while the machine is
         busy -- the own exit of the run included.
         """
@@ -585,7 +583,7 @@ class TestThePlatform:
         """
         A posix process cannot hand a nice value back, so it is never taken
 
-        The repair would stay starved for the rest of its life, its own exit
+        The sweep would stay starved for the rest of its life, its own exit
         included, and the manager stops a child that is still there half a
         second after its pipe ended and records that stop as a failure.
         """

@@ -197,7 +197,7 @@ class GenMigrateIndex(CrossNavGenerator):
         A group no task declares at all is accepted: a version file keeps the
         group names of the release that shipped it, and a later release may
         remove the group. The row such an argument names has no model and no
-        reader, so the chain still runs and the repair deletes the row as a
+        reader, so the chain still runs and the sweep deletes the row as a
         leftover. A typo is not distinguishable from a removal here, so it is
         accepted too and caught by the test of the chain, where the row has no
         model either.
@@ -218,7 +218,7 @@ class GenMigrateIndex(CrossNavGenerator):
             declaring = owners.get(group)
             if not declaring:
                 # No task declares the group any more: a release removed it, and
-                # the row the argument names is a leftover the repair deletes
+                # the row the argument names is a leftover the sweep deletes
                 continue
             names = ' and '.join(f'"{name}"' for name in sorted(declaring))
             raise _error(

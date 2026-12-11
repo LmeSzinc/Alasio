@@ -360,10 +360,10 @@ class AlasioScheduler(SchedulerTask):
         # init task
         self.config.task = task.TaskName
         self.config.init_task()
-        # Repair the stored rows once per worker process, beside the task
+        # Sweep the stored rows once per worker process, beside the task
         # start: only the scheduler asks for it, a config constructed
         # directly by a test or a dev tool never writes back
-        self.config.request_repair()
+        self.config.request_sweep()
         # wait task
         reached = self._wait_future(task=task.TaskName, future=task.NextRun)
         if not reached:

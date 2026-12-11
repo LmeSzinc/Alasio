@@ -37,7 +37,7 @@ class IndexMod(ModScheduler):
     """
     A mod whose task index is the one under test.
 
-    get_repair_refs() only reads task_index_data(), so an index is the whole
+    get_sweep_refs() only reads task_index_data(), so an index is the whole
     input: no entry, no project root, no models.
     """
 
@@ -54,10 +54,10 @@ class IndexMod(ModScheduler):
 
 def keys(mod, **kwargs):
     """The (task, group) keys of the result, in declaration order"""
-    return list(mod.get_repair_refs(**kwargs))
+    return list(mod.get_sweep_refs(**kwargs))
 
 
-class TestGetRepairRefs:
+class TestGetSweepRefs:
     """Which rows one pass covers, and in what order"""
 
     def test_global_bind_groups_come_first(self):
@@ -89,13 +89,13 @@ class TestGetRepairRefs:
             'Main': task_ref(Shared=group_ref('Main', cls='One')),
             'Alas': task_ref(Shared=group_ref('Main', cls='One')),
         })
-        (key, ref), = mod.get_repair_refs().items()
+        (key, ref), = mod.get_sweep_refs().items()
         assert key == ('Main', 'Shared')
         assert (ref.task, ref.cls) == ('Main', 'One')
 
     def test_a_mod_without_tasks_answers_nothing(self):
         """A mod without a task declares no row, and that is not an error"""
-        assert IndexMod({}).get_repair_refs() == {}
+        assert IndexMod({}).get_sweep_refs() == {}
 
     def test_a_mod_with_only_global_bind_answers_its_global_rows(self):
         """_global_bind still names the owner task of every group it binds"""
@@ -108,7 +108,7 @@ class TestGetRepairRefs:
 
     def test_the_result_is_a_dict_keyed_by_storage_key(self):
         """The caller gets a snapshot, it can walk the result more than once"""
-        refs = IndexMod({'Main': task_ref(Main=group_ref('Main'))}).get_repair_refs()
+        refs = IndexMod({'Main': task_ref(Main=group_ref('Main'))}).get_sweep_refs()
         assert isinstance(refs, dict)
         assert list(refs) == [('Main', 'Main')]
         assert list(refs) == [('Main', 'Main')]
@@ -125,7 +125,7 @@ class TestDuplicateDeclarations:
             'Main': task_ref(Main=group_ref('Main')),
         })
         with logger.mock_capture_writer() as capture:
-            refs = mod.get_repair_refs()
+            refs = mod.get_sweep_refs()
         assert list(refs) == [('Device', 'Emulator'), ('Main', 'Main')]
         assert capture.concat() == ''
 
@@ -137,7 +137,7 @@ class TestDuplicateDeclarations:
             'OpsiExplore': task_ref(OpsiGeneral=group_ref('OpsiGeneral')),
         })
         with logger.mock_capture_writer() as capture:
-            refs = mod.get_repair_refs()
+            refs = mod.get_sweep_refs()
         assert list(refs) == [('OpsiGeneral', 'OpsiGeneral')]
         assert capture.concat() == ''
 
@@ -147,7 +147,7 @@ class TestDuplicateDeclarations:
             '_global_bind': task_ref(Shared=group_ref('_global_bind')),
             'Main': task_ref(Shared=group_ref('_global_bind')),
         })
-        refs = mod.get_repair_refs()
+        refs = mod.get_sweep_refs()
         assert list(refs) == [('_global_bind', 'Shared')]
         assert refs[('_global_bind', 'Shared')].task == '_global_bind'
 
@@ -158,7 +158,7 @@ class TestDuplicateDeclarations:
             'Alas': task_ref(Shared=group_ref('Main', cls='One', file='two.py')),
         })
         with logger.mock_capture_writer() as capture:
-            refs = mod.get_repair_refs()
+            refs = mod.get_sweep_refs()
         assert [(ref.file, ref.cls) for ref in refs[('Main', 'Shared')]] == [
             ('one.py', 'One'), ('two.py', 'One')]
         assert capture.concat() == (
@@ -167,16 +167,16 @@ class TestDuplicateDeclarations:
 
 
 class TestConflicts:
-    """One row declared with two models: there is no right model to repair it with"""
+    """One row declared with two models: there is no right model to sweep it with"""
 
     def test_a_row_with_two_models_answers_the_list(self):
-        """The row stays declared, it just has no one model to repair it with"""
+        """The row stays declared, it just has no one model to sweep it with"""
         mod = IndexMod({
             'Main': task_ref(Model=group_ref('Main'), Shared=group_ref('Main', cls='One')),
             'Alas': task_ref(Shared=group_ref('Main', cls='Two')),
         })
         with logger.mock_capture_writer() as capture:
-            refs = mod.get_repair_refs()
+            refs = mod.get_sweep_refs()
         assert list(refs) == [('Main', 'Model'), ('Main', 'Shared')]
         assert isinstance(refs[('Main', 'Model')], ModelGroupRef)
         assert [ref.cls for ref in refs[('Main', 'Shared')]] == ['One', 'Two']
@@ -192,7 +192,7 @@ class TestConflicts:
             'Gems': task_ref(Shared=group_ref('Main', cls='One')),
         })
         with logger.mock_capture_writer() as capture:
-            refs = mod.get_repair_refs()
+            refs = mod.get_sweep_refs()
         assert [ref.cls for ref in refs[('Main', 'Shared')]] == ['One', 'Two']
         assert capture.count_warning() == 1
 
@@ -204,7 +204,7 @@ class TestConflicts:
             'Gems': task_ref(Shared=group_ref('Main', cls='Three')),
         })
         with logger.mock_capture_writer() as capture:
-            refs = mod.get_repair_refs()
+            refs = mod.get_sweep_refs()
         assert [ref.cls for ref in refs[('Main', 'Shared')]] == ['One', 'Two', 'Three']
         assert capture.concat() == (
             'WARNING | DataInconsistent: "Shared" of task "Main" is declared with different models '
@@ -217,7 +217,7 @@ class TestConflicts:
             'Alas': task_ref(Shared=group_ref('Main', cls='Two')),
         })
         with pytest.raises(DataInconsistent) as e:
-            mod.get_repair_refs(raise_on_conflict=True)
+            mod.get_sweep_refs(raise_on_conflict=True)
         assert str(e.value) == (
             '"Shared" of task "Main" is declared with different models '
             '"module/config/main/main_model.py:One" and "module/config/main/main_model.py:Two"')
@@ -230,13 +230,13 @@ class TestConflicts:
         })
         with logger.mock_capture_writer() as capture:
             with pytest.raises(DataInconsistent):
-                mod.get_repair_refs(raise_on_conflict=True)
+                mod.get_sweep_refs(raise_on_conflict=True)
         assert capture.concat() == ''
 
 
 @pytest.fixture(scope='module')
 def mod():
-    """The index of ExampleMod, the one the repair pass runs on"""
+    """The index of ExampleMod, the one the sweep pass runs on"""
     return Mod(entry)
 
 
@@ -244,14 +244,14 @@ def mod():
 def refs(mod):
     """The refs of that index, built once for the module"""
     with logger.mock_capture_writer() as capture:
-        refs = mod.get_repair_refs()
+        refs = mod.get_sweep_refs()
     # No conflict in a generated index, nothing to report
     assert capture.concat() == ''
     return refs
 
 
 class TestExampleMod:
-    """The index of ExampleMod, the one the repair pass runs on"""
+    """The index of ExampleMod, the one the sweep pass runs on"""
 
     def test_every_declared_row_is_listed_once(self, mod, refs):
         """The result is the index, deduplicated, in declaration order"""
@@ -271,7 +271,7 @@ class TestExampleMod:
 
     def test_no_row_is_declared_with_two_models(self, mod, refs):
         """The generated index is consistent, so the check can be strict"""
-        mod.get_repair_refs(raise_on_conflict=True)
+        mod.get_sweep_refs(raise_on_conflict=True)
         assert all(isinstance(ref, ModelGroupRef) for ref in refs.values())
 
     def test_the_refs_are_the_structs_of_the_index(self, refs):

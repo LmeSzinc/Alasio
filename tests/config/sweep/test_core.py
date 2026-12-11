@@ -1,5 +1,5 @@
 """
-Tests for the repair algorithm: what a row is planned to become, which rows a
+Tests for the sweep algorithm: what a row is planned to become, which rows a
 pass covers, and how a plan is settled inside its write transaction.
 """
 import datetime as d
@@ -11,12 +11,12 @@ from msgspec.msgpack import decode as msgpack_decode, encode as msgpack_encode
 from msgspec.structs import replace
 from msgspecerror import ErrorType, load_msgpack_with_default
 
-from alasio.config.repair import core as repair_core
-from alasio.config.repair.core import ConfigRepair, delete_value, plan_group_repair, read_value, write_value
-from alasio.config.repair.model import ConfigRepairResult
+from alasio.config.sweep import core as sweep_core
+from alasio.config.sweep.core import ConfigSweep, delete_value, plan_group_validate, read_value, write_value
+from alasio.config.sweep.model import ConfigSweepResult
 from alasio.logger import logger
-from tests.config.repair.stubs import (
-    CONFIG_NAME, EMPTY_ROW, GARBAGE, NOW, RepairTestBase, StubGroupRef, StubMod, StubTaskRef
+from tests.config.sweep.stubs import (
+    CONFIG_NAME, EMPTY_ROW, GARBAGE, NOW, StubGroupRef, StubMod, StubTaskRef, SweepTestBase
 )
 
 pytestmark = [
@@ -87,12 +87,12 @@ class StoredNested(Struct, omit_defaults=True, dict=True):
 
 
 class Unencodable(Struct):
-    """A model whose repaired value holds a field msgpack cannot write"""
+    """A model whose validated value holds a field msgpack cannot write"""
     Value: t.Any = object()
 
 
-class TestPlanGroupRepair:
-    """The repair is msgspecerror's, a plan only decides what to store of it"""
+class TestPlanGroupValidate:
+    """The repair algorithm is msgspecerror's, a plan only decides what to store of it"""
 
     @pytest.mark.parametrize('stored', [
         # Every field at its default
@@ -105,8 +105,8 @@ class TestPlanGroupRepair:
         msgpack_encode({'Enable': False, 'Count': 0}),
     ])
     def test_clean_row_is_not_written(self, stored):
-        """The repair path writes a row only when a reader would reject it"""
-        assert plan_group_repair('Main', 'Group', Sample, stored, compact=False) is None
+        """The validation path writes a row only when a reader would reject it"""
+        assert plan_group_validate('Main', 'Group', Sample, stored, compact=False) is None
 
     @pytest.mark.parametrize('stored', [
         # A value the model accepts, plus an entry it dropped from its model
@@ -116,44 +116,44 @@ class TestPlanGroupRepair:
     ])
     def test_valid_row_stored_the_way_no_writer_writes_it_is_compacted(self, stored):
         """No error, but the bytes differ from what this model writes"""
-        plan = plan_group_repair('Main', 'Group', Compact, stored)
+        plan = plan_group_validate('Main', 'Group', Compact, stored)
         assert plan.errors == ()
         assert plan.new != stored
         # No value a reader sees moves: what was dropped was unreadable or
         # restated a default, so there is nothing for a page to replay
         assert plan.set_events == ()
         # And the rewrite is a fixed point: the row it writes needs no second one
-        assert plan_group_repair('Main', 'Group', Compact, plan.new) is None
+        assert plan_group_validate('Main', 'Group', Compact, plan.new) is None
 
     def test_row_already_in_the_written_form_is_not_compacted(self):
         stored = msgpack_encode(Sample(Enable=True, Count=7))
-        assert plan_group_repair('Main', 'Group', Sample, stored) is None
+        assert plan_group_validate('Main', 'Group', Sample, stored) is None
 
     @pytest.mark.parametrize('model', [Sample, Compact])
     def test_empty_row_of_a_default_model_is_not_recompacted(self, model):
         """A reset writes the empty map, and it reads as the default row"""
-        assert plan_group_repair('Main', 'Group', model, EMPTY_ROW) is None
+        assert plan_group_validate('Main', 'Group', model, EMPTY_ROW) is None
 
     def test_the_empty_row_is_answered_without_the_library(self, monkeypatch):
         """An empty row is the terminal form: nothing to validate, nothing to write"""
         def fail(*args, **kwargs):
             raise AssertionError('the empty row must not be validated')
 
-        monkeypatch.setattr(repair_core, 'load_msgpack_with_default', fail)
-        assert plan_group_repair('Main', 'Group', Sample, EMPTY_ROW) is None
+        monkeypatch.setattr(sweep_core, 'load_msgpack_with_default', fail)
+        assert plan_group_validate('Main', 'Group', Sample, EMPTY_ROW) is None
 
     def test_stored_value_equal_to_the_default_is_dropped(self):
         """The entry restates the default, which no writer stores"""
-        plan = plan_group_repair('Main', 'Group', CompactCount5, msgpack_encode({'Count': 5}))
+        plan = plan_group_validate('Main', 'Group', CompactCount5, msgpack_encode({'Count': 5}))
         assert plan.errors == ()
         assert plan.new == EMPTY_ROW
 
     def test_value_that_differs_from_the_default_is_kept(self):
         """A value the user set is not the default, whatever the default was"""
         stored = msgpack_encode({'Count': 0})
-        assert plan_group_repair('Main', 'Group', CompactCount5, stored) is None
+        assert plan_group_validate('Main', 'Group', CompactCount5, stored) is None
 
-    @pytest.mark.parametrize('stored, repaired, loc', [
+    @pytest.mark.parametrize('stored, validated, loc', [
         # A wrong type: msgspecerror drops the entry, so the field falls back to
         # its default and every other value of the row survives
         (msgpack_encode({'Enable': 'yes', 'Count': 7, 'Name': 'keep'}),
@@ -173,18 +173,18 @@ class TestPlanGroupRepair:
          Sample(Filter={'a': 1}),
          ('Filter', 'b')),
     ])
-    def test_repaired_row_is_the_object_msgspecerror_returned(self, stored, repaired, loc):
-        plan = plan_group_repair('Main', 'Group', Sample, stored)
+    def test_validated_row_is_the_object_msgspecerror_returned(self, stored, validated, loc):
+        plan = plan_group_validate('Main', 'Group', Sample, stored)
         assert [error.loc for error in plan.errors] == [loc]
-        # What is written is the value msgspecerror repaired, and it reads back
+        # What is written is the value msgspecerror validated, and it reads back
         # without an error, so the read path takes the fast path from now on
         obj, errors = load_msgpack_with_default(plan.new, Sample)
         assert errors == []
-        assert obj == repaired
+        assert obj == validated
 
     def test_two_broken_fields_are_both_reported(self):
         stored = msgpack_encode({'Enable': 'yes', 'Count': 'x'})
-        plan = plan_group_repair('Main', 'Group', Sample, stored)
+        plan = plan_group_validate('Main', 'Group', Sample, stored)
         assert plan.new == msgpack_encode(Sample())
         assert {error.loc for error in plan.errors} == {('Enable',), ('Count',)}
 
@@ -200,7 +200,7 @@ class TestPlanGroupRepair:
     ])
     def test_unreadable_row_is_written_as_the_model_default(self, stored):
         """Nothing in the payload can be read back, so only defaults are left"""
-        plan = plan_group_repair('Main', 'Group', Sample, stored)
+        plan = plan_group_validate('Main', 'Group', Sample, stored)
         assert plan.errors != ()
         obj, errors = load_msgpack_with_default(plan.new, Sample)
         assert errors == []
@@ -209,7 +209,7 @@ class TestPlanGroupRepair:
     def test_row_with_invalid_utf8_keeps_the_values_it_could_read(self):
         """The unicode repair of msgspecerror keeps every other value"""
         stored = b'\x83\xa6Enable\xc3\xa5Count\x05\xa4Name\xa2\xff\xfe'
-        plan = plan_group_repair('Main', 'Group', Sample, stored)
+        plan = plan_group_validate('Main', 'Group', Sample, stored)
         assert plan.errors != ()
         obj, errors = load_msgpack_with_default(plan.new, Sample)
         assert errors == []
@@ -230,14 +230,14 @@ class TestPlanGroupRepair:
         takes the error out of the database: a row left as it is would report
         the same failure on every pass.
         """
-        plan = plan_group_repair('Main', 'Group', Sample, stored)
+        plan = plan_group_validate('Main', 'Group', Sample, stored)
         assert plan.new == msgpack_encode(Sample())
         assert [error.type.name for error in plan.errors] == ['INPUT_REJECTED']
         assert [error.loc for error in plan.errors] == [()]
 
     def test_text_row_of_a_required_model_is_not_written(self):
         """There is no default to answer with, so the row has no value to be"""
-        plan = plan_group_repair('Main', 'Group', Required, 'not a blob')
+        plan = plan_group_validate('Main', 'Group', Required, 'not a blob')
         assert plan.new is None
         assert [error.type.name for error in plan.errors] == ['INPUT_REJECTED']
 
@@ -248,9 +248,9 @@ class TestPlanGroupRepair:
         so the decoder's TypeError never decides this: a TEXT value goes through
         the same root error, and the same write, as bytes that are not msgpack.
         """
-        assert TypeError not in repair_core.DECODE_ERRORS
-        text = plan_group_repair('Main', 'Group', Sample, 'not a blob')
-        garbage = plan_group_repair('Main', 'Group', Sample, GARBAGE)
+        assert TypeError not in sweep_core.DECODE_ERRORS
+        text = plan_group_validate('Main', 'Group', Sample, 'not a blob')
+        garbage = plan_group_validate('Main', 'Group', Sample, GARBAGE)
         assert text.new == garbage.new == msgpack_encode(Sample())
         # Neither old row held an entry a page was showing, so both report the
         # entries of the written row and nothing else
@@ -265,29 +265,29 @@ class TestPlanGroupRepair:
     ])
     def test_row_of_a_required_model_is_not_written(self, stored, reason):
         """msgspecerror answers NODEFAULT, there is no value to store"""
-        plan = plan_group_repair('Main', 'Group', Required, stored)
+        plan = plan_group_validate('Main', 'Group', Required, stored)
         assert plan.new is None
         # The reason is the library's: the row cannot satisfy the model
         assert reason in [error.type.name for error in plan.errors]
 
     def test_the_empty_row_of_a_required_model_is_not_validated(self):
         """An empty row is the same setting as no row, and no row is not validated"""
-        assert plan_group_repair('Main', 'Group', Required, EMPTY_ROW) is None
+        assert plan_group_validate('Main', 'Group', Required, EMPTY_ROW) is None
 
-    def test_a_repaired_row_the_encoder_cannot_write_is_reported(self):
+    def test_a_validated_row_the_encoder_cannot_write_is_reported(self):
         """A field the encoder has no rule for keeps the row as it is"""
-        plan = plan_group_repair('Main', 'Group', Unencodable, GARBAGE)
+        plan = plan_group_validate('Main', 'Group', Unencodable, GARBAGE)
         assert plan.new is None
         # The reason of the library stays first, the encoder's follows it
         assert plan.errors[0].type.name == 'MSGPACK_MALFORMED'
-        assert plan.errors[-1].msg.startswith('the repaired row cannot be encoded: ')
+        assert plan.errors[-1].msg.startswith('the validated row cannot be encoded: ')
         assert 'Encoding objects of type object is unsupported' in plan.errors[-1].msg
 
     def test_the_library_answering_no_result_without_an_error_writes_nothing(self, monkeypatch):
         """NODEFAULT means there is no value, even without a reported error"""
         monkeypatch.setattr(
-            repair_core, 'load_msgpack_with_default', lambda old, model: (NODEFAULT, []))
-        assert plan_group_repair('Main', 'Group', Sample, GARBAGE) is None
+            sweep_core, 'load_msgpack_with_default', lambda old, model: (NODEFAULT, []))
+        assert plan_group_validate('Main', 'Group', Sample, GARBAGE) is None
 
 
 class TestWhatTheLibraryAnsweredIsStored:
@@ -303,7 +303,7 @@ class TestWhatTheLibraryAnsweredIsStored:
     def test_converted_field_is_written(self):
         later = NOW + d.timedelta(hours=1)
         stored = msgpack_encode({'Enable': 'yes', 'NextRun': later})
-        plan = plan_group_repair('Main', 'Group', Timed, stored)
+        plan = plan_group_validate('Main', 'Group', Timed, stored)
         assert plan.new == msgpack_encode(Timed(NextRun=later))
 
     @pytest.mark.parametrize('stored', [
@@ -325,7 +325,7 @@ class TestWhatTheLibraryAnsweredIsStored:
         answer is a row the model accepts, and the error names the key, which
         is what the plan stores.
         """
-        plan = plan_group_repair('Main', 'Group', Strict, stored)
+        plan = plan_group_validate('Main', 'Group', Strict, stored)
         _, errors = load_msgpack_with_default(plan.new, Strict)
         assert errors == []
         assert 'Legacy' not in msgpack_decode(plan.new)
@@ -340,7 +340,7 @@ class TestWhatTheLibraryAnsweredIsStored:
         msgpack_encode({'Inner': {'Legacy': 9}}),
     ])
     def test_nested_strict_struct_keeps_no_unknown_field(self, stored):
-        plan = plan_group_repair('Main', 'Group', WithStrictInner, stored)
+        plan = plan_group_validate('Main', 'Group', WithStrictInner, stored)
         _, errors = load_msgpack_with_default(plan.new, WithStrictInner)
         assert errors == []
         assert 'Legacy' not in msgpack_decode(plan.new)['Inner']
@@ -349,7 +349,7 @@ class TestWhatTheLibraryAnsweredIsStored:
     def test_broken_leaf_of_a_struct_keeps_its_siblings(self):
         """The library repairs entry by entry when it can, and here it can"""
         stored = msgpack_encode({'Inner': {'Value': 'x', 'Flag': True}})
-        plan = plan_group_repair('Main', 'Group', WithStrictInner, stored)
+        plan = plan_group_validate('Main', 'Group', WithStrictInner, stored)
         obj, errors = load_msgpack_with_default(plan.new, WithStrictInner)
         assert errors == []
         assert obj == WithStrictInner(Inner=StrictInner(Flag=True))
@@ -402,7 +402,7 @@ class TestErrorLocations:
         (Strict, msgpack_encode({'Enable': False, 'Legacy': 1}), ('Legacy',)),
     ])
     def test_error_loc_is_the_one_the_library_reported(self, model, stored, loc):
-        plan = plan_group_repair('Main', 'Group', model, stored)
+        plan = plan_group_validate('Main', 'Group', model, stored)
         assert [error.loc for error in plan.errors] == [loc]
 
     @pytest.mark.parametrize('stored, loc', [
@@ -413,21 +413,21 @@ class TestErrorLocations:
         (msgpack_encode({1: 'a'}), ('...key',)),
     ])
     def test_row_without_a_named_entry(self, stored, loc):
-        plan = plan_group_repair('Main', 'Group', Sample, stored)
+        plan = plan_group_validate('Main', 'Group', Sample, stored)
         assert [error.loc for error in plan.errors] == [loc]
 
     def test_the_load_path_collects_no_value(self):
         """The event describes a row; the offending value is user data"""
         stored = msgpack_encode({'Filter': {'a': 1, 'b': 'x'}})
-        plan = plan_group_repair('Main', 'Group', Sample, stored)
+        plan = plan_group_validate('Main', 'Group', Sample, stored)
         error, = plan.errors
         assert error.loc == ('Filter', 'b')
         # msgspecerror only collects the value while walking a row for its own
-        # caller; the repair path never asks for that walk
+        # caller; the validation path never asks for that walk
         assert error.error_value_resolved is False
 
 
-class TestRowPrimitives(RepairTestBase):
+class TestRowPrimitives(SweepTestBase):
     """The sql of a row compares the bytes it read, never just the key"""
 
     def test_read_value_of_an_existing_row(self):
@@ -475,7 +475,7 @@ class TestRowPrimitives(RepairTestBase):
         assert self.get('Main', 'Gone') is None
 
 
-class PassTestBase(RepairTestBase):
+class PassTestBase(SweepTestBase):
     """One pass over a config that declares a single group"""
 
     def mod(self, model=Sample):
@@ -483,18 +483,18 @@ class PassTestBase(RepairTestBase):
         return StubMod(index, models={('model.py', 'Group'): model})
 
     def run_pass(self, model=Sample, clean=False, compact=False):
-        """A pass of the repair path: a test that wants compaction asks for it"""
-        return ConfigRepair(self.mod(model), CONFIG_NAME, clean=clean, compact=compact).run()
+        """A pass of the sweep path: a test that wants compaction asks for it"""
+        return ConfigSweep(self.mod(model), CONFIG_NAME, clean=clean, compact=compact).run()
 
     def set_events(self, passed):
         """Every edit the pass produced, taken off the events that carry them"""
-        return [event for repair in passed.events for event in repair.set_events]
+        return [edit for event in passed.events for edit in event.set_events]
 
     def prepared(self, model=Sample, compact=False):
         """A pass that has scanned but not settled: a test can write between the two"""
-        repair = ConfigRepair(self.mod(model), CONFIG_NAME, clean=False, compact=compact)
-        repair.prepare()
-        return repair
+        sweep = ConfigSweep(self.mod(model), CONFIG_NAME, clean=False, compact=compact)
+        sweep.prepare()
+        return sweep
 
 
 class TestSettle(PassTestBase):
@@ -504,7 +504,7 @@ class TestSettle(PassTestBase):
         self.put('Main', 'Group', msgpack_encode({'Enable': 'yes'}))
         report = self.run_pass()
         assert (report.scanned, report.checked) == (1, 1)
-        assert (report.repaired, report.skipped, report.failed, report.replanned) == (1, 0, 0, 0)
+        assert (report.validated, report.skipped, report.failed, report.replanned) == (1, 0, 0, 0)
         assert self.get('Main', 'Group') == msgpack_encode(Sample())
         assert [(event.task, event.group, event.new) for event in report.events] == [
             ('Main', 'Group', msgpack_encode(Sample()))]
@@ -547,44 +547,44 @@ class TestSettle(PassTestBase):
     def test_row_changed_to_a_valid_value_needs_no_write(self):
         """Somebody wrote the row between the scan and the lock, and it is fine now"""
         self.put('Main', 'Group', GARBAGE)
-        repair = self.prepared()
+        sweep = self.prepared()
         self.put('Main', 'Group', msgpack_encode({'Enable': True}))
-        report = repair.run()
-        assert (report.repaired, report.skipped, report.failed, report.replanned) == (0, 1, 0, 1)
+        report = sweep.run()
+        assert (report.validated, report.skipped, report.failed, report.replanned) == (0, 1, 0, 1)
         assert self.get('Main', 'Group') == msgpack_encode({'Enable': True})
         # Nothing to do is a count, not a fact: no event, no line
         assert report.events == []
         assert self.set_events(report) == []
 
-    def test_row_changed_to_another_broken_value_is_repaired_in_place(self):
+    def test_row_changed_to_another_broken_value_is_validated_in_place(self):
         """The lock is never released between the read and the write"""
         self.put('Main', 'Group', GARBAGE)
-        repair = self.prepared(model=Compact)
+        sweep = self.prepared(model=Compact)
         # A different broken value: the plan of the scan was made from the
         # unreadable row, the value read under the lock keeps its Count
         self.put('Main', 'Group', msgpack_encode({'Enable': 'yes', 'Count': 7}))
-        report = repair.run()
-        assert (report.repaired, report.skipped, report.failed, report.replanned) == (1, 0, 0, 1)
-        repaired = msgpack_encode(Compact(Count=7))
-        assert self.get('Main', 'Group') == repaired
+        report = sweep.run()
+        assert (report.validated, report.skipped, report.failed, report.replanned) == (1, 0, 0, 1)
+        validated = msgpack_encode(Compact(Count=7))
+        assert self.get('Main', 'Group') == validated
         assert [(event.task, event.group, event.new) for event in report.events] == [
-            ('Main', 'Group', repaired)]
+            ('Main', 'Group', validated)]
         # The events describe the value that really landed, not the one the scan
         # planned: the entry the library dropped is not an edit, nothing else is
         assert self.set_events(report) == []
 
-    def test_row_changed_to_a_text_value_is_repaired(self):
+    def test_row_changed_to_a_text_value_is_validated(self):
         """A TEXT value found under the lock is replaced like any root error"""
         self.put('Main', 'Group', GARBAGE)
-        repair = self.prepared()
+        sweep = self.prepared()
         # Someone stores a TEXT value between the scan and the lock: no model can
         # be applied to it, and the library answers the root default for it, so
         # the plan of the lock writes the default row over it
         self.put('Main', 'Group', 'not a blob')
 
-        report = repair.run()
+        report = sweep.run()
 
-        assert (report.failed, report.repaired, report.skipped, report.replanned) == (0, 1, 0, 1)
+        assert (report.failed, report.validated, report.skipped, report.replanned) == (0, 1, 0, 1)
         event, = report.events
         assert event.new == msgpack_encode(Sample())
         assert [error.type.name for error in event.errors] == ['INPUT_REJECTED']
@@ -592,10 +592,10 @@ class TestSettle(PassTestBase):
 
     def test_row_deleted_since_the_scan_needs_no_write(self):
         self.put('Main', 'Group', GARBAGE)
-        repair = self.prepared()
+        sweep = self.prepared()
         self.table().delete(task='Main', group='Group')
-        report = repair.run()
-        assert (report.repaired, report.skipped, report.failed, report.replanned) == (0, 1, 0, 0)
+        report = sweep.run()
+        assert (report.validated, report.skipped, report.failed, report.replanned) == (0, 1, 0, 0)
         assert report.events == []
         assert self.get('Main', 'Group') is None
 
@@ -610,10 +610,10 @@ class TestSettle(PassTestBase):
             ('model.py', 'Group'): Sample, ('model.py', 'Other'): Sample})
         statements, conn = self.start_trace()
         try:
-            report = ConfigRepair(mod, CONFIG_NAME, clean=False).run()
+            report = ConfigSweep(mod, CONFIG_NAME, clean=False).run()
         finally:
             conn.set_trace_callback(None)
-        assert report.repaired == 2
+        assert report.validated == 2
         # The scan is one plain SELECT before the lock, then the whole pass
         assert statements[0].startswith('SELECT ')
         assert statements[1:] == [
@@ -627,15 +627,15 @@ class TestSettle(PassTestBase):
             'COMMIT',
         ]
 
-    def test_a_row_that_cannot_be_repaired_takes_no_lock(self):
-        """The scan of a row that cannot be repaired is reported, not forced"""
+    def test_a_row_that_cannot_be_validated_takes_no_lock(self):
+        """The scan of a row that cannot be validated is reported, not forced"""
         self.put('Main', 'Group', GARBAGE)
         statements, conn = self.start_trace()
         try:
             report = self.run_pass(model=Required)
         finally:
             conn.set_trace_callback(None)
-        assert (report.repaired, report.skipped, report.failed) == (0, 0, 1)
+        assert (report.validated, report.skipped, report.failed) == (0, 0, 1)
         # The library's reason for giving up, untouched
         assert report.events[0].errors != ()
         assert self.get('Main', 'Group') == GARBAGE
@@ -651,38 +651,38 @@ class TestSettle(PassTestBase):
         mod = StubMod(index, models={
             ('model.py', 'Group'): Unencodable, ('model.py', 'Other'): Sample})
 
-        report = ConfigRepair(mod, CONFIG_NAME, clean=False).run()
+        report = ConfigSweep(mod, CONFIG_NAME, clean=False).run()
 
-        assert (report.scanned, report.checked, report.failed, report.repaired) == (2, 2, 1, 1)
+        assert (report.scanned, report.checked, report.failed, report.validated) == (2, 2, 1, 1)
         failed, = [event for event in report.events if event.new is None]
         assert (failed.group, failed.new) == ('Group', None)
         assert failed.error_text().startswith('MessagePack data is malformed')
         assert 'cannot be encoded' in failed.error_text()
-        # The unrepairable row keeps its bytes, the row next to it is repaired
+        # The unwritable row keeps its bytes, the row next to it is validated
         assert self.get('Main', 'Group') == GARBAGE
         assert self.get('Main', 'Other') == msgpack_encode(Sample())
 
     def test_a_row_the_lock_cannot_plan_is_a_failure(self, monkeypatch):
         """The row changed into bytes the model has no value for at all"""
         self.put('Main', 'Group', GARBAGE)
-        repair = self.prepared()
-        plan, = repair.plans
+        sweep = self.prepared()
+        plan, = sweep.plans
         # The plan of the scan cannot be applied: the row holds other bytes now
         # and the plan built from them has nothing to write
         self.put('Main', 'Group', b'\xc1')
-        unrepairable = replace(plan, new=None, set_events=())
-        real_plan = repair_core.plan_group_repair
+        unwritable = replace(plan, new=None, set_events=())
+        real_plan = sweep_core.plan_group_validate
 
         def plan_or_none(task, group, model, old, compact=True):
             if old == b'\xc1':
-                return unrepairable
+                return unwritable
             return real_plan(task, group, model, old, compact=compact)
 
-        monkeypatch.setattr(repair_core, 'plan_group_repair', plan_or_none)
+        monkeypatch.setattr(sweep_core, 'plan_group_validate', plan_or_none)
 
-        report = repair.run()
+        report = sweep.run()
 
-        assert (report.failed, report.skipped, report.replanned, report.repaired) == (1, 0, 1, 0)
+        assert (report.failed, report.skipped, report.replanned, report.validated) == (1, 0, 1, 0)
         assert self.get('Main', 'Group') == b'\xc1'
         event, = report.events
         assert event.new is None
@@ -690,7 +690,7 @@ class TestSettle(PassTestBase):
         # The row never asked for a write, so the transaction is not its reason
         assert 'rolled back' not in event.error_text()
 
-    def test_a_text_value_is_repaired_next_to_the_other_rows(self):
+    def test_a_text_value_is_validated_next_to_the_other_rows(self):
         """A TEXT row becomes the default row, and the pass goes on
 
         The value left in the column is one no reader could use, so replacing it
@@ -704,12 +704,12 @@ class TestSettle(PassTestBase):
         mod = StubMod(index, models={
             ('model.py', 'Group'): Sample, ('model.py', 'Other'): Sample})
 
-        report = ConfigRepair(mod, CONFIG_NAME, clean=False).run()
+        report = ConfigSweep(mod, CONFIG_NAME, clean=False).run()
 
-        assert (report.scanned, report.checked, report.failed, report.repaired) == (2, 2, 0, 2)
+        assert (report.scanned, report.checked, report.failed, report.validated) == (2, 2, 0, 2)
         assert self.get('Main', 'Group') == msgpack_encode(Sample())
         assert self.get('Main', 'Other') == msgpack_encode(Sample())
-        # Both rows are repaired, one event each
+        # Both rows are validated, one event each
         assert [(event.group, event.new) for event in report.events] == [
             ('Group', msgpack_encode(Sample())), ('Other', msgpack_encode(Sample()))]
 
@@ -719,64 +719,64 @@ class TestPassIsTheResult(PassTestBase):
 
     def test_run_returns_the_pass_that_was_run(self):
         self.put('Main', 'Group', msgpack_encode({'Enable': 'yes'}))
-        repair = ConfigRepair(self.mod(), CONFIG_NAME, clean=False)
-        assert repair.run() is repair
-        assert (repair.scanned, repair.checked, repair.repaired) == (1, 1, 1)
+        sweep = ConfigSweep(self.mod(), CONFIG_NAME, clean=False)
+        assert sweep.run() is sweep
+        assert (sweep.scanned, sweep.checked, sweep.validated) == (1, 1, 1)
 
     def test_a_second_run_counts_nothing_and_writes_nothing(self):
         """A pass runs once: its first run already settled every row"""
         self.put('Main', 'Group', msgpack_encode({'Enable': 'yes'}))
-        repair = ConfigRepair(self.mod(), CONFIG_NAME, clean=False).run()
-        assert (repair.scanned, repair.checked, repair.repaired) == (1, 1, 1)
-        events = list(repair.events)
+        sweep = ConfigSweep(self.mod(), CONFIG_NAME, clean=False).run()
+        assert (sweep.scanned, sweep.checked, sweep.validated) == (1, 1, 1)
+        events = list(sweep.events)
 
         statements, conn = self.start_trace()
         try:
-            assert repair.run() is repair
+            assert sweep.run() is sweep
         finally:
             conn.set_trace_callback(None)
 
         # The prepared pass has no plan left, so the second run writes nothing
-        assert (repair.scanned, repair.checked, repair.repaired) == (1, 1, 1)
-        assert repair.events == events
+        assert (sweep.scanned, sweep.checked, sweep.validated) == (1, 1, 1)
+        assert sweep.events == events
         assert statements == []
 
     def test_the_result_is_a_snapshot_of_the_pass(self):
         """One source of truth: a result only carries what the pass accumulated"""
         self.put('Main', 'Group', msgpack_encode({'Enable': 'yes', 'Count': 7}))
         self.put('Main', 'Gone', msgpack_encode({'Enable': True}))
-        repair = ConfigRepair(self.mod(), CONFIG_NAME).run()
+        sweep = ConfigSweep(self.mod(), CONFIG_NAME).run()
 
-        result = ConfigRepairResult.from_pass(CONFIG_NAME, repair)
+        result = ConfigSweepResult.from_pass(CONFIG_NAME, sweep)
 
-        assert (result.scanned, result.checked) == (repair.scanned, repair.checked)
-        assert (result.repaired, result.removed) == (repair.repaired, repair.removed)
+        assert (result.scanned, result.checked) == (sweep.scanned, sweep.checked)
+        assert (result.validated, result.removed) == (sweep.validated, sweep.removed)
         assert (result.skipped, result.replanned, result.failed) == (
-            repair.skipped, repair.replanned, repair.failed)
+            sweep.skipped, sweep.replanned, sweep.failed)
         # The events of a result are the same rows, without what only the writer
         # needs: the model and the bytes a plan was made from. The bytes to write
         # stay, since they are how a written row is told from a failed one
-        assert len(result.events) == len(repair.events)
-        for reported, event in zip(result.events, repair.events):
+        assert len(result.events) == len(sweep.events)
+        for reported, event in zip(result.events, sweep.events):
             assert (reported.task, reported.group, reported.new) == (
                 event.task, event.group, event.new)
             assert reported.errors == event.errors
             assert reported.set_events == event.set_events
             assert (reported.model, reported.old) == (None, None)
         # What the pass keeps accumulating after this call is not the result's
-        repair.events.clear()
+        sweep.events.clear()
         assert len(result.events) == 2
 
     def test_the_scan_state_is_dropped_after_the_transaction(self):
         """The plans are the input of the transaction, not an outcome of the pass"""
         self.put('Main', 'Group', msgpack_encode({'Enable': 'yes'}))
         self.put('Main', 'Gone', msgpack_encode({'Enable': True}))
-        repair = ConfigRepair(self.mod(), CONFIG_NAME).run()
+        sweep = ConfigSweep(self.mod(), CONFIG_NAME).run()
 
-        assert (repair.plans, repair.orphans) == ([], [])
+        assert (sweep.plans, sweep.orphans) == ([], [])
         # What the pass did stays on it
-        assert (repair.repaired, repair.removed) == (1, 1)
-        assert [event.group for event in repair.events] == ['Group', 'Gone']
+        assert (sweep.validated, sweep.removed) == (1, 1)
+        assert [event.group for event in sweep.events] == ['Group', 'Gone']
 
 
 class TestCompaction(PassTestBase):
@@ -786,7 +786,7 @@ class TestCompaction(PassTestBase):
         """The model no longer declares the entry, and no reader can see it"""
         self.put('Main', 'Group', msgpack_encode({'Enable': True, 'Legacy': 9}))
         report = self.run_pass(model=Compact, compact=True)
-        assert (report.repaired, report.compacted) == (0, 1)
+        assert (report.validated, report.compacted) == (0, 1)
         assert self.get('Main', 'Group') == msgpack_encode(Compact(Enable=True))
         event, = report.events
         assert event.errors == ()
@@ -800,20 +800,20 @@ class TestCompaction(PassTestBase):
         """The entry restates the default, so it is not part of the row"""
         self.put('Main', 'Group', msgpack_encode({'Count': 5}))
         report = self.run_pass(model=CompactCount5, compact=True)
-        assert (report.repaired, report.compacted) == (0, 1)
+        assert (report.validated, report.compacted) == (0, 1)
         assert self.get('Main', 'Group') == EMPTY_ROW
         # The reader got 5 before and gets 5 from the model now: nothing moved
         assert self.set_events(report) == []
 
     def test_compaction_is_off_by_default(self):
-        """A caller that only repairs never pays for the rewrite"""
+        """A caller that only validates never pays for the rewrite"""
         self.put('Main', 'Group', msgpack_encode({'Enable': True, 'Legacy': 9}))
         statements, conn = self.start_trace()
         try:
             report = self.run_pass(model=Compact)
         finally:
             conn.set_trace_callback(None)
-        assert (report.repaired, report.compacted) == (0, 0)
+        assert (report.validated, report.compacted) == (0, 0)
         assert self.get('Main', 'Group') == msgpack_encode({'Enable': True, 'Legacy': 9})
         assert not any(statement.startswith('BEGIN') for statement in statements)
 
@@ -822,7 +822,7 @@ class TestCompaction(PassTestBase):
         first = self.run_pass(model=Compact, compact=True)
         assert first.compacted == 1
         second = self.run_pass(model=Compact, compact=True)
-        assert (second.compacted, second.repaired, second.events) == (0, 0, [])
+        assert (second.compacted, second.validated, second.events) == (0, 0, [])
 
     def test_arg_is_named_the_way_the_row_stores_it(self):
         """A field stored under another name is reported under that name"""
@@ -837,7 +837,7 @@ class TestCompaction(PassTestBase):
     def test_compaction_is_logged_as_info(self):
         self.put('Main', 'Group', msgpack_encode({'Enable': True, 'Legacy': 9}))
         with logger.mock_capture_writer() as capture:
-            report = ConfigRepair(self.mod(model=Compact), CONFIG_NAME, clean=False).run()
+            report = ConfigSweep(self.mod(model=Compact), CONFIG_NAME, clean=False).run()
             for event in report.events:
                 event.log(CONFIG_NAME)
         assert report.compacted == 1
@@ -848,7 +848,7 @@ INFO | Config data compacted at ":memory:" Main.Group
 
 class TestUnknownFieldIsACompaction(PassTestBase):
     """
-    An arg the model does not declare is dropped, not repaired.
+    An arg the model does not declare is dropped, not validated.
 
     Only a strict model reports such an arg, and reporting it is what makes the
     row visible to a pass. Every reader answered that arg from the model default
@@ -858,26 +858,26 @@ class TestUnknownFieldIsACompaction(PassTestBase):
 
     def test_the_plan_drops_the_arg(self):
         self.put('Main', 'Group', msgpack_encode({'Enable': True, 'Mod': 9}))
-        plan = plan_group_repair(
+        plan = plan_group_validate(
             'Main', 'Group', Strict, self.get('Main', 'Group'), compact=True)
         assert msgpack_decode(plan.new) == {'Enable': True}
-        assert plan.is_repair is False
+        assert plan.is_validation is False
         assert [error.loc for error in plan.errors] == [('Mod',)]
 
     def test_the_pass_counts_it_as_a_compaction(self):
-        """`repaired` is the count a user reads: an unknown arg is not part of it"""
+        """`validated` is the count a user reads: an unknown arg is not part of it"""
         self.put('Main', 'Group', msgpack_encode({'Enable': True, 'Mod': 9}))
         with logger.mock_capture_writer() as capture:
             report = self.run_pass(model=Strict, compact=True)
             for event in report.events:
                 event.log(CONFIG_NAME)
-        assert (report.repaired, report.compacted) == (0, 1)
+        assert (report.validated, report.compacted) == (0, 1)
         assert self.get('Main', 'Group') == msgpack_encode({'Enable': True})
         assert capture.concat() == """\
 INFO | Config data compacted at ":memory:" Main.Group: Object contains unknown field `Mod`
 """
 
-    def test_a_repair_only_caller_leaves_it_alone(self):
+    def test_a_caller_that_only_validates_leaves_it_alone(self):
         """Compaction off means a row no reader rejects is not written"""
         stored = msgpack_encode({'Enable': True, 'Mod': 9})
         self.put('Main', 'Group', stored)
@@ -886,12 +886,12 @@ INFO | Config data compacted at ":memory:" Main.Group: Object contains unknown f
             report = self.run_pass(model=Strict)
         finally:
             conn.set_trace_callback(None)
-        assert (report.repaired, report.compacted, report.events) == (0, 0, [])
+        assert (report.validated, report.compacted, report.events) == (0, 0, [])
         assert self.get('Main', 'Group') == stored
         assert not any(
             statement.startswith(('BEGIN', 'UPDATE')) for statement in statements)
 
-    def test_an_unknown_arg_next_to_a_rejected_value_is_a_repair(self):
+    def test_an_unknown_arg_next_to_a_rejected_value_is_a_validation(self):
         """One value the model refused makes the whole row a warning, and the
         line names every reason the row carries"""
         self.put('Main', 'Group', msgpack_encode({'Enable': 'yes', 'Mod': 9}))
@@ -899,12 +899,12 @@ INFO | Config data compacted at ":memory:" Main.Group: Object contains unknown f
             report = self.run_pass(model=Strict)
             for event in report.events:
                 event.log(CONFIG_NAME)
-        assert (report.repaired, report.compacted) == (1, 0)
+        assert (report.validated, report.compacted) == (1, 0)
         event, = report.events
-        assert event.is_repair is True
+        assert event.is_validation is True
         assert [error.type.name for error in event.errors] == ['TYPE_MISMATCH', 'UNKNOWN_FIELD']
         assert capture.concat() == """\
-WARNING | Config data repaired at ":memory:" Main.Group: Expected `bool`, got `str` - at `$.Enable`; Object contains unknown field `Mod`
+WARNING | Config data validated at ":memory:" Main.Group: Expected `bool`, got `str` - at `$.Enable`; Object contains unknown field `Mod`
 """
         # The row is written without the arg the model does not declare
         assert self.get('Main', 'Group') == msgpack_encode({'Enable': False})
@@ -912,17 +912,17 @@ WARNING | Config data repaired at ":memory:" Main.Group: Expected `bool`, got `s
     def test_a_nested_unknown_arg_is_a_compaction_too(self):
         self.put('Main', 'Group', msgpack_encode({
             'Enable': True, 'Count': 5, 'Inner': {'Value': 1, 'Flag': True, 'Legacy': 9}}))
-        plan = plan_group_repair(
+        plan = plan_group_validate(
             'Main', 'Group', WithStrictInner, self.get('Main', 'Group'))
-        assert plan.is_repair is False
+        assert plan.is_validation is False
         assert [error.loc for error in plan.errors] == [('Inner', 'Legacy')]
 
     def test_a_loose_model_answers_the_same_row_without_an_error(self):
         """The classification does not depend on the model reporting the arg"""
         self.put('Main', 'Group', msgpack_encode({'Mod': 9}))
-        plan = plan_group_repair('Main', 'Group', Sample, self.get('Main', 'Group'))
+        plan = plan_group_validate('Main', 'Group', Sample, self.get('Main', 'Group'))
         assert plan.errors == ()
-        assert plan.is_repair is False
+        assert plan.is_validation is False
 
 
 class TestSnapshot(PassTestBase):
@@ -941,10 +941,10 @@ class TestSnapshot(PassTestBase):
         rows = self.snapshot()
         statements, conn = self.start_trace()
         try:
-            report = ConfigRepair(self.mod(), CONFIG_NAME, clean=False).run(rows)
+            report = ConfigSweep(self.mod(), CONFIG_NAME, clean=False).run(rows)
         finally:
             conn.set_trace_callback(None)
-        assert (report.scanned, report.checked, report.repaired) == (1, 1, 1)
+        assert (report.scanned, report.checked, report.validated) == (1, 1, 1)
         assert statements == [
             'BEGIN IMMEDIATE;',
             'SELECT "value" FROM "config" WHERE "task"=\'Main\' AND "group"=\'Group\'',
@@ -957,26 +957,26 @@ class TestSnapshot(PassTestBase):
         """Telling a leftover from a live row is the job of a scan, not of a snapshot"""
         self.put('Main', 'Group', msgpack_encode(Sample()))
         self.put('Main', 'Gone', msgpack_encode({'Enable': True}))
-        report = ConfigRepair(self.mod(), CONFIG_NAME).run(self.snapshot())
+        report = ConfigSweep(self.mod(), CONFIG_NAME).run(self.snapshot())
         assert (report.scanned, report.removed) == (2, 0)
         assert self.get('Main', 'Gone') == msgpack_encode({'Enable': True})
 
 
-class TestCleanupWithRepairs(RepairTestBase):
-    """A scan repairs the declared rows and deletes the leftovers in one lock"""
+class TestCleanupWithValidations(SweepTestBase):
+    """A scan validates the declared rows and deletes the leftovers in one lock"""
 
     def mod(self):
         index = {'Main': StubTaskRef({'Group': StubGroupRef('Main')})}
         return StubMod(index, models={('model.py', 'Group'): Sample})
 
-    def test_leftover_is_removed_next_to_the_repaired_row(self):
+    def test_leftover_is_removed_next_to_the_validated_row(self):
         self.put('Main', 'Group', msgpack_encode({'Enable': 'yes'}))
         self.put('Main', 'Gone', msgpack_encode({'Enable': True, 'Count': 2}))
 
-        report = ConfigRepair(self.mod(), CONFIG_NAME).run()
+        report = ConfigSweep(self.mod(), CONFIG_NAME).run()
 
         assert (report.scanned, report.checked) == (2, 1)
-        assert (report.repaired, report.removed, report.failed, report.skipped) == (1, 1, 0, 0)
+        assert (report.validated, report.removed, report.failed, report.skipped) == (1, 1, 0, 0)
         assert self.get('Main', 'Gone') is None
         assert self.get('Main', 'Group') == msgpack_encode(Sample())
         removed, = [event for event in report.events if event.removed]
@@ -984,29 +984,29 @@ class TestCleanupWithRepairs(RepairTestBase):
         # A removed row changes no setting a reader can reach: the group is gone
         assert removed.set_events == ()
 
-    def test_one_transaction_for_repairs_and_cleanup(self):
-        """A reader never sees the repairs without the cleanup, or the reverse"""
+    def test_one_transaction_for_validations_and_cleanup(self):
+        """A reader never sees the validations without the cleanup, or the reverse"""
         self.put('Main', 'Group', msgpack_encode({'Enable': 'yes'}))
         self.put('Main', 'Gone1', msgpack_encode({'Enable': True}))
         self.put('Main', 'Gone2', msgpack_encode({'Enable': True}))
         statements, conn = self.start_trace()
         try:
-            report = ConfigRepair(self.mod(), CONFIG_NAME).run()
+            report = ConfigSweep(self.mod(), CONFIG_NAME).run()
         finally:
             conn.set_trace_callback(None)
-        assert (report.repaired, report.removed) == (1, 2)
+        assert (report.validated, report.removed) == (1, 2)
         assert statements.count('BEGIN IMMEDIATE;') == 1
         assert statements.count('COMMIT') == 1
 
     def test_a_failed_write_rolls_the_cleanup_back_too(self, monkeypatch):
-        """Repairs and deletions are one transaction: neither survives a failure"""
+        """Validations and deletions are one transaction: neither survives a failure"""
         self.put('Main', 'Group', GARBAGE)
         self.put('Main', 'Gone', msgpack_encode({'Enable': True}))
-        monkeypatch.setattr(repair_core, 'write_value', lambda *args: False)
+        monkeypatch.setattr(sweep_core, 'write_value', lambda *args: False)
 
-        report = ConfigRepair(self.mod(), CONFIG_NAME).run()
+        report = ConfigSweep(self.mod(), CONFIG_NAME).run()
 
-        assert (report.repaired, report.removed, report.failed) == (0, 0, 2)
+        assert (report.validated, report.removed, report.failed) == (0, 0, 2)
         # Every row that did not land carries the reason the transaction gave up
         assert report.events and all(event.errors for event in report.events)
         assert all('did not hold the bytes' in event.errors[-1].msg for event in report.events)
@@ -1019,13 +1019,13 @@ class TestCleanupWithRepairs(RepairTestBase):
         """A leftover is unreachable because of its key, not because of its value"""
         self.put('Main', 'Group', msgpack_encode(Sample()))
         self.put('Main', 'Gone', msgpack_encode({'Enable': True, 'Count': 2}))
-        repair = ConfigRepair(self.mod(), CONFIG_NAME)
-        repair.prepare()
+        sweep = ConfigSweep(self.mod(), CONFIG_NAME)
+        sweep.prepare()
         # Somebody wrote the row again after the scan: a key no task declares,
         # so nothing can read the new value either
         self.put('Main', 'Gone', msgpack_encode({'Enable': False}))
 
-        report = repair.run()
+        report = sweep.run()
 
         assert (report.removed, report.skipped, report.failed) == (1, 0, 0)
         assert self.get('Main', 'Gone') is None
@@ -1034,7 +1034,7 @@ class TestCleanupWithRepairs(RepairTestBase):
         assert removed.removed is True
 
     def test_a_key_declared_with_two_models_is_not_deleted(self):
-        """It cannot be repaired with either model, but a reader still uses it"""
+        """It cannot be validated with either model, but a reader still uses it"""
         index = {
             'Main': StubTaskRef({'Shared': StubGroupRef('Main', cls='Group')}),
             'Alas': StubTaskRef({'Shared': StubGroupRef('Main', cls='Other')}),
@@ -1044,7 +1044,7 @@ class TestCleanupWithRepairs(RepairTestBase):
         value = msgpack_encode({'Enable': True})
         self.put('Main', 'Shared', value)
         with logger.mock_capture_writer() as capture:
-            report = ConfigRepair(mod, CONFIG_NAME).run()
+            report = ConfigSweep(mod, CONFIG_NAME).run()
         assert (report.checked, report.failed, report.removed) == (0, 1, 0)
         assert self.get('Main', 'Shared') == value
         assert 'DataInconsistent' in capture.concat()
@@ -1058,7 +1058,7 @@ class TestCleanupWithRepairs(RepairTestBase):
         value = msgpack_encode(Sample())
         self.put('Main', 'Group', value)
 
-        report = ConfigRepair(mod, CONFIG_NAME).run()
+        report = ConfigSweep(mod, CONFIG_NAME).run()
 
         assert (report.checked, report.failed, report.removed) == (0, 1, 0)
         assert self.get('Main', 'Group') == value
@@ -1066,7 +1066,7 @@ class TestCleanupWithRepairs(RepairTestBase):
         assert (failed.task, failed.group, failed.removed) == ('Main', 'Group', False)
         assert failed.error_text() == 'DataInconsistent: no model for group "Group" in "model.py"'
 
-    def test_a_mod_without_a_task_repairs_what_it_declares(self):
+    def test_a_mod_without_a_task_sweeps_what_it_declares(self):
         """_global_bind alone is a mod without a task, not a broken index"""
         mod = StubMod(
             {'_global_bind': StubTaskRef({'Group': StubGroupRef('Main')})},
@@ -1075,7 +1075,7 @@ class TestCleanupWithRepairs(RepairTestBase):
         self.put('Main', 'Group', value)
         self.put('Main', 'Gone', msgpack_encode({'Enable': True}))
 
-        report = ConfigRepair(mod, CONFIG_NAME).run()
+        report = ConfigSweep(mod, CONFIG_NAME).run()
 
         assert (report.checked, report.failed) == (1, 0)
         assert self.get('Main', 'Group') == value
@@ -1088,10 +1088,10 @@ class TestCleanupWithRepairs(RepairTestBase):
         value = msgpack_encode(Sample())
         self.put('Main', 'Group', value)
 
-        report = ConfigRepair(StubMod({}), CONFIG_NAME).run()
+        report = ConfigSweep(StubMod({}), CONFIG_NAME).run()
 
         assert (report.scanned, report.checked, report.failed) == (1, 0, 0)
-        assert (report.removed, report.repaired, report.events) == (0, 0, [])
+        assert (report.removed, report.validated, report.events) == (0, 0, [])
         assert self.get('Main', 'Group') == value
 
     def test_one_walk_classifies_every_row_of_the_table(self):
@@ -1113,7 +1113,7 @@ class TestCleanupWithRepairs(RepairTestBase):
         self.put('Main', 'Gone', msgpack_encode({'Enable': True}))
 
         with logger.mock_capture_writer():
-            report = ConfigRepair(mod, CONFIG_NAME).run()
+            report = ConfigSweep(mod, CONFIG_NAME).run()
 
         # Accepted: the valid row and the reset row. Failed: the group without
         # a model and the key declared with two. Removed: the undeclared key
@@ -1129,11 +1129,11 @@ class TestCleanupWithRepairs(RepairTestBase):
     def test_leftover_already_deleted_is_counted_once(self):
         self.put('Main', 'Group', msgpack_encode(Sample()))
         self.put('Main', 'Gone', msgpack_encode({'Enable': True}))
-        repair = ConfigRepair(self.mod(), CONFIG_NAME)
-        repair.prepare()
+        sweep = ConfigSweep(self.mod(), CONFIG_NAME)
+        sweep.prepare()
         self.table().delete(task='Main', group='Gone')
 
-        report = repair.run()
+        report = sweep.run()
 
         assert (report.removed, report.skipped, report.failed) == (0, 1, 0)
         # Nothing was deleted, so there is nothing to report: the row was already
@@ -1144,7 +1144,7 @@ class TestCleanupWithRepairs(RepairTestBase):
         self.put('Main', 'Group', msgpack_encode(Sample()))
         self.put('Main', 'Gone', msgpack_encode({'Enable': True}))
         with logger.mock_capture_writer():
-            report = ConfigRepair(self.mod(), CONFIG_NAME, clean=False).run()
+            report = ConfigSweep(self.mod(), CONFIG_NAME, clean=False).run()
         assert (report.scanned, report.removed) == (2, 0)
         assert self.get('Main', 'Gone') == msgpack_encode({'Enable': True})
 
@@ -1152,10 +1152,10 @@ class TestCleanupWithRepairs(RepairTestBase):
         self.put('Main', 'Group', msgpack_encode(Sample()))
         statements, conn = self.start_trace()
         try:
-            report = ConfigRepair(self.mod(), CONFIG_NAME).run()
+            report = ConfigSweep(self.mod(), CONFIG_NAME).run()
         finally:
             conn.set_trace_callback(None)
-        assert (report.repaired, report.removed, report.events) == (0, 0, [])
+        assert (report.validated, report.removed, report.events) == (0, 0, [])
         assert statements.count('BEGIN IMMEDIATE;') == 0
 
     def test_index_without_a_task_keeps_its_global_rows(self):
@@ -1164,7 +1164,7 @@ class TestCleanupWithRepairs(RepairTestBase):
         self.put('_global_bind', 'Shared', msgpack_encode({'Enable': True}))
         self.put('Main', 'Scheduler', msgpack_encode({'Enable': True}))
         with logger.mock_capture_writer():
-            report = ConfigRepair(mod, CONFIG_NAME).run()
+            report = ConfigSweep(mod, CONFIG_NAME).run()
         # The declared row has no model the stub can load, so it is a failure;
         # the row no ref names is a leftover
         assert (report.checked, report.failed, report.removed) == (0, 1, 1)
@@ -1172,7 +1172,7 @@ class TestCleanupWithRepairs(RepairTestBase):
         assert self.get('Main', 'Scheduler') is None
 
 
-class TestRollback(RepairTestBase):
+class TestRollback(SweepTestBase):
     """A transaction that rolled back reports what the lock found, not a guess"""
 
     def mod(self, *groups):
@@ -1185,15 +1185,15 @@ class TestRollback(RepairTestBase):
         gone was never part of it, so nothing the transaction says applies"""
         self.put('Main', 'A', GARBAGE)
         self.put('Main', 'B', GARBAGE)
-        repair = ConfigRepair(self.mod('A', 'B'), CONFIG_NAME)
-        repair.prepare()
+        sweep = ConfigSweep(self.mod('A', 'B'), CONFIG_NAME)
+        sweep.prepare()
         # The lock will find A gone, and B is the row that cannot be written
         self.table().delete(task='Main', group='A')
-        monkeypatch.setattr(repair_core, 'write_value', lambda *args: False)
+        monkeypatch.setattr(sweep_core, 'write_value', lambda *args: False)
 
-        report = repair.run()
+        report = sweep.run()
 
-        assert (report.failed, report.skipped, report.repaired) == (1, 1, 0)
+        assert (report.failed, report.skipped, report.validated) == (1, 1, 0)
         assert [(event.task, event.group) for event in report.events] == [('Main', 'B')]
         event, = report.events
         assert event.new is None
@@ -1212,23 +1212,23 @@ class TestRollback(RepairTestBase):
             self.put('Main', group, GARBAGE)
         # A is written inside the transaction, B is refused, C is never reached
         monkeypatch.setattr(
-            repair_core, 'write_value',
+            sweep_core, 'write_value',
             lambda cursor, task, group, old, new: group != 'B')
 
-        report = ConfigRepair(self.mod('A', 'B', 'C'), CONFIG_NAME).run()
+        report = ConfigSweep(self.mod('A', 'B', 'C'), CONFIG_NAME).run()
 
         assert (report.scanned, report.checked) == (3, 3)
-        assert (report.failed, report.repaired, report.compacted, report.removed) == (3, 0, 0, 0)
+        assert (report.failed, report.validated, report.compacted, report.removed) == (3, 0, 0, 0)
         assert [f'{event.task}.{event.group}' for event in report.events] == [
             'Main.A', 'Main.B', 'Main.C']
         # No write landed, so no event claims one
         assert all(event.new is None and event.set_events == () for event in report.events)
         assert [self.get('Main', group) for group in ('A', 'B', 'C')] == [GARBAGE] * 3
         # A row the transaction never reached names the reason it is not
-        # repaired: that it was part of a transaction that rolled back, not the
+        # validated: that it was part of a transaction that rolled back, not the
         # error the scan found on it and never repeated
         assert report.events[-1].format_line(CONFIG_NAME) == (
-            'Config data repair failed at ":memory:" Main.C: '
+            'Config data validation failed at ":memory:" Main.C: '
             'MessagePack data is malformed: trailing characters (byte 1); '
             'the transaction rolled back: Row Main.B did not hold the bytes read in the same transaction')
 
@@ -1238,14 +1238,14 @@ class TestRollback(RepairTestBase):
             self.put('Main', group, msgpack_encode({'Enable': True}))
         # A declared group keeps the pass running; the two rows above are the
         # leftovers it deletes
-        repair = ConfigRepair(self.mod('Kept'), CONFIG_NAME)
-        repair.prepare()
-        assert [row.group for row in repair.orphans] == ['Gone1', 'Gone2']
+        sweep = ConfigSweep(self.mod('Kept'), CONFIG_NAME)
+        sweep.prepare()
+        assert [row.group for row in sweep.orphans] == ['Gone1', 'Gone2']
         # The lock finds the first one gone and cannot delete the second
         self.table().delete(task='Main', group='Gone1')
-        monkeypatch.setattr(repair_core, 'delete_value', lambda *args: False)
+        monkeypatch.setattr(sweep_core, 'delete_value', lambda *args: False)
 
-        report = repair.run()
+        report = sweep.run()
 
         assert (report.removed, report.skipped, report.failed) == (0, 1, 1)
         assert [(event.task, event.group, event.removed) for event in report.events] == [
@@ -1257,47 +1257,47 @@ class TestRollback(RepairTestBase):
         later rollback does not make that untrue"""
         self.put('Main', 'A', GARBAGE)
         self.put('Main', 'B', GARBAGE)
-        repair = ConfigRepair(self.mod('A', 'B'), CONFIG_NAME)
-        repair.prepare()
+        sweep = ConfigSweep(self.mod('A', 'B'), CONFIG_NAME)
+        sweep.prepare()
         # A holds other bytes than the ones the scan read, so its plan is rebuilt
         # in the lock; the transaction then breaks on B
         self.put('Main', 'A', b'\xc1')
         monkeypatch.setattr(
-            repair_core, 'write_value',
+            sweep_core, 'write_value',
             lambda cursor, task, group, old, new: group != 'B')
 
-        report = repair.run()
+        report = sweep.run()
 
         assert (report.replanned, report.failed, report.skipped) == (1, 2, 0)
         assert [event.group for event in report.events] == ['A', 'B']
         assert self.get('Main', 'A') == b'\xc1'
 
-    def test_a_row_no_write_can_repair_keeps_its_own_reason_on_rollback(self, monkeypatch):
+    def test_a_row_no_write_can_validate_keeps_its_own_reason_on_rollback(self, monkeypatch):
         """The lock re-planned A and found nothing to write: the transaction has
         nothing to say about it, so it reports what the scan already knew"""
         self.put('Main', 'A', GARBAGE)
         self.put('Main', 'B', GARBAGE)
-        repair = ConfigRepair(self.mod('A', 'B'), CONFIG_NAME)
-        repair.prepare()
-        plan_a, plan_b = repair.plans
+        sweep = ConfigSweep(self.mod('A', 'B'), CONFIG_NAME)
+        sweep.prepare()
+        plan_a, plan_b = sweep.plans
         assert (plan_a.group, plan_b.group) == ('A', 'B')
-        unrepairable = replace(plan_a, new=None, set_events=())
-        plan_group_repair = repair_core.plan_group_repair
+        unwritable = replace(plan_a, new=None, set_events=())
+        plan_group_validate = sweep_core.plan_group_validate
         monkeypatch.setattr(
-            repair_core, 'plan_group_repair',
+            sweep_core, 'plan_group_validate',
             lambda task, group, model, old, compact=True: (
-                unrepairable if group == 'A'
-                else plan_group_repair(task, group, model, old, compact=compact)))
+                unwritable if group == 'A'
+                else plan_group_validate(task, group, model, old, compact=compact)))
         # A holds bytes the scan did not see, so the lock plans it again and gets
         # an answer no write can carry; then B breaks the transaction
         self.put('Main', 'A', b'\xc1')
-        monkeypatch.setattr(repair_core, 'write_value', lambda *args: False)
+        monkeypatch.setattr(sweep_core, 'write_value', lambda *args: False)
 
-        report = repair.run()
+        report = sweep.run()
 
         assert (report.failed, report.replanned, report.skipped) == (2, 1, 0)
         assert [event.group for event in report.events] == ['A', 'B']
-        # A is as unrepairable after the rollback as before it: it keeps the
+        # A is as unwritable after the rollback as before it: it keeps the
         # reason the scan gave it, and hears nothing about a transaction it was
         # never part of
         assert report.events[0].errors == plan_a.errors
@@ -1308,16 +1308,16 @@ class TestRollback(RepairTestBase):
         assert self.get('Main', 'B') == GARBAGE
 
 
-class TestConfigRepair(RepairTestBase):
+class TestConfigSweep(SweepTestBase):
     """A whole pass over one config database"""
 
     def ref_model(self, mod, task, group):
         """The model of a stored row, resolved the way the pass resolves it"""
-        ref = mod.get_repair_refs()[(task, group)]
+        ref = mod.get_sweep_refs()[(task, group)]
         return mod.get_group_model(file=ref.file, cls=ref.cls)
 
-    def test_broken_row_is_repaired_valid_row_kept_leftover_removed(self, example_mod):
-        """A repair pass leaves a row it has no error for alone"""
+    def test_broken_row_is_validated_valid_row_kept_leftover_removed(self, example_mod):
+        """A sweep pass leaves a row it has no error for alone"""
         # Fields the model declares, stored the way a writer writes them: only
         # the args that are not at their default
         valid = msgpack_encode({'Name': '13-4', 'Mode': 'hard'})
@@ -1326,11 +1326,11 @@ class TestConfigRepair(RepairTestBase):
         # No task declares this group any more
         self.put('Main', 'NoSuchGroup', msgpack_encode({'Enable': True}))
 
-        report = ConfigRepair(example_mod, CONFIG_NAME, compact=False).run()
+        report = ConfigSweep(example_mod, CONFIG_NAME, compact=False).run()
 
         assert (report.scanned, report.checked) == (3, 2)
         # The valid row is not rewritten, so nothing was compacted
-        assert (report.repaired, report.compacted, report.removed) == (1, 0, 1)
+        assert (report.validated, report.compacted, report.removed) == (1, 0, 1)
         assert (report.failed, report.skipped, report.replanned) == (0, 0, 0)
         # The unreadable row becomes the model the task declares for it
         assert self.get('Main', 'Scheduler') == msgpack_encode(
@@ -1342,14 +1342,14 @@ class TestConfigRepair(RepairTestBase):
     def test_printed_report_is_the_one_the_caller_replays(self, example_mod):
         """The events of a pass are what the worker logs, in row order"""
         self.put('Main', 'Scheduler', msgpack_encode({'Enable': 'yes', 'NextRun': NOW}))
-        report = ConfigRepair(example_mod, CONFIG_NAME).run()
+        report = ConfigSweep(example_mod, CONFIG_NAME).run()
         assert len(report.events) == 1
         event = report.events[0]
         assert (event.task, event.group) == ('Main', 'Scheduler')
         assert [error.loc for error in event.errors] == [('Enable',)]
         assert event.removed is False
         assert [error.type.name for error in event.errors] == ['TYPE_MISMATCH']
-        # The value that did not error survives the repair, the field that did
+        # The value that did not error survives the sweep, the field that did
         # falls back to the default of the model and is not stored again
         stored = msgpack_decode(self.get('Main', 'Scheduler'))
         assert stored == {'NextRun': NOW}
@@ -1357,13 +1357,13 @@ class TestConfigRepair(RepairTestBase):
     def test_second_pass_writes_nothing(self, example_mod):
         self.put('Main', 'Scheduler', GARBAGE)
         self.put('Main', 'NoSuchGroup', msgpack_encode({'Enable': True}))
-        first = ConfigRepair(example_mod, CONFIG_NAME).run()
-        assert (first.repaired, first.removed) == (1, 1)
-        second = ConfigRepair(example_mod, CONFIG_NAME).run()
-        assert (second.repaired, second.removed, second.failed, second.skipped) == (0, 0, 0, 0)
+        first = ConfigSweep(example_mod, CONFIG_NAME).run()
+        assert (first.validated, first.removed) == (1, 1)
+        second = ConfigSweep(example_mod, CONFIG_NAME).run()
+        assert (second.validated, second.removed, second.failed, second.skipped) == (0, 0, 0, 0)
         assert second.events == []
 
-    def test_every_task_is_repaired_with_its_own_model(self, example_mod):
+    def test_every_task_is_validated_with_its_own_model(self, example_mod):
         """The model of a group follows the task that declares it"""
         main_model = self.ref_model(example_mod, 'Main', 'Scheduler')
         other_model = self.ref_model(example_mod, 'Commission', 'Scheduler')
@@ -1371,10 +1371,10 @@ class TestConfigRepair(RepairTestBase):
         self.put('Main', 'Scheduler', GARBAGE)
         self.put('Commission', 'Scheduler', GARBAGE)
 
-        report = ConfigRepair(example_mod, CONFIG_NAME, clean=False).run()
+        report = ConfigSweep(example_mod, CONFIG_NAME, clean=False).run()
 
         assert report.checked == 2
-        assert report.repaired == 2
+        assert report.validated == 2
         assert self.get('Main', 'Scheduler') == msgpack_encode(main_model())
         assert self.get('Commission', 'Scheduler') == msgpack_encode(other_model())
 
@@ -1383,8 +1383,8 @@ class TestConfigRepair(RepairTestBase):
         index = {'Main': StubTaskRef({'Group': StubGroupRef('Main')})}
         mod = StubMod(index)
         self.put('Main', 'Group', GARBAGE)
-        report = ConfigRepair(mod, CONFIG_NAME, clean=False).run()
-        assert (report.checked, report.failed, report.repaired) == (0, 1, 0)
+        report = ConfigSweep(mod, CONFIG_NAME, clean=False).run()
+        assert (report.checked, report.failed, report.validated) == (0, 1, 0)
         assert [error.msg for error in report.events[0].errors] == (
             ['DataInconsistent: no model for group "Group" in "model.py"'])
         assert self.get('Main', 'Group') == GARBAGE

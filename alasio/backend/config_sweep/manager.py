@@ -1,7 +1,7 @@
 """
-The one-shot repair process of the backend, in the lifecycle of a worker.
+The one-shot sweep process of the backend, in the lifecycle of a worker.
 
-The backend repairs every config of the install once after it starts, and it must
+The backend sweeps every config of the install once after it starts, and it must
 not do that work on its own loop: a pass decodes every row of every config, which
 is CPU work that would compete with the API for the GIL and would keep a heap of
 decoded rows alive in a process that serves requests for hours. So the backend
@@ -10,7 +10,7 @@ spawns one process, hands it the list of configs, and only replays the results.
 The process is a WorkerManager child rather than a hand rolled subprocess: the
 manager already owns the three ways a child has to die with its parent (explicit
 close(), daemon, and the pipe EOF a child sees when the backend is killed
-outright), see alasio.backend.worker.manager. The repair only answers the process
+outright), see alasio.backend.worker.manager. The sweep only answers the process
 it wants and what to do with an incoming result; the pipe, the "starting"
 window, the recv thread and the terminate/kill escalation are inherited.
 
@@ -22,23 +22,24 @@ means the models of a mod stay loaded for the configs of that mod.
 import threading
 
 from alasio.backend.app.restart.restart_manager import RESTART_MANAGER
-from alasio.backend.config_repair.entry import config_repair_entry
-from alasio.backend.worker.manager import WORKER_STOPPED_STATE, WORKER_STOPPING_STATE, WorkerManager, WorkerState, \
-    WORKER_STATE
-from alasio.config.repair.model import ConfigRepairResult
+from alasio.backend.config_sweep.entry import config_sweep_entry
+from alasio.backend.worker.manager import (
+    WORKER_STATE, WORKER_STOPPED_STATE, WORKER_STOPPING_STATE, WorkerManager, WorkerState
+)
+from alasio.config.sweep.model import ConfigSweepResult
 from alasio.logger import logger
 
-# Name of the single entry of the manager: the repair runs once per backend
+# Name of the single entry of the manager: the sweep runs once per backend
 # process, it is not a per-config resource like a worker
-REPAIR_NAME = 'config_repair'
+SWEEP_NAME = 'config_sweep'
 
 
-class ConfigRepairManager(WorkerManager):
+class ConfigSweepManager(WorkerManager):
     """
-    The repair subprocess of this backend, in the lifecycle of a worker.
+    The sweep subprocess of this backend, in the lifecycle of a worker.
 
-    Only repair_start() and the inherited close() are used: the worker entry
-    points (worker_start / worker_kill / the restart flow) are not, a repair has
+    Only sweep_start() and the inherited close() are used: the worker entry
+    points (worker_start / worker_kill / the restart flow) are not, a sweep has
     no config to schedule and no state to resume. They are inherited rather than
     removed because the lifecycle that matters -- the pipe, the recv thread, the
     disconnect handler and close() -- is exactly the worker one.
@@ -47,24 +48,24 @@ class ConfigRepairManager(WorkerManager):
     summary of a run that is over, not a state of this object.
     """
 
-    # The repair is a one-shot child: it closes its pipe when the whole install
-    # has been repaired, so the wait of the disconnect handler starts at the very
+    # The sweep is a one-shot child: it closes its pipe when the whole install
+    # has been swept, so the wait of the disconnect handler starts at the very
     # end of a run that took minutes. The budget of a worker (0.5s) is tuned for
     # the moment a stopped worker is shown as stopped, and it reads a child that
     # is only slow to be reaped as one that crashed; here nothing waits on that
-    # number, so a repair is given the room a process needs to be reaped on a
+    # number, so a sweep is given the room a process needs to be reaped on a
     # busy machine
     exit_wait_timeout = 5.0
 
     def __init__(self):
         super().__init__()
         # Jobs handed to the child. Written under the lock before the spawn and
-        # read by _spawn_process; the spawn copies them, so repair_start() drops
+        # read by _spawn_process; the spawn copies them, so sweep_start() drops
         # them as soon as the process exists
         self._jobs = ()
         # Results of the run in flight, appended by the recv thread in the order
         # the child sent them and taken by take_results. One per config, because
-        # a job is a config and a config is repaired once per run
+        # a job is a config and a config is swept once per run
         self._results = []
         # How many of them the run has answered, and whether it is over: a
         # caller waits on this condition instead of asking again and again, see
@@ -77,16 +78,16 @@ class ConfigRepairManager(WorkerManager):
         # that arrives while it shuts down
         self._closed = False
 
-    def repair_start(self, jobs, project_root=''):
+    def sweep_start(self, jobs, project_root=''):
         """
-        Start the repair process of this backend.
+        Start the sweep process of this backend.
 
-        A repair started while the backend is restarting would be killed by the
+        A sweep started while the backend is restarting would be killed by the
         restart and never resumed (it is not a worker), so it is refused instead
         of being queued.
 
         Args:
-            jobs (tuple[str, ...]): Config names to repair, in order.
+            jobs (tuple[str, ...]): Config names to sweep, in order.
             project_root (str): Root of the install, the tree the mods declare in.
 
         Returns:
@@ -95,10 +96,10 @@ class ConfigRepairManager(WorkerManager):
         with self._lock:
             if RESTART_MANAGER.frozen or RESTART_MANAGER.flow_running or self.restarting:
                 return False, 'backend is restarting'
-            state = self.state.get(REPAIR_NAME, None)
+            state = self.state.get(SWEEP_NAME, None)
             if state is None:
-                state = WorkerState(mod=REPAIR_NAME, config=REPAIR_NAME, state='idle')
-                self.state[REPAIR_NAME] = state
+                state = WorkerState(mod=SWEEP_NAME, config=SWEEP_NAME, state='idle')
+                self.state[SWEEP_NAME] = state
             if state.state not in ('idle', 'error'):
                 return False, f'already running, state="{state.state}"'
             self._jobs = tuple(jobs)
@@ -110,14 +111,14 @@ class ConfigRepairManager(WorkerManager):
             state.pending_restart = False
             child_conn = self._mark_starting_locked(state)
 
-        self.on_worker_info(REPAIR_NAME, f'[ConfigRepair] Starting repair: {len(self._jobs)} configs')
+        self.on_worker_info(SWEEP_NAME, f'[ConfigSweep] Starting sweep: {len(self._jobs)} configs')
         try:
             return self._worker_start_process(
-                state, REPAIR_NAME, REPAIR_NAME, child_conn, project_root=project_root)
+                state, SWEEP_NAME, SWEEP_NAME, child_conn, project_root=project_root)
         except Exception as e:
             # _worker_start_process already returned the entry to a stopped
-            # state: the repair is maintenance, a spawn that fails is a warning
-            logger.warning(f'[ConfigRepair] Failed to start: {e}')
+            # state: the sweep is maintenance, a spawn that fails is a warning
+            logger.warning(f'[ConfigSweep] Failed to start: {e}')
             return False, str(e)
         finally:
             # The child was built with the tuple as it was at that moment and
@@ -127,42 +128,42 @@ class ConfigRepairManager(WorkerManager):
 
     def _spawn_process(self, mod, config, child_conn, project_root='', mod_root='', path_main=''):
         """
-        Create the repair process of this backend, without starting it.
+        Create the sweep process of this backend, without starting it.
 
         The target is declared in a module that imports nothing at module level,
         so the backend keeps a light reference to it, see
-        alasio/backend/config_repair/entry.py.
+        alasio/backend/config_sweep/entry.py.
 
         Args:
             mod (str): Name of the entry, not a mod
             config (str): Name of the entry, not a config
             child_conn (Connection): The child end of the pipe
             project_root (str): Root of the install
-            mod_root (str): Unused, the repair runs no mod entry file
-            path_main (str): Unused, the repair runs no mod entry file
+            mod_root (str): Unused, the sweep runs no mod entry file
+            path_main (str): Unused, the sweep runs no mod entry file
 
         Returns:
             multiprocessing.Process: The process, not started yet
         """
         return self._ctx.Process(
-            target=config_repair_entry,
+            target=config_sweep_entry,
             args=(self._jobs, child_conn, project_root),
-            name=REPAIR_NAME,
+            name=SWEEP_NAME,
             daemon=True,
         )
 
     @staticmethod
     def _recv_thread_name(config):
         """
-        The thread of the repair is named after the run, not after a config.
+        The thread of the sweep is named after the run, not after a config.
 
         Args:
-            config (str): Unused, the repair runs once
+            config (str): Unused, the sweep runs once
 
         Returns:
             str: Name of the thread
         """
-        return REPAIR_NAME
+        return SWEEP_NAME
 
     def _handle_config_event(self, data, worker):
         """
@@ -173,14 +174,14 @@ class ConfigRepairManager(WorkerManager):
         only at the end.
 
         The result names its own config, so the entry it arrived on is not what
-        places it: a repair has one entry and every config of the run is a job of
+        places it: a sweep has one entry and every config of the run is a job of
         that entry.
 
         Args:
             data (bytes): The msgpack result of one config
             worker (WorkerState): The entry the data came from, unused
         """
-        result = ConfigRepairResult.decode(data)
+        result = ConfigSweepResult.decode(data)
         if result is None:
             return
         with self._results_lock:
@@ -195,7 +196,7 @@ class ConfigRepairManager(WorkerManager):
         """
         Mark the run over when its entry stops, and wake the waiter.
 
-        The repair child answers by results, not by state: the only states of
+        The sweep child answers by results, not by state: the only states of
         its entry are the ones this manager sets, and the last of them means no
         more result can arrive. A caller waiting on the run leaves at once, a
         crash and a close during shutdown included.
@@ -205,7 +206,7 @@ class ConfigRepairManager(WorkerManager):
             state (WORKER_STATE): The state it reached
         """
         super().on_worker_state(config, state)
-        if config != REPAIR_NAME:
+        if config != SWEEP_NAME:
             return
         if state not in WORKER_STOPPED_STATE and state not in WORKER_STOPPING_STATE:
             return
@@ -248,7 +249,7 @@ class ConfigRepairManager(WorkerManager):
         being reachable from here as soon as the caller has them.
 
         Returns:
-            list[ConfigRepairResult]: One per config that answered, in the order
+            list[ConfigSweepResult]: One per config that answered, in the order
                 the child sent them. Empty when the run ended without a result.
         """
         with self._results_lock:
@@ -262,7 +263,7 @@ class ConfigRepairManager(WorkerManager):
         The inherited close() terminates the process; this class adds the two
         pieces that belong to one run rather than to the manager -- the names
         handed to the child and the results nobody took, which is exactly the
-        case of a backend that shuts down while the repair runs.
+        case of a backend that shuts down while the sweep runs.
         """
         super().close()
         with self._results_lock:
@@ -275,4 +276,4 @@ class ConfigRepairManager(WorkerManager):
         self._jobs = ()
 
 
-CONFIG_REPAIR_MANAGER = ConfigRepairManager()
+CONFIG_SWEEP_MANAGER = ConfigSweepManager()

@@ -1,8 +1,8 @@
 """
-The scaffolding the repair tests share: a mod whose index and models are the
+The scaffolding the sweep tests share: a mod whose index and models are the
 input of a pass, and helpers that write rows into a config table.
 
-A repair reads nothing but those two things plus the table, so a test that
+A sweep reads nothing but those two things plus the table, so a test that
 substitutes them exercises the real walkers of `ModScheduler` without building a
 mod from disk.
 """
@@ -11,7 +11,7 @@ import datetime as d
 from alasio.config.entry.mod_scheduler import ModScheduler
 from alasio.config.table.config import AlasioConfigTable, ConfigRow
 
-# The in-memory config database every repair test runs on
+# The in-memory config database every sweep test runs on
 CONFIG_NAME = ':memory:'
 # A value no msgpack decoder accepts, the row of the user that got corrupted
 GARBAGE = b'not_msgpack_data'
@@ -41,7 +41,7 @@ class StubTaskRef:
 
 class StubMod(ModScheduler):
     """
-    A mod that only answers the questions a repair pass asks.
+    A mod that only answers the questions a sweep pass asks.
 
     The index itself is the one of a mod, so the walkers of ModScheduler are the
     ones under test; only the index and the models are substituted.
@@ -59,7 +59,7 @@ class StubMod(ModScheduler):
         return self._models.get((file, cls))
 
 
-class RepairTestBase:
+class SweepTestBase:
     """Helpers of the tests that write rows"""
 
     def table(self):
@@ -79,7 +79,7 @@ class RepairTestBase:
         """
         Record the sql of the pooled connection.
 
-        The cursor is closed before the statements run, so the repair uses the
+        The cursor is closed before the statements run, so the sweep uses the
         same connection: an in-memory database exists once per connection.
         """
         statements = []
