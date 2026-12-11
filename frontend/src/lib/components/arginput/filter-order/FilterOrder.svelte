@@ -208,9 +208,9 @@
       <span class="text-xs text-muted-foreground">&gt;</span>
     {/if}
     <Badge variant="secondary" class="max-w-full rounded-full">
+      <!-- The settings page only marks the item, the tooltip lives in the
+           editor (see FilterRegexRow.svelte), so no mark here is a target -->
       {#if isInvalid(item)}
-        <!-- The settings page only marks the item, the tooltip of the invalid
-             item lives in the editor (see FilterOrderItem.svelte) -->
         <span
           role="img"
           class="inline-flex shrink-0"

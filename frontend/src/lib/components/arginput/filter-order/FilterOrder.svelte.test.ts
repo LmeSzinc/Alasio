@@ -930,6 +930,9 @@ function makePairArg(overrides: Partial<ArgData> = {}): ArgData {
   });
 }
 
+/** The misfit mark of an option, FilterItemMarks renders it with the tooltip */
+const MISFIT = '[data-slot="filter-mark"][data-kind="misfit"]';
+
 /** The pill labels, the gap between a primary item and its option collapsed */
 function pillText(target: HTMLElement): string[] {
   return pillLabels(target).map((label) => label.replace(/\s+/g, " ").trim());
@@ -1365,6 +1368,57 @@ describe("TestFilterRegex", () => {
     expect(text.parentElement!.contains(warning)).toBe(true);
     expect(text.compareDocumentPosition(warning) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(regexTriggers(undecodable)).toHaveLength(0);
+  });
+
+  it("marks the level whose value no table offers in its trigger", async () => {
+    // The level of an out-of-table value says so where the value is read, and
+    // the mark stays inert: the trigger is one click target that opens the menu
+    const { target } = await mountArg(makeRegexArg({ value: ["S8-agir-0.5"] }));
+    await openDialog(target);
+
+    const triggers = regexTriggers(regexRows()[0]);
+    const icon = '[data-slot="filter-regex-out-of-table"]';
+    expect(triggers.map((trigger) => trigger.querySelectorAll(icon).length)).toEqual([0, 1, 0]);
+    const mark = triggers[1].querySelector(icon)!;
+    // The last child of the trigger is the chevron of the menu, the mark sits
+    // right before it, after the label
+    expect(mark.nextElementSibling).toBe(triggers[1].lastElementChild);
+    // A plain icon: no tooltip of its own, hovering the trigger has to open the
+    // menu, and the mark is not a target of the popup either
+    expect(mark.getAttribute("aria-hidden")).toBe("true");
+    expect(triggers[1].querySelector('[data-slot="tooltip-trigger"]')).toBeNull();
+  });
+
+  it("explains the value no table offers inside the popup, on hover", async () => {
+    const { target } = await mountArg(makeRegexArg({ value: ["S8-agir-0.5"] }));
+    await openDialog(target);
+
+    regexTriggers(regexRows()[0])[1].click();
+    await settle();
+
+    const options = [...document.querySelectorAll<HTMLElement>('[data-slot="select-item"]')];
+    const marked = options.filter((option) => option.querySelector(MISFIT));
+    // Only the value the table does not offer carries the mark: it is offered
+    // first, the candidates of the level follow unmarked
+    expect(options.map((option) => option.textContent?.trim())).toEqual([
+      t.Input.FilterOrderAny(),
+      "agir",
+      "B",
+      "C",
+      "D",
+      "Q",
+      "DR",
+    ]);
+    expect(marked).toHaveLength(1);
+    expect(marked[0].dataset.value).toBe("agir");
+
+    const mark = marked[0].querySelector<HTMLElement>(MISFIT)!;
+    expect(mark.getAttribute("aria-label")).toBe(t.Input.FilterRegexOutOfTable());
+    // The reason hangs on the mark, so hovering it explains the row
+    expect(mark.hasAttribute("data-tooltip-trigger")).toBe(true);
+    // The mark closes the option, right of its label
+    const label = marked[0].querySelector('[data-slot="filter-regex-option-label"]')!;
+    expect(label.compareDocumentPosition(mark) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
   it("keeps an out-of-table value selectable and lets an edit repair it", async () => {

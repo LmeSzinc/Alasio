@@ -1,6 +1,8 @@
 <script lang="ts">
+  import CircleQuestionMark from "@lucide/svelte/icons/circle-question-mark";
   import * as Select from "$lib/components/ui/select";
   import { t } from "$lib/i18n";
+  import FilterItemMarks from "./FilterItemMarks.svelte";
   import { ANY_ITEM, type RegexLevel, type RegexValues, regexCandidates } from "./filterOrder";
 
   /**
@@ -10,6 +12,11 @@
    * level for the current selection. The value the row already holds is offered
    * even when it is not a candidate anymore: a predicate that is not in the
    * table only never matches, it is not an error (the backend says the same).
+   *
+   * Such a value is marked twice, both times with the same question mark: in the
+   * trigger, where it stays inert because the trigger itself has to open the
+   * menu, and in the popup, where FilterItemMarks explains the value on hover.
+   * The tooltip lives in that component only, never here.
    */
   type Props = {
     /** Levels of the arg, in the declared order */
@@ -27,7 +34,8 @@
 {#each levels as level (level.name)}
   {@const current = values[level.name] ?? ""}
   {@const candidates = regexCandidates(level, values)}
-  {@const options = current !== "" && !candidates.includes(current) ? [current, ...candidates] : candidates}
+  {@const outOfTable = current !== "" && !candidates.includes(current)}
+  {@const options = outOfTable ? [current, ...candidates] : candidates}
   <Select.Root
     type="single"
     value={current === "" ? ANY_ITEM : current}
@@ -41,6 +49,15 @@
       <span class="min-w-0 flex-1 truncate text-left" class:text-muted-foreground={current === ""}>
         {current === "" ? t.Input.FilterOrderAny() : label(current)}
       </span>
+      {#if outOfTable}
+        <!-- Only a mark: the trigger is one click target, a tooltip of its own
+             would fight the click that opens the menu -->
+        <CircleQuestionMark
+          class="size-3 shrink-0 text-sky-600 dark:text-sky-400"
+          aria-hidden="true"
+          data-slot="filter-regex-out-of-table"
+        />
+      {/if}
     </Select.Trigger>
     <Select.Content>
       <Select.Group>
@@ -49,7 +66,15 @@
         </Select.Item>
         {#each options as option (option)}
           {@const optionLabel = label(option)}
-          <Select.Item value={option} label={optionLabel}>{optionLabel}</Select.Item>
+          <Select.Item value={option} label={optionLabel}>
+            <span class="min-w-0 flex-1 truncate" data-slot="filter-regex-option-label">{optionLabel}</span>
+            {#if outOfTable && option === current}
+              <!-- The value the table does not offer, with the reason on hover.
+                   The mark is inline: an option of a listbox accepts no
+                   interactive element of its own -->
+              <FilterItemMarks misfit misfitInline />
+            {/if}
+          </Select.Item>
         {/each}
       </Select.Group>
     </Select.Content>
