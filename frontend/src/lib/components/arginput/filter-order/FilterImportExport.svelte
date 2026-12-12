@@ -99,6 +99,21 @@
   const duplicateTokenList = $derived(formatTokenList(duplicateTokens));
   const misfitTokens = $derived(formatTokenList(misfitItems));
 
+  /**
+   * The rows that import as they are: not invalid, not out of their level
+   * tables, and not a repeat of an earlier row (only the later occurrence of a
+   * repeat is marked, the first one is where the item belongs).
+   *
+   * The count is only reported while some row is a problem: on a clean text the
+   * check already reads "all can be imported", and repeating the total there
+   * would say the same thing twice.
+   */
+  const validCount = $derived(
+    items.filter((item, index) => !isInvalid(item) && !(isMisfit?.(item) ?? false) && !duplicates.has(index)).length,
+  );
+  /** True when the text holds at least one row that can not import as it is */
+  const hasProblem = $derived(invalidItems.length > 0 || duplicateTokens.length > 0 || misfitItems.length > 0);
+
   /** The total count, or the empty placeholder instead */
   const totalText = $derived(
     items.length === 0 ? t.Input.FilterOrderImportEmpty() : t.Input.FilterOrderImportSummary({ count: items.length }),
@@ -106,6 +121,12 @@
   const invalidText = $derived(t.Input.FilterOrderImportInvalid({ count: invalidItems.length }));
   const duplicateText = $derived(t.Input.FilterOrderImportDuplicate({ count: duplicateTokens.length }));
   const misfitText = $derived(t.Input.FilterOrderImportMisfit({ count: misfitItems.length }));
+  const validCountText = $derived(t.Input.FilterOrderImportValidCount({ count: validCount }));
+  /**
+   * What the check reads: the count of the importable rows next to the problem
+   * counts, and the plain "all can be imported" once there is nothing to fix
+   */
+  const validText = $derived(hasProblem ? validCountText : t.Input.FilterOrderImportAllValid());
 
   async function copy() {
     if (await copyText(text)) {
@@ -194,6 +215,20 @@
   >
     <span class="min-w-0 truncate" data-slot="filter-import-export-summary-text">{totalText}</span>
 
+    {#if validCount > 0}
+      <!-- The check comes first, so the line reads "8 items, 4 can be imported,
+           1 not recognized, ...": what does import is the answer, the problems
+           are the detail. A clean text keeps the plain "all can be imported",
+           its total is already the count of the rows above -->
+      <span
+        class="inline-flex shrink-0 items-center gap-x-1 text-muted-foreground"
+        data-slot="filter-import-export-summary-valid"
+      >
+        <CircleCheck class="size-3 shrink-0 translate-y-px text-emerald-600 dark:text-emerald-400" />
+        <span class="whitespace-nowrap">{validText}</span>
+      </span>
+    {/if}
+
     {#if invalidItems.length > 0}
       <Tooltip.Provider>
         <Tooltip.Root>
@@ -264,16 +299,6 @@
           </Tooltip.Content>
         </Tooltip.Root>
       </Tooltip.Provider>
-    {/if}
-
-    {#if invalidItems.length === 0 && duplicateTokens.length === 0 && misfitItems.length === 0 && items.length > 0}
-      <span
-        class="inline-flex shrink-0 items-center gap-x-1 text-muted-foreground"
-        data-slot="filter-import-export-summary-valid"
-      >
-        <CircleCheck class="size-3 shrink-0 translate-y-px text-emerald-600 dark:text-emerald-400" />
-        <span class="whitespace-nowrap">{t.Input.FilterOrderImportAllValid()}</span>
-      </span>
     {/if}
   </div>
 

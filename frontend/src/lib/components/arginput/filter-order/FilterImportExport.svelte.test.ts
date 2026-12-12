@@ -75,8 +75,8 @@ function summaryBox(): HTMLElement {
   return document.querySelector<HTMLElement>('[data-slot="filter-import-export-summary"]')!;
 }
 
-/** The text of one problem segment of the summary, empty when it is not rendered */
-function segment(kind: "invalid" | "duplicate" | "misfit"): string {
+/** The text of one segment of the summary, empty when it is not rendered */
+function segment(kind: "invalid" | "duplicate" | "misfit" | "valid"): string {
   const el = summaryBox().querySelector<HTMLElement>(`[data-slot="filter-import-export-summary-${kind}"]`);
   return el?.textContent?.replace(/\s+/g, " ").trim() ?? "";
 }
@@ -177,6 +177,82 @@ describe("TestFilterImportExportSummary", () => {
     // A green check, not the plain muted text of before
     expect(valid!.querySelector(".lucide-circle-check")).not.toBeNull();
     expect(valid!.querySelector(".text-emerald-600")).not.toBeNull();
+  });
+
+  it("counts the importable rows once a problem is on screen", async () => {
+    await mountPage([]);
+    await type("Fleet-1 > Fleet-2 > Fleet-3 > Fleet-4 > Bad-1");
+    vi.advanceTimersByTime(50);
+    await flushEffects();
+
+    // A problem makes the check report how much of the text does import, a
+    // clean text keeps the plain "all can be imported" (tested above)
+    expect(segment("invalid")).toBe(t.Input.FilterOrderImportInvalid({ count: 1 }));
+    expect(segment("valid")).toBe(t.Input.FilterOrderImportValidCount({ count: 4 }));
+    expect(summaryBox().textContent).not.toContain(t.Input.FilterOrderImportAllValid());
+  });
+
+  it("reads the importable count before the problems", async () => {
+    // "8 items, 4 can be imported, 1 not recognized, ...": what does import is
+    // the answer, the problems are the detail
+    await mountPage([]);
+    await type("Fleet-1 > Fleet-2 > Bad-1 > Fleet-1");
+    vi.advanceTimersByTime(50);
+    await flushEffects();
+
+    const order = [...summaryBox().children].map((el) => el.getAttribute("data-slot"));
+    expect(order).toEqual([
+      "filter-import-export-summary-text",
+      "filter-import-export-summary-valid",
+      "tooltip-trigger",
+      "tooltip-trigger",
+    ]);
+    expect(segment("valid")).toBe(t.Input.FilterOrderImportValidCount({ count: 2 }));
+    expect(segment("invalid")).toBe(t.Input.FilterOrderImportInvalid({ count: 1 }));
+    expect(segment("duplicate")).toBe(t.Input.FilterOrderImportDuplicate({ count: 1 }));
+  });
+
+  it("keeps the plain all-importable line when nothing is wrong", async () => {
+    await mountPage([]);
+    await type("Fleet-1 > Fleet-2");
+    vi.advanceTimersByTime(50);
+    await flushEffects();
+
+    expect(segment("valid")).toBe(t.Input.FilterOrderImportAllValid());
+    expect(segment("valid")).not.toContain(t.Input.FilterOrderImportValidCount({ count: 2 }));
+  });
+
+  it("counts neither a repeat nor an out-of-table row as importable", async () => {
+    // The first Fleet-1 is where the item belongs, the second is the duplicate
+    await mountPage([], { isMisfit });
+    await type("Fleet-1 > Fleet-1 > Odd-1 > Bad-1 > Fleet-2");
+    vi.advanceTimersByTime(50);
+    await flushEffects();
+
+    expect(segment("duplicate")).toBe(t.Input.FilterOrderImportDuplicate({ count: 1 }));
+    expect(segment("misfit")).toBe(t.Input.FilterOrderImportMisfit({ count: 1 }));
+    expect(segment("invalid")).toBe(t.Input.FilterOrderImportInvalid({ count: 1 }));
+    expect(segment("valid")).toBe(t.Input.FilterOrderImportValidCount({ count: 2 }));
+  });
+
+  it("shows no importable count when every row is a problem", async () => {
+    await mountPage([]);
+    await type("Bad-1 > Bad-2");
+    vi.advanceTimersByTime(50);
+    await flushEffects();
+
+    expect(segment("invalid")).toBe(t.Input.FilterOrderImportInvalid({ count: 2 }));
+    // A "0 can be imported" segment would only take room away from the text
+    expect(segment("valid")).toBe("");
+  });
+
+  it("shows no importable count for an empty text", async () => {
+    await mountPage([]);
+    await type("");
+    vi.advanceTimersByTime(50);
+    await flushEffects();
+
+    expect(segment("valid")).toBe("");
   });
 
   it("centres every segment in a flex trigger, not a button line box", async () => {

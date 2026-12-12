@@ -167,6 +167,20 @@
     "zh-TW": "{count} 項不會符合任何內容",
     "es-ES": "{count} nunca coinciden"
   },
+  "FilterOrderImportValidCount": {
+    "en-US": "{count} can be imported",
+    "zh-CN": "{count} 项可导入",
+    "ja-JP": "{count} 件をインポートできます",
+    "zh-TW": "{count} 項可匯入",
+    "es-ES": "{count} se pueden importar"
+  },
+  "FilterOrderImportAllValid": {
+    "en-US": "all can be imported",
+    "zh-CN": "全部可导入",
+    "ja-JP": "すべてインポートできます",
+    "zh-TW": "全部可匯入",
+    "es-ES": "todos se pueden importar"
+  },
   "FilterOrderCopied": {
     "en-US": "Copied to clipboard",
     "zh-CN": "已复制到剪贴板",
@@ -264,13 +278,6 @@
     "ja-JP": "一致しませんが保存は妨げません。順序編集ページで修正できます。",
     "zh-TW": "這些項不會符合任何內容，但不影響儲存；可在順序調整頁修正。",
     "es-ES": "Nunca coinciden con nada, pero no bloquean el guardado; corrígelos en la página de orden."
-  },
-  "FilterOrderImportAllValid": {
-    "en-US": "all can be imported",
-    "zh-CN": "全部可导入",
-    "ja-JP": "すべてインポートできます",
-    "zh-TW": "全部可匯入",
-    "es-ES": "todos se pueden importar"
   },
   "FilterOrderBackToOrder": {
     "en-US": "Back to order",
