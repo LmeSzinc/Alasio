@@ -1022,6 +1022,13 @@ INFO | [ConfigMigration] ":memory:" example_mod v0 -> v2
         assert read_version() == ConfigVersion(mod=MOD_NAME, version=2, alasio_version=0)
 
 
+class RequiredGroup(msgspec.Struct):
+    """
+    A model a row cannot be built for: the required field has no default.
+    """
+    Must: int
+
+
 class TestData:
     """
     Broken and retired rows are handled at the end of the chain.
@@ -1065,6 +1072,82 @@ INFO | [ConfigMigration] ":memory:" example_mod v0 -> v1
 """
         assert result.status == 'migrated'
         assert row_value('Main', 'Emotion') == {'Mode': 'calculate_ignore'}
+
+    @pytest.mark.parametrize('value, type_name', [
+        (1, 'int'),
+        ('Mode', 'str'),
+        ([1, 2], 'list'),
+        (None, 'NoneType'),
+    ])
+    def test_a_declared_row_that_is_not_a_map_is_read_as_empty(self, monkeypatch, mod, value, type_name):
+        write_mod()
+        write_row('Main', 'Emotion', value)
+        use_chain(monkeypatch, mod, {
+            1: step('migrate_nothing', {'Main_Emotion': ('Main', 'Emotion')}),
+        })
+
+        with logger.mock_capture_writer() as capture:
+            result = migrate(mod)
+
+        assert capture.concat() == f"""\
+WARNING | Main.Emotion holds {type_name}, not a map, read as an empty row
+INFO | [ConfigMigration] ":memory:" example_mod v0 -> v1
+"""
+        assert result.status == 'migrated'
+        # a value that is not a map cannot be a stage of any version, so it is
+        # read as an empty row and the row of this run replaces it
+        assert read_row('Main', 'Emotion').value == b'\x80'
+        assert read_version().version == 1
+
+    def test_a_non_map_row_accepts_the_value_of_the_migration(self, monkeypatch, mod):
+        write_mod()
+        write_row('Main', 'Emotion', [1, 2])
+        use_chain(monkeypatch, mod, {
+            1: step('migrate_mode', {'Main_Emotion': ('Main', 'Emotion')},
+                    "Main_Emotion['Mode'] = 'calculate_ignore'"),
+        })
+
+        with logger.mock_capture_writer() as capture:
+            result = migrate(mod)
+
+        assert capture.concat() == """\
+WARNING | Main.Emotion holds list, not a map, read as an empty row
+INFO | [ConfigMigration] ":memory:" example_mod v1 migrate_mode: add Main.Emotion.Mode='calculate_ignore'
+INFO | [ConfigMigration] ":memory:" example_mod v0 -> v1
+"""
+        assert result.status == 'migrated'
+        assert row_value('Main', 'Emotion') == {'Mode': 'calculate_ignore'}
+
+    @pytest.mark.parametrize('stored', [
+        # the model needs a field the row does not hold
+        {'Mode': 'ignore'},
+        # the row holds a value the model refuses, and a required field has no
+        # default to fall back to
+        {'Must': 'many'},
+    ])
+    def test_a_row_the_model_cannot_default_build_is_left_as_it_is(self, monkeypatch, mod, stored):
+        """A required field has no default, so there is no value to replace the row with"""
+        write_mod()
+        write_row('Main', 'Emotion', stored)
+        use_chain(monkeypatch, mod, {
+            1: step('migrate_nothing', {'Main_Emotion': ('Main', 'Emotion')}),
+        })
+        # the row is declared by the task index, so it is validated: the model
+        # of its group is the one with a required field
+        monkeypatch.setattr(mod, 'get_group_model', lambda file, cls: RequiredGroup)
+
+        with logger.mock_capture_writer() as capture:
+            result = migrate(mod)
+
+        assert capture.concat() == """\
+WARNING | Main.Emotion cannot be validated: the model has no default for a required field
+INFO | [ConfigMigration] ":memory:" example_mod v0 -> v1
+"""
+        assert result.status == 'migrated'
+        # the row cannot be encoded, so it is left as it is rather than dropped
+        assert result.rows_written == 0
+        assert row_value('Main', 'Emotion') == stored
+        assert read_version() == ConfigVersion(mod=MOD_NAME, version=1, alasio_version=0)
 
     def test_an_unrelated_broken_row_is_not_read(self, monkeypatch, mod):
         write_mod()

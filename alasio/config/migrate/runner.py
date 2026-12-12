@@ -275,10 +275,9 @@ class ConfigMigrator:
         if target != applied:
             logger.info(f'[ConfigMigration] "{self.config_name}" {self.mod.name} v{applied} -> v{target}')
         return ConfigMigrationResult.create(
-            self.config_name, self.mod.name, 'migrated', started, applied, to_version=target,
+            self.config_name, self.mod.name, 'migrated', started, applied,to_version=target,
             versions=ran, alasio_from_version=alasio_applied, alasio_to_version=alasio_target,
-            alasio_versions=ran_alasio,
-            rows_written=self._rows_written, rows_unchanged=self._rows_unchanged)
+            alasio_versions=ran_alasio, rows_written=self._rows_written, rows_unchanged=self._rows_unchanged)
 
     """
     The chain
