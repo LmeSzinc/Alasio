@@ -30,8 +30,8 @@ Two facts shape the tool:
   end with the same settings. A row that is not in the form the model writes
   is stored differently by the two paths, so every step is checked: after it,
   each declared row must survive one store unchanged (``on_step`` of the
-  executor). ``check_upgrade_paths()`` runs the two paths from the same seed
-  and compares the settings they end with.
+  executor). The tool runs both paths on the seed of every run and compares the
+  settings they end with, so a test of a version never states that check.
 
 The tool also never answers a question the executor already answers: the keys a
 chain of this run declares and the model of each of them are resolved there,
@@ -292,11 +292,11 @@ class MigrateReport:
     the report describes the output of the migration, not of the scan.
 
     Attributes:
-        result (ConfigMigrationResult): The return of the run, the last stage
-            of ``check_upgrade_paths()``
+        result (ConfigMigrationResult): The return of the run, the result of
+            the one-shot pass the report describes
         stages (Tuple[ConfigMigrationResult, ...]): One entry per ``ensure()``
-            the run made: ``(result,)`` for a single run, the stages of both
-            passes for ``check_upgrade_paths()``
+            the run made: ``(result,)`` without the upgrade path check, the
+            stepwise stages followed by the one-shot last with it
         capture (CaptureWriter): The logger capture of the run, readable after
             the run ended
         record (ConfigVersion | None): The version record of the config after
@@ -664,7 +664,7 @@ class Migrate:
         self._seeded[(task, group)] = bytes(payload)
         return self
 
-    def run(self, *, check_warnings=True, allow_incomplete=False, role='backend'):
+    def run(self, *, check_warnings=True, allow_incomplete=False, role='backend', check_paths=True):
         """
         Seed the config, run the chain and check what it produced.
 
@@ -672,8 +672,17 @@ class Migrate:
         start version is below the target; the run logs no warning (unless
         check_warnings is False); every declared row survives one store after
         every version; every version of the chain ran (unless allow_incomplete);
-        the version record agrees with the result and with the mod; and the sweep
-        scan finds no row the migration broke.
+        the version record agrees with the result and with the mod; the sweep
+        scan finds no row the migration broke; and the two upgrade paths of the
+        seed end with the same settings (unless check_paths is False).
+
+        The path check is the one a test of a version would otherwise write by
+        hand, and it grows with the chain: a user upgrades release by release,
+        with a store between the versions, or skips releases and upgrades in one
+        transaction, and the settings the two paths end with must be equal.
+        Every seed a test states is walked both ways, so no test has to restate
+        the check when a version is added. The cost is one ``ensure()`` per
+        version plus one per run.
 
         Args:
             check_warnings (bool): Fail on any log entry at WARNING or above.
@@ -683,6 +692,10 @@ class Migrate:
                 run, a version that failed or could not load. Defaults to False
             role (str): Process role the models and version files load with,
                 ``backend`` (default) or ``worker``
+            check_paths (bool): Walk the seed one release at a time and compare
+                it with the one-shot run. Defaults to True; False is for a test
+                that states what the one-shot path does with a seed a store
+                rewrites, which the comparison reports as a difference
 
         Returns:
             MigrateReport: The result of the run, its log and a snapshot
@@ -701,17 +714,94 @@ class Migrate:
         start = self.version
         self._check_start(start, self.alasio_version, target, self.mod.alasio_config_version)
 
+        report = self._run_pass(start, self.alasio_version, self._seeded, role)
+        self._check_report(
+            report, check_warnings=check_warnings, allow_incomplete=allow_incomplete,
+            start=start, target=target)
+        if check_paths:
+            stepwise, stages = self._run_stepwise(
+                start, target, role,
+                check_warnings=check_warnings, allow_incomplete=allow_incomplete)
+            # The stage reports resolved the keys of their own version only; the
+            # one-shot resolved every key of the chain, so it answers the model
+            # both passes are compared with
+            stepwise.models = dict(report.models)
+            report.stages = (*stages, report.result)
+            self._check_paths(stepwise, report, start, target)
+        return report
+
+    def _run_stepwise(self, start, target, role, check_warnings, allow_incomplete):
+        """
+        Upgrade the seed release by release, with a store between the versions.
+
+        Each stage is the state a real user is in at that release: the rows the
+        stage read back are the seed of the next one. A stage passes the same
+        checks as the one-shot run, because a row the next store rewrites is a
+        failure of the step that wrote it, not of the comparison at the end of
+        the chain.
+
+        Args:
+            start (int): Mod version the config is at
+            target (int): Version of the mod chain
+            role (str): Process role the models and version files load with
+            check_warnings (bool): True to fail a stage on a warning
+            allow_incomplete (bool): True to accept a stage whose version failed
+
+        Returns:
+            tuple: The report of the last stage and the results of every stage
+        """
+        version = start
+        alasio_version = self.alasio_version
+        rows = dict(self._seeded)
+        stages = []
+        stepwise = None
+        # The target is lowered to the stage being run, the declaration is not:
+        # the generation check read it once, and a stage must not look stale for
+        # being at the version it stops at
+        previous = cached_property.get(self.mod, 'config_version', _UNSET)
+        try:
+            for stage_target in range(start + 1, target + 1):
+                cached_property.set(self.mod, 'config_version', stage_target)
+                report = self._run_pass(version, alasio_version, rows, role)
+                self._check_report(
+                    report, check_warnings=check_warnings, allow_incomplete=allow_incomplete,
+                    start=version, target=stage_target)
+                stages.append(report.result)
+                version = report.get_version()
+                alasio_version = report.get_alasio_version()
+                rows = {key: row.value for key, row in report.rows.items()}
+                stepwise = report
+        finally:
+            if previous is _UNSET:
+                cached_property.pop(self.mod, 'config_version')
+            else:
+                cached_property.set(self.mod, 'config_version', previous)
+        return stepwise, tuple(stages)
+
+    def _run_pass(self, version, alasio_version, seeded, role):
+        """
+        Seed the sandbox and run one pass of the chains.
+
+        Args:
+            version (int): Mod version the config is at
+            alasio_version (int): Alasio version the config is at
+            seeded (dict): key: (task, group), value: raw msgpack payload
+            role (str): Process role the models and version files load with
+
+        Returns:
+            MigrateReport: The report of the pass, not checked
+        """
         SQLITE_POOL.delete_file(MEMORY)
         try:
             key_table = AlasioKeyTable(MEMORY)
             key_table.mod_set(self.mod.name)
             key_table.config_version_set(ConfigVersion(
-                mod=self.mod.name, version=start, alasio_version=self.alasio_version))
-            if self._seeded:
+                mod=self.mod.name, version=version, alasio_version=alasio_version))
+            if seeded:
                 AlasioConfigTable(MEMORY).upsert_row(
                     [
                         ConfigRow(task=task, group=group, value=payload)
-                        for (task, group), payload in self._seeded.items()
+                        for (task, group), payload in seeded.items()
                     ],
                     conflicts=('task', 'group'), updates='value')
 
@@ -719,7 +809,7 @@ class Migrate:
             # chain, and builds the list of rows that are storable before the
             # run from the seed: a row the chain was handed already unstorable is
             # not blamed on the step that runs
-            observer = _StepObserver(self._seeded)
+            observer = _StepObserver(seeded)
 
             old_role = env.PROCESS_ROLE
             old_level = logger._level
@@ -748,83 +838,7 @@ class Migrate:
             report.sweep = ConfigSweep(self.mod, MEMORY, clean=True, compact=False).run()
         finally:
             SQLITE_POOL.delete_file(MEMORY)
-
-        self._check_report(
-            report, check_warnings=check_warnings, allow_incomplete=allow_incomplete,
-            start=start, target=target)
         return report
-
-    def check_upgrade_paths(self):
-        """
-        Require both upgrade paths of one seed to end with the same settings.
-
-        A user upgrades release by release (a write between every version) or
-        skips releases (one transaction from start to target). The write between
-        two versions stores the row with the model of that release, and a row
-        that is not in the form the model writes is not the row the other path
-        hands on. The stepwise pass walks the chain one release at a time and
-        keeps the rows of each stage as the seed of the next; the one-shot pass
-        runs the whole chain from the same seed. Every stage must pass the
-        checks of run(), and the two passes must end with the same settings.
-
-        The cost is one ``ensure()`` per version plus one, not one per entry
-        version: the stepwise pass produces the state a real user is in at every
-        release, which is also the input of the next stage.
-
-        Returns:
-            MigrateReport: The report of the one-shot pass, with both passes in
-                ``stages``
-
-        Raises:
-            MigrateFailure: A stage logged a warning, a version left a row
-                unstorable, or the two passes end with different settings
-        """
-        if self.check_generation:
-            self._ensure_generation()
-
-        target = self.mod.config_version
-        start = self.version
-        self._check_start(start, self.alasio_version, target, self.mod.alasio_config_version)
-
-        seed = dict(self._seeded)
-        alasio_start = self.alasio_version
-        stages = []
-        stepwise = None
-        # A stage resolves only the keys of the version it runs, and the two
-        # passes are compared over every row the chain declares: the models of
-        # the stages are the answers of the executor, collected as they come
-        models = {}
-        version = start
-        alasio_version = alasio_start
-        rows = dict(seed)
-        # The target is lowered to the stage being run, the declaration is not:
-        # the generation check read it once, and a stage must not look stale for
-        # being at the version it stops at
-        previous = cached_property.get(self.mod, 'config_version', _UNSET)
-        try:
-            for stage_target in range(start + 1, target + 1):
-                cached_property.set(self.mod, 'config_version', stage_target)
-                report = self._run_state(version, alasio_version, rows)
-                stages.append(report.result)
-                models.update(report.models)
-                version = report.get_version()
-                alasio_version = report.get_alasio_version()
-                rows = {key: row.value for key, row in report.rows.items()}
-                stepwise = report
-        finally:
-            if previous is _UNSET:
-                cached_property.pop(self.mod, 'config_version')
-            else:
-                cached_property.set(self.mod, 'config_version', previous)
-
-        one_shot = self._run_state(start, alasio_start, seed)
-        stages.append(one_shot.result)
-        one_shot.stages = tuple(stages)
-        models.update(one_shot.models)
-        stepwise.models = dict(models)
-        one_shot.models = dict(models)
-        self._check_paths(stepwise, one_shot, start, target)
-        return one_shot
 
     def _check_start(self, start, alasio_version, target, alasio_target):
         """
@@ -864,27 +878,6 @@ class Migrate:
             raise MigrateFailure(
                 f'{self.mod.name}: the start alasio version {alasio_version} is ahead of the '
                 f'chain of alasio at {alasio_target}, nothing can run')
-
-    def _run_state(self, version, alasio_version, seeded):
-        """
-        Run the chain from one state, restoring the state of the tool afterwards.
-
-        Args:
-            version (int): Mod version to start at
-            alasio_version (int): Alasio version to start at
-            seeded (dict): key: (task, group), value: raw msgpack payload
-
-        Returns:
-            MigrateReport:
-        """
-        previous = (self.version, self.alasio_version, self._seeded)
-        self.version = version
-        self.alasio_version = alasio_version
-        self._seeded = dict(seeded)
-        try:
-            return self.run()
-        finally:
-            self.version, self.alasio_version, self._seeded = previous
 
     def _check_report(self, report, check_warnings, allow_incomplete, start, target):
         """

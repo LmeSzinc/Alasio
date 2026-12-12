@@ -226,7 +226,8 @@ INFO | [ConfigMigration] ":memory:" example_mod v0 -> v3
 
         synthetic.run(role='worker')
 
-        assert seen == ['worker']
+        # the one-shot pass and the stepwise stage both load the version file
+        assert seen == ['worker', 'worker']
         assert env.PROCESS_ROLE == 'backend'
 
     def test_an_unknown_role_is_refused(self, migrate):

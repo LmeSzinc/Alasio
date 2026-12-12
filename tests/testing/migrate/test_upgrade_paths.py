@@ -1,9 +1,13 @@
 """
-``check_upgrade_paths()``: the same seed, release by release and in one shot.
+The upgrade paths of every run: release by release, and in one transaction.
 
-A user upgrades either release by release, with a write between the versions,
-or in one transaction when releases were skipped. Both must end with the same
-settings; a step that leaves a row the next store rewrites breaks that.
+A user upgrades either release by release, with a store between the versions, or
+skips releases and upgrades in one transaction. Both must end with the same
+settings, so the tool walks the seed of every run both ways and compares the
+settings the passes end with: a test of a version never states the check. The
+store between two versions drops an entry that restates a default, refuses an arg
+the model does not declare and replaces a rejected value, and a row that is not
+in the form the model writes reaches the next version in two shapes.
 """
 import pytest
 
@@ -14,63 +18,19 @@ EMOTION = {'Main_Emotion': ('Main', 'Emotion')}
 STOP = {'Main_StopCondition': ('Main', 'StopCondition')}
 
 
-class TestBrokenPath:
-    def test_a_temporary_arg_is_reported_at_the_step_that_left_it(
-            self, synthetic, monkeypatch):
-        use_chain(monkeypatch, synthetic.mod, {
-            1: step('migrate_temp', EMOTION, "Main_Emotion['Temp'] = 'hard'"),
-            2: step(
-                'migrate_mode', EMOTION,
-                "temp = Main_Emotion.pop('Temp', None)",
-                "Main_Emotion['Mode'] = 'calculate_ignore' if temp == 'hard' else 'ignore'",
-            ),
-        })
-        synthetic.seed('Main', 'Emotion', {'Mode': 'ignore'})
-
-        with pytest.raises(MigrateFailure) as e:
-            synthetic.check_upgrade_paths()
-
-        # the first stepwise stage stores the row at v1, and the model refuses
-        # the temporary arg there: the stage fails before the two results are
-        # even compared
-        assert str(e.value).startswith('example_mod: 1 warning during v0 -> v1')
-        assert 'Object contains unknown field `Temp`' in str(e.value)
-
-    def test_a_default_value_is_reported_at_the_step_that_wrote_it(
-            self, synthetic, monkeypatch):
-        use_chain(monkeypatch, synthetic.mod, {
-            1: step('migrate_default', EMOTION, "Main_Emotion['Mode'] = 'calculate'"),
-            2: step(
-                'migrate_mode', EMOTION,
-                "mode = Main_Emotion.get('Mode', 'ignore')",
-                "Main_Emotion['Mode'] = 'calculate_ignore' if mode == 'calculate' else 'ignore'",
-            ),
-        })
-        synthetic.seed('Main', 'Emotion', {'Mode': 'ignore'})
-
-        with pytest.raises(MigrateFailure) as e:
-            synthetic.check_upgrade_paths()
-
-        # reported at v1, not by comparing the two final results
-        assert str(e.value).startswith('example_mod: v1 left a declared row unstorable')
-
-
 class TestSamePath:
     def test_both_paths_end_with_the_same_settings(self, synthetic, monkeypatch):
-        v1_calls = []
-        v2_calls = []
         use_chain(monkeypatch, synthetic.mod, {
             1: step('migrate_limit', STOP, "Main_StopCondition['OilLimit'] = 2000"),
             2: step('migrate_runs', STOP, "Main_StopCondition['RunCount'] = 3"),
-        }, context={'v1_calls': v1_calls, 'v2_calls': v2_calls})
+        })
 
-        report = synthetic.check_upgrade_paths()
+        report = synthetic.run()
 
         assert report.get_version() == 2
         assert report.effective('Main', 'StopCondition')['OilLimit'] == 2000
         assert report.effective('Main', 'StopCondition')['RunCount'] == 3
         # one version per stage, then the whole chain once
-        assert len(report.stages) == 3
         assert [(stage.from_version, stage.to_version) for stage in report.stages] == [
             (0, 1), (1, 2), (0, 2)]
 
@@ -87,7 +47,7 @@ class TestSamePath:
             ),
         }, context={'seen': seen})
 
-        synthetic.check_upgrade_paths()
+        synthetic.run()
 
         # the stepwise stage starts from the stored row of v1, the one-shot
         # passes what v1 left in memory; both are the same here
@@ -100,25 +60,67 @@ class TestSamePath:
         })
         synthetic.seed('Main', 'Emotion', {'Mode': 'ignore'})
 
-        report = synthetic.check_upgrade_paths()
+        report = synthetic.run()
 
         # the last stage of the stepwise pass only ran v2, and the executor only
-        # resolved the keys of v2 for it: the report still answers the row v1
-        # wrote, because the stages hand their models over as they run
+        # resolved the keys of v2 for it: the comparison still answers the row
+        # v1 wrote, because the one-shot resolved every key of the chain
         assert report.effective('Main', 'Emotion') == {'Mode': 'calculate_ignore'}
         assert report.models[('Main', 'Emotion')] is not None
 
-    def test_a_stage_that_does_not_reach_its_target_fails(
-            self, synthetic, monkeypatch):
+    def test_the_check_can_be_turned_off(self, synthetic, monkeypatch):
+        """One pass, one stage entry: the flag is the way out of the extra runs"""
         use_chain(monkeypatch, synthetic.mod, {
-            1: step('migrate_one', EMOTION, "Main_Emotion['Mode'] = 'calculate_ignore'"),
-            2: ("def migrate_two(Main_Emotion: dict) -> None:\n    raise RuntimeError('boom')\n",
-                [('migrate_two', EMOTION)]),
+            1: step('migrate_mode', EMOTION, "Main_Emotion['Mode'] = 'calculate_ignore'"),
         })
         synthetic.seed('Main', 'Emotion', {'Mode': 'ignore'})
 
-        with pytest.raises(MigrateFailure) as e:
-            synthetic.check_upgrade_paths()
+        report = synthetic.run(check_paths=False)
 
-        assert 'warning' in str(e.value)
-        assert 'boom' in str(e.value)
+        assert report.stages == (report.result,)
+        assert report.effective('Main', 'Emotion') == {'Mode': 'calculate_ignore'}
+
+
+class TestBrokenPath:
+    def test_a_row_the_store_rewrites_between_the_releases_is_reported(
+            self, synthetic, monkeypatch):
+        """
+        Every step leaves a row a store accepts, and the paths still differ: the
+        seed restates a default, the stepwise store drops it, and a version that
+        asks whether the key is there answers differently.
+        """
+        use_chain(monkeypatch, synthetic.mod, {
+            1: step('migrate_nothing', EMOTION),
+            2: step(
+                'migrate_mode', EMOTION,
+                "Main_Emotion['Mode'] = 'calculate_ignore' if 'Mode' in Main_Emotion "
+                "else 'ignore'",
+            ),
+        })
+        # 'calculate' is the default of the field: a store keeps no key for it
+        synthetic.seed('Main', 'Emotion', {'Mode': 'calculate'})
+
+        with pytest.raises(MigrateFailure) as e:
+            synthetic.run()
+
+        assert str(e.value) == """\
+example_mod: the upgrade path changes the result
+
+  Main.Emotion.Mode
+    one shot v0 -> v2: 'calculate_ignore'
+    step by step v0 -> v2: 'ignore'"""
+
+    def test_a_test_of_the_one_shot_path_turns_the_check_off(self, synthetic, monkeypatch):
+        use_chain(monkeypatch, synthetic.mod, {
+            1: step('migrate_nothing', EMOTION),
+            2: step(
+                'migrate_mode', EMOTION,
+                "Main_Emotion['Mode'] = 'calculate_ignore' if 'Mode' in Main_Emotion "
+                "else 'ignore'",
+            ),
+        })
+        synthetic.seed('Main', 'Emotion', {'Mode': 'calculate'})
+
+        report = synthetic.run(check_paths=False)
+
+        assert report.effective('Main', 'Emotion') == {'Mode': 'calculate_ignore'}
