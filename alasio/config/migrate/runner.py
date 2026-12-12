@@ -41,6 +41,51 @@ class _KeyRef(msgspec.Struct):
     group: str
 
 
+def body_started(error, func):
+    """
+    Whether a TypeError raised by calling `func` comes from the body of `func`.
+
+    A call whose arguments do not fit the signature raises in the frame of the
+    caller: the function is never entered, so the traceback holds no frame of
+    it. A TypeError raised by the body, or by anything the body calls, always
+    holds one: the frame the raise happened in, above the frames of the calls
+    that led to it. The frames a decorator adds do not matter, because the
+    frame looked for is the one of the wrapped function, not a depth.
+
+    Args:
+        error (TypeError): The error the call raised
+        func (callable): The function that was called
+
+    Returns:
+        bool: True when the body started, False when the arguments did not fit
+    """
+    target = func
+    seen = set()
+    # A decorator may hand back a function that claims another one as its
+    # wrapped function; the chain ends where a link is missing or repeats, so a
+    # link that points at itself cannot loop
+    while id(target) not in seen:
+        seen.add(id(target))
+        wrapped = getattr(target, '__wrapped__', None)
+        if wrapped is None:
+            break
+        target = wrapped
+
+    code = getattr(target, '__code__', None)
+    if code is None:
+        # A callable written in C has no frame of its own, so there is nothing
+        # of the body to look for: a call that left a callee frame is the
+        # closest this can tell
+        return error.__traceback__.tb_next is not None
+
+    tb = error.__traceback__
+    while tb is not None:
+        if tb.tb_frame.f_code is code:
+            return True
+        tb = tb.tb_next
+    return False
+
+
 class ConfigMigrator:
     """
     Run the config migration chains of a mod over one config database.
@@ -660,7 +705,18 @@ class ConfigMigrator:
             result = func(**kwargs)
         except TypeError as e:
             ok = False
-            logger.warning(f'{ref.file}: {func_ref.name}() was not run, {stringify_event(e)}')
+            try:
+                started = body_started(e, func)
+            except Exception as trace_error:
+                # body_started() reads the frames of a callable the mod wrote.
+                # One whose frames cannot be read must not fail the migration,
+                # so the error is reported as the error of the call itself
+                logger.warning(f'{ref.file}: {func_ref.name}() cannot be traced, {stringify_event(trace_error)}')
+                started = True
+            if started:
+                logger.warning(f'{ref.file}: {func_ref.name}() raised: {stringify_event(e)}')
+            else:
+                logger.warning(f'{ref.file}: {func_ref.name}() was not run, {stringify_event(e)}')
         except Exception as e:
             ok = False
             logger.warning(f'{ref.file}: {func_ref.name}() raised: {stringify_event(e)}')
