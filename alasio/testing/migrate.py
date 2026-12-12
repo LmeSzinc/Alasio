@@ -490,6 +490,18 @@ class MigrateReport:
         counts and events stay on ``sweep``, so a caller that wants the whole
         config clean can assert ``report.sweep.validated == 0`` itself.
 
+        A declared row the chain end compacted is not a failure here, and the
+        scan cannot see it: the chain end already wrote the row the model writes,
+        so the snapshot the scan reads holds the compacted form. An entry that
+        restates its default and an arg the model no longer declares change no
+        value a reader sees. The write a version made and the chain end then
+        dropped is visible only while the chain runs, so the per-step observer
+        owns it: a version that turns a row a store would keep into one a store
+        would rewrite fails the run there, naming the version. A row the seed
+        already brought in as non-canonical is the old data of the test, not a
+        fault of any step: ``_StepObserver`` excuses it, and the comparison of
+        the two upgrade paths still catches a version that reads the difference.
+
         Raises:
             MigrateFailure: A row could not be written, or a declared row held
                 a value the model rejects

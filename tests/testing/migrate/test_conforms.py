@@ -130,6 +130,53 @@ INFO | [ConfigMigration] ":memory:" example_mod v0 -> v1
         assert report.value('Retired', 'Group') == {'Old': 2}
 
 
+class TestCompactedRow:
+    """
+    A declared row the chain end compacts is not a failure of the sweep scan.
+
+    The scan reads the snapshot the chain left, and the chain end has already
+    written the row the model writes, so the form that was compacted is the one
+    the scan sees. The per-step observer is what catches a version whose write
+    the chain end then drops, because that write exists only while the chain
+    runs.
+    """
+
+    def test_a_row_the_chain_end_compacts_is_not_a_sweep_failure(
+            self, synthetic, monkeypatch):
+        # 'calculate' is the default of Main.Emotion.Mode: a writer keeps no key
+        # for it, so the chain end rewrites the seeded row as the empty map
+        use_chain(monkeypatch, synthetic.mod, {
+            1: step('migrate_nothing', {'Main_Emotion': EMOTION}),
+        })
+        synthetic.seed('Main', 'Emotion', {'Mode': 'calculate'})
+
+        report = synthetic.run()
+
+        assert report.value('Main', 'Emotion') == {}
+        # the compacted form is already stored, so there is nothing left for the
+        # scan to plan: the event that would name this row never exists
+        assert report.sweep.failed == 0
+        assert report.sweep.events == []
+        report.assert_conforms()
+
+    def test_a_row_a_version_creates_with_only_the_default_is_not_a_failure(
+            self, synthetic, monkeypatch):
+        # no seed row: every arg is at its default already, so the version
+        # writes a value a reader answered before it ran
+        use_chain(monkeypatch, synthetic.mod, {
+            1: step('migrate_default', {'Main_Emotion': EMOTION},
+                    "Main_Emotion['Mode'] = 'calculate'"),
+        })
+
+        report = synthetic.run()
+
+        # the row equals the bytes of a missing row, so it is not written at all
+        assert report.value('Main', 'Emotion') is None
+        assert report.sweep.failed == 0
+        assert report.sweep.events == []
+        report.assert_conforms()
+
+
 class TestAssertion:
     def _report(self, mod, sweep, models):
         report = MigrateReport(mod, None, (), None, None, {}, models)

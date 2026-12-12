@@ -67,6 +67,27 @@ example_mod: v1 left a declared row unstorable
 
   a store here would hand the next version a different row than a run that kept going"""
 
+    def test_a_default_value_written_by_the_last_version_fails(self, synthetic, monkeypatch):
+        """
+        No version after this one reads the row, so the two upgrade paths end
+        the same: only the per-step check can see the write the chain end drops.
+        """
+        use_chain(monkeypatch, synthetic.mod, {
+            1: step('migrate_default', EMOTION, "Main_Emotion['Mode'] = 'calculate'"),
+        })
+        synthetic.seed('Main', 'Emotion', {'Mode': 'ignore'})
+
+        with pytest.raises(MigrateFailure) as e:
+            synthetic.run()
+
+        assert str(e.value) == """\
+example_mod: v1 left a declared row unstorable
+
+  Main.Emotion
+    after v1 ({'Mode': 'calculate'}): a store would write the row differently
+
+  a store here would hand the next version a different row than a run that kept going"""
+
     def test_a_rejected_value_fixed_by_the_next_release_fails(self, synthetic, monkeypatch):
         use_chain(monkeypatch, synthetic.mod, {
             1: step('migrate_typo', EMOTION, "Main_Emotion['Mode'] = 'calculate_ignore_typo'"),
