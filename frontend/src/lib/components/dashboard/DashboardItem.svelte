@@ -103,7 +103,7 @@
 <div
   class={cn(
     "flex min-w-0 items-stretch gap-2.5 overflow-hidden rounded-md px-2.5 pt-1 pb-2 transition-colors duration-200",
-    flashing && "bg-primary text-primary-foreground",
+    flashing && "bg-primary-static text-primary-foreground",
     className,
   )}
 >

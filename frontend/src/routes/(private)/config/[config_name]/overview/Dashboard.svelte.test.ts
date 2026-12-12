@@ -120,7 +120,7 @@ function items(target: HTMLElement): HTMLElement[] {
 
 /** The items that carry the flash colors. */
 function flashing(target: HTMLElement): HTMLElement[] {
-  return items(target).filter((item) => item.classList.contains("bg-primary"));
+  return items(target).filter((item) => item.classList.contains("bg-primary-static"));
 }
 
 beforeEach(() => {

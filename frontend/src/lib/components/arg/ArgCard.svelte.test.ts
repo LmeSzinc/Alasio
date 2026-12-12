@@ -526,7 +526,7 @@ describe("TestArgCardAdvanced", () => {
     expect(opened.getAttribute("aria-pressed")).toBe("true");
     expect(opened.classList.contains("text-primary")).toBe(true);
     // the fill belongs to the Enable badge, the toggle never competes with it
-    expect(opened.classList.contains("bg-primary")).toBe(false);
+    expect(opened.classList.contains("bg-primary-static")).toBe(false);
     expect(opened.classList.contains("rounded-full")).toBe(false);
     expect(opened.classList.contains("opacity-100")).toBe(true);
     expect(opened.classList.contains("opacity-0")).toBe(false);

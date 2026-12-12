@@ -61,7 +61,7 @@ async function mountItem(data: Record<string, ArgData>, overrideFlash?: boolean)
 
 /** True when the item carries the flash colors. */
 function isFlashing(root: HTMLElement): boolean {
-  return root.classList.contains("bg-primary");
+  return root.classList.contains("bg-primary-static");
 }
 
 /** The muted half of the value line (`/ 25000`), which flashes with the text. */

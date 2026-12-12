@@ -76,7 +76,7 @@
     "group flex w-full cursor-pointer items-center justify-between rounded-md p-1",
     "overflow-hidden shadow-sm outline-none",
     "font-consolas text-xs text-card-foreground",
-    selected ? "bg-primary text-white" : "bg-card hover:bg-card/80",
+    selected ? "bg-primary-static text-white" : "bg-card hover:bg-card/80",
     className,
   )}
   {...restProps}

@@ -83,7 +83,7 @@ Z`;
           />
         </pattern>
       </defs>
-      <path d={svgD} class={enable ? "fill-primary" : "fill-muted-foreground/30"} />
+      <path d={svgD} class={enable ? "fill-primary-static" : "fill-muted-foreground/30"} />
       <path d={svgD} fill="url(#diagonalHatch)" />
     </svg>
   {/if}
