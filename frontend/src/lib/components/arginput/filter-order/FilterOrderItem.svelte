@@ -2,8 +2,9 @@
   import { type DropIndicatorState } from "$lib/components/dnd";
   import * as Select from "$lib/components/ui/select";
   import { t } from "$lib/i18n";
+  import { cn } from "$lib/utils";
   import FilterItem from "./FilterItem.svelte";
-  import FilterItemMarks from "./FilterItemMarks.svelte";
+  import FilterItemMarks, { markTone } from "./FilterItemMarks.svelte";
 
   /**
    * One row of the filter-order editor
@@ -75,6 +76,10 @@
 
   // Only a row of the order carries a position, the unused column adds rows
   const ordered = $derived(column === "selected");
+
+  // The label of a marked row is written in the tone of its mark, so the why is
+  // read from the item itself and not only from the icon next to it
+  const tone = $derived(markTone({ invalid, duplicate }));
 </script>
 
 <FilterItem
@@ -96,7 +101,7 @@
        line up row by row. The marks of the row pin to the right edge of the name
        column, so a row reads "item [?]" and the option keeps its own column -->
   <div class="flex min-w-0 flex-1 items-center gap-1">
-    <span data-slot="filter-order-label" class="min-w-0 flex-1 truncate">{label}</span>
+    <span data-slot="filter-order-label" class={cn("min-w-0 flex-1 truncate", tone)}>{label}</span>
     {#if duplicate || invalid}
       <FilterItemMarks {duplicate} {invalid} />
     {/if}

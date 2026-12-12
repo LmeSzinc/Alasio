@@ -1,3 +1,33 @@
+<script lang="ts" module>
+  /** The kinds of mark a row can carry, the most blocking one first */
+  export const MARK_KINDS = ["invalid", "duplicate", "misfit"] as const;
+  export type MarkKind = (typeof MARK_KINDS)[number];
+
+  /**
+   * The colour of a mark, shared by its icon and by the text it marks
+   *
+   * The string of a marked row is written in the tone of its mark, so the reason
+   * is read from the item itself and not only from the small icon next to it.
+   */
+  export const MARK_TONE: Record<MarkKind, string> = {
+    invalid: "text-destructive",
+    duplicate: "text-amber-600 dark:text-amber-400",
+    misfit: "text-sky-600 dark:text-sky-400",
+  };
+
+  /**
+   * The tone of a row that may carry several marks at once
+   *
+   * The most blocking mark wins: an unreadable item can not be saved at all, a
+   * repeat does not save either, a value outside its table only never matches.
+   * A row without a mark keeps the plain colour of its text.
+   */
+  export function markTone(marks: Partial<Record<MarkKind, boolean>>): string {
+    const kind = MARK_KINDS.find((name) => marks[name]);
+    return kind ? MARK_TONE[kind] : "";
+  }
+</script>
+
 <script lang="ts">
   import CircleQuestionMark from "@lucide/svelte/icons/circle-question-mark";
   import Copy from "@lucide/svelte/icons/copy";
@@ -12,7 +42,8 @@
    * A row may carry any of them, so the flags are the whole contract. This is
    * the one place a mark explains itself: every caller that shows a mark as a
    * target of its own (a row, an option of a level select) gets the icon, its
-   * colour and its tooltip from here.
+   * colour and its tooltip from here, and the text it marks takes its tone from
+   * `MARK_TONE` of the module script.
    *
    * A mark is a span inside the trigger, which the trigger renders as its own
    * button. `misfitInline` is the level select variant: an option of a listbox
@@ -51,7 +82,7 @@
           data-slot="filter-mark"
           data-kind="duplicate"
         >
-          <Copy class="size-3 shrink-0 text-amber-600 dark:text-amber-400" />
+          <Copy class="size-3 shrink-0 {MARK_TONE.duplicate}" />
         </span>
       </Tooltip.Trigger>
       <Tooltip.Content>
@@ -72,7 +103,7 @@
           data-slot="filter-mark"
           data-kind="invalid"
         >
-          <TriangleAlert class="size-3 shrink-0 text-destructive" />
+          <TriangleAlert class="size-3 shrink-0 {MARK_TONE.invalid}" />
         </span>
       </Tooltip.Trigger>
       <Tooltip.Content>
@@ -100,7 +131,7 @@
               data-kind="misfit"
               tabindex={-1}
             >
-              <CircleQuestionMark class="size-3 shrink-0 text-sky-600 dark:text-sky-400" />
+              <CircleQuestionMark class="size-3 shrink-0 {MARK_TONE.misfit}" />
             </span>
           {/snippet}
         </Tooltip.Trigger>
@@ -120,7 +151,7 @@
             data-slot="filter-mark"
             data-kind="misfit"
           >
-            <CircleQuestionMark class="size-3 shrink-0 text-sky-600 dark:text-sky-400" />
+            <CircleQuestionMark class="size-3 shrink-0 {MARK_TONE.misfit}" />
           </span>
         </Tooltip.Trigger>
         <Tooltip.Content>

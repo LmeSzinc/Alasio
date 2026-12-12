@@ -7,6 +7,7 @@
   import { t } from "$lib/i18n";
   import { elementSize } from "$lib/use/size.svelte";
   import { cn } from "$lib/utils";
+  import { MARK_TONE, markTone } from "./FilterItemMarks.svelte";
   import {
     type PillBox,
     SECONDARY_SEPARATOR,
@@ -216,26 +217,36 @@
           class="inline-flex shrink-0"
           aria-label={regex ? t.Input.FilterRegexUndecodable() : t.Input.FilterOrderInvalid()}
         >
-          <TriangleAlert class="size-3 shrink-0 text-destructive" />
+          <TriangleAlert class="size-3 shrink-0 {MARK_TONE.invalid}" />
         </span>
       {/if}
       {#if isMisfit(item)}
         <!-- A value outside the candidate tables never matches, it is not an
              error: the question mark carries the reason in the editor -->
         <span role="img" class="inline-flex shrink-0" aria-label={t.Input.FilterRegexOutOfTable()}>
-          <CircleQuestionMark class="size-3 shrink-0 text-sky-600 dark:text-sky-400" />
+          <CircleQuestionMark class="size-3 shrink-0 {MARK_TONE.misfit}" />
         </span>
       {/if}
       {#if duplicated.has(index)}
         <!-- A different shape from the invalid mark: the item itself is legal,
              it is its position that can not be read -->
         <span role="img" class="inline-flex shrink-0" aria-label={t.Input.FilterOrderDuplicate()}>
-          <Copy class="size-3 shrink-0 text-amber-600 dark:text-amber-400" />
+          <Copy class="size-3 shrink-0 {MARK_TONE.duplicate}" />
         </span>
       {/if}
       <!-- A long item truncates inside the pill instead of widening it past
-           the card, the pill itself is capped to the line width -->
-      <span class="min-w-0 truncate">{labelOf(item)}</span>
+           the card, the pill itself is capped to the line width. The text is
+           written in the tone of the mark of the pill, so the reason reads from
+           the item itself and not only from the icon in front of it -->
+      <span
+        data-slot="filter-order-pill-label"
+        class={cn(
+          "min-w-0 truncate",
+          markTone({ invalid: isInvalid(item), duplicate: duplicated.has(index), misfit: isMisfit(item) }),
+        )}
+      >
+        {labelOf(item)}
+      </span>
     </Badge>
   </span>
 {/snippet}

@@ -108,7 +108,7 @@
        of the row pin to the right edge of that column, so a row reads
        "item [?] level level" and the selects keep their own columns -->
   <div class="flex min-w-0 flex-1 items-center gap-1">
-    <FilterRegexPreview {item} {invalid} />
+    <FilterRegexPreview {item} {invalid} {duplicate} {misfit} />
     {#if duplicate || invalid || misfit}
       <FilterItemMarks {duplicate} {invalid} invalidText={t.Input.FilterRegexUndecodable()} {misfit} />
     {/if}

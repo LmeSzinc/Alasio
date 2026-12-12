@@ -204,6 +204,13 @@ function pillLabels(target: HTMLElement): string[] {
   );
 }
 
+/** The text of every pill, the element that carries the tone of its mark */
+function pillLabelTones(target: HTMLElement): string[] {
+  return [...pills(target).querySelectorAll<HTMLElement>('[data-slot="filter-order-pill-label"]')].map(
+    (el) => el.className,
+  );
+}
+
 function editButtons(target: HTMLElement): HTMLButtonElement[] {
   return [...target.querySelectorAll("button")].filter((el) =>
     el.textContent?.includes(t.Input.FilterOrderEdit()),
@@ -338,6 +345,11 @@ describe("TestFilterOrderRender", () => {
     // get the reason through the label of the icon
     expect(pills(target).querySelector(`[role="img"][aria-label="${t.Input.FilterOrderInvalid()}"]`)).not.toBeNull();
     expect(pills(target).querySelector('[data-slot="tooltip-trigger"]')).toBeNull();
+    // The text carries the tone of the mark, so the reason reads from the item
+    // itself and not only from the icon in front of it
+    const tones = pillLabelTones(target);
+    expect(tones[0]).not.toContain("text-destructive");
+    expect(tones[1]).toContain("text-destructive");
 
     await openDialog(target);
     const row = [...column("selected").querySelectorAll<HTMLElement>('[data-slot="filter-order-item"]')].find((el) =>
@@ -770,6 +782,11 @@ describe("TestFilterOrderPair", () => {
 
     const mark = `[aria-label="${t.Input.FilterOrderDuplicate()}"]`;
     expect(pillMarks(target, mark)).toEqual([false, false, true]);
+    // Only the marked pill is written in the tone of the mark
+    const tones = pillLabelTones(target);
+    expect(tones[0]).not.toContain("text-amber-600");
+    expect(tones[1]).not.toContain("text-amber-600");
+    expect(tones[2]).toContain("text-amber-600");
   });
 
   it("marks only the later occurrence of a repeated row in the editor and blocks saving", async () => {
@@ -780,6 +797,11 @@ describe("TestFilterOrderPair", () => {
     const mark = `[aria-label="${t.Input.FilterOrderDuplicate()}"]`;
     const rows = selectedRows();
     expect(rows.map((row) => row.querySelector(mark) !== null)).toEqual([false, false, true]);
+    // The label of the marked row is written in the tone of its mark
+    const labelOfRow = (row: HTMLElement) => row.querySelector<HTMLElement>('[data-slot="filter-order-label"]')!;
+    expect(labelOfRow(rows[0]).className).not.toContain("text-amber-600");
+    expect(labelOfRow(rows[1]).className).not.toContain("text-amber-600");
+    expect(labelOfRow(rows[2]).className).toContain("text-amber-600");
     expect(footerButton(t.Input.Save()).disabled).toBe(true);
 
     // Delete the FIRST row on purpose: the later occurrence takes its place as
@@ -867,6 +889,9 @@ describe("TestFilterOrderPair", () => {
     await openDialog(target);
 
     expect(columnLabels("selected")).toEqual(["UrgentCube-9:00"]);
+    // The label of the unknown pair is written in the tone of its mark
+    const label = selectedRows()[0].querySelector<HTMLElement>('[data-slot="filter-order-label"]')!;
+    expect(label.className).toContain("text-destructive");
     expect(footerButton(t.Input.Save()).disabled).toBe(true);
   });
 
@@ -1007,6 +1032,10 @@ describe("TestFilterOrderSecondary", () => {
 
     expect(pillText(target)).toEqual(["Gone-gun", "Chip"]);
     expect(pills(target).querySelector(`[aria-label="${t.Input.FilterOrderInvalid()}"]`)).not.toBeNull();
+    // The item stays in its stored form, and its text carries the tone of the mark
+    const tones = pillLabelTones(target);
+    expect(tones[0]).toContain("text-destructive");
+    expect(tones[1]).not.toContain("text-destructive");
   });
 
   it("pins the marks to the right edge of the name column, left of the selector", async () => {
@@ -1318,6 +1347,14 @@ describe("TestFilterRegex", () => {
       true,
       false,
     ]);
+    // The pill text carries the tone of its mark too, the most blocking mark
+    // wins while a pill carries more than one
+    const tones = pillLabelTones(target);
+    expect(tones[0]).not.toContain("text-destructive");
+    expect(tones[0]).not.toContain("text-sky-600");
+    expect(tones[1]).toContain("text-destructive");
+    expect(tones[2]).toContain("text-sky-600");
+    expect(tones[3]).not.toContain("text-sky-600");
   });
 
   it("explains the two reasons with their own tooltips", async () => {
@@ -1337,6 +1374,26 @@ describe("TestFilterRegex", () => {
     expect(regexTriggers(rows[1])).toHaveLength(3);
     expect(rows[1].querySelector(`[aria-label="${t.Input.FilterRegexOutOfTable()}"]`)).not.toBeNull();
     expect(rows[1].querySelector('[data-slot="tooltip-trigger"]')).not.toBeNull();
+  });
+
+  it("writes the item in the tone of its mark", async () => {
+    // The mark is one small icon: the string itself carries the reason too, so
+    // the tone is read from the item the row exports. The most blocking mark
+    // wins while a row carries more than one (the last row is a repeat of a
+    // value outside its table, which blocks saving and never matches)
+    const { target } = await mountArg(makeRegexArg({ value: ["S9-DR-0.5", "S9-X-1", "S8-agir-0.5", "S8-agir-0.5"] }));
+    await openDialog(target);
+
+    const tones = regexRows().map((row) => regexPreview(row).className);
+    for (const tone of tones) expect(tone).toContain("text-xs");
+    expect(tones[0]).not.toContain("text-destructive");
+    expect(tones[0]).not.toContain("text-amber-600");
+    expect(tones[0]).not.toContain("text-sky-600");
+    // An unreadable item is destructive, a value outside its table is sky, and
+    // a repeat is amber
+    expect(tones[1]).toContain("text-destructive");
+    expect(tones[2]).toContain("text-sky-600");
+    expect(tones[3]).toContain("text-amber-600");
   });
 
   it("pins the marks to the right edge of the item column, left of the levels", async () => {
@@ -1383,6 +1440,14 @@ describe("TestFilterRegex", () => {
     // The last child of the trigger is the chevron of the menu, the mark sits
     // right before it, after the label
     expect(mark.nextElementSibling).toBe(triggers[1].lastElementChild);
+    // The label of the value no table offers is written in the tone of the mark,
+    // the levels that hold a value the tables offer keep the plain text
+    const label = triggers[1].querySelector<HTMLElement>('[data-slot="filter-regex-trigger-label"]')!;
+    expect(label.className).toContain("text-sky-600");
+    for (const trigger of [triggers[0], triggers[2]]) {
+      const plain = trigger.querySelector<HTMLElement>('[data-slot="filter-regex-trigger-label"]')!;
+      expect(plain.className).not.toContain("text-sky-600");
+    }
     // A plain icon: no tooltip of its own, hovering the trigger has to open the
     // menu, and the mark is not a target of the popup either
     expect(mark.getAttribute("aria-hidden")).toBe("true");
@@ -1419,6 +1484,15 @@ describe("TestFilterRegex", () => {
     // The mark closes the option, right of its label
     const label = marked[0].querySelector('[data-slot="filter-regex-option-label"]')!;
     expect(label.compareDocumentPosition(mark) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    // The label of the value no table offers is written in the tone of the mark,
+    // the options the tables offer keep the plain text
+    expect(label.className).toContain("text-sky-600");
+    const plainLabels = options
+      .filter((option) => option !== marked[0])
+      .map((option) => option.querySelector<HTMLElement>('[data-slot="filter-regex-option-label"]'))
+      .filter((el): el is HTMLElement => el !== null);
+    expect(plainLabels).not.toHaveLength(0);
+    for (const plain of plainLabels) expect(plain.className).not.toContain("text-sky-600");
   });
 
   it("keeps an out-of-table value selectable and lets an edit repair it", async () => {

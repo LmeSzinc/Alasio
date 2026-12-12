@@ -2,7 +2,7 @@
   import CircleQuestionMark from "@lucide/svelte/icons/circle-question-mark";
   import * as Select from "$lib/components/ui/select";
   import { t } from "$lib/i18n";
-  import FilterItemMarks from "./FilterItemMarks.svelte";
+  import FilterItemMarks, { MARK_TONE } from "./FilterItemMarks.svelte";
   import { ANY_ITEM, type RegexLevel, type RegexValues, regexCandidates } from "./filterOrder";
 
   /**
@@ -46,14 +46,20 @@
       class="h-6! min-w-0 flex-1 gap-1 border-0 bg-accent px-1.5 py-0 text-xs shadow-none"
       aria-label={level.name}
     >
-      <span class="min-w-0 flex-1 truncate text-left" class:text-muted-foreground={current === ""}>
+      <span
+        class="min-w-0 flex-1 truncate text-left"
+        class:text-muted-foreground={current === ""}
+        class:text-sky-600={outOfTable}
+        class:dark:text-sky-400={outOfTable}
+        data-slot="filter-regex-trigger-label"
+      >
         {current === "" ? t.Input.FilterOrderAny() : label(current)}
       </span>
       {#if outOfTable}
         <!-- Only a mark: the trigger is one click target, a tooltip of its own
              would fight the click that opens the menu -->
         <CircleQuestionMark
-          class="size-3 shrink-0 text-sky-600 dark:text-sky-400"
+          class="size-3 shrink-0 {MARK_TONE.misfit}"
           aria-hidden="true"
           data-slot="filter-regex-out-of-table"
         />
@@ -66,9 +72,17 @@
         </Select.Item>
         {#each options as option (option)}
           {@const optionLabel = label(option)}
+          {@const outOfTableOption = outOfTable && option === current}
           <Select.Item value={option} label={optionLabel}>
-            <span class="min-w-0 flex-1 truncate" data-slot="filter-regex-option-label">{optionLabel}</span>
-            {#if outOfTable && option === current}
+            <span
+              class="min-w-0 flex-1 truncate"
+              class:text-sky-600={outOfTableOption}
+              class:dark:text-sky-400={outOfTableOption}
+              data-slot="filter-regex-option-label"
+            >
+              {optionLabel}
+            </span>
+            {#if outOfTableOption}
               <!-- The value the table does not offer, with the reason on hover.
                    The mark is inline: an option of a listbox accepts no
                    interactive element of its own -->
