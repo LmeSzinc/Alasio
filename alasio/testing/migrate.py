@@ -61,16 +61,18 @@ from msgspec.structs import asdict
 from msgspecerror import convert_with_default, load_msgpack_with_default
 
 from alasio.config.entry.mod import Mod
-from alasio.config.entry.mod_entry import ModEntry, ModEntryError
+from alasio.config.entry.mod_entry import ALASIO_CONFIG, ModEntry, ModEntryError
 from alasio.config.migrate.runner import ConfigMigrator
 from alasio.config.sweep.core import ConfigSweep
 from alasio.config.table.config import AlasioConfigTable, ConfigRow
 from alasio.config.table.key import AlasioKeyTable, ConfigVersion
 from alasio.config_dev.migrate.discover import discover_versions
+from alasio.config_dev.migrate.gen import parse_migrate_funcs
 from alasio.config_dev.parse.base import DefinitionError
 from alasio.db.conn import SQLITE_POOL
 from alasio.ext import env
 from alasio.ext.cache import cached_property
+from alasio.ext.path.atomic import atomic_read_text
 from alasio.logger import logger
 from alasio.logger.utils import LOG_LEVELS
 
@@ -82,6 +84,36 @@ MEMORY = ':memory:'
 
 # Marker of a cached property that was not cached before a run lowered it
 _UNSET = object()
+
+
+def _migrate_funcs_signature(funcs):
+    """
+    The migration functions of a version, as a comparable signature.
+
+    The name and the arguments of every function, in the order the file declares
+    them: the index lists the functions in that order and the executor runs them
+    in it, so a file whose functions moved is a stale index too.
+
+    Args:
+        funcs (list[MigrateFuncRef]): Functions of a version
+
+    Returns:
+        tuple: One (name, arguments) per function, the arguments sorted
+    """
+    return tuple((func.name, tuple(sorted(func.args.items()))) for func in funcs)
+
+
+def _format_migrate_funcs(funcs):
+    """
+    The migration functions of a version, as one line of names and arguments.
+
+    Args:
+        funcs (list[MigrateFuncRef]): Functions of a version
+
+    Returns:
+        str: '[name(arg, arg), ...]'
+    """
+    return '[' + ', '.join(f'{func.name}({", ".join(func.args)})' for func in funcs) + ']'
 
 
 class MigrateFailure(AssertionError):
@@ -451,8 +483,8 @@ class Migrate:
 
     Attributes:
         mod (ModBase): The mod under test
-        check_generation (bool): True to check the generated index against the
-            migration folder before the first run
+        check_generation (bool): True to check the generated files against the
+            version files, once per mod, before the first run
         version (int): Version the next run starts at, see at_version()
         alasio_version (int): Alasio version the next run starts at
         declared_target (int): Version the declaration of the mod states, read
@@ -460,14 +492,22 @@ class Migrate:
             make the next generation check call it stale
     """
 
+    # The generation check of every mod of the process, key: root of the mod,
+    # value: (declared target, declared alasio target) the check passed at.
+    # Neither generated file changes while a session of the tests of a mod runs,
+    # so every tool of that mod reuses the answer instead of reading the version
+    # files again. It is a class attribute rather than state on the mod: the mod
+    # is the object under test, it carries nothing of the tool.
+    _generation_checked = {}
+
     def __init__(self, mod, *, check_generation=True):
         """
         Args:
             mod (ModBase): The mod under test, usually ``Mod(ModEntry(root))``
-            check_generation (bool): Check that the generated index files match
-                the version folder before the first run. Defaults to True;
-                False is for the tests of this tool that declare a chain in
-                memory and have no version files to match
+            check_generation (bool): Check that the generated files agree with
+                the version files before the first run, once per mod. Defaults
+                to True; False is for the tests of this tool that declare a
+                chain in memory and have no version files to match
 
         Raises:
             MigrateFailure: The folder of the mod declares no readable entry
@@ -477,7 +517,6 @@ class Migrate:
         self.version = 0
         self.alasio_version = 0
         self._seeded = {}
-        self._generation_checked = False
         try:
             self.declared_target = mod.config_version
         except (FileNotFoundError, ModEntryError) as e:
@@ -498,6 +537,18 @@ class Migrate:
             Migrate:
         """
         return cls(Mod(ModEntry.create(root, uppath=0)), **kwargs)
+
+    @classmethod
+    def clear_generation_checks(cls):
+        """
+        Forget the generation check of every mod of the process.
+
+        The check is kept per mod for the whole process, see
+        ``_generation_checked``. A caller that changes the generated files or the
+        version files after a check passed calls this, so the next run reads them
+        again: the tests of the tool itself do it before every test.
+        """
+        cls._generation_checked.clear()
 
     @classmethod
     def for_file(cls, path, uppath, **kwargs):
@@ -625,9 +676,8 @@ class Migrate:
         if role not in ('backend', 'worker'):
             raise MigrateFailure(f'the role must be "backend" or "worker", got {role!r}')
 
-        if self.check_generation and not self._generation_checked:
+        if self.check_generation:
             self._ensure_generation()
-            self._generation_checked = True
 
         target = self.mod.config_version
         start = self.version
@@ -711,9 +761,8 @@ class Migrate:
             MigrateFailure: A stage logged a warning, a version left a row
                 unstorable, or the two passes end with different settings
         """
-        if self.check_generation and not self._generation_checked:
+        if self.check_generation:
             self._ensure_generation()
-            self._generation_checked = True
 
         target = self.mod.config_version
         start = self.version
@@ -960,17 +1009,35 @@ class Migrate:
 
     def _ensure_generation(self):
         """
-        Check that the generated files agree with the version folder.
+        Check that the generated files agree with the version files of the mod.
 
-        A check that fails here would otherwise turn into a misleading failure:
-        a version file added without regenerating makes the declaration name an
-        old target, and the run reports "nothing to run" although the version
-        the author wrote is right.
+        The check reads the migration folder, the index and every version file,
+        and none of them changes while a session of the tests of a mod runs, so
+        the answer is kept per mod in ``_generation_checked`` and every tool of
+        that mod reuses it. A caller that changes the files after a check passed
+        calls ``clear_generation_checks()``.
+
+        What is checked, and the failure each check rules out:
+
+        - the migration folder holds the chain the declaration names: a version
+          file added without regenerating makes the declaration name an old
+          target, and the run reports "nothing to run" although the version the
+          author wrote is right;
+        - the index lists every version of the chain;
+        - the index lists the functions of every version file, with their
+          arguments and in their order: a function added to a released file and
+          not regenerated is not in the index, and the executor never runs it;
+        - the declaration names the chain of alasio the installed library ships:
+          a library release that ships a version file needs the generation of
+          the mod.
 
         Raises:
-            MigrateFailure: The folder and the declaration disagree, the index
-                misses a version, or the chain is broken
+            MigrateFailure: One of the checks does not hold
         """
+        checked = (self.declared_target, self.mod.alasio_config_version)
+        if self._generation_checked.get(self.mod.root) == checked:
+            return
+
         folder = self.mod.path_config.joinpath('_migrate')
         try:
             target, _steps = discover_versions(folder)
@@ -990,3 +1057,52 @@ class Migrate:
             raise MigrateFailure(
                 f'migrate.index.json of "{self.mod.name}" is stale: missing {missing}; '
                 f'run the config generator of the mod')
+        for version in range(1, declared + 1):
+            self._check_version_file(index[str(version)])
+
+        library = env.ALASIO_ROOT.joinpath(f'{ALASIO_CONFIG}/migrate')
+        try:
+            library_target, _steps = discover_versions(library)
+        except DefinitionError as e:
+            raise MigrateFailure(
+                f'{self.mod.name}: the config migration chain of alasio cannot run, "{e}"; '
+                f'the runtime refuses it too') from None
+        declared_alasio = self.mod.alasio_config_version
+        if library_target != declared_alasio:
+            raise MigrateFailure(
+                f'the generated config of "{self.mod.name}" is stale: alasio ships the config '
+                f'migration chain at v{library_target}, mod_entry.yaml declares alasio '
+                f'v{declared_alasio}; run the config generator of the mod '
+                f'(e.g. python -m module.config.gen)')
+
+        self._generation_checked[self.mod.root] = (declared, declared_alasio)
+
+    def _check_version_file(self, ref):
+        """
+        Check that the index entry of one version lists the functions of its file.
+
+        Args:
+            ref (MigrateFileRef): Entry of the version in migrate.index.json
+
+        Raises:
+            MigrateFailure: The file cannot be read, the functions it declares
+                break the contract, or they are not the ones the index lists
+        """
+        file = self.mod.resolve_config_path(ref.file)
+        try:
+            source = atomic_read_text(file)
+        except (OSError, UnicodeDecodeError) as e:
+            raise MigrateFailure(
+                f'migrate.index.json of "{self.mod.name}" is stale: "{ref.file}" cannot be read, '
+                f'{e}; run the config generator of the mod') from None
+        try:
+            funcs = parse_migrate_funcs(source, file=ref.file)
+        except DefinitionError as e:
+            raise MigrateFailure(
+                f'{self.mod.name}: the migration functions of "{ref.file}" cannot be read, '
+                f'"{e}"; run the config generator of the mod') from None
+        if _migrate_funcs_signature(funcs) != _migrate_funcs_signature(ref.func):
+            raise MigrateFailure(
+                f'migrate.index.json of "{self.mod.name}" is stale: {ref.file} declares '
+                f'{_format_migrate_funcs(funcs)} but the index lists '
+                f'{_format_migrate_funcs(ref.func)}; run the config generator of the mod')

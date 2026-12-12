@@ -6,9 +6,14 @@ declare it in memory, see ``tests.config.migrate.helpers.use_chain()``.
 """
 import pytest
 
+import alasio.testing.migrate as migrate_module
+from alasio.config.entry.mod import Mod
+from alasio.config.entry.mod_entry import ModEntry
+from alasio.config.entry.model import MigrateFileRef
 from alasio.config.migrate.runner import ConfigMigrator
 from alasio.config.table.key import AlasioKeyTable
 from alasio.ext import env
+from alasio.ext.path import PathStr
 from alasio.logger import logger
 from alasio.testing.migrate import Migrate, MigrateFailure
 from tests.config.migrate.helpers import EXAMPLE_MOD, step, use_chain
@@ -97,6 +102,72 @@ INFO | [ConfigMigration] ":memory:" example_mod v0 -> v3
         assert str(e.value) == (
             'migrate.index.json of "example_mod" is stale: missing [3]; '
             'run the config generator of the mod')
+
+    def test_an_index_missing_a_function_of_a_version_is_stale(self, mod, migrate, monkeypatch):
+        """A function added to a released file is not in the index until regenerated"""
+        index = mod.migrate_index_data()
+        entry = index['3']
+        monkeypatch.setattr(mod, 'migrate_index_data', lambda: {
+            **index, '3': MigrateFileRef(file=entry.file, func=entry.func[:1])})
+
+        with pytest.raises(MigrateFailure) as e:
+            migrate.run()
+
+        assert str(e.value) == (
+            'migrate.index.json of "example_mod" is stale: _migrate/v3.py declares '
+            '[migrate_main_submarine(Main_Submarine), migrate_main_enemy_priority(Main_EnemyPriority)] '
+            'but the index lists [migrate_main_submarine(Main_Submarine)]; '
+            'run the config generator of the mod')
+
+    def test_a_library_chain_ahead_of_the_declaration_is_stale(self, mod, migrate, monkeypatch):
+        """A library release that ships a version file needs the mod regenerated"""
+        original = migrate_module.discover_versions
+
+        def spy(folder):
+            if PathStr.new(folder).name == 'migrate':
+                return 1, ()
+            return original(folder)
+
+        monkeypatch.setattr(migrate_module, 'discover_versions', spy)
+
+        with pytest.raises(MigrateFailure) as e:
+            migrate.run()
+
+        assert str(e.value) == (
+            'the generated config of "example_mod" is stale: alasio ships the config migration '
+            'chain at v1, mod_entry.yaml declares alasio v0; run the config generator of the mod '
+            '(e.g. python -m module.config.gen)')
+
+    def test_the_generation_is_checked_once_per_mod(self, mod, monkeypatch):
+        """The answer is kept per mod, not per tool: a new Mod of the root reuses it"""
+        calls = []
+        original = migrate_module.discover_versions
+
+        def spy(folder):
+            calls.append(PathStr.new(folder).name)
+            return original(folder)
+
+        monkeypatch.setattr(migrate_module, 'discover_versions', spy)
+
+        Migrate(mod).run()
+        Migrate(Mod(ModEntry.create(EXAMPLE_MOD, uppath=0))).run()
+
+        # one check reads the chain of the mod and the chain of alasio, the
+        # second tool of the same mod reads nothing
+        assert calls == ['_migrate', 'migrate']
+
+    def test_a_declared_version_that_changed_is_checked_again(self, mod):
+        """The answer names the declaration it passed at, a new one is checked"""
+        Migrate(mod).run()
+
+        tool = Migrate(mod)
+        tool.declared_target = 4
+
+        with pytest.raises(MigrateFailure) as e:
+            tool.run()
+
+        assert str(e.value).startswith(
+            'the generated config of "example_mod" is stale: the migration folder holds v3')
 
     def test_one_tool_runs_the_same_seed_twice(self, migrate):
         migrate.seed('Main', 'Emotion', {'Mode': 'ignore'})

@@ -28,6 +28,21 @@ def cleanup_memory_db():
         SQLITE_POOL.delete_file(MEMORY)
 
 
+@pytest.fixture(autouse=True)
+def clear_generation_checks():
+    """
+    Forget the generation check of every mod around each test.
+
+    The tool keeps the answer per mod for the whole process, because a session of
+    the tests of a mod does not change its generated files. The tests of the tool
+    do change what the check reads (they patch the index of a mod, its declared
+    version, the chain of alasio), so they start from no answer.
+    """
+    Migrate.clear_generation_checks()
+    yield
+    Migrate.clear_generation_checks()
+
+
 @pytest.fixture
 def mod(monkeypatch):
     """
