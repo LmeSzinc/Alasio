@@ -515,6 +515,19 @@ describe("TestFilterImportExportActions", () => {
     expect(textarea().value).toBe(formatFilterText(["Fleet-1"]));
   });
 
+  it("returns to the order view without importing an untouched text", async () => {
+    // Opening the page writes the draft as text: confirming it unchanged would
+    // import the draft back onto itself, a no-op that must not toast
+    const { onImport, onBack } = await mountPage(["Fleet-1", "Fleet-2"]);
+
+    slot("filter-import-export-confirm").click();
+    await flushEffects();
+
+    expect(onImport).not.toHaveBeenCalled();
+    expect(onBack).toHaveBeenCalled();
+    expect(toast.info).not.toHaveBeenCalled();
+  });
+
   it("imports the parsed items, flushing the pending parse", async () => {
     const { onImport } = await mountPage([]);
 

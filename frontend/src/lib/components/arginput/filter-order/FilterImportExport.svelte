@@ -186,9 +186,26 @@
     showNotice(t.Input.FilterOrderPasted());
   }
 
+  /**
+   * True when the parsed text is the draft the page opened with
+   *
+   * The page opens with the draft already written as text, so an untouched
+   * text parses back into the same items: importing it would change nothing.
+   */
+  function sameAsDraft(items: string[]): boolean {
+    const draft = value.map(String);
+    return items.length === draft.length && items.every((item, index) => item === draft[index]);
+  }
+
   function confirm() {
     // The click can land inside the debounce window: parse the live text
     const next = parseNow();
+    // An untouched text imports the draft back onto itself: leave the page as
+    // the back button would, without a toast for an import that changed nothing
+    if (sameAsDraft(next)) {
+      onBack();
+      return;
+    }
     if (next.length === 0) {
       toast.info(t.Input.FilterOrderImportCleared(), { duration: 2000 });
     } else {
