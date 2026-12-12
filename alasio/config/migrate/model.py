@@ -9,17 +9,21 @@ class ConfigMigrationResult(msgspec.Struct, omit_defaults=True):
     The outcome of one ``ConfigMigrator.ensure()`` call.
 
     The executor never refuses a config: a version file that cannot run is
-    reported and skipped, and the rest of the chain still runs. A caller reads
-    the status and the versions that ran instead of handling an exception.
+    reported and skipped, the versions after it still run, and both chains are
+    stamped at their target, so a failed version is never run again. A caller
+    reads the status and the versions that ran instead of handling an exception.
 
     Attributes:
         config (str): Name of the config database
         mod (str): Name of the mod that owns the config
         from_version (int): Version the config was at before the call
-        to_version (int): Version the config is at after the call
-        status (str): ``up_to_date`` (nothing to run), ``migrated`` (at least
-            one version ran) or ``skipped`` (the config was left as it is)
-        versions (Tuple[int, ...]): Versions that ran, in order
+        to_version (int): Version the config is at after the call, the target of
+            the chain of the mod
+        status (str): ``up_to_date`` (nothing to run), ``migrated`` (the record
+            advanced) or ``skipped`` (the config was left as it is)
+        versions (Tuple[int, ...]): Versions of the mod chain that ran, in order;
+            a version whose function failed is not in it, even though the record
+            was stamped past it
         rows_written (int): Config rows created or rewritten
         rows_unchanged (int): Rows whose stored form did not change
         reason (str): Why the config was skipped, empty otherwise

@@ -13,10 +13,11 @@ at a time, in a worker thread: ``ConfigMigrator.ensure()`` takes
 ``BEGIN EXCLUSIVE`` on its database, so parallel runs would only wait for each
 other, and sqlite blocks the thread it runs in.
 
-The pass is maintenance and never a condition: a config it cannot bring further
-is reported and left as it is (its readers fall back to the defaults), and the
-next start retries. A failure of one config never stops the migration of the
-others.
+The pass is maintenance and never a condition: a version that fails is reported,
+the versions after it still run, and the config is stamped at the target of the
+installed code, so a failure never leaves a config one release behind and is
+never retried on the next start. A failure of one config never stops the
+migration of the others.
 
 The backend entry is ``migrate_scanned_configs()``: the startup flow calls it,
 not a step of the flow machine, because the pass needs nothing of the manager --

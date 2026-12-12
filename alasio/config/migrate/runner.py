@@ -55,9 +55,15 @@ class ConfigMigrator:
     declaration of the mod, ``mod_entry.yaml``: the generation reads both from
     the version files, the runtime scans no folder. An argument of a migration
     function is the storage key ``Task_Group`` of the row it receives, and a
-    function mutates that row in place and returns None. A chain whose scripts
-    did not reach its target keeps the version it is at, and the chain that
-    depends on it does not run.
+    function mutates that row in place and returns None.
+
+    Both chains are stamped at their target whatever a version did: the versions
+    are a sequence, and the code in use is the code of the target, so a version
+    that failed or could not load is reported and never run again. A version that
+    fails does not stop the versions after it, and the chain of the mod runs
+    whatever the chain of alasio could convert: a row a failed script left behind
+    is read through the model, which falls back to the default of every value it
+    refuses and drops the args it does not declare.
 
     One run is split around the exclusive transaction it needs:
 
@@ -75,7 +81,9 @@ class ConfigMigrator:
        and encoded, and only the rows whose bytes changed are written, in one
        batch. A row is never deleted: an emptied group is stored as the empty
        map;
-    5. the record of both versions is stamped and the lock is released.
+    5. the record of both versions is stamped at the target of the chains and
+       the lock is released. The record names the code of the release, not the
+       scripts that ran.
 
     The executor trusts the index and the version files: the declarations they
     make are validated by the generator, not here. What the runtime still
@@ -132,9 +140,10 @@ class ConfigMigrator:
         not run a second time here.
 
         Nothing about a chain is fatal: a version that cannot run is skipped and
-        the chain is stamped at the highest version that did run. The mod chain
-        waits for the chain of alasio to reach its target, because the mod
-        scripts are written against the rows alasio produces.
+        the versions after it still run, and the record of both chains is stamped
+        at their target. A config is therefore migrated once: a version that
+        failed is never run again, and the rows it left behind are repaired by the
+        reader of the model, the way a row written by an older release is.
 
         Returns:
             ConfigMigrationResult: Versions run, rows written and the reason a
@@ -185,57 +194,38 @@ class ConfigMigrator:
                         applied, alasio_applied, target, alasio_target)
 
                 rows, values = self._read_rows(keys, _cursor_=c)
-                ran_alasio = []
                 for version, (ref, module) in alasio_chain.items():
-                    if self._run_version(f'alasio v{version}', ref, module, values):
-                        ran_alasio.append(version)
+                    self._run_version(f'alasio v{version}', ref, module, values)
                     self._observe_step(version, values, models)
                 # The scripts of the mod are written against the rows alasio
-                # produces, so the chain of the mod only runs once the chain of
-                # alasio reached its target
-                alasio_done = max(ran_alasio, default=alasio_applied) == alasio_target
+                # produces, so alasio goes first; a version of alasio that failed
+                # no longer stops the chain of the mod, because a reader repairs
+                # what the failed script did not convert
                 ran = []
-                if alasio_done:
-                    for version, (ref, module) in chain.items():
-                        if self._run_version(f'{self.mod.name} v{version}', ref, module, values):
-                            ran.append(version)
-                        self._observe_step(version, values, models)
-
-                if not ran_alasio and not ran:
-                    if alasio_done:
-                        reason = 'no migration file could run'
-                        logger.warning(f'[ConfigMigration] "{self.config_name}" is left at version {applied}: {reason}')
-                        return ConfigMigrationResult.create(
-                            self.config_name, self.mod.name, 'skipped', started, applied, reason=reason)
-                    reason = f'the chain of alasio did not reach version {alasio_target}'
-                    logger.warning(f'[ConfigMigration] "{self.config_name}" is left as it is: {reason}')
-                    return ConfigMigrationResult.create(
-                        self.config_name, self.mod.name, 'skipped', started, applied, reason=reason)
+                for version, (ref, module) in chain.items():
+                    if self._run_version(f'{self.mod.name} v{version}', ref, module, values):
+                        ran.append(version)
+                    self._observe_step(version, values, models)
 
                 self._write(values, rows, models, _cursor_=c)
-                stamped = max(ran, default=applied)
-                stamped_alasio = max(ran_alasio, default=alasio_applied)
-                self._stamp(stamped, stamped_alasio, _cursor_=c)
+                # Both chains are stamped at their target whatever failed: the
+                # code of this process is the code of the target, and the versions
+                # are a sequence, so a failed version must not be run again by the
+                # next pass. The rows it left are what the readers repair.
+                self._stamp(target, alasio_target, _cursor_=c)
         except (sqlite3.Error, OSError) as e:
             error = stringify_event(e)
             logger.warning(f'[ConfigMigration] "{self.config_name}": {error}')
             return ConfigMigrationResult.create(
                 self.config_name, self.mod.name, 'skipped', started, applied, reason=error)
 
-        if stamped_alasio != alasio_applied:
-            logger.info(f'[ConfigMigration] "{self.config_name}" alasio v{alasio_applied} -> v{stamped_alasio}')
-        if stamped != applied:
-            logger.info(f'[ConfigMigration] "{self.config_name}" {self.mod.name} v{applied} -> v{stamped}')
-        if not alasio_done:
-            # the rows alasio did reach are written and its version is stamped at
-            # them: the next pass resumes at the next version
-            reason = f'the chain of alasio did not reach version {alasio_target}'
-            logger.warning(f'[ConfigMigration] "{self.config_name}" is left at mod version {stamped}: {reason}')
-            return ConfigMigrationResult.create(
-                self.config_name, self.mod.name, 'skipped', started, applied, to_version=stamped, reason=reason)
+        if alasio_target != alasio_applied:
+            logger.info(f'[ConfigMigration] "{self.config_name}" alasio v{alasio_applied} -> v{alasio_target}')
+        if target != applied:
+            logger.info(f'[ConfigMigration] "{self.config_name}" {self.mod.name} v{applied} -> v{target}')
         return ConfigMigrationResult.create(
-            self.config_name, self.mod.name, 'migrated', started, applied, to_version=stamped, versions=ran,
-            rows_written=self._rows_written, rows_unchanged=self._rows_unchanged)
+            self.config_name, self.mod.name, 'migrated', started, applied, to_version=target,
+            versions=ran, rows_written=self._rows_written, rows_unchanged=self._rows_unchanged)
 
     """
     The chain
@@ -491,6 +481,10 @@ class ConfigMigrator:
         the model writes it, so a row an earlier runtime stored differently is
         normalized once, by the migration. Only the rows whose bytes differ from
         the stored bytes are written, in one batch.
+
+        The rows a failed version declares are part of it: the record is stamped
+        at the target, so the failed version is never run again, and the form
+        written here is the form the model of this release reads.
 
         Args:
             values (dict[tuple[str, str], dict]): The rows after the chain
@@ -800,10 +794,11 @@ def migrate_config(mod, config_name):
     """
     Run the migration chains of one config and contain every failure.
 
-    The chains are maintenance: a version that cannot run is reported and the
-    config is left as it is, so a caller never has to decide what a failed
-    migration means for the config it is about to read or serve. A config of
-    another mod is reported by ``ConfigMigrator.ensure()`` itself and skipped.
+    The chains are maintenance: a version that cannot run is reported, the
+    versions after it still run, and both chains are stamped at their target, so
+    a failed version is never retried and a caller never has to decide what a
+    failed migration means for the config it is about to read or serve. A config
+    of another mod is reported by ``ConfigMigrator.ensure()`` itself and skipped.
 
     Args:
         mod (ModBase): The mod that owns the config

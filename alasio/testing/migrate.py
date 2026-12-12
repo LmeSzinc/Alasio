@@ -602,16 +602,16 @@ class Migrate:
         The checks are: the generated index matches the version folder; the
         start version is below the target; the run logs no warning (unless
         check_warnings is False); every declared row survives one store after
-        every version; the chain reached the target (unless allow_incomplete);
-        the version record agrees with the result and with the mod; and the
-        sweep scan finds no row the migration broke.
+        every version; every version of the chain ran (unless allow_incomplete);
+        the version record agrees with the result and with the mod; and the sweep
+        scan finds no row the migration broke.
 
         Args:
             check_warnings (bool): Fail on any log entry at WARNING or above.
                 Defaults to True; False for a test that expects a warning and
                 asserts the captured log itself
-            allow_incomplete (bool): Accept a chain that stopped below the
-                target. Defaults to False
+            allow_incomplete (bool): Accept a chain whose versions did not all
+                run, a version that failed or could not load. Defaults to False
             role (str): Process role the models and version files load with,
                 ``backend`` (default) or ``worker``
 
@@ -821,7 +821,8 @@ class Migrate:
         Args:
             report (MigrateReport): The report to check
             check_warnings (bool): True to fail on a warning
-            allow_incomplete (bool): True to accept a chain that stopped early
+            allow_incomplete (bool): True to accept a chain whose versions did
+                not all run
             start (int): Version the run started at
             target (int): Version the run had to reach
 
@@ -841,9 +842,12 @@ class Migrate:
         result = report.result
         expected = tuple(range(start + 1, target + 1))
         if not allow_incomplete and (result.to_version != target or result.versions != expected):
+            ran = sorted(result.versions)
+            missing = [version for version in expected if version not in result.versions]
             raise MigrateFailure(
-                f'{self.mod.name}: the chain stopped at v{result.to_version} instead of v{target}, '
-                f'it ran {list(result.versions)} of {list(expected)}; the reason is in the log',
+                f'{self.mod.name}: the run ended at v{result.to_version} instead of v{target} '
+                f'(the chain ran {ran} of {list(expected)}, missing {missing}): '
+                f'the version failed or could not load, the reason is in the log',
                 report)
 
         if report.record is None:

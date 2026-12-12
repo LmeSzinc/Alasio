@@ -256,7 +256,14 @@ INFO | [ConfigMigration] ":memory:" example_mod v0 -> v2
         assert row_value('Main', 'Emotion') == {'Mode': 'calculate_ignore'}
         assert read_version().version == 2
 
-    def test_nothing_runnable_leaves_the_config_at_its_version(self, monkeypatch, mod):
+    def test_a_target_is_stamped_even_when_no_version_can_run(self, monkeypatch, mod):
+        """
+        The record follows the code of the release, not the scripts that ran.
+
+        A version file that cannot load leaves the rows as they are, and the config
+        is stamped at the target anyway: the next pass must not try the file again,
+        and a reader repairs what the script did not convert.
+        """
         write_mod()
         write_row('Main', 'Emotion', {'Mode': 'ignore'})
         use_chain(monkeypatch, mod, {
@@ -268,15 +275,15 @@ INFO | [ConfigMigration] ":memory:" example_mod v0 -> v2
 
         assert capture.concat() == """\
 WARNING | Config migration v1 ("_migrate/v1.py") cannot load: ImportError: file "v1.py" cannot be loaded
-WARNING | [ConfigMigration] ":memory:" is left at version 0: no migration file could run
+INFO | [ConfigMigration] ":memory:" example_mod v0 -> v1
 """
-        assert result.status == 'skipped'
-        assert result.reason == 'no migration file could run'
-        assert result.to_version == 0
-        assert read_version() is None
+        assert result.status == 'migrated'
+        assert result.versions == ()
+        assert result.to_version == 1
+        assert read_version() == ConfigVersion(mod=MOD_NAME, version=1, alasio_version=0)
         assert row_value('Main', 'Emotion') == {'Mode': 'ignore'}
 
-    def test_a_missing_file_stops_the_stamp_at_the_last_version_that_ran(self, monkeypatch, mod):
+    def test_a_missing_file_does_not_stop_the_stamp_at_the_target(self, monkeypatch, mod):
         write_mod()
         write_row('Main', 'Emotion', {'Mode': 'ignore'})
         use_chain(monkeypatch, mod, {
@@ -293,11 +300,11 @@ WARNING | [ConfigMigration] ":memory:" is left at version 0: no migration file c
 WARNING | Config migration v2 ("_migrate/v2.py") cannot load: ImportError: file "v2.py" cannot be loaded
 WARNING | Config migration v3 ("_migrate/v3.py") cannot load: ImportError: file "v3.py" cannot be loaded
 INFO | [ConfigMigration] ":memory:" example_mod v1 migrate_mode: set Main.Emotion.Mode='calculate_ignore'
-INFO | [ConfigMigration] ":memory:" example_mod v0 -> v1
+INFO | [ConfigMigration] ":memory:" example_mod v0 -> v3
 """
         assert result.versions == (1,)
-        assert result.to_version == 1
-        assert read_version().version == 1
+        assert result.to_version == 3
+        assert read_version().version == 3
         assert row_value('Main', 'Emotion') == {'Mode': 'calculate_ignore'}
 
     @pytest.mark.parametrize('key', ['0', '-1', 'one', 'v1'])
@@ -688,15 +695,15 @@ INFO | [ConfigMigration] ":memory:" example_mod v0 -> v1
 WARNING | _migrate/v1.py: migrate_bad() raised: ValueError: boom
 INFO | [ConfigMigration] ":memory:" example_mod v1 migrate_good: add Main.Submarine.Mode='hunt_only'
 WARNING | [ConfigMigration] ":memory:" example_mod v1: failed
-WARNING | [ConfigMigration] ":memory:" is left at version 0: no migration file could run
+INFO | [ConfigMigration] ":memory:" example_mod v0 -> v1
 """
         # the failed function only fails its version: the next function of the
-        # same file still runs, and nothing is written because the version as a
-        # whole did not run
+        # same file still runs, and what it changed is written with the rows of
+        # the chain, because the version is stamped past the failure
         assert events == ['bad', 'good']
-        assert result.status == 'skipped'
-        assert read_version() is None
-        assert row_value('Main', 'Submarine') == {'Fleet': 2}
+        assert result.status == 'migrated'
+        assert read_version() == ConfigVersion(mod=MOD_NAME, version=1, alasio_version=0)
+        assert row_value('Main', 'Submarine') == {'Fleet': 2, 'Mode': 'hunt_only'}
 
 
 class TestChangeLog:
@@ -863,7 +870,7 @@ INFO | [ConfigMigration] ":memory:" example_mod v0 -> v2
         assert result.to_version == 2
         assert row_value('Main', 'Emotion') == {'Mode': 'calculate_ignore'}
 
-    def test_a_failing_version_is_not_marked_as_applied(self, monkeypatch, mod):
+    def test_a_failing_version_does_not_hold_the_stamp_back(self, monkeypatch, mod):
         write_mod()
         write_row('Main', 'StopCondition', {'OilLimit': 1000})
         use_chain(monkeypatch, mod, {
@@ -885,16 +892,16 @@ INFO | [ConfigMigration] ":memory:" example_mod v1 migrate_one: set Main.StopCon
 WARNING | _migrate/v2.py: migrate_two() raised: ValueError: boom
 INFO | [ConfigMigration] ":memory:" example_mod v2 migrate_two: add Main.StopCondition.RunCount=5
 WARNING | [ConfigMigration] ":memory:" example_mod v2: failed
-INFO | [ConfigMigration] ":memory:" example_mod v0 -> v1
+INFO | [ConfigMigration] ":memory:" example_mod v0 -> v2
 """
         assert result.versions == (1,)
-        assert result.to_version == 1
-        assert read_version().version == 1
-        # a version that fails is not stamped, its partial change is still part
-        # of the dicts the chain hands on
+        assert result.to_version == 2
+        assert read_version().version == 2
+        # a version that fails hands its partial change on: the rows are written
+        # once, at the end of the chain, and the failed version is not retried
         assert row_value('Main', 'StopCondition') == {'OilLimit': 2000, 'RunCount': 5}
 
-    def test_a_version_whose_function_is_missing_does_not_advance(self, monkeypatch, mod):
+    def test_a_version_whose_function_is_missing_still_stamps_the_target(self, monkeypatch, mod):
         write_mod()
         write_row('Main', 'Emotion', {'Mode': 'ignore'})
         use_chain(monkeypatch, mod, {
@@ -907,11 +914,11 @@ INFO | [ConfigMigration] ":memory:" example_mod v0 -> v1
         assert capture.concat() == """\
 WARNING | _migrate/v1.py: no function "migrate_missing", the entry is skipped
 WARNING | [ConfigMigration] ":memory:" example_mod v1: failed
-WARNING | [ConfigMigration] ":memory:" is left at version 0: no migration file could run
+INFO | [ConfigMigration] ":memory:" example_mod v0 -> v1
 """
-        assert result.status == 'skipped'
-        assert result.reason == 'no migration file could run'
-        assert read_version() is None
+        assert result.status == 'migrated'
+        assert result.versions == ()
+        assert read_version() == ConfigVersion(mod=MOD_NAME, version=1, alasio_version=0)
 
     def test_an_async_function_is_not_run(self, monkeypatch, mod):
         write_mod()
@@ -933,6 +940,79 @@ INFO | [ConfigMigration] ":memory:" example_mod v0 -> v1
 """
         assert result.status == 'migrated'
         assert row_value('Main', 'Emotion') == {'Mode': 'ignore'}
+
+
+class TestFailedVersion:
+    """
+    A version that fails is reported, the chain goes on, and the target is
+    stamped: a version never runs twice, and a row it left is repaired by the
+    model of the release, the way the read path repairs an old row.
+    """
+
+    def test_a_failed_version_is_not_run_again(self, monkeypatch, mod):
+        """The versions are a sequence: reaching v2 means v1 never runs again"""
+        write_mod()
+        write_row('Main', 'Emotion', {'Mode': 'ignore'})
+        events = []
+        use_chain(monkeypatch, mod, {
+            1: (
+                migrate_source('migrate_bad', {'Main_Emotion': ('Main', 'Emotion')},
+                               ["events.append('v1')", "raise ValueError('boom')"]),
+                [('migrate_bad', {'Main_Emotion': ('Main', 'Emotion')})],
+            ),
+            2: step('migrate_two', {'Main_Emotion': ('Main', 'Emotion')},
+                    "events.append('v2')", "Main_Emotion['Mode'] = 'calculate_ignore'"),
+        }, context={'events': events})
+
+        with logger.mock_capture_writer():
+            first = migrate(mod)
+        with logger.mock_capture_writer() as capture:
+            second = migrate(mod)
+
+        assert events == ['v1', 'v2']
+        assert first.status == 'migrated'
+        assert first.to_version == 2
+        assert second.status == 'up_to_date'
+        assert capture.concat() == ''
+        assert read_version() == ConfigVersion(mod=MOD_NAME, version=2, alasio_version=0)
+        assert row_value('Main', 'Emotion') == {'Mode': 'calculate_ignore'}
+
+    def test_a_row_of_a_failed_version_is_repaired_at_the_chain_tail(self, monkeypatch, mod):
+        """
+        The row a failed version declares is validated by the model, like any row.
+
+        The version is not retried, so the row is read by the worker with the model
+        of the target: an arg the model does not declare is dropped, which is the
+        repair the read path applies too. Keeping the old form would keep a row no
+        reader can use.
+        """
+        write_mod()
+        write_row('Main', 'Emotion', {'RetireMode': 'enhance'})
+        write_row('Main', 'Submarine', {'Fleet': 2})
+        use_chain(monkeypatch, mod, {
+            1: (
+                migrate_source('migrate_mode', {'Main_Emotion': ('Main', 'Emotion')},
+                               ["raise ValueError('boom')"]),
+                [('migrate_mode', {'Main_Emotion': ('Main', 'Emotion')})],
+            ),
+            2: step('migrate_two', {'Main_Submarine': ('Main', 'Submarine')},
+                    "Main_Submarine['Mode'] = 'hunt_only'"),
+        })
+
+        with logger.mock_capture_writer() as capture:
+            result = migrate(mod)
+
+        assert capture.concat() == """\
+WARNING | _migrate/v1.py: migrate_mode() raised: ValueError: boom
+WARNING | [ConfigMigration] ":memory:" example_mod v1: failed
+INFO | [ConfigMigration] ":memory:" example_mod v2 migrate_two: add Main.Submarine.Mode='hunt_only'
+WARNING | Config data inconsistent at ":memory:" Main.Emotion: Object contains unknown field `RetireMode`
+INFO | [ConfigMigration] ":memory:" example_mod v0 -> v2
+"""
+        assert result.to_version == 2
+        # the arg the model does not declare is gone, as a read of the row drops it
+        assert row_value('Main', 'Emotion') == {}
+        assert read_version() == ConfigVersion(mod=MOD_NAME, version=2, alasio_version=0)
 
 
 class TestData:

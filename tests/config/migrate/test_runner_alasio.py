@@ -3,8 +3,10 @@ Tests of ConfigMigrator over the chain of alasio and the chain of a mod together
 
 A config carries two versions, and both chains run in one transaction: the chain
 of alasio first, because the mod scripts are written against the rows alasio
-produces, then the chain of the mod. The chain of the mod on its own is tested
-in ``test_runner.py``.
+produces, then the chain of the mod, whatever the chain of alasio could convert.
+A version that fails is reported and never retried: the record of both chains is
+stamped at their target. The chain of the mod on its own is tested in
+``test_runner.py``.
 
 The config of the tests is the memory database, the mod is the shipped
 ExampleMod, and the chain of alasio is declared in memory: the installation of
@@ -204,8 +206,8 @@ WARNING | [ConfigMigration] ":memory:" is left as it is: {reason}
         assert result.reason == reason
         assert read_version() == ConfigVersion(mod=MOD_NAME, version=3, alasio_version=2)
 
-    def test_a_failing_alasio_version_holds_the_mod_chain(self, monkeypatch, mod):
-        """The mod scripts are written against the rows alasio produces"""
+    def test_a_failing_alasio_version_does_not_hold_the_mod_chain(self, monkeypatch, mod):
+        """A version of alasio that failed is repaired by the readers, not retried"""
         write_mod()
         write_row('Main', 'Emotion', {'Mode': 'ignore'})
         events = []
@@ -225,13 +227,56 @@ WARNING | [ConfigMigration] ":memory:" is left as it is: {reason}
         assert capture.concat() == """\
 WARNING | migrate/v1.py: migrate_bad() raised: ValueError: boom
 WARNING | [ConfigMigration] ":memory:" alasio v1: failed
-WARNING | [ConfigMigration] ":memory:" is left as it is: the chain of alasio did not reach version 1
+INFO | [ConfigMigration] ":memory:" alasio v0 -> v1
+INFO | [ConfigMigration] ":memory:" example_mod v0 -> v1
 """
-        assert events == []
-        assert result.status == 'skipped'
-        assert read_version() is None
+        assert events == ['mod']
+        assert result.status == 'migrated'
+        assert read_version() == ConfigVersion(mod=MOD_NAME, version=1, alasio_version=1)
 
-    def test_the_alasio_progress_is_kept_when_a_later_version_fails(self, monkeypatch, mod):
+    def test_a_middle_alasio_version_that_fails_does_not_skip_the_next_one(self, monkeypatch, mod):
+        """v1 fails, v2 still runs, and the mod chain runs after it"""
+        write_mod()
+        write_row('Main', 'Emotion', {'Mode': 'ignore'})
+        write_row('Main', 'Submarine', {'Fleet': 2})
+        alasio = use_alasio_chain(monkeypatch, mod, {
+            1: (migrate_source('migrate_bad', {'Main_Emotion': ('Main', 'Emotion')},
+                              ["raise ValueError('boom')"]),
+                [('migrate_bad', {'Main_Emotion': ('Main', 'Emotion')})]),
+            2: step('migrate_good', {'Main_Submarine': ('Main', 'Submarine')},
+                    "Main_Submarine['Mode'] = 'hunt_only'"),
+        })
+        use_chain(monkeypatch, mod, {
+            1: step('migrate_mod', {'Main_Emotion': ('Main', 'Emotion')},
+                    "Main_Emotion['Mode'] = 'calculate_ignore'"),
+        })
+
+        with logger.mock_capture_writer() as capture:
+            result = migrate(mod, alasio)
+
+        assert capture.concat() == """\
+WARNING | migrate/v1.py: migrate_bad() raised: ValueError: boom
+WARNING | [ConfigMigration] ":memory:" alasio v1: failed
+INFO | [ConfigMigration] ":memory:" alasio v2 migrate_good: add Main.Submarine.Mode='hunt_only'
+INFO | [ConfigMigration] ":memory:" example_mod v1 migrate_mod: set Main.Emotion.Mode='calculate_ignore'
+INFO | [ConfigMigration] ":memory:" alasio v0 -> v2
+INFO | [ConfigMigration] ":memory:" example_mod v0 -> v1
+"""
+        assert result.status == 'migrated'
+        assert result.versions == (1,)
+        assert read_version() == ConfigVersion(mod=MOD_NAME, version=1, alasio_version=2)
+        # a row v2 converted is written even though v1 failed
+        assert row_value('Main', 'Submarine') == {'Fleet': 2, 'Mode': 'hunt_only'}
+        assert row_value('Main', 'Emotion') == {'Mode': 'calculate_ignore'}
+
+        # the failed version is never retried: the record is at both targets
+        with logger.mock_capture_writer() as capture:
+            again = migrate(mod, alasio)
+
+        assert again.status == 'up_to_date'
+        assert capture.concat() == ''
+
+    def test_a_later_alasio_version_that_fails_does_not_hold_the_stamp_back(self, monkeypatch, mod):
         write_mod()
         write_version(3)
         write_row('Main', 'Emotion', {'Mode': 'ignore'})
@@ -245,11 +290,11 @@ WARNING | [ConfigMigration] ":memory:" is left as it is: the chain of alasio did
 
         result = migrate(mod, alasio)
 
-        assert result.status == 'skipped'
+        assert result.status == 'migrated'
         assert result.from_version == 3
         assert result.to_version == 3
-        # the version that did run is recorded, the next pass resumes at 2
-        assert read_version() == ConfigVersion(mod=MOD_NAME, version=3, alasio_version=1)
+        # the record is at the target of alasio, so v2 is not run again
+        assert read_version() == ConfigVersion(mod=MOD_NAME, version=3, alasio_version=2)
         assert row_value('Main', 'Emotion') == {'Mode': 'calculate_ignore'}
 
     def test_an_alasio_chain_with_no_index_is_not_a_chain(self, monkeypatch, mod):

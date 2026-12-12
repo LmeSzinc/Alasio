@@ -192,9 +192,32 @@ class TestSyntheticChain:
         report = synthetic.run(check_warnings=False, allow_incomplete=True)
 
         assert report.result.versions == (1,)
-        assert report.result.to_version == 1
-        assert report.get_version() == 1
+        # a version that failed does not hold the record back: the target is
+        # stamped, so the next pass does not run the failed version again
+        assert report.result.to_version == 2
+        assert report.get_version() == 2
         assert report.effective('Main', 'Emotion') == {'Mode': 'calculate_ignore'}
+
+    def test_an_incomplete_chain_fails_the_run_without_the_warning_check(self, synthetic, monkeypatch):
+        """The versions check is what catches a skipped version on its own"""
+        use_chain(monkeypatch, synthetic.mod, {
+            1: step('migrate_one', {'Main_Emotion': ('Main', 'Emotion')},
+                    "Main_Emotion['Mode'] = 'calculate_ignore'"),
+            2: ("def migrate_two(Main_Emotion: dict) -> None:\n    raise RuntimeError('boom')\n",
+                [('migrate_two', {'Main_Emotion': ('Main', 'Emotion')})]),
+        })
+        synthetic.seed('Main', 'Emotion', {'Mode': 'ignore'})
+
+        with pytest.raises(MigrateFailure) as e:
+            synthetic.run(check_warnings=False)
+
+        assert str(e.value) == (
+            'example_mod: the run ended at v2 instead of v2 '
+            '(the chain ran [1] of [1, 2], missing [2]): '
+            'the version failed or could not load, the reason is in the log')
+        # the record still names the target: the failed version is not retried
+        assert e.value.report.result.to_version == 2
+        assert e.value.report.get_version() == 2
 
 
 class TestOnStep:
