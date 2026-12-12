@@ -293,6 +293,13 @@
     "zh-TW": "返回順序調整",
     "es-ES": "Volver al orden"
   },
+  "FilterOrderImportExport": {
+    "en-US": "Import / Export",
+    "zh-CN": "导入 / 导出",
+    "ja-JP": "インポート / エクスポート",
+    "zh-TW": "匯入 / 匯出",
+    "es-ES": "Importar / Exportar"
+  },
   "FilterOrderConfirmImport": {
     "en-US": "Import",
     "zh-CN": "导入",
@@ -390,13 +397,6 @@
     "ja-JP": "編集を破棄しました",
     "zh-TW": "編輯已還原",
     "es-ES": "Ediciones descartadas"
-  },
-  "FilterOrderImportExport": {
-    "en-US": "Import / Export",
-    "zh-CN": "导入 / 导出",
-    "ja-JP": "インポート / エクスポート",
-    "zh-TW": "匯入 / 匯出",
-    "es-ES": "Importar / Exportar"
   },
   "FilterOrderResetDefault": {
     "en-US": "Reset to default",
