@@ -122,9 +122,10 @@ INFO | [ConfigMigration] ":memory:" example_mod v0 -> v3
     def test_a_library_chain_ahead_of_the_declaration_is_stale(self, mod, migrate, monkeypatch):
         """A library release that ships a version file needs the mod regenerated"""
         original = migrate_module.discover_versions
+        library = env.ALASIO_ROOT.joinpath('alasio/config/_migrate')
 
         def spy(folder):
-            if PathStr.new(folder).name == 'migrate':
+            if PathStr.new(folder) == library:
                 return 1, ()
             return original(folder)
 
@@ -154,7 +155,7 @@ INFO | [ConfigMigration] ":memory:" example_mod v0 -> v3
 
         # one check reads the chain of the mod and the chain of alasio, the
         # second tool of the same mod reads nothing
-        assert calls == ['_migrate', 'migrate']
+        assert calls == ['_migrate', '_migrate']
 
     def test_a_declared_version_that_changed_is_checked_again(self, mod):
         """The answer names the declaration it passed at, a new one is checked"""

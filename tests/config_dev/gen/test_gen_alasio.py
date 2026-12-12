@@ -48,7 +48,7 @@ def migrate_campaign(Farming_Campaign: dict) -> None:
 INDEX = """\
 {
   "1": {
-    "file": "migrate/v1.py",
+    "file": "_migrate/v1.py",
     "func": [{"name": "migrate_campaign", "args": {"Farming_Campaign": ["Farming", "Campaign"]}}]
   }
 }"""
@@ -91,11 +91,11 @@ def write_version(fs, gen, version, source=FUNC):
 
 
 class TestMigrateFolder:
-    def test_the_chain_is_the_migrate_folder(self, fs):
-        """The version files live in alasio/config/migrate, not in _migrate"""
+    def test_the_chain_is_the_migrate_folder_of_a_mod(self, fs):
+        """The library keeps its chain in the folder a mod uses, no override"""
         gen = build(fs)
 
-        assert gen.migrate_folder == gen.path_config.joinpath('migrate')
+        assert gen.migrate_folder == gen.path_config.joinpath('_migrate')
 
     def test_the_index_points_at_the_file_of_the_library(self, fs):
         """The file of an entry is relative to the config folder, as the runner reads it"""
@@ -133,7 +133,7 @@ class TestMigrateArgs:
         assert excinfo.value.msg == (
             'Argument "Main_Emotion" of "migrate_mod" refers to "Main.Emotion", and "Main" is '
             'not a task of the library: the chain of the library migrates the rows of "Farming" only')
-        assert excinfo.value.file.endswith('migrate/v1.py')
+        assert excinfo.value.file.endswith('_migrate/v1.py')
         assert excinfo.value.keys == ['migrate_mod', 'Main_Emotion']
 
     def test_a_row_of_a_task_a_release_removed_is_rejected(self, fs):

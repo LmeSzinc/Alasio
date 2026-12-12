@@ -225,7 +225,7 @@ WARNING | [ConfigMigration] ":memory:" is left as it is: {reason}
             result = migrate(mod, alasio)
 
         assert capture.concat() == """\
-WARNING | migrate/v1.py: migrate_bad() raised: ValueError: boom
+WARNING | _migrate/v1.py: migrate_bad() raised: ValueError: boom
 WARNING | [ConfigMigration] ":memory:" alasio v1: failed
 INFO | [ConfigMigration] ":memory:" alasio v0 -> v1
 INFO | [ConfigMigration] ":memory:" example_mod v0 -> v1
@@ -255,7 +255,7 @@ INFO | [ConfigMigration] ":memory:" example_mod v0 -> v1
             result = migrate(mod, alasio)
 
         assert capture.concat() == """\
-WARNING | migrate/v1.py: migrate_bad() raised: ValueError: boom
+WARNING | _migrate/v1.py: migrate_bad() raised: ValueError: boom
 WARNING | [ConfigMigration] ":memory:" alasio v1: failed
 INFO | [ConfigMigration] ":memory:" alasio v2 migrate_good: add Main.Submarine.Mode='hunt_only'
 INFO | [ConfigMigration] ":memory:" example_mod v1 migrate_mod: set Main.Emotion.Mode='calculate_ignore'

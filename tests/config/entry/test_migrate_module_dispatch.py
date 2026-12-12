@@ -138,8 +138,8 @@ class TestBackendRole:
 
 class TestLibrary:
     """
-    The chain of the library lives inside its package, ``alasio/config/migrate``,
-    next to the code that runs it, and is loaded like a file of the library.
+    The chain of the library lives in ``alasio/config/_migrate``, inside the
+    package of the library, and is loaded like any other file of the library.
     """
 
     LIBRARY_FILE = 'migrate/runner.py'

@@ -5,7 +5,7 @@ import msgspec
 
 from alasio.config.entry.model import MigrateFuncRef
 from alasio.config_dev.gen.gen_cross import CrossNavGenerator
-from alasio.config_dev.migrate.discover import discover_versions
+from alasio.config_dev.migrate.discover import MIGRATE_FOLDER, discover_versions
 from alasio.config_dev.parse.base import DefinitionError
 from alasio.ext.cache import cached_property
 from alasio.ext.file.jsonfile import NoIndent
@@ -156,7 +156,7 @@ class GenMigrateIndex(CrossNavGenerator):
 
     @cached_property
     def migrate_folder(self):
-        return self.path_config.joinpath('_migrate')
+        return self.path_config.joinpath(MIGRATE_FOLDER)
 
     @cached_property
     def migrate_index_file(self):

@@ -235,7 +235,7 @@ def use_alasio_chain(monkeypatch, mod, versions, context=None):
     index = {}
     sources = {}
     for version, (source, funcs) in versions.items():
-        file = f'migrate/v{version}.py'
+        file = f'_migrate/v{version}.py'
         sources[f'v{version}.py'] = source
         index[str(version)] = migrate_ref(file, funcs)
     monkeypatch.setattr(mod, 'alasio_config_version', chain_target(index))

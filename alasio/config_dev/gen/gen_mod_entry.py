@@ -42,7 +42,7 @@ Usage:
 from alasio.codegen.python import CodeGen
 from alasio.config.entry.mod_entry import ALASIO_CONFIG, MOD_CONFIG, MOD_ENTRY_NAME
 from alasio.config_dev.gen.gen_cross import CrossNavGenerator
-from alasio.config_dev.migrate.discover import discover_versions
+from alasio.config_dev.migrate.discover import MIGRATE_FOLDER, discover_versions
 from alasio.ext import env
 from alasio.ext.cache import cached_property
 from alasio.logger import logger
@@ -108,9 +108,9 @@ class GenModEntry(CrossNavGenerator):
         if not self.alasio:
             return
         config = self.entry.data.Config
-        config.version = discover_versions(self.path_config.joinpath('_migrate'))[0]
+        config.version = discover_versions(self.path_config.joinpath(MIGRATE_FOLDER))[0]
         config.alasio_version = discover_versions(
-            env.ALASIO_ROOT.joinpath(f'{ALASIO_CONFIG}/migrate'))[0]
+            env.ALASIO_ROOT.joinpath(f'{ALASIO_CONFIG}/{MIGRATE_FOLDER}'))[0]
 
     def generate_mod_entry_py(self, gitadd=None):
         """

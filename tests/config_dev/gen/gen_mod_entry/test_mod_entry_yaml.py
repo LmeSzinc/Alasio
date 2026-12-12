@@ -181,9 +181,9 @@ class TestConfigVersions:
         """The library ships the target its own version files reach."""
         gen = build(fs)
         library = '/library'
-        fs.create_file(f'{library}/alasio/config/migrate/v1.py', contents='')
-        fs.create_file(f'{library}/alasio/config/migrate/v3.py', contents='')
-        fs.create_file(f'{library}/alasio/config/migrate/v2.py', contents='')
+        fs.create_file(f'{library}/alasio/config/_migrate/v1.py', contents='')
+        fs.create_file(f'{library}/alasio/config/_migrate/v3.py', contents='')
+        fs.create_file(f'{library}/alasio/config/_migrate/v2.py', contents='')
         monkeypatch.setattr(gen_mod_entry.env, 'ALASIO_ROOT', PathStr.new(library))
 
         gen.generate_mod_entry()

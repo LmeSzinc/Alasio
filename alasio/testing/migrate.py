@@ -66,7 +66,7 @@ from alasio.config.migrate.runner import ConfigMigrator
 from alasio.config.sweep.core import ConfigSweep
 from alasio.config.table.config import AlasioConfigTable, ConfigRow
 from alasio.config.table.key import AlasioKeyTable, ConfigVersion
-from alasio.config_dev.migrate.discover import discover_versions
+from alasio.config_dev.migrate.discover import MIGRATE_FOLDER, discover_versions
 from alasio.config_dev.migrate.gen import parse_migrate_funcs
 from alasio.config_dev.parse.base import DefinitionError
 from alasio.db.conn import SQLITE_POOL
@@ -1038,7 +1038,7 @@ class Migrate:
         if self._generation_checked.get(self.mod.root) == checked:
             return
 
-        folder = self.mod.path_config.joinpath('_migrate')
+        folder = self.mod.path_config.joinpath(MIGRATE_FOLDER)
         try:
             target, _steps = discover_versions(folder)
         except DefinitionError as e:
@@ -1060,7 +1060,7 @@ class Migrate:
         for version in range(1, declared + 1):
             self._check_version_file(index[str(version)])
 
-        library = env.ALASIO_ROOT.joinpath(f'{ALASIO_CONFIG}/migrate')
+        library = env.ALASIO_ROOT.joinpath(f'{ALASIO_CONFIG}/{MIGRATE_FOLDER}')
         try:
             library_target, _steps = discover_versions(library)
         except DefinitionError as e:

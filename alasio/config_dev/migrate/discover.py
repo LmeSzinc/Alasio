@@ -12,6 +12,13 @@ from alasio.ext.path.iter import iter_files
 # of the folder, `v0.py` and `v01.py` included, is not a version file.
 RE_VERSION_FILE = re.compile(r'^v([1-9][0-9]*)\.py$')
 
+# Folder of the version files, relative to the config folder of a mod or of the
+# library: <config>/_migrate/v{N}.py. Both layouts name it the same way, and the
+# runtime never builds the path: it reads the file of a version from
+# migrate.index.json. The underscore keeps the folder out of the nav scan, which
+# reads every other folder of the config folder as a nav.
+MIGRATE_FOLDER = '_migrate'
+
 
 class VersionStep(m.Struct):
     """

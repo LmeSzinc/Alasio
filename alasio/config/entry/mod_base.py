@@ -341,7 +341,7 @@ class ModBase:
 
         Args:
             file (str): Relative path to the version file from path_config,
-                e.g. "_migrate/v1.py" or, for the library, "migrate/v1.py"
+                e.g. "_migrate/v1.py" for a mod and for the library alike
 
         Returns:
             ModuleType | None: None when the file is not part of a package
@@ -352,9 +352,9 @@ class ModBase:
             logger.warning(f'DataInconsistent: migration file "{path}" is not a python file')
             return None
         if self.entry.path_config == ALASIO_CONFIG:
-            # The chain of the library lives inside its package, next to the
-            # code that runs it: the package answers wherever the library is
-            # laid out, a release may ship it inside the root of a mod
+            # The chain of the library lives inside the package of the library:
+            # the package answers wherever the library is laid out, a release
+            # may ship it inside the root of a mod
             return self._import_package_module(f'{ALASIO_CONFIG}/{file}', path)
         name = self.package_name
         if not name:
