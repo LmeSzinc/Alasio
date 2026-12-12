@@ -186,7 +186,7 @@ class GenMigrateIndex(CrossNavGenerator):
 
     def _validate_migrate_args(self, func, file):
         """
-        Check that every argument names a group its task declares, or one it did.
+        Check that every argument names a row of the task the chain belongs to.
 
         The argument name is the storage key of the row, and a row is stored under
         the task declaring the group: a group borrowed from another task lives
@@ -202,19 +202,36 @@ class GenMigrateIndex(CrossNavGenerator):
         accepted too and caught by the test of the chain, where the row has no
         model either.
 
+        The task of the argument is checked against the tasks the chain belongs
+        to. The tasks of the library are its own and a mod cannot declare one of
+        them, so a task outside them belongs to a mod: a version file of the
+        library that names it would rewrite the rows of every mod, which the
+        runtime does not stop because it resolves the argument against the task
+        index of the mod. The groups of a library task are not checked against
+        the current release, because a released script keeps the group names of
+        the release that shipped it.
+
         Args:
             func (MigrateFuncRef): Migration function
             file (str): Version file, for the error message
 
         Raises:
-            DefinitionError: The group belongs to another task
+            DefinitionError: The task is not one of the chain, or the group
+                belongs to another task
         """
         intask_group = self.dict_intask_group
         owners = self.dict_group_owners
+        library = not self.alasio
         for arg_name, (task, group) in func.args.items():
             groups = intask_group.get(task)
             if groups is not None and group in groups:
                 continue
+            if library and groups is None:
+                names = ' and '.join(f'"{name}"' for name in sorted(intask_group))
+                raise _error(
+                    f'Argument "{arg_name}" of "{func.name}" refers to "{task}.{group}", and '
+                    f'"{task}" is not a task of the library: the chain of the library migrates the '
+                    f'rows of {names} only', file, func.name, arg_name)
             declaring = owners.get(group)
             if not declaring:
                 # No task declares the group any more: a release removed it, and

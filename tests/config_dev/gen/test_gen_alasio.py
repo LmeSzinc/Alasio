@@ -24,6 +24,23 @@ Farming:
   groups:
     Campaign:
 """
+# Two tasks of the library, to check that a row of one is not written as the other
+TWO_NAV = """\
+Campaign:
+  args:
+    Name: main
+GemsCampaign:
+  args:
+    Name: gems
+"""
+TWO_TASKS = """\
+Farming:
+  groups:
+    Campaign:
+GemsFarming:
+  groups:
+    GemsCampaign:
+"""
 FUNC = """\
 def migrate_campaign(Farming_Campaign: dict) -> None:
     Farming_Campaign['Name'] = 'x'
@@ -37,20 +54,26 @@ INDEX = """\
 }"""
 
 
-def build(fs):
+def build(fs, nav=NAV, tasks=TASKS):
     """
     Build the generator of the library with one nav on the fake filesystem.
 
+    The nav is declared under ``alasio/config``, the layout of the library, and
+    the entry is the one of the library: the generator scans no mod and reads no
+    alasio of its own.
+
     Args:
         fs (FakeFilesystem): The in-memory filesystem fixture
+        nav (str): Content of {nav}.args.yaml
+        tasks (str): Content of {nav}.tasks.yaml
 
     Returns:
         Generator:
     """
     gen = Generator(ModEntry.alasio)
     folder = gen.path_config.joinpath('main')
-    fs.create_file(folder.joinpath('main.args.yaml'), contents=NAV)
-    fs.create_file(folder.joinpath('main.tasks.yaml'), contents=TASKS)
+    fs.create_file(folder.joinpath('main.args.yaml'), contents=nav)
+    fs.create_file(folder.joinpath('main.tasks.yaml'), contents=tasks)
     return gen
 
 
@@ -80,6 +103,78 @@ class TestMigrateFolder:
         write_version(fs, gen, 1)
 
         assert json_dumps_custom_indent(gen.migrate_index_data).decode() == INDEX
+
+
+class TestMigrateArgs:
+    """
+    The chain of the library migrates the rows of the library only.
+
+    The tasks of the library are its own and a mod cannot declare one of them, so
+    the task of an argument is the whole check: a task the library does not
+    declare belongs to a mod. The groups are not checked against the current
+    release, because a released script keeps the group names of the release that
+    shipped it.
+    """
+
+    def test_a_row_of_the_library_is_accepted(self, fs):
+        gen = build(fs)
+        write_version(fs, gen, 1)
+
+        assert json_dumps_custom_indent(gen.migrate_index_data).decode() == INDEX
+
+    def test_a_row_of_a_mod_is_rejected(self, fs):
+        """Main_Emotion is a row of a mod, never a row of the library"""
+        gen = build(fs)
+        write_version(fs, gen, 1, source='def migrate_mod(Main_Emotion: dict) -> None:\n    pass\n')
+
+        with pytest.raises(DefinitionError) as excinfo:
+            _ = gen.migrate_index_data
+
+        assert excinfo.value.msg == (
+            'Argument "Main_Emotion" of "migrate_mod" refers to "Main.Emotion", and "Main" is '
+            'not a task of the library: the chain of the library migrates the rows of "Farming" only')
+        assert excinfo.value.file.endswith('migrate/v1.py')
+        assert excinfo.value.keys == ['migrate_mod', 'Main_Emotion']
+
+    def test_a_row_of_a_task_a_release_removed_is_rejected(self, fs):
+        """A task outside the library is a task of a mod, whatever its name"""
+        gen = build(fs)
+        write_version(fs, gen, 1, source='def migrate_x(OldTask_Campaign: dict) -> None:\n    pass\n')
+
+        with pytest.raises(DefinitionError) as excinfo:
+            _ = gen.migrate_index_data
+
+        assert '"OldTask" is not a task of the library' in excinfo.value.msg
+
+    def test_a_group_a_release_removed_is_accepted(self, fs):
+        """A released script keeps naming the group of the release that shipped it"""
+        gen = build(fs)
+        write_version(fs, gen, 1, source='def migrate_x(Farming_Retired: dict) -> None:\n    pass\n')
+
+        assert 'Farming_Retired' in json_dumps_custom_indent(gen.migrate_index_data).decode()
+
+    def test_a_group_of_another_task_of_the_library_is_rejected(self, fs):
+        """A row is stored under the task declaring its group, not under a borrower"""
+        gen = build(fs, nav=TWO_NAV, tasks=TWO_TASKS)
+        write_version(fs, gen, 1, source='def migrate_x(Farming_GemsCampaign: dict) -> None:\n    pass\n')
+
+        with pytest.raises(DefinitionError) as excinfo:
+            _ = gen.migrate_index_data
+
+        assert excinfo.value.msg == (
+            'Argument "Farming_GemsCampaign" of "migrate_x" refers to "Farming.GemsCampaign", '
+            'which is a group of "GemsFarming", not of "Farming"')
+
+    def test_the_generation_stops_before_any_file_is_written(self, fs):
+        gen = build(fs)
+        write_version(fs, gen, 1, source='def migrate_mod(Main_Emotion: dict) -> None:\n    pass\n')
+
+        with pytest.raises(DefinitionError):
+            gen._generate()
+
+        assert not gen.migrate_index_file.exists()
+        assert not gen.model_index_file.exists()
+        assert not gen.task_index_file.exists()
 
 
 class TestGenerateMigrateIndex:
