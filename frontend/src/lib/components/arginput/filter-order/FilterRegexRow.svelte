@@ -1,6 +1,7 @@
 <script lang="ts">
   import { type DropIndicatorState } from "$lib/components/dnd";
   import { t } from "$lib/i18n";
+  import { cn } from "$lib/utils";
   import FilterItem from "./FilterItem.svelte";
   import FilterItemMarks from "./FilterItemMarks.svelte";
   import FilterRegexLevels from "./FilterRegexLevels.svelte";
@@ -127,7 +128,7 @@
         class="flex h-6 min-w-0 flex-1 items-center rounded-md bg-accent px-1.5 text-xs"
         data-slot="filter-regex-level"
       >
-        <span class="min-w-0 flex-1 truncate text-left" class:text-muted-foreground={value === ""}>
+        <span class={cn("min-w-0 flex-1 truncate text-left", value === "" && "text-muted-foreground")}>
           {value === "" ? t.Input.FilterOrderAny() : label(value)}
         </span>
       </span>

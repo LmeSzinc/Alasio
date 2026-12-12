@@ -8,11 +8,13 @@
    *
    * The string of a marked row is written in the tone of its mark, so the reason
    * is read from the item itself and not only from the small icon next to it.
+   * The classes are the tone tokens of app.css (`--tone-*`): each one already
+   * carries its own dark theme shade, so no `dark:` variant is needed here.
    */
   export const MARK_TONE: Record<MarkKind, string> = {
-    invalid: "text-destructive",
-    duplicate: "text-amber-600 dark:text-amber-400",
-    misfit: "text-sky-600 dark:text-sky-400",
+    invalid: "text-red",
+    duplicate: "text-orange",
+    misfit: "text-blue",
   };
 
   /**

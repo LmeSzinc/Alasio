@@ -43,18 +43,18 @@
       <span class="text-muted-foreground">Resources:</span>
       <span class="font-medium text-foreground">{totalResources}</span>
       <span class="text-muted-foreground">(</span>
-      <Link class="h-3 w-3 text-green-500" />
+      <Link class="h-3 w-3 text-green" />
       <span class="text-muted-foreground">Tracked:</span>
       <span class="font-medium text-foreground">{tracked}</span>
       {#if not_tracked > 0}
         <span class="text-muted-foreground">,</span>
-        <Unlink class="h-3 w-3 text-orange-500" />
+        <Unlink class="h-3 w-3 text-orange" />
         <span class="text-muted-foreground">NotTracked:</span>
         <span class="font-medium text-foreground">{not_tracked}</span>
       {/if}
       {#if not_downloaded > 0}
         <span class="text-muted-foreground">,</span>
-        <CloudOff class="h-3 w-3 text-yellow-500" />
+        <CloudOff class="h-3 w-3 text-yellow" />
         <span class="text-muted-foreground">NotDownloaded:</span>
         <span class="font-medium text-foreground">{not_downloaded}</span>
       {/if}

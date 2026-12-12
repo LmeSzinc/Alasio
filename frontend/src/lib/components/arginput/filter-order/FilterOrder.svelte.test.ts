@@ -348,8 +348,8 @@ describe("TestFilterOrderRender", () => {
     // The text carries the tone of the mark, so the reason reads from the item
     // itself and not only from the icon in front of it
     const tones = pillLabelTones(target);
-    expect(tones[0]).not.toContain("text-destructive");
-    expect(tones[1]).toContain("text-destructive");
+    expect(tones[0]).not.toContain("text-red");
+    expect(tones[1]).toContain("text-red");
 
     await openDialog(target);
     const row = [...column("selected").querySelectorAll<HTMLElement>('[data-slot="filter-order-item"]')].find((el) =>
@@ -784,9 +784,9 @@ describe("TestFilterOrderPair", () => {
     expect(pillMarks(target, mark)).toEqual([false, false, true]);
     // Only the marked pill is written in the tone of the mark
     const tones = pillLabelTones(target);
-    expect(tones[0]).not.toContain("text-amber-600");
-    expect(tones[1]).not.toContain("text-amber-600");
-    expect(tones[2]).toContain("text-amber-600");
+    expect(tones[0]).not.toContain("text-orange");
+    expect(tones[1]).not.toContain("text-orange");
+    expect(tones[2]).toContain("text-orange");
   });
 
   it("marks only the later occurrence of a repeated row in the editor and blocks saving", async () => {
@@ -799,9 +799,9 @@ describe("TestFilterOrderPair", () => {
     expect(rows.map((row) => row.querySelector(mark) !== null)).toEqual([false, false, true]);
     // The label of the marked row is written in the tone of its mark
     const labelOfRow = (row: HTMLElement) => row.querySelector<HTMLElement>('[data-slot="filter-order-label"]')!;
-    expect(labelOfRow(rows[0]).className).not.toContain("text-amber-600");
-    expect(labelOfRow(rows[1]).className).not.toContain("text-amber-600");
-    expect(labelOfRow(rows[2]).className).toContain("text-amber-600");
+    expect(labelOfRow(rows[0]).className).not.toContain("text-orange");
+    expect(labelOfRow(rows[1]).className).not.toContain("text-orange");
+    expect(labelOfRow(rows[2]).className).toContain("text-orange");
     expect(footerButton(t.Input.Save()).disabled).toBe(true);
 
     // Delete the FIRST row on purpose: the later occurrence takes its place as
@@ -891,7 +891,7 @@ describe("TestFilterOrderPair", () => {
     expect(columnLabels("selected")).toEqual(["UrgentCube-9:00"]);
     // The label of the unknown pair is written in the tone of its mark
     const label = selectedRows()[0].querySelector<HTMLElement>('[data-slot="filter-order-label"]')!;
-    expect(label.className).toContain("text-destructive");
+    expect(label.className).toContain("text-red");
     expect(footerButton(t.Input.Save()).disabled).toBe(true);
   });
 
@@ -1034,8 +1034,8 @@ describe("TestFilterOrderSecondary", () => {
     expect(pills(target).querySelector(`[aria-label="${t.Input.FilterOrderInvalid()}"]`)).not.toBeNull();
     // The item stays in its stored form, and its text carries the tone of the mark
     const tones = pillLabelTones(target);
-    expect(tones[0]).toContain("text-destructive");
-    expect(tones[1]).not.toContain("text-destructive");
+    expect(tones[0]).toContain("text-red");
+    expect(tones[1]).not.toContain("text-red");
   });
 
   it("pins the marks to the right edge of the name column, left of the selector", async () => {
@@ -1350,11 +1350,11 @@ describe("TestFilterRegex", () => {
     // The pill text carries the tone of its mark too, the most blocking mark
     // wins while a pill carries more than one
     const tones = pillLabelTones(target);
-    expect(tones[0]).not.toContain("text-destructive");
-    expect(tones[0]).not.toContain("text-sky-600");
-    expect(tones[1]).toContain("text-destructive");
-    expect(tones[2]).toContain("text-sky-600");
-    expect(tones[3]).not.toContain("text-sky-600");
+    expect(tones[0]).not.toContain("text-red");
+    expect(tones[0]).not.toContain("text-blue");
+    expect(tones[1]).toContain("text-red");
+    expect(tones[2]).toContain("text-blue");
+    expect(tones[3]).not.toContain("text-blue");
   });
 
   it("explains the two reasons with their own tooltips", async () => {
@@ -1386,14 +1386,14 @@ describe("TestFilterRegex", () => {
 
     const tones = regexRows().map((row) => regexPreview(row).className);
     for (const tone of tones) expect(tone).toContain("text-xs");
-    expect(tones[0]).not.toContain("text-destructive");
-    expect(tones[0]).not.toContain("text-amber-600");
-    expect(tones[0]).not.toContain("text-sky-600");
-    // An unreadable item is destructive, a value outside its table is sky, and
-    // a repeat is amber
-    expect(tones[1]).toContain("text-destructive");
-    expect(tones[2]).toContain("text-sky-600");
-    expect(tones[3]).toContain("text-amber-600");
+    expect(tones[0]).not.toContain("text-red");
+    expect(tones[0]).not.toContain("text-orange");
+    expect(tones[0]).not.toContain("text-blue");
+    // An unreadable item is red, a value outside its table is blue, and a
+    // repeat is orange
+    expect(tones[1]).toContain("text-red");
+    expect(tones[2]).toContain("text-blue");
+    expect(tones[3]).toContain("text-orange");
   });
 
   it("pins the marks to the right edge of the item column, left of the levels", async () => {
@@ -1443,10 +1443,10 @@ describe("TestFilterRegex", () => {
     // The label of the value no table offers is written in the tone of the mark,
     // the levels that hold a value the tables offer keep the plain text
     const label = triggers[1].querySelector<HTMLElement>('[data-slot="filter-regex-trigger-label"]')!;
-    expect(label.className).toContain("text-sky-600");
+    expect(label.className).toContain("text-blue");
     for (const trigger of [triggers[0], triggers[2]]) {
       const plain = trigger.querySelector<HTMLElement>('[data-slot="filter-regex-trigger-label"]')!;
-      expect(plain.className).not.toContain("text-sky-600");
+      expect(plain.className).not.toContain("text-blue");
     }
     // A plain icon: no tooltip of its own, hovering the trigger has to open the
     // menu, and the mark is not a target of the popup either
@@ -1486,13 +1486,13 @@ describe("TestFilterRegex", () => {
     expect(label.compareDocumentPosition(mark) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     // The label of the value no table offers is written in the tone of the mark,
     // the options the tables offer keep the plain text
-    expect(label.className).toContain("text-sky-600");
+    expect(label.className).toContain("text-blue");
     const plainLabels = options
       .filter((option) => option !== marked[0])
       .map((option) => option.querySelector<HTMLElement>('[data-slot="filter-regex-option-label"]'))
       .filter((el): el is HTMLElement => el !== null);
     expect(plainLabels).not.toHaveLength(0);
-    for (const plain of plainLabels) expect(plain.className).not.toContain("text-sky-600");
+    for (const plain of plainLabels) expect(plain.className).not.toContain("text-blue");
   });
 
   it("keeps an out-of-table value selectable and lets an edit repair it", async () => {
@@ -2074,7 +2074,7 @@ describe("TestFilterImportExportPage", () => {
     expect(misfit, "no out-of-table segment in the summary").not.toBeNull();
     expect(misfit!.textContent).toContain(t.Input.FilterOrderImportMisfit({ count: 1 }));
     // The same mark as the row of the order view
-    expect(misfit!.querySelector(".text-sky-600")).not.toBeNull();
+    expect(misfit!.querySelector(".text-blue")).not.toBeNull();
     // It is not an error, and it is not hidden behind "all can be imported"
     expect(scope.querySelector('[data-slot="filter-import-export-summary-invalid"]')).toBeNull();
     expect(scope.querySelector('[data-slot="filter-import-export-summary-valid"]')).toBeNull();

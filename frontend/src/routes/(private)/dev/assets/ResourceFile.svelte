@@ -67,7 +67,7 @@
         <Tooltip.Root>
           <Tooltip.Trigger>
             <div class="cursor-help rounded bg-card p-1 shadow-sm">
-              <CloudOff class="h-3 w-3 text-yellow-500" />
+              <CloudOff class="h-3 w-3 text-yellow" />
             </div>
           </Tooltip.Trigger>
           <Tooltip.Content>
@@ -80,7 +80,7 @@
         <Tooltip.Root>
           <Tooltip.Trigger>
             <div class="cursor-help rounded bg-card p-1 shadow-sm">
-              <Unlink class="h-3 w-3 text-orange-500" />
+              <Unlink class="h-3 w-3 text-orange" />
             </div>
           </Tooltip.Trigger>
           <Tooltip.Content>
@@ -93,7 +93,7 @@
         <Tooltip.Root>
           <Tooltip.Trigger>
             <div class="cursor-help rounded bg-card p-1 shadow-sm">
-              <Link class="h-3 w-3 text-green-500" />
+              <Link class="h-3 w-3 text-green" />
             </div>
           </Tooltip.Trigger>
           <Tooltip.Content>
@@ -106,7 +106,7 @@
         <Tooltip.Root>
           <Tooltip.Trigger>
             <div class="cursor-help rounded bg-card p-1 shadow-sm">
-              <CircleHelp class="h-3 w-3 text-gray-500" />
+              <CircleHelp class="h-3 w-3 text-muted-foreground" />
             </div>
           </Tooltip.Trigger>
           <Tooltip.Content>

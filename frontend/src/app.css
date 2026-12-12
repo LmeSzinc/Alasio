@@ -37,6 +37,28 @@
   --chart-3: oklch(0.398 0.07 227.392);
   --chart-4: oklch(0.828 0.189 84.429);
   --chart-5: oklch(0.769 0.188 70.08);
+  /*
+    The tone colours of the app: a colour named by the hue it reads as, not by
+    the state the caller is in. Each tone points at a shade of the Tailwind
+    palette, light theme on 600 and dark theme on 400, the same pair a semantic
+    colour of this theme uses (--destructive is red-600 / red-400 exactly).
+
+    They are exposed as --color-* in the theme below, so every utility scale
+    follows: text-red, bg-red/10, border-orange, ring-blue. A name without a
+    shade is a colour of its own; the palette keeps its own classes
+    (text-red-500 still means red-500).
+
+    red marks an error, orange a repeat or an untracked entry, yellow a missing
+    download, blue an out-of-table value or a selection, green a clean result.
+    orange reads the amber shade and blue the sky shade on purpose: those are
+    the colours the filter editor marks were drawn in, so the tones keep every
+    pixel of those pages instead of shifting to a neighbouring hue.
+  */
+  --tone-red: var(--color-red-600);
+  --tone-orange: var(--color-amber-600);
+  --tone-yellow: var(--color-yellow-600);
+  --tone-blue: var(--color-sky-600);
+  --tone-green: var(--color-emerald-600);
   --sidebar: oklch(0.985 0 0);
   --sidebar-foreground: oklch(0.141 0.005 285.823);
   --sidebar-primary: oklch(0.606 0.25 292.717);
@@ -72,6 +94,11 @@
   --chart-3: oklch(0.769 0.188 70.08);
   --chart-4: oklch(0.627 0.265 303.9);
   --chart-5: oklch(0.645 0.246 16.439);
+  --tone-red: var(--color-red-400);
+  --tone-orange: var(--color-amber-400);
+  --tone-yellow: var(--color-yellow-400);
+  --tone-blue: var(--color-sky-400);
+  --tone-green: var(--color-emerald-400);
   --sidebar: oklch(0.21 0.006 285.885);
   --sidebar-foreground: oklch(0.985 0 0);
   --sidebar-primary: oklch(0.541 0.281 293.009);
@@ -111,6 +138,12 @@
   --color-chart-3: var(--chart-3);
   --color-chart-4: var(--chart-4);
   --color-chart-5: var(--chart-5);
+  /* The tone colours, see :root */
+  --color-red: var(--tone-red);
+  --color-orange: var(--tone-orange);
+  --color-yellow: var(--tone-yellow);
+  --color-blue: var(--tone-blue);
+  --color-green: var(--tone-green);
   --color-sidebar: var(--sidebar);
   --color-sidebar-foreground: var(--sidebar-foreground);
   --color-sidebar-primary: var(--sidebar-primary);

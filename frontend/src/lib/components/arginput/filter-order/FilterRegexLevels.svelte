@@ -2,6 +2,7 @@
   import CircleQuestionMark from "@lucide/svelte/icons/circle-question-mark";
   import * as Select from "$lib/components/ui/select";
   import { t } from "$lib/i18n";
+  import { cn } from "$lib/utils";
   import FilterItemMarks, { MARK_TONE } from "./FilterItemMarks.svelte";
   import { ANY_ITEM, type RegexLevel, type RegexValues, regexCandidates } from "./filterOrder";
 
@@ -47,10 +48,11 @@
       aria-label={level.name}
     >
       <span
-        class="min-w-0 flex-1 truncate text-left"
-        class:text-muted-foreground={current === ""}
-        class:text-sky-600={outOfTable}
-        class:dark:text-sky-400={outOfTable}
+        class={cn(
+          "min-w-0 flex-1 truncate text-left",
+          current === "" && "text-muted-foreground",
+          outOfTable && "text-blue",
+        )}
         data-slot="filter-regex-trigger-label"
       >
         {current === "" ? t.Input.FilterOrderAny() : label(current)}
@@ -75,9 +77,7 @@
           {@const outOfTableOption = outOfTable && option === current}
           <Select.Item value={option} label={optionLabel}>
             <span
-              class="min-w-0 flex-1 truncate"
-              class:text-sky-600={outOfTableOption}
-              class:dark:text-sky-400={outOfTableOption}
+              class={cn("min-w-0 flex-1 truncate", outOfTableOption && "text-blue")}
               data-slot="filter-regex-option-label"
             >
               {optionLabel}

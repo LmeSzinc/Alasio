@@ -124,7 +124,7 @@
           class="h-6! w-2/5 shrink-0 gap-1 border-0 bg-accent px-1.5 py-0 text-xs shadow-none"
           aria-label={`${t.Input.FilterOrderSecondary()} ${label}`}
         >
-          <span class="min-w-0 flex-1 truncate text-left" class:text-destructive={secondaryInvalid}>
+          <span class={cn("min-w-0 flex-1 truncate text-left", secondaryInvalid && "text-red")}>
             {secondary === null ? "" : secondaryLabel(secondary)}
           </span>
         </Select.Trigger>
@@ -132,7 +132,7 @@
           <Select.Group>
             {#if secondaryInvalid && secondary !== null}
               <Select.Item value={secondary} label={secondaryLabel(secondary)}>
-                <span class="text-destructive">{secondaryLabel(secondary)}</span>
+                <span class="text-red">{secondaryLabel(secondary)}</span>
               </Select.Item>
             {/if}
             {#each secondaries as option (option)}

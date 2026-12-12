@@ -103,7 +103,7 @@
                   <button
                     class={cn(
                       "rounded-sm ring-offset-2 ring-offset-background outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                      isSelected && "ring-2 ring-blue-500",
+                      isSelected && "ring-2 ring-blue",
                     )}
                     onclick={(e) => handleTemplateSelect(template, e)}
                   >

@@ -9,6 +9,7 @@
   import * as Tooltip from "$lib/components/ui/tooltip";
   import { t } from "$lib/i18n";
   import { cn } from "$lib/utils";
+  import { MARK_TONE } from "./FilterItemMarks.svelte";
   import { copyText, readText } from "./clipboard";
   import { duplicateIndexes, formatFilterText, formatTokenList, parseFilterText } from "./filterOrder";
 
@@ -224,7 +225,7 @@
         class="inline-flex shrink-0 items-center gap-x-1 text-muted-foreground"
         data-slot="filter-import-export-summary-valid"
       >
-        <CircleCheck class="size-3 shrink-0 translate-y-px text-emerald-600 dark:text-emerald-400" />
+        <CircleCheck class="size-3 shrink-0 translate-y-px text-green" />
         <span class="whitespace-nowrap">{validText}</span>
       </span>
     {/if}
@@ -241,7 +242,7 @@
               data-slot="filter-import-export-summary-invalid"
               data-kind="invalid"
             >
-              <TriangleAlert class="size-3 shrink-0 text-destructive" />
+              <TriangleAlert class="size-3 shrink-0 {MARK_TONE.invalid}" />
               <span class="whitespace-nowrap">{invalidText}</span>
             </span>
           </Tooltip.Trigger>
@@ -264,7 +265,7 @@
               data-slot="filter-import-export-summary-duplicate"
               data-kind="duplicate"
             >
-              <Copy class="size-3 shrink-0 translate-y-px text-amber-600 dark:text-amber-400" />
+              <Copy class="size-3 shrink-0 translate-y-px {MARK_TONE.duplicate}" />
               <span class="whitespace-nowrap">{duplicateText}</span>
             </span>
           </Tooltip.Trigger>
@@ -287,7 +288,7 @@
               data-slot="filter-import-export-summary-misfit"
               data-kind="misfit"
             >
-              <CircleQuestionMark class="size-3 shrink-0 translate-y-px text-sky-600 dark:text-sky-400" />
+              <CircleQuestionMark class="size-3 shrink-0 translate-y-px {MARK_TONE.misfit}" />
               <span class="whitespace-nowrap">{misfitText}</span>
             </span>
           </Tooltip.Trigger>

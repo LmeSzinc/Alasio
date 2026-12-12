@@ -163,12 +163,12 @@
 
     <!-- Track/Untrack - only for resources, disabled for folders or mixed selection -->
     <ContextMenuPrimitive.Item disabled={!hasResources || hasFolders} onclick={handleTrack}>
-      <Link class="mr-2 h-4 w-4 text-green-500" />
+      <Link class="mr-2 h-4 w-4 text-green" />
       <span>Track Resource</span>
     </ContextMenuPrimitive.Item>
 
     <ContextMenuPrimitive.Item disabled={!hasResources || hasFolders} onclick={handleUntrack}>
-      <Unlink class="mr-2 h-4 w-4 text-orange-500" />
+      <Unlink class="mr-2 h-4 w-4 text-orange" />
       <span>Untrack Resource</span>
     </ContextMenuPrimitive.Item>
 

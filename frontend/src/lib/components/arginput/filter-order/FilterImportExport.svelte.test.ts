@@ -161,8 +161,8 @@ describe("TestFilterImportExportSummary", () => {
     const invalid = summaryBox().querySelector('[data-slot="filter-import-export-summary-invalid"]')!;
     const duplicate = summaryBox().querySelector('[data-slot="filter-import-export-summary-duplicate"]')!;
     // Same icon and colour as FilterItemMarks.svelte
-    expect(invalid.querySelector(".text-destructive")).not.toBeNull();
-    expect(duplicate.querySelector(".text-amber-600")).not.toBeNull();
+    expect(invalid.querySelector(".text-red")).not.toBeNull();
+    expect(duplicate.querySelector(".text-orange")).not.toBeNull();
   });
 
   it("marks a clean text with a green check", async () => {
@@ -176,7 +176,7 @@ describe("TestFilterImportExportSummary", () => {
     expect(valid!.textContent).toContain(t.Input.FilterOrderImportAllValid());
     // A green check, not the plain muted text of before
     expect(valid!.querySelector(".lucide-circle-check")).not.toBeNull();
-    expect(valid!.querySelector(".text-emerald-600")).not.toBeNull();
+    expect(valid!.querySelector(".text-green")).not.toBeNull();
   });
 
   it("counts the importable rows once a problem is on screen", async () => {
@@ -299,7 +299,7 @@ describe("TestFilterImportExportSummary", () => {
     expect(segment("invalid")).toBe(t.Input.FilterOrderImportInvalid({ count: 1 }));
     // The same mark as the rows, and the tokens stay in the tooltip
     const mark = summaryBox().querySelector('[data-slot="filter-import-export-summary-misfit"]')!;
-    expect(mark.querySelector(".text-sky-600")).not.toBeNull();
+    expect(mark.querySelector(".text-blue")).not.toBeNull();
     expect(summaryBox().textContent).not.toContain("Odd-1");
 
     const trigger = mark.closest('[data-slot="tooltip-trigger"]')!;
