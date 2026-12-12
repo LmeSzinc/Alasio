@@ -15,6 +15,8 @@ A test that needs a chain of its own declares the index and the sources of the
 version files in memory, see ``use_chain()``: the settings and the models are
 still the ones of the mod, only its history differs.
 """
+import sqlite3
+
 import msgspec
 import pytest
 
@@ -1492,6 +1494,126 @@ INFO | [ConfigMigration] ":memory:" example_mod v1 -> v2
         migrate(mod)
 
         assert events == ['step', 'step', 'write', 'write']
+
+
+class TestRollback:
+    """
+    A database error under the lock leaves the config as it was.
+
+    The executor reports the error and answers a skipped pass, and the
+    transaction that held the rows and the record is rolled back: a config is
+    never left half migrated, and its record stays at the version the next pass
+    runs from instead of being stamped past a chain that never ran.
+    """
+
+    def prepare(self, monkeypatch, mod):
+        """A config one version behind a chain that changes a row it holds"""
+        write_mod()
+        write_row('Main', 'Emotion', {'Mode': 'ignore'})
+        use_chain(monkeypatch, mod, {
+            1: step('migrate_mode', {'Main_Emotion': ('Main', 'Emotion')},
+                    "Main_Emotion['Mode'] = 'calculate_ignore'"),
+        })
+
+    def test_a_record_that_cannot_be_written_rolls_the_rows_back(self, monkeypatch, mod):
+        """
+        The rows are written under the lock before the record is stamped, and
+        both go away together when the stamp fails.
+        """
+        self.prepare(monkeypatch, mod)
+
+        def fail(*args, **kwargs):
+            raise sqlite3.OperationalError('database is locked')
+
+        monkeypatch.setattr(AlasioKeyTable, 'config_version_set', fail)
+
+        with logger.mock_capture_writer() as capture:
+            result = migrate(mod)
+
+        assert capture.concat() == """\
+INFO | [ConfigMigration] ":memory:" example_mod v1 migrate_mode: set Main.Emotion.Mode='calculate_ignore'
+WARNING | [ConfigMigration] ":memory:": OperationalError: database is locked
+"""
+        assert result.status == 'skipped'
+        assert result.reason == 'OperationalError: database is locked'
+        assert result.version.from_version == 0
+        assert result.version.to_version == 0
+        assert result.version.runs == ()
+        # The pass claims no write: the rows it wrote went away with the record
+        assert result.rows_written == 0
+        assert row_value('Main', 'Emotion') == {'Mode': 'ignore'}
+        assert read_version() is None
+
+    def test_a_lock_held_at_begin_runs_no_version(self, monkeypatch, mod):
+        """
+        Another session holds the lock when BEGIN EXCLUSIVE runs: the chain never
+        starts, and nothing is read or written under a lock it does not have.
+        """
+        self.prepare(monkeypatch, mod)
+
+        class Locked:
+            def __enter__(self):
+                raise sqlite3.OperationalError('database is locked')
+
+            def __exit__(self, *exc):
+                return False
+
+        monkeypatch.setattr(AlasioConfigTable, 'exclusive_transaction', lambda self: Locked())
+
+        with logger.mock_capture_writer() as capture:
+            result = migrate(mod)
+
+        assert capture.concat() == """\
+WARNING | [ConfigMigration] ":memory:": OperationalError: database is locked
+"""
+        assert result.status == 'skipped'
+        assert result.reason == 'OperationalError: database is locked'
+        assert result.version.from_version == 0
+        assert result.version.to_version == 0
+        assert row_value('Main', 'Emotion') == {'Mode': 'ignore'}
+        assert read_version() is None
+
+    def test_a_commit_that_cannot_take_the_lock_rolls_the_chain_back(self, monkeypatch, mod):
+        """
+        COMMIT needs the lock for a moment too: when it fails, the rows and the
+        record of the whole pass are undone together, not half written.
+        """
+        write_mod()
+        write_version(1)
+        write_row('Main', 'Emotion', {'Mode': 'ignore'})
+        use_chain(monkeypatch, mod, {
+            1: step('migrate_one', {'Main_Emotion': ('Main', 'Emotion')},
+                    "Main_Emotion['Mode'] = 'calculate'"),
+            2: step('migrate_two', {'Main_Emotion': ('Main', 'Emotion')},
+                    "Main_Emotion['Mode'] = 'calculate_ignore'"),
+        })
+        original = AlasioTable.exclusive_transaction
+
+        def spy(self):
+            transaction = original(self)
+
+            def commit():
+                raise sqlite3.OperationalError('database is locked')
+
+            transaction.cursor.commit = commit
+            return transaction
+
+        monkeypatch.setattr(AlasioTable, 'exclusive_transaction', spy)
+
+        with logger.mock_capture_writer() as capture:
+            result = migrate(mod)
+
+        assert capture.concat() == """\
+INFO | [ConfigMigration] ":memory:" example_mod v2 migrate_two: set Main.Emotion.Mode='calculate_ignore'
+WARNING | [ConfigMigration] ":memory:": OperationalError: database is locked
+"""
+        assert result.status == 'skipped'
+        assert result.reason == 'OperationalError: database is locked'
+        assert result.version.from_version == 1
+        assert result.version.to_version == 1
+        assert result.version.runs == ()
+        assert row_value('Main', 'Emotion') == {'Mode': 'ignore'}
+        assert read_version() == ConfigVersion(mod=MOD_NAME, version=1, alasio_version=0)
 
 
 class TestOwnership:
