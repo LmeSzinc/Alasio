@@ -9,16 +9,16 @@ from alasio.logger import logger
 
 class Generator(IndexGenerator):
     @cached_property
-    def update_folder(self):
+    def migrate_folder(self):
         """
         Folder of the version files of the library.
 
         The library keeps its chain next to the code that runs it, in
-        ``alasio/config/update``, rather than in a private ``_update`` folder
+        ``alasio/config/migrate``, rather than in a private ``_migrate`` folder
         like a mod: the executor and its model live there too, and the discovery
         matches only the names of the version files.
         """
-        return self.path_config.joinpath('update')
+        return self.path_config.joinpath('migrate')
 
     @i18n_json_postprocess('alasio')
     def alas_i18n_json(cls, data):
