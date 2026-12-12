@@ -9,8 +9,10 @@ next version in two different shapes.
 """
 import pytest
 
-from alasio.testing.migrate import MigrateFailure
-from tests.config.migrate.helpers import step, use_chain
+from alasio.config.migrate.runner import ConfigMigrator
+from alasio.logger import logger
+from alasio.testing.migrate import MigrateFailure, _StepObserver
+from tests.config.migrate.helpers import MEMORY, step, use_alasio_chain, use_chain, write_mod, write_row
 
 EMOTION = {'Main_Emotion': ('Main', 'Emotion')}
 SUBMARINE = {'Main_Submarine': ('Main', 'Submarine')}
@@ -133,3 +135,93 @@ class TestStorableRun:
 
         assert report.capture.count_warning() == 1
         assert report.value('Main', 'Submarine') == {'Fleet': 1}
+
+
+class TestChainLabel:
+    """
+    The two chains are numbered on their own, so the message names the chain.
+
+    The first version of alasio and the first version of the mod both run as
+    v1: a message that names only the version does not say which script left
+    the row unstorable, and the author reads it as the version of the mod.
+
+    The tool starts the chain of alasio at the target the mod declares, so a
+    test of a mod never runs it; the executor is built here to run both chains,
+    with the observer the tool passes to every run.
+    """
+
+    @staticmethod
+    def run(monkeypatch, mod, seeds, alasio_versions, mod_versions):
+        """
+        Run both chains over the memory database with a step observer.
+
+        Args:
+            monkeypatch (MonkeyPatch): The test fixture
+            mod (Mod): The mod whose chains run
+            seeds (dict): key: (task, group), value: the setting of the seed
+            alasio_versions (dict): The versions of the chain of alasio
+            mod_versions (dict): The versions of the chain of the mod
+
+        Returns:
+            _StepObserver: The observer, after the run
+        """
+        write_mod()
+        seeded = {key: write_row(*key, value) for key, value in seeds.items()}
+        alasio = use_alasio_chain(monkeypatch, mod, alasio_versions)
+        use_chain(monkeypatch, mod, mod_versions)
+        observer = _StepObserver(seeded)
+        migrator = ConfigMigrator(mod, MEMORY, on_step=observer.observe)
+        # The executor reads the chain of alasio from its cached `alasio`
+        migrator.__dict__['alasio'] = alasio
+        with logger.mock_capture_writer():
+            migrator.ensure()
+        return observer
+
+    def test_a_step_of_the_library_names_its_chain(self, mod, monkeypatch):
+        observer = self.run(
+            monkeypatch, mod,
+            seeds={('Main', 'Emotion'): {'Mode': 'ignore'}},
+            alasio_versions={
+                1: step('migrate_temp', EMOTION, "Main_Emotion['Temp'] = 'hard'"),
+            },
+            mod_versions={
+                # the chain end is clean, so only the step of the library is
+                # the one that made the row unstorable
+                1: step('migrate_mode', EMOTION, "Main_Emotion.pop('Temp', None)"),
+            },
+        )
+
+        assert observer.unstorable_message() == """\
+alasio: v1 left a declared row unstorable
+
+  Main.Emotion
+    after v1 ({'Mode': 'ignore', 'Temp': 'hard'}): Object contains unknown field `Temp`
+
+  a store here would hand the next version a different row than a run that kept going"""
+
+    def test_the_rows_of_both_chains_are_labelled_with_their_chain(self, mod, monkeypatch):
+        observer = self.run(
+            monkeypatch, mod,
+            seeds={
+                ('Main', 'Emotion'): {'Mode': 'ignore'},
+                ('Main', 'Submarine'): {'Fleet': 2},
+            },
+            alasio_versions={
+                1: step('migrate_temp', EMOTION, "Main_Emotion['Temp'] = 'hard'"),
+            },
+            mod_versions={
+                1: step('migrate_legacy', SUBMARINE, "Main_Submarine['Legacy'] = 1"),
+            },
+        )
+
+        # both chains ran a v1: the row of the chain the header names keeps the
+        # short label, the row of the other chain carries its own
+        assert observer.unstorable_message() == """\
+alasio: v1 left a declared row unstorable
+
+  Main.Emotion
+    after v1 ({'Mode': 'ignore', 'Temp': 'hard'}): Object contains unknown field `Temp`
+  Main.Submarine
+    after example_mod v1 ({'Fleet': 2, 'Legacy': 1}): Object contains unknown field `Legacy`
+
+  a store here would hand the next version a different row than a run that kept going"""

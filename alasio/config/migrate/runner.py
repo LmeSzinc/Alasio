@@ -154,9 +154,12 @@ class ConfigMigrator:
             mod (ModBase): The mod that owns the config.
             config_name (str): Config database name.
             on_step (callable | None): Called after every version ran, with
-                (version, values, models). It runs under the exclusive lock, so
-                it must not read a file, the database or the network. Defaults
-                to None, the versions run without a caller observing them.
+                (chain, version, values, models), where chain is the owner of
+                the chain, "alasio" or the name of the mod: the two chains are
+                numbered on their own, so the version alone does not name the
+                script that ran. It runs under the exclusive lock, so it must
+                not read a file, the database or the network. Defaults to None,
+                the versions run without a caller observing them.
         """
         self.mod = mod
         self.config_name = config_name
@@ -241,7 +244,7 @@ class ConfigMigrator:
                 rows, values = self._read_rows(keys, _cursor_=c)
                 for version, (ref, module) in alasio_chain.items():
                     self._run_version(f'alasio v{version}', ref, module, values)
-                    self._observe_step(version, values, models)
+                    self._observe_step(self.alasio.name, version, values, models)
                 # The scripts of the mod are written against the rows alasio
                 # produces, so alasio goes first; a version of alasio that failed
                 # no longer stops the chain of the mod, because a reader repairs
@@ -250,7 +253,7 @@ class ConfigMigrator:
                 for version, (ref, module) in chain.items():
                     if self._run_version(f'{self.mod.name} v{version}', ref, module, values):
                         ran.append(version)
-                    self._observe_step(version, values, models)
+                    self._observe_step(self.mod.name, version, values, models)
 
                 self._write(values, rows, models, _cursor_=c)
                 # Both chains are stamped at their target whatever failed: the
@@ -615,7 +618,7 @@ class ConfigMigrator:
     One version
     """
 
-    def _observe_step(self, version, values, models):
+    def _observe_step(self, chain, version, values, models):
         """
         Hand the rows of one version to the observer, if a caller asked for one.
 
@@ -623,14 +626,19 @@ class ConfigMigrator:
         ran and one that failed: a failed function may have changed a row
         before it raised, and that row is what the next version receives.
 
+        The chain is named with the version because the two chains are numbered
+        on their own: the first version of alasio and the first version of the
+        mod both run as v1, and the observer cannot tell them apart otherwise.
+
         Args:
+            chain (str): Owner of the chain, "alasio" or the name of the mod
             version (int): Version that just ran
             values (dict[tuple[str, str], dict]): The rows of the chain
             models (dict[tuple[str, str], Type[Struct] | None]): Validation
                 model of every declared row
         """
         if self.on_step is not None:
-            self.on_step(version, values, models)
+            self.on_step(chain, version, values, models)
 
     def _run_version(self, label, ref, module, values):
         """

@@ -30,8 +30,9 @@ Two facts shape the tool:
   end with the same settings. A row that is not in the form the model writes
   is stored differently by the two paths, so every step is checked: after it,
   each declared row must survive one store unchanged (``on_step`` of the
-  executor). The tool runs both paths on the seed of every run and compares the
-  settings they end with, so a test of a version never states that check.
+  executor, which names the chain of the version it reports). The tool runs
+  both paths on the seed of every run and compares the settings they end with,
+  so a test of a version never states that check.
 
 The tool also never answers a question the executor already answers: the keys a
 chain of this run declares and the model of each of them are resolved there,
@@ -202,7 +203,7 @@ class _StepObserver:
         models (dict | None): Storage key -> model, the answer of the executor
             for the chain it ran. None until a version ran
         broken (list): One entry per row that a version made unstorable:
-            (version, (task, group), row, errors).
+            (chain, version, (task, group), row, errors).
     """
 
     def __init__(self, seeded):
@@ -216,11 +217,12 @@ class _StepObserver:
         self.models = None
         self.broken = []
 
-    def observe(self, version, values, models):
+    def observe(self, chain, version, values, models):
         """
         Check the rows of one version, recording what cannot be stored.
 
         Args:
+            chain (str): Owner of the chain, "alasio" or the name of the mod
             version (int): Version that just ran
             values (dict[tuple[str, str], dict]): The rows of the chain
             models (dict[tuple[str, str], Type[Struct] | None]): Validation
@@ -246,7 +248,7 @@ class _StepObserver:
                 # that ran is not the one that introduced the difference
                 continue
             self._canonical.discard(key)
-            self.broken.append((version, key, deepcopy(row), errors))
+            self.broken.append((chain, version, key, deepcopy(row), errors))
 
     def _seeded_canonical(self, models):
         """
@@ -279,6 +281,35 @@ class _StepObserver:
             if stored == row:
                 canonical.add(key)
         return canonical
+
+    def unstorable_message(self):
+        """
+        The failure message of the per-step check.
+
+        The two chains are numbered on their own, so a version is named with the
+        chain that ran it: the header names the chain and version of the first
+        broken row, and a row of the other chain is labelled with its own. A row
+        of the chain of the header keeps the short label, the header already
+        names it.
+
+        Returns:
+            str: The message, naming the first chain and version that broke a
+                row and every row it broke, empty without a broken row
+        """
+        if not self.broken:
+            return ''
+        chain, version = self.broken[0][:2]
+        lines = [f'{chain}: v{version} left a declared row unstorable', '']
+        for step_chain, step_version, key, row, errors in self.broken:
+            reason = '; '.join(errors) or 'a store would write the row differently'
+            label = f'v{step_version}' if step_chain == chain else f'{step_chain} v{step_version}'
+            lines.append(f'  {key[0]}.{key[1]}')
+            lines.append(f'    after {label} ({row!r}): {reason}')
+        lines.extend([
+            '',
+            '  a store here would hand the next version a different row than a run that kept going',
+        ])
+        return '\n'.join(lines)
 
 
 class MigrateReport:
@@ -902,7 +933,7 @@ class Migrate:
 
         observer = report._observer
         if observer is not None and observer.broken:
-            raise MigrateFailure(self._unstorable_message(observer.broken), report)
+            raise MigrateFailure(observer.unstorable_message(), report)
 
         result = report.result
         expected = tuple(range(start + 1, target + 1))
@@ -961,29 +992,6 @@ class Migrate:
         ]
         lines.extend(f'  {warning}' for warning in warnings)
         lines.extend(['', '--- full log ---', report.capture.concat().rstrip('\n')])
-        return '\n'.join(lines)
-
-    def _unstorable_message(self, broken):
-        """
-        The failure message of the per-step check.
-
-        Args:
-            broken (list): The entries of ``_StepObserver.broken``
-
-        Returns:
-            str: The message, naming the first version that broke a row and
-                every row it broke
-        """
-        version = broken[0][0]
-        lines = [f'{self.mod.name}: v{version} left a declared row unstorable', '']
-        for step_version, key, row, errors in broken:
-            reason = '; '.join(errors) or 'a store would write the row differently'
-            lines.append(f'  {key[0]}.{key[1]}')
-            lines.append(f'    after v{step_version} ({row!r}): {reason}')
-        lines.extend([
-            '',
-            '  a store here would hand the next version a different row than a run that kept going',
-        ])
         return '\n'.join(lines)
 
     def _check_paths(self, stepwise, one_shot, start, target):

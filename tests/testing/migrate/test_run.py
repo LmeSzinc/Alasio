@@ -331,13 +331,38 @@ class TestOnStep:
         with logger.mock_capture_writer():
             result = ConfigMigrator(
                 mod, MEMORY,
-                on_step=lambda version, values, models: calls.append(
-                    (version, sorted(values), sorted(models, key=str))),
+                on_step=lambda chain, version, values, models: calls.append(
+                    (chain, version, sorted(values), sorted(models, key=str))),
             ).ensure()
 
         assert result.versions == (1, 2)
-        assert [version for version, _values, _models in calls] == [1, 2]
-        assert calls[0][1] == [('Main', 'Emotion')]
+        assert [(chain, version) for chain, version, _values, _models in calls] == [
+            ('example_mod', 1), ('example_mod', 2)]
+        assert calls[0][2] == [('Main', 'Emotion')]
+
+    def test_the_observer_names_the_chain_of_every_version(self, mod, monkeypatch):
+        # the two chains are numbered on their own: the first version of alasio
+        # and the first version of the mod both run as v1, and only the name of
+        # the chain tells the observer which script it just saw
+        alasio = use_alasio_chain(monkeypatch, mod, {
+            1: step('migrate_alasio', {'Main_Emotion': ('Main', 'Emotion')},
+                    "Main_Emotion['Mode'] = 'calculate_ignore'"),
+        })
+        use_chain(monkeypatch, mod, {
+            1: step('migrate_mod', {'Main_Emotion': ('Main', 'Emotion')},
+                    "Main_Emotion['Mode'] = 'ignore'"),
+        })
+        calls = []
+
+        migrator = ConfigMigrator(
+            mod, MEMORY,
+            on_step=lambda chain, version, values, models: calls.append((chain, version)))
+        # the executor reads the chain of alasio from its cached `alasio`
+        migrator.__dict__['alasio'] = alasio
+        with logger.mock_capture_writer():
+            migrator.ensure()
+
+        assert calls == [('alasio', 1), ('example_mod', 1)]
 
 
 class TestLibraryChain:
