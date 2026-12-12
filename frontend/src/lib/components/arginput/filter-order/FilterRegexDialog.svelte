@@ -257,6 +257,7 @@
   {onDndEnd}
   onSave={() => onSave([...draft])}
   {onReset}
+  bodyClass="mb-2"
   overlayLabel={(item) => textOf(item)}
 >
   {#snippet textPage({ close })}

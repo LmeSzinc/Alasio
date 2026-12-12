@@ -7,6 +7,7 @@
   import { Button } from "$lib/components/ui/button";
   import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "$lib/components/ui/dialog";
   import { t } from "$lib/i18n";
+  import { cn } from "$lib/utils";
   import { belowDragBand } from "$lib/window/dragRegion.svelte";
 
   /**
@@ -37,6 +38,16 @@
     /** The body of the dialog, the rows read the drop indicator from it */
     children: Snippet<[{ dropIndicator: DropIndicatorState }]>;
     /**
+     * Extra classes of the body wrapper, the bottom margin to the footer.
+     *
+     * The shell spaces the title, the body and the footer with the margins of
+     * the body instead of a gap on the dialog. The bottom margin lives in the
+     * default of this prop, not in the base classes, so a value passed by an
+     * editor replaces it as a whole instead of merging with an `sm:` variant it
+     * would have to repeat (e.g. a body that ends in its own add row).
+     */
+    bodyClass?: string;
+    /**
      * The body of the import / export view, absent when the editor has none.
      *
      * It replaces the body and the footer of the dialog while it is open: the
@@ -48,6 +59,9 @@
     /** The label of the row being dragged, shown in the drag overlay */
     overlayLabel: (item: string) => string;
   };
+
+  /** The bottom margin of the body to the footer, the default of `bodyClass` */
+  const BODY_MARGIN = "mb-3 sm:mb-6";
   let {
     open = $bindable(false),
     title,
@@ -59,6 +73,7 @@
     onReset,
     children,
     textPage = undefined,
+    bodyClass = BODY_MARGIN,
     overlayLabel,
   }: Props = $props();
 
@@ -109,18 +124,22 @@
     {#snippet children({ dropIndicator }: { dropIndicator: DropIndicatorState })}
       <!-- The base class centres the dialog in the viewport; `top` and
            `max-height` move it below the drag band of the desktop client.
-           A narrow dialog spends its height on the two lists, so the rows are
-           separated by a tighter gap there: the title sits closer to the lists
-           and the lists closer to the buttons -->
+           The title, the body and the buttons are spaced by the margins of the
+           body instead of a gap here: an editor whose body ends in an add row
+           can tighten its own bottom margin (see `bodyClass`) without touching
+           the distance to the title, and the default gap of the base class is
+           taken out so it can not add space on top of those margins -->
       <DialogContent
-        class="flex h-[640px] flex-col gap-3 sm:max-w-[720px] sm:gap-6"
+        class="flex h-[640px] flex-col gap-0 sm:max-w-[720px]"
         style="top: {band.top}; max-height: {band.maxHeight};"
       >
         <DialogHeader>
           <DialogTitle>{title}</DialogTitle>
         </DialogHeader>
         {#if mode === "order"}
-          {@render children({ dropIndicator })}
+          <div data-slot="filter-dialog-body" class={cn("mt-3 flex min-h-0 flex-1 flex-col sm:mt-6", bodyClass)}>
+            {@render children({ dropIndicator })}
+          </div>
           <!-- A narrow dialog splits the footer into a two column grid: import /
                export and reset share one row, cancel and save the next, so no
                button is stretched over the whole width. From `sm` on the footer
@@ -143,7 +162,9 @@
             <Button class="min-w-20" onclick={save} disabled={blocked}>{t.Input.Save()}</Button>
           </DialogFooter>
         {:else if textPage}
-          {@render textPage({ close: () => (mode = "order") })}
+          <div data-slot="filter-dialog-body" class={cn("mt-3 flex min-h-0 flex-1 flex-col sm:mt-6", BODY_MARGIN)}>
+            {@render textPage({ close: () => (mode = "order") })}
+          </div>
         {/if}
       </DialogContent>
     {/snippet}
