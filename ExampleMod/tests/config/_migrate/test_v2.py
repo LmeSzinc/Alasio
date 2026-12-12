@@ -8,6 +8,10 @@ has are the rows v2 receives, and a v0 row would be an input no v2 user has
 """
 import pytest
 
+pytestmark = [
+    pytest.mark.parallel,
+]
+
 
 class TestOilLimit:
     @pytest.mark.parametrize('seed, expected', [

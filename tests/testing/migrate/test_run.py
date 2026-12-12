@@ -18,6 +18,10 @@ from alasio.logger import logger
 from alasio.testing.migrate import Migrate, MigrateFailure
 from tests.config.migrate.helpers import EXAMPLE_MOD, step, use_alasio_chain, use_chain, use_no_alasio_chain
 
+pytestmark = [
+    pytest.mark.parallel,
+]
+
 MEMORY = ':memory:'
 
 

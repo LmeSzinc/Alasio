@@ -1,3 +1,5 @@
+import sys
+
 import pytest
 
 from alasio.config.base import AlasioConfigBase
@@ -36,6 +38,18 @@ def config_cls(example_mod):
         Campaign: "main.Campaign"
 
     return MyConfig
+
+
+@pytest.fixture(autouse=True)
+def no_bytecode_of_the_mod(monkeypatch):
+    """
+    Keep the shipped mod read only while a test loads its files.
+
+    The configs of these tests load the version files and the models of
+    ``ExampleMod``, and the interpreter would drop a bytecode cache next to
+    them. The tree is shared with the test files that run in parallel.
+    """
+    monkeypatch.setattr(sys, 'dont_write_bytecode', True)
 
 
 @pytest.fixture(autouse=True)

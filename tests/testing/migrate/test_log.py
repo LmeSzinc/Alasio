@@ -8,6 +8,10 @@ from alasio.logger import logger
 from alasio.logger.utils import LOG_LEVELS
 from alasio.testing.migrate import MigrateFailure
 
+pytestmark = [
+    pytest.mark.parallel,
+]
+
 # The warning the executor writes when a stored row is not msgpack at all
 BROKEN_ROW = (
     'WARNING | Main.Submarine is stored as an unreadable value, read as an empty row: '

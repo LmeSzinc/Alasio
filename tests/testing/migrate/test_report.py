@@ -7,6 +7,10 @@ import pytest
 from alasio.config.table.config import ConfigRow
 from alasio.testing.migrate import MigrateFailure, MigrateReport
 
+pytestmark = [
+    pytest.mark.parallel,
+]
+
 
 class TestVersion:
     def test_a_run_records_both_versions(self, migrate):

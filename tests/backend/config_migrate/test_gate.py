@@ -11,6 +11,10 @@ from alasio.config.migrate.model import ConfigMigrationResult
 from alasio.config.table.scan import ConfigInfo
 from alasio.logger import logger
 
+pytestmark = [
+    pytest.mark.parallel,
+]
+
 
 class FakeMod:
     """A mod of the loader, only its name is read"""

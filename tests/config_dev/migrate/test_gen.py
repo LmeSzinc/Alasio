@@ -6,6 +6,10 @@ from alasio.ext.file.jsonfile import json_dumps_custom_indent
 from alasio.testing.filesystem import fs  # noqa: F401
 from tests.config_dev.gen.helpers import make_cross
 
+pytestmark = [
+    pytest.mark.parallel,
+]
+
 NAVS = {
     'main': """\
 Campaign:

@@ -10,12 +10,18 @@ is there but cannot be decoded is reported: the two states are not the same.
 import json
 import uuid
 
+import pytest
+
 from alasio.config.entry.mod_base import ModBase
 from alasio.config.entry.mod_entry import ModEntry, ModEntryModel
 from alasio.config.entry.model import JSON_PACK_CACHE
 from alasio.ext.path import PathStr
 from alasio.logger import logger
 from alasio.testing.filesystem import fs  # noqa: F401
+
+pytestmark = [
+    pytest.mark.parallel,
+]
 
 CHAIN = {
     '1': {

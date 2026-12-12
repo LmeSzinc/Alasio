@@ -12,6 +12,8 @@ The config of the tests is the memory database and the mod is the shipped
 ExampleMod. A test that needs a chain of its own for the library declares it in
 memory, see ``use_alasio_chain()``.
 """
+import pytest
+
 from alasio.config.table.config import AlasioConfigTable
 from alasio.config.table.key import ConfigVersion
 from alasio.db.table import AlasioTable
@@ -20,6 +22,10 @@ from tests.config.migrate.helpers import (
     MOD_NAME, migrate, migrate_source, read_version, row_value, step, use_alasio_chain, use_chain, write_mod, write_row,
     write_version
 )
+
+pytestmark = [
+    pytest.mark.parallel,
+]
 
 
 class TestAlasioChain:

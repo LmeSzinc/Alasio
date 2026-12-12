@@ -14,6 +14,10 @@ from alasio.config.sweep.model import ConfigSweepEvent
 from alasio.testing.migrate import MigrateFailure, MigrateReport
 from tests.config.migrate.helpers import step, use_chain
 
+pytestmark = [
+    pytest.mark.parallel,
+]
+
 EMOTION = ('Main', 'Emotion')
 
 

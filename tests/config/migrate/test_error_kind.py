@@ -17,6 +17,10 @@ from tests.config.migrate.helpers import (
     TYPE_ERROR, migrate, row_value, step, use_chain, use_no_alasio_chain, write_mod, write_row
 )
 
+pytestmark = [
+    pytest.mark.parallel,
+]
+
 
 @pytest.fixture(autouse=True)
 def no_alasio_chain(monkeypatch, mod):

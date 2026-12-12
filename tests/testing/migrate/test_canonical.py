@@ -14,6 +14,10 @@ from alasio.logger import logger
 from alasio.testing.migrate import MigrateFailure, _StepObserver
 from tests.config.migrate.helpers import MEMORY, step, use_alasio_chain, use_chain, write_mod, write_row
 
+pytestmark = [
+    pytest.mark.parallel,
+]
+
 EMOTION = {'Main_Emotion': ('Main', 'Emotion')}
 SUBMARINE = {'Main_Submarine': ('Main', 'Submarine')}
 

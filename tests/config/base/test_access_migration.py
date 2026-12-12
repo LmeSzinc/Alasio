@@ -21,6 +21,10 @@ from tests.config.migrate.helpers import (
     MOD_NAME, read_row, read_version, row_value, write_mod, write_row, write_version
 )
 
+pytestmark = [
+    pytest.mark.parallel,
+]
+
 
 class TestConfigMigrationOnLoad:
     """The pass config_cache() runs before it reads the rows"""

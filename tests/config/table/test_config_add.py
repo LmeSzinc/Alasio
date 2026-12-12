@@ -23,6 +23,10 @@ from alasio.ext.path import PathStr
 from alasio.logger import logger
 from alasio.testing.filesystem import fs  # noqa: F401
 
+pytestmark = [
+    pytest.mark.parallel,
+]
+
 CONFIG_NAME = 'test_config'
 COPY_NAME = f'{CONFIG_NAME}_copy'
 MOD_NAME = 'example_mod'

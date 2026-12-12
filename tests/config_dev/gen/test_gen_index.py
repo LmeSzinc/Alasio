@@ -82,6 +82,10 @@ class TestMigrateIndex:
     migrate.index.json is built from `_migrate` and validated before any write.
     """
 
+    pytestmark = [
+        pytest.mark.parallel,
+    ]
+
     @staticmethod
     def build(fs):
         """A mod with one task and one group, the migration folder left to the test"""

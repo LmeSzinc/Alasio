@@ -12,6 +12,8 @@ Next to it the generator writes ``mod_entry.py``, the one place the code of
 the mod creates its entry: every module of the mod imports MOD_ENTRY from it
 instead of computing the root from its own depth.
 """
+import pytest
+
 from alasio.config.entry.mod_entry import MOD_CONFIG, ModEntry, ModEntryModel
 from alasio.config_dev.gen import gen_mod_entry
 from alasio.config_dev.gen.gen_mod_entry import GenModEntry
@@ -165,6 +167,10 @@ class TestConfigVersions:
     """
     The generator writes the targets of the migration chains into the declaration.
     """
+
+    pytestmark = [
+        pytest.mark.parallel,
+    ]
 
     def test_the_chain_of_the_mod_is_written(self, fs):
         """The target of the mod is the highest version file of its migration folder."""

@@ -16,6 +16,10 @@ from alasio.config_dev.migrate.discover import MIGRATE_FOLDER, discover_versions
 from alasio.ext import env
 from alasio.testing.filesystem import fs  # noqa: F401
 
+pytestmark = [
+    pytest.mark.parallel,
+]
+
 # The mod of the repository, whose declaration is generated
 EXAMPLE_MOD = 'ExampleMod'
 

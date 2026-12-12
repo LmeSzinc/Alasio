@@ -24,6 +24,10 @@ from alasio.config.entry.mod_entry import ModEntry, ModEntryModel
 from alasio.ext import env
 from alasio.ext.path import PathStr
 
+pytestmark = [
+    pytest.mark.parallel,
+]
+
 VERSION_FILE = '_migrate/v1.py'
 MODULE_NAME = 'module.config._migrate.v1'
 MOD_ROOT = os.path.abspath('ExampleMod')
@@ -71,6 +75,22 @@ def restore_role():
     role = env.PROCESS_ROLE
     yield
     env.PROCESS_ROLE = role
+
+
+@pytest.fixture(autouse=True)
+def no_side_effect_of_the_import(monkeypatch):
+    """
+    Keep the package import of the mod inside this test.
+
+    Restores the project root the package of the mod points at the mod, and
+    keeps the interpreter from writing a bytecode cache next to the shipped
+    files: the tree is shared with the test files that run in parallel.
+
+    Args:
+        monkeypatch (MonkeyPatch): The test fixture
+    """
+    monkeypatch.setattr(sys, 'dont_write_bytecode', True)
+    monkeypatch.setattr(env, 'PROJECT_ROOT', env.PROJECT_ROOT)
 
 
 class TestWorkerRole:

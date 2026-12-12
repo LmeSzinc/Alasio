@@ -29,6 +29,10 @@ from tests.config.migrate.helpers import (
     write_version
 )
 
+pytestmark = [
+    pytest.mark.parallel,
+]
+
 
 @pytest.fixture(autouse=True)
 def no_alasio_chain(monkeypatch, mod):

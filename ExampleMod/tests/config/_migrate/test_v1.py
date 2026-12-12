@@ -7,6 +7,10 @@ that was never upgraded: the rows a v1 user has are the rows of v0.
 """
 import pytest
 
+pytestmark = [
+    pytest.mark.parallel,
+]
+
 
 class TestEmotionMode:
     @pytest.mark.parametrize('seed, expected', [

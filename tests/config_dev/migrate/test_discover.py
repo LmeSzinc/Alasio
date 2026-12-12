@@ -6,6 +6,10 @@ from alasio.config_dev.parse.base import DefinitionError
 from alasio.ext.path import PathStr
 from alasio.testing.filesystem import fs  # noqa: F401
 
+pytestmark = [
+    pytest.mark.parallel,
+]
+
 
 @pytest.fixture
 def folder(fs):

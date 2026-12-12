@@ -1,3 +1,5 @@
+import sys
+
 import pytest
 
 from alasio.config.entry.mod import Mod
@@ -8,6 +10,19 @@ from alasio.logger import logger
 from tests.config.migrate.helpers import EXAMPLE_MOD
 
 MEMORY = ':memory:'
+
+
+@pytest.fixture(autouse=True)
+def no_bytecode_of_the_mod(monkeypatch):
+    """
+    Keep the shipped mod read only while a test loads its files.
+
+    The chain loads the version files and the models of ``ExampleMod``, and the
+    interpreter would drop a bytecode cache next to every one of them. The tree
+    is shared with the files that run in parallel, one of which snapshots it, so
+    the cache is off for the tests of this folder.
+    """
+    monkeypatch.setattr(sys, 'dont_write_bytecode', True)
 
 
 @pytest.fixture(autouse=True)

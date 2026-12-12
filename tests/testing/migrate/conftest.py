@@ -5,6 +5,8 @@ The mod under test is the shipped ExampleMod, the same mod the tests of the
 executor use: its version files, its index and its models are the ones it
 ships, so a test states old user data in the keys the mod really has.
 """
+import sys
+
 import pytest
 
 from alasio.config.entry.mod import Mod
@@ -16,6 +18,18 @@ from alasio.testing.migrate import Migrate
 from tests.config.migrate.helpers import EXAMPLE_MOD
 
 MEMORY = ':memory:'
+
+
+@pytest.fixture(autouse=True)
+def no_bytecode_of_the_mod(monkeypatch):
+    """
+    Keep the shipped mod read only while a test loads its files.
+
+    The tool runs the real chain, so the interpreter would drop a bytecode cache
+    next to the version files and the models of ``ExampleMod``. The tree is
+    shared with the test files that run in parallel, one of which snapshots it.
+    """
+    monkeypatch.setattr(sys, 'dont_write_bytecode', True)
 
 
 @pytest.fixture(autouse=True)

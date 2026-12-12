@@ -14,6 +14,10 @@ from alasio.config_dev.parse.base import DefinitionError
 from alasio.ext.file.jsonfile import json_dumps_custom_indent
 from alasio.testing.filesystem import fs  # noqa: F401
 
+pytestmark = [
+    pytest.mark.parallel,
+]
+
 NAV = """\
 Campaign:
   args:

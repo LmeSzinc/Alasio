@@ -7,6 +7,10 @@ has are the rows v3 receives.
 """
 import pytest
 
+pytestmark = [
+    pytest.mark.parallel,
+]
+
 
 class TestSubmarineDistance:
     @pytest.mark.parametrize('distance, expected', [

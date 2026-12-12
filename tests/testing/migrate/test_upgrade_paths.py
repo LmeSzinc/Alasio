@@ -14,6 +14,10 @@ import pytest
 from alasio.testing.migrate import MigrateFailure
 from tests.config.migrate.helpers import step, use_chain
 
+pytestmark = [
+    pytest.mark.parallel,
+]
+
 EMOTION = {'Main_Emotion': ('Main', 'Emotion')}
 STOP = {'Main_StopCondition': ('Main', 'StopCondition')}
 
