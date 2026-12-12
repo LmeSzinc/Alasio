@@ -20,7 +20,7 @@ import pytest
 
 from alasio.config.migrate.runner import migrate_config
 from alasio.config.table.config import AlasioConfigTable
-from alasio.config.table.key import ConfigVersion
+from alasio.config.table.key import AlasioKeyTable, ConfigVersion
 from alasio.db.table import AlasioTable
 from alasio.logger import logger
 from tests.config.migrate.helpers import (
@@ -1143,6 +1143,91 @@ class TestTransaction:
         migrate(mod)
 
         assert events == ['v1.py', 'lock']
+
+    def test_a_version_advanced_before_the_lock_is_not_run_again(self, monkeypatch, mod):
+        """
+        Another session advanced the record after the preflight.
+
+        The chain prepared for the preflight still holds v1, which that session
+        already ran, so it is rebuilt from the version the lock reads: v1 runs
+        once, by the other session, and its rows are not touched here.
+        """
+        write_mod()
+        write_version(1)
+        write_row('Main', 'Emotion', {'Mode': 'ignore'})
+        write_row('Main', 'Submarine', {'Fleet': 2})
+        events = []
+        use_chain(monkeypatch, mod, {
+            1: step('migrate_one', {'Main_Emotion': ('Main', 'Emotion')},
+                    "events.append('v1')", "Main_Emotion['Mode'] = 'calculate_ignore'"),
+            2: step('migrate_two', {'Main_Submarine': ('Main', 'Submarine')},
+                    "events.append('v2')", "Main_Submarine['Mode'] = 'hunt_only'"),
+        }, context={'events': events})
+
+        original = AlasioKeyTable.config_version_get
+        reads = []
+
+        def spy(self, _cursor_=None):
+            reads.append(1)
+            if len(reads) == 1:
+                # the preflight reads the record before the other session commits v1
+                return ConfigVersion(mod=MOD_NAME, version=0, alasio_version=0)
+            return original(self, _cursor_=_cursor_)
+
+        monkeypatch.setattr(AlasioKeyTable, 'config_version_get', spy)
+
+        with logger.mock_capture_writer() as capture:
+            result = migrate(mod)
+
+        assert capture.concat() == """\
+INFO | [ConfigMigration] ":memory:" example_mod v2 migrate_two: add Main.Submarine.Mode='hunt_only'
+INFO | [ConfigMigration] ":memory:" example_mod v1 -> v2
+"""
+        assert events == ['v2']
+        assert result.status == 'migrated'
+        assert result.from_version == 1
+        assert result.versions == (2,)
+        # v1 belongs to the other session, its row is left as that session wrote it
+        assert row_value('Main', 'Emotion') == {'Mode': 'ignore'}
+        assert row_value('Main', 'Submarine') == {'Fleet': 2, 'Mode': 'hunt_only'}
+        assert read_version() == ConfigVersion(mod=MOD_NAME, version=2, alasio_version=0)
+
+    def test_a_version_restored_before_the_lock_brings_the_versions_after_it(self, monkeypatch, mod):
+        """
+        The record moved back after the preflight.
+
+        The chain prepared for the preflight starts after version 2 and holds v3
+        only, so it lacks v2. Rebuilding it from the version the lock reads is the
+        only way v2 still runs before the record is stamped at 3.
+        """
+        write_mod()
+        write_version(1)
+        write_row('Main', 'Emotion', {'Mode': 'ignore'})
+        events = []
+        use_chain(monkeypatch, mod, {
+            1: step('migrate_one', {'Main_Emotion': ('Main', 'Emotion')}, "events.append('v1')"),
+            2: step('migrate_two', {'Main_Emotion': ('Main', 'Emotion')}, "events.append('v2')"),
+            3: step('migrate_three', {'Main_Emotion': ('Main', 'Emotion')}, "events.append('v3')"),
+        }, context={'events': events})
+
+        original = AlasioKeyTable.config_version_get
+        reads = []
+
+        def spy(self, _cursor_=None):
+            reads.append(1)
+            if len(reads) == 1:
+                # the preflight reads a record a restore has just moved back to 1
+                return ConfigVersion(mod=MOD_NAME, version=2, alasio_version=0)
+            return original(self, _cursor_=_cursor_)
+
+        monkeypatch.setattr(AlasioKeyTable, 'config_version_get', spy)
+
+        result = migrate(mod)
+
+        assert events == ['v2', 'v3']
+        assert result.from_version == 1
+        assert result.versions == (2, 3)
+        assert read_version() == ConfigVersion(mod=MOD_NAME, version=3, alasio_version=0)
 
     def test_every_declared_row_is_read_in_one_query(self, monkeypatch, mod):
         write_mod()

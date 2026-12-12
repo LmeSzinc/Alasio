@@ -63,7 +63,9 @@ class ConfigMigrator:
 
     1. before the lock, the migration scripts of both chains and the validation
        model of every group they declare are loaded, so nothing but in-memory
-       work happens under the lock;
+       work happens under the lock. A record another session advanced between
+       this step and the lock is detected under the lock, and only then are the
+       chains loaded again, from the version the lock reads;
     2. the lock is taken with ``BEGIN EXCLUSIVE``, so a reader waits instead of
        reading rows the chain is about to replace;
     3. every row the scripts declare is read in one query and decoded into a
@@ -123,6 +125,12 @@ class ConfigMigrator:
         a version file and writes no log; a config without a record counts as one
         of this mod at version 0 of both chains, so its first pass runs them all.
 
+        The version record is read twice: before the lock, and again under it,
+        because another session may have advanced the record in between. The
+        versions are loaded once for the state of the preflight, and loaded again
+        only when the record changed, so a version that session already ran is
+        not run a second time here.
+
         Nothing about a chain is fatal: a version that cannot run is skipped and
         the chain is stamped at the highest version that did run. The mod chain
         waits for the chain of alasio to reach its target, because the mod
@@ -157,18 +165,24 @@ class ConfigMigrator:
         # filter it again.
         applied = state.applied
         alasio_applied = state.alasio_applied
-        alasio_chain = self.chain(self.alasio, self.alasio_migrate_index_data, alasio_applied, alasio_target)
-        chain = self.chain(self.mod, self.migrate_index_data, applied, target)
-        keys = self._keys(alasio_chain, chain)
-        models = self._models(keys)
+        alasio_chain, chain, keys, models = self._prepare(applied, alasio_applied, target, alasio_target)
 
         try:
             with self.table.exclusive_transaction() as c:
                 state = self._read_state(target, alasio_target, started, _cursor_=c)
                 if isinstance(state, ConfigMigrationResult):
                     return state
-                applied = state.applied
-                alasio_applied = state.alasio_applied
+                if state.applied != applied or state.alasio_applied != alasio_applied:
+                    # Another session advanced the record between the preflight
+                    # and the lock: the chains prepared for the older state still
+                    # hold the versions that session has already run, so they are
+                    # rebuilt from the version the lock reads. This is the only
+                    # path that loads a version file or a model under the lock,
+                    # and it only runs when the record moved.
+                    applied = state.applied
+                    alasio_applied = state.alasio_applied
+                    alasio_chain, chain, keys, models = self._prepare(
+                        applied, alasio_applied, target, alasio_target)
 
                 rows, values = self._read_rows(keys, _cursor_=c)
                 ran_alasio = []
@@ -313,6 +327,26 @@ class ConfigMigrator:
             int: Highest version of the chain of alasio, 0 without a version file
         """
         return self.mod.alasio_config_version
+
+    def _prepare(self, applied, alasio_applied, target, alasio_target):
+        """
+        Load the versions to run, the rows they declare and the models of them.
+
+        Args:
+            applied (int): Version of the mod chain the config is at
+            alasio_applied (int): Version of the alasio chain the config is at
+            target (int): Version the chain of the mod must reach
+            alasio_target (int): Version the chain of alasio must reach
+
+        Returns:
+            tuple: The chain of alasio, the chain of the mod, the storage keys
+                and the model of every key, see chain(), _keys() and _models()
+        """
+        alasio_chain = self.chain(self.alasio, self.alasio_migrate_index_data, alasio_applied, alasio_target)
+        chain = self.chain(self.mod, self.migrate_index_data, applied, target)
+        keys = self._keys(alasio_chain, chain)
+        models = self._models(keys)
+        return alasio_chain, chain, keys, models
 
     def chain(self, mod, index, applied, target):
         """
