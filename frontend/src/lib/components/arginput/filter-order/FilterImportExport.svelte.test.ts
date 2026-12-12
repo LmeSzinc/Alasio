@@ -93,6 +93,48 @@ function notice(): string {
   return el?.textContent?.trim() ?? "";
 }
 
+/** The trigger of the export format select, and the label it shows */
+function formatTrigger(): HTMLButtonElement {
+  const el = document.querySelector<HTMLButtonElement>('[data-slot="filter-import-export-format"]');
+  expect(el, "no export format select").not.toBeNull();
+  return el!;
+}
+
+function formatLabel(): string {
+  const el = formatTrigger().querySelector<HTMLElement>('[data-slot="filter-import-export-format-value"]');
+  return el?.textContent?.trim() ?? "";
+}
+
+/**
+ * Wait for a popup to settle
+ *
+ * jsdom runs no CSS animations, but the floating layer of bits-ui still mounts
+ * over more than one tick. A real timer is used instead of requestAnimationFrame:
+ * the describes above swap in fake timers, and a frame that a fake clock owns
+ * would never fire here.
+ */
+async function settle() {
+  for (let i = 0; i < 2; i++) {
+    await flushEffects();
+    await new Promise((resolve) => setTimeout(resolve, 16));
+  }
+  await flushEffects();
+}
+
+/** Pick a format from the select popup, as a pointer would */
+async function chooseFormat(label: string) {
+  formatTrigger().click();
+  await settle();
+  const item = [...document.querySelectorAll<HTMLElement>('[data-slot="select-item"]')].find(
+    (el) => el.textContent?.trim() === label,
+  );
+  expect(item, `no format option "${label}" in the popup`).toBeDefined();
+  // bits-ui commits an item on pointerup, a click alone does not select it
+  item!.dispatchEvent(new Event("pointerdown", { bubbles: true, cancelable: true }));
+  item!.dispatchEvent(new Event("pointerup", { bubbles: true }));
+  await settle();
+}
+
 /** Type into the textarea the way a keystroke would */
 async function type(value: string) {
   const area = textarea();
@@ -120,7 +162,9 @@ afterEach(async () => {
 describe("TestFilterImportExportOpen", () => {
   it("shows the draft as text and summarises it at once", async () => {
     await mountPage(["Fleet-1", "Fleet-2"]);
-    expect(textarea().value).toBe("Fleet-1 > Fleet-2");
+    // The default format is one item per line, every line after the first
+    // prefixed with the separator
+    expect(textarea().value).toBe("Fleet-1\n> Fleet-2");
     // The initial summary does not wait for the debounce
     expect(summary()).toBe(t.Input.FilterOrderImportSummary({ count: 2 }));
     expect(summaryBox().textContent).toContain(t.Input.FilterOrderImportAllValid());
@@ -512,7 +556,7 @@ describe("TestFilterImportExportActions", () => {
 
     expect(toast.info).toHaveBeenCalledWith(t.Input.FilterOrderPasteFailed(), { duration: 4000 });
     expect(document.activeElement).toBe(textarea());
-    expect(textarea().value).toBe(formatFilterText(["Fleet-1"]));
+    expect(textarea().value).toBe(formatFilterText(["Fleet-1"], "lines"));
   });
 
   it("returns to the order view without importing an untouched text", async () => {
@@ -558,5 +602,76 @@ describe("TestFilterImportExportActions", () => {
 
     expect(onBack).toHaveBeenCalled();
     expect(onImport).not.toHaveBeenCalled();
+  });
+});
+
+describe("TestFilterImportExportFormat", () => {
+  it("opens in the line format, whose label the select shows", async () => {
+    await mountPage(["Fleet-1", "Fleet-2", "Submarine"]);
+
+    expect(textarea().value).toBe("Fleet-1\n> Fleet-2\n> Submarine");
+    expect(formatLabel()).toBe(t.Input.FilterOrderFormatLines());
+    expect(formatTrigger().getAttribute("aria-label")).toBe(t.Input.FilterOrderFormat());
+  });
+
+  it("sits at the right edge of the button row, in a fixed width", async () => {
+    await mountPage(["Fleet-1"]);
+
+    // The wrapper, not the trigger, carries the push: the margin on the select
+    // root would land on an element that renders nothing
+    const wrapper = formatTrigger().parentElement!;
+    expect(wrapper.className).toContain("ml-auto");
+    // Still on the same row as the copy / paste buttons
+    expect(wrapper.parentElement!.querySelector('[data-slot="filter-import-export-copy"]')).not.toBeNull();
+    expect(wrapper.parentElement!.querySelector('[data-slot="filter-import-export-paste"]')).not.toBeNull();
+    // The labels of the two formats differ in length, the trigger keeps its
+    // width whatever label it shows
+    expect(formatTrigger().className).toContain("w-32");
+  });
+
+  it("writes the compact form on one line and keeps the items", async () => {
+    copyMock.mockResolvedValue(true);
+    await mountPage(["Fleet-1", "Fleet-2"]);
+
+    await chooseFormat(t.Input.FilterOrderFormatCompact());
+
+    expect(formatLabel()).toBe(t.Input.FilterOrderFormatCompact());
+    expect(textarea().value).toBe("Fleet-1 > Fleet-2");
+    expect(summary()).toBe(t.Input.FilterOrderImportSummary({ count: 2 }));
+
+    // Copy exports the text on screen, whatever format it is in
+    slot("filter-import-export-copy").click();
+    await flushEffects();
+    expect(copyMock).toHaveBeenCalledWith("Fleet-1 > Fleet-2");
+  });
+
+  it("switches back to one item per line", async () => {
+    await mountPage(["Fleet-1", "Fleet-2"]);
+
+    await chooseFormat(t.Input.FilterOrderFormatCompact());
+    await chooseFormat(t.Input.FilterOrderFormatLines());
+
+    expect(formatLabel()).toBe(t.Input.FilterOrderFormatLines());
+    expect(textarea().value).toBe("Fleet-1\n> Fleet-2");
+  });
+
+  it("keeps a text typed just before the switch, flushing the debounce", async () => {
+    await mountPage(["Fleet-1"]);
+
+    // No timer advanced: the switch lands inside the debounce window
+    await type("Fleet-1 > Fleet-2 > Fleet-3");
+    await chooseFormat(t.Input.FilterOrderFormatCompact());
+
+    expect(textarea().value).toBe("Fleet-1 > Fleet-2 > Fleet-3");
+    expect(summary()).toBe(t.Input.FilterOrderImportSummary({ count: 3 }));
+  });
+
+  it("keeps an empty draft empty in both formats", async () => {
+    await mountPage([]);
+
+    await chooseFormat(t.Input.FilterOrderFormatCompact());
+    expect(textarea().value).toBe("");
+    await chooseFormat(t.Input.FilterOrderFormatLines());
+    expect(textarea().value).toBe("");
   });
 });

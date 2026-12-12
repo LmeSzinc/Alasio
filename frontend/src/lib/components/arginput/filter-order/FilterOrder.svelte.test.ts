@@ -2005,7 +2005,9 @@ describe("TestFilterImportExportPage", () => {
     const { target, handleEdit } = await mountArg(makeArg());
     await openImportExport(target);
 
-    expect(importExportTextarea().value).toBe("Fleet-1 > Fleet-2 > Submarine");
+    // The page opens in the line format: one item per line, the following
+    // lines prefixed with the separator
+    expect(importExportTextarea().value).toBe("Fleet-1\n> Fleet-2\n> Submarine");
     // The text page has its own footer: the save of the order view is not reachable
     const labels = [...dialog()!.querySelectorAll("button")].map((el) => buttonLabel(el));
     expect(labels).toContain(t.Input.FilterOrderConfirmImport());

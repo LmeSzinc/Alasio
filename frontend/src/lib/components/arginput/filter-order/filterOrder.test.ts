@@ -521,14 +521,32 @@ describe("TestSetRegexLevel", () => {
 
 describe("TestFormatFilterText", () => {
   it.each([
-    { items: [] as string[], expected: "" },
-    { items: ["a"], expected: "a" },
-    { items: ["a", "b"], expected: "a > b" },
-    { items: ["Fleet-1", "Fleet-2", "Submarine"], expected: "Fleet-1 > Fleet-2 > Submarine" },
-    { items: ["PlateT4-gun", "BookT3-red", "Chip"], expected: "PlateT4-gun > BookT3-red > Chip" },
-    { items: ["UrgentCube-1:30", "shortest"], expected: "UrgentCube-1:30 > shortest" },
-  ])("writes $expected", ({ items, expected }) => {
-    expect(formatFilterText(items)).toBe(expected);
+    { items: [] as string[], format: "lines" as const, expected: "" },
+    { items: [] as string[], format: "compact" as const, expected: "" },
+    { items: ["a"], format: "lines" as const, expected: "a" },
+    { items: ["a"], format: "compact" as const, expected: "a" },
+    // One item per line, every line after the first opens with the separator
+    { items: ["a", "b"], format: "lines" as const, expected: "a\n> b" },
+    {
+      items: ["Fleet-1", "Fleet-2", "Submarine"],
+      format: "lines" as const,
+      expected: "Fleet-1\n> Fleet-2\n> Submarine",
+    },
+    // The compact form joins everything on one line
+    { items: ["a", "b"], format: "compact" as const, expected: "a > b" },
+    {
+      items: ["Fleet-1", "Fleet-2", "Submarine"],
+      format: "compact" as const,
+      expected: "Fleet-1 > Fleet-2 > Submarine",
+    },
+    {
+      items: ["PlateT4-gun", "BookT3-red", "Chip"],
+      format: "compact" as const,
+      expected: "PlateT4-gun > BookT3-red > Chip",
+    },
+    { items: ["UrgentCube-1:30", "shortest"], format: "compact" as const, expected: "UrgentCube-1:30 > shortest" },
+  ])("writes $expected for $format", ({ items, format, expected }) => {
+    expect(formatFilterText(items, format)).toBe(expected);
   });
 });
 
@@ -594,7 +612,9 @@ describe("TestParseFilterText", () => {
 
   it("round trips a value without look-alike characters", () => {
     const items = ["Fleet-1", "Fleet-2", "Submarine"];
-    expect(parseFilterText(formatFilterText(items))).toEqual(items);
-    expect(parseFilterText(formatFilterText([]))).toEqual([]);
+    for (const format of ["lines", "compact"] as const) {
+      expect(parseFilterText(formatFilterText(items, format))).toEqual(items);
+      expect(parseFilterText(formatFilterText([], format))).toEqual([]);
+    }
   });
 });

@@ -244,6 +244,27 @@
     "zh-TW": "貼上",
     "es-ES": "Pegar"
   },
+  "FilterOrderFormat": {
+    "en-US": "Export format",
+    "zh-CN": "导出格式",
+    "ja-JP": "エクスポート形式",
+    "zh-TW": "匯出格式",
+    "es-ES": "Formato de exportación"
+  },
+  "FilterOrderFormatLines": {
+    "en-US": "One per line",
+    "zh-CN": "换行模式",
+    "ja-JP": "1行に1項目",
+    "zh-TW": "換行模式",
+    "es-ES": "Uno por línea"
+  },
+  "FilterOrderFormatCompact": {
+    "en-US": "Compact",
+    "zh-CN": "紧凑模式",
+    "ja-JP": "コンパクト",
+    "zh-TW": "緊湊模式",
+    "es-ES": "Compacto"
+  },
   "FilterOrderImportExportTitle": {
     "en-US": "Import / Export",
     "zh-CN": "导入 / 导出",

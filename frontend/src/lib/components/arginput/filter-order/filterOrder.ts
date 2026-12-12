@@ -504,6 +504,23 @@ export function regexOutOfTable(levels: readonly RegexLevel[], values: RegexValu
 export const TEXT_SEPARATOR = " > ";
 
 /**
+ * The text formats of the import / export page
+ *
+ * Both read back with parseFilterText(), so the text of one format can be
+ * pasted into the page whatever format it shows.
+ *
+ * - lines: one item per line, every line after the first starts with "> "
+ * - compact: every item on one line, joined by " > "
+ */
+export type FilterTextFormat = "lines" | "compact";
+
+/** The format the import / export page opens with */
+export const DEFAULT_FILTER_TEXT_FORMAT: FilterTextFormat = "lines";
+
+/** The prefix of an item in the "lines" format, on every line but the first */
+export const LINE_PREFIX = "> ";
+
+/**
  * The look-alike characters, folded to ">" before the split
  *
  * Every character a human eye reads as `>`: the fullwidth and small forms, the
@@ -532,10 +549,15 @@ const INVISIBLE = /[\u00AD\u180E\u200B-\u200F\u2060-\u2064\uFE00-\uFE0F\uFEFF]/g
  * quotes. The order is the value order, nothing is sorted.
  *
  * @param items The items of the value
- * @returns The raw items joined by " > "
+ * @param format The text format, one item per line or the compact form
+ * @returns The raw items in that format
  */
-export function formatFilterText(items: readonly any[]): string {
-  return items.map(String).join(TEXT_SEPARATOR);
+export function formatFilterText(items: readonly any[], format: FilterTextFormat): string {
+  const list = items.map(String);
+  if (format === "lines") {
+    return list.map((item, index) => (index === 0 ? item : `${LINE_PREFIX}${item}`)).join("\n");
+  }
+  return list.join(TEXT_SEPARATOR);
 }
 
 /**

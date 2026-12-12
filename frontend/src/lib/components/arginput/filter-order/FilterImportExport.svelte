@@ -5,21 +5,32 @@
   import Copy from "@lucide/svelte/icons/copy";
   import TriangleAlert from "@lucide/svelte/icons/triangle-alert";
   import { Button } from "$lib/components/ui/button";
+  import * as Select from "$lib/components/ui/select";
   import { Textarea } from "$lib/components/ui/textarea";
   import * as Tooltip from "$lib/components/ui/tooltip";
   import { t } from "$lib/i18n";
   import { cn } from "$lib/utils";
   import { MARK_TONE } from "./FilterItemMarks.svelte";
   import { copyText, readText } from "./clipboard";
-  import { duplicateIndexes, formatFilterText, formatTokenList, parseFilterText } from "./filterOrder";
+  import {
+    DEFAULT_FILTER_TEXT_FORMAT,
+    type FilterTextFormat,
+    duplicateIndexes,
+    formatFilterText,
+    formatTokenList,
+    parseFilterText,
+  } from "./filterOrder";
 
   /**
    * The import / export page of the ordered filter editors
    *
-   * It shows the draft of its editor as text: the items are the raw stored
-   * values joined by " > ", the same form the yaml default value is written in.
-   * Copy exports, paste or typing imports; nothing is committed until the user
-   * presses confirm, which returns to the order view with the parsed items.
+   * It shows the draft of its editor as text, in the format picked at the
+   * right of the buttons: one item per line (every line after the first
+   * prefixed with "> ", the block form the yaml default value is written in),
+   * or the compact form with every item joined by " > ". Copy exports the
+   * text on screen, paste and typing import either form; nothing is committed
+   * until the user presses confirm, which returns to the order view with the
+   * parsed items.
    *
    * The summary under the text is one fixed line: the textarea fills the dialog,
    * so a summary that grew with the error count would shrink it and reflow the
@@ -56,7 +67,15 @@
   // once here and never followed: an external change must not overwrite the text
   // the user is typing.
   // svelte-ignore state_referenced_locally
-  let text = $state(formatFilterText(value));
+  let text = $state(formatFilterText(value, DEFAULT_FILTER_TEXT_FORMAT));
+
+  /**
+   * The format the text is written in, one item per line by default
+   *
+   * A view of the page, not a value of the editor: switching it rewrites the
+   * text and keeps the items, so copy exports exactly what is on screen.
+   */
+  let format = $state<FilterTextFormat>(DEFAULT_FILTER_TEXT_FORMAT);
   let textarea = $state<HTMLTextAreaElement | null>(null);
 
   /** The parsed snapshot that drives the summary, refreshed by the debounce */
@@ -80,6 +99,20 @@
     clearTimeout(timer);
     timer = undefined;
     return parseFilterText(text);
+  }
+
+  /**
+   * Write the text in another format, the items themselves do not change
+   *
+   * The debounce is flushed first, so a keystroke typed just before the switch
+   * is kept instead of being lost with the pending timer.
+   */
+  function changeFormat(next: FilterTextFormat) {
+    if (next === format) return;
+    format = next;
+    const current = parseNow();
+    items = current;
+    text = formatFilterText(current, next);
   }
 
   /**
@@ -238,6 +271,40 @@
           {notice}
         </span>
       {/if}
+      <!-- The format select is pushed to the right edge of the row: it chooses
+           how the text below is written, so copy exports what is on screen.
+           The wrapper carries the margin, the root of the select renders no
+           element of its own. The trigger has a fixed width: the labels of the
+           formats differ in length by language, and the row must not reflow
+           when the user switches between them -->
+      <div class="ml-auto flex items-center">
+        <Select.Root
+          type="single"
+          value={format}
+          onValueChange={(next) => {
+            if (next === "lines" || next === "compact") changeFormat(next);
+          }}
+        >
+          <Select.Trigger
+            size="sm"
+            class="h-7! w-32 gap-1 px-2 text-xs"
+            aria-label={t.Input.FilterOrderFormat()}
+            data-slot="filter-import-export-format"
+          >
+            <span class="min-w-0 truncate" data-slot="filter-import-export-format-value">
+              {format === "lines" ? t.Input.FilterOrderFormatLines() : t.Input.FilterOrderFormatCompact()}
+            </span>
+          </Select.Trigger>
+          <Select.Content>
+            <Select.Item value="lines" label={t.Input.FilterOrderFormatLines()}>
+              {t.Input.FilterOrderFormatLines()}
+            </Select.Item>
+            <Select.Item value="compact" label={t.Input.FilterOrderFormatCompact()}>
+              {t.Input.FilterOrderFormatCompact()}
+            </Select.Item>
+          </Select.Content>
+        </Select.Root>
+      </div>
     </div>
   </div>
 
