@@ -55,7 +55,8 @@ class TestAlasioChain:
         assert events == ['alasio', 'mod']
         # one transaction of the config covers both chains
         assert locks == ['config']
-        assert result.versions == (1,)
+        assert result.version.runs == (1,)
+        assert result.alasio_version.runs == (1,)
         assert read_version() == ConfigVersion(mod=MOD_NAME, version=1, alasio_version=1)
 
     def test_both_chains_write_their_own_rows(self, monkeypatch, mod):
@@ -84,9 +85,12 @@ INFO | [ConfigMigration] ":memory:" alasio v0 -> v1
 INFO | [ConfigMigration] ":memory:" example_mod v0 -> v1
 """
         assert result.status == 'migrated'
-        assert result.from_version == 0
-        assert result.to_version == 1
-        assert result.versions == (1,)
+        assert result.version.from_version == 0
+        assert result.version.to_version == 1
+        assert result.version.runs == (1,)
+        assert result.alasio_version.from_version == 0
+        assert result.alasio_version.to_version == 1
+        assert result.alasio_version.runs == (1,)
         assert result.rows_written == 2
         assert row_value('Main', 'Emotion') == {'Mode': 'calculate_ignore'}
         assert row_value('Main', 'Submarine') == {'Fleet': 2, 'Mode': 'hunt_only'}
@@ -136,9 +140,13 @@ INFO | [ConfigMigration] ":memory:" alasio v1 migrate_alasio: set Main.Emotion.M
 INFO | [ConfigMigration] ":memory:" alasio v0 -> v1
 """
         assert result.status == 'migrated'
-        assert result.from_version == 3
-        assert result.to_version == 3
-        assert result.versions == ()
+        assert result.version.from_version == 3
+        assert result.version.to_version == 3
+        assert result.version.runs == ()
+        # the chain of alasio still had work, and the result names it
+        assert result.alasio_version.from_version == 0
+        assert result.alasio_version.to_version == 1
+        assert result.alasio_version.runs == (1,)
         assert read_version() == ConfigVersion(mod=MOD_NAME, version=3, alasio_version=1)
 
     def test_a_mod_without_a_chain_runs_the_alasio_chain(self, monkeypatch, mod):
@@ -162,9 +170,12 @@ INFO | [ConfigMigration] ":memory:" alasio v1 migrate_alasio: set Main.Emotion.M
 INFO | [ConfigMigration] ":memory:" alasio v0 -> v1
 """
         assert result.status == 'migrated'
-        assert result.from_version == 0
-        assert result.to_version == 0
-        assert result.versions == ()
+        assert result.version.from_version == 0
+        assert result.version.to_version == 0
+        assert result.version.runs == ()
+        assert result.alasio_version.from_version == 0
+        assert result.alasio_version.to_version == 1
+        assert result.alasio_version.runs == (1,)
         assert row_value('Main', 'Emotion') == {'Mode': 'calculate_ignore'}
         # the record names the mod, which has no chain, at version 0
         assert read_version() == ConfigVersion(mod=MOD_NAME, version=0, alasio_version=1)
@@ -183,7 +194,11 @@ INFO | [ConfigMigration] ":memory:" alasio v0 -> v1
 
         result = migrate(mod, alasio)
 
-        assert result.from_version == 3
+        assert result.version.from_version == 3
+        assert result.version.to_version == 3
+        assert result.alasio_version.from_version == 0
+        assert result.alasio_version.to_version == 2
+        assert result.alasio_version.runs == (1, 2)
         assert read_version() == ConfigVersion(mod=MOD_NAME, version=3, alasio_version=2)
 
     def test_an_alasio_version_ahead_of_the_chain_is_refused(self, monkeypatch, mod):
@@ -204,6 +219,13 @@ WARNING | [ConfigMigration] ":memory:" is left as it is: {reason}
 """
         assert result.status == 'skipped'
         assert result.reason == reason
+        # the config was left as it is: both chains name the version they are at
+        assert result.version.from_version == 3
+        assert result.version.to_version == 3
+        assert result.version.runs == ()
+        assert result.alasio_version.from_version == 2
+        assert result.alasio_version.to_version == 2
+        assert result.alasio_version.runs == ()
         assert read_version() == ConfigVersion(mod=MOD_NAME, version=3, alasio_version=2)
 
     def test_a_failing_alasio_version_does_not_hold_the_mod_chain(self, monkeypatch, mod):
@@ -232,6 +254,11 @@ INFO | [ConfigMigration] ":memory:" example_mod v0 -> v1
 """
         assert events == ['mod']
         assert result.status == 'migrated'
+        assert result.version.runs == (1,)
+        # a version of alasio that failed is not in the runs of its chain
+        assert result.alasio_version.from_version == 0
+        assert result.alasio_version.to_version == 1
+        assert result.alasio_version.runs == ()
         assert read_version() == ConfigVersion(mod=MOD_NAME, version=1, alasio_version=1)
 
     def test_a_middle_alasio_version_that_fails_does_not_skip_the_next_one(self, monkeypatch, mod):
@@ -263,7 +290,10 @@ INFO | [ConfigMigration] ":memory:" alasio v0 -> v2
 INFO | [ConfigMigration] ":memory:" example_mod v0 -> v1
 """
         assert result.status == 'migrated'
-        assert result.versions == (1,)
+        assert result.version.runs == (1,)
+        assert result.alasio_version.from_version == 0
+        assert result.alasio_version.to_version == 2
+        assert result.alasio_version.runs == (2,)
         assert read_version() == ConfigVersion(mod=MOD_NAME, version=1, alasio_version=2)
         # a row v2 converted is written even though v1 failed
         assert row_value('Main', 'Submarine') == {'Fleet': 2, 'Mode': 'hunt_only'}
@@ -291,8 +321,11 @@ INFO | [ConfigMigration] ":memory:" example_mod v0 -> v1
         result = migrate(mod, alasio)
 
         assert result.status == 'migrated'
-        assert result.from_version == 3
-        assert result.to_version == 3
+        assert result.version.from_version == 3
+        assert result.version.to_version == 3
+        assert result.alasio_version.from_version == 0
+        assert result.alasio_version.to_version == 2
+        assert result.alasio_version.runs == (1,)
         # the record is at the target of alasio, so v2 is not run again
         assert read_version() == ConfigVersion(mod=MOD_NAME, version=3, alasio_version=2)
         assert row_value('Main', 'Emotion') == {'Mode': 'calculate_ignore'}

@@ -31,7 +31,7 @@ class TestSamePath:
         assert report.effective('Main', 'StopCondition')['OilLimit'] == 2000
         assert report.effective('Main', 'StopCondition')['RunCount'] == 3
         # one version per stage, then the whole chain once
-        assert [(stage.from_version, stage.to_version) for stage in report.stages] == [
+        assert [(stage.version.from_version, stage.version.to_version) for stage in report.stages] == [
             (0, 1), (1, 2), (0, 2)]
 
     def test_the_stepwise_pass_produces_the_seed_of_the_next_stage(

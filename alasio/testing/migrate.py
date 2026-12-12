@@ -936,12 +936,13 @@ class Migrate:
             raise MigrateFailure(observer.unstorable_message(), report)
 
         result = report.result
+        version = result.version
         expected = tuple(range(start + 1, target + 1))
-        if not allow_incomplete and (result.to_version != target or result.versions != expected):
-            ran = sorted(result.versions)
-            missing = [version for version in expected if version not in result.versions]
+        if not allow_incomplete and (version.to_version != target or version.runs != expected):
+            ran = sorted(version.runs)
+            missing = [entry for entry in expected if entry not in version.runs]
             raise MigrateFailure(
-                f'{self.mod.name}: the run ended at v{result.to_version} instead of v{target} '
+                f'{self.mod.name}: the run ended at v{version.to_version} instead of v{target} '
                 f'(the chain ran {ran} of {list(expected)}, missing {missing}): '
                 f'the version failed or could not load, the reason is in the log',
                 report)
@@ -954,11 +955,11 @@ class Migrate:
             raise MigrateFailure(
                 f'{self.mod.name}: the version record names mod "{report.record.mod}" instead',
                 report)
-        if report.record.version != result.to_version:
+        if report.record.version != version.to_version:
             raise MigrateFailure(
                 f'{self.mod.name}: the version record is at v{report.record.version} while the '
-                f'run ended at v{result.to_version}', report)
-        if result.to_version == target:
+                f'run ended at v{version.to_version}', report)
+        if version.to_version == target:
             target_alasio = self.mod.alasio_config_version
             if report.record.alasio_version != target_alasio:
                 raise MigrateFailure(

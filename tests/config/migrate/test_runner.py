@@ -60,9 +60,9 @@ INFO | [ConfigMigration] ":memory:" example_mod v3 migrate_main_enemy_priority: 
 INFO | [ConfigMigration] ":memory:" example_mod v0 -> v3
 """
         assert result.status == 'migrated'
-        assert result.from_version == 0
-        assert result.to_version == 3
-        assert result.versions == (1, 2, 3)
+        assert result.version.from_version == 0
+        assert result.version.to_version == 3
+        assert result.version.runs == (1, 2, 3)
         assert result.rows_written == 5
         assert row_value('Main', 'Emotion') == {'Mode': 'calculate_ignore'}
         assert row_value('OpsiGeneral', 'OpsiGeneral') == {'OilLimit': 500}
@@ -81,9 +81,9 @@ INFO | [ConfigMigration] ":memory:" example_mod v0 -> v3
 
         assert capture.concat() == ''
         assert result.status == 'up_to_date'
-        assert result.from_version == 3
-        assert result.to_version == 3
-        assert result.versions == ()
+        assert result.version.from_version == 3
+        assert result.version.to_version == 3
+        assert result.version.runs == ()
         assert result.rows_written == 0
 
     def test_a_config_without_a_chain_is_up_to_date(self, monkeypatch, mod):
@@ -96,7 +96,7 @@ INFO | [ConfigMigration] ":memory:" example_mod v0 -> v3
 
         assert capture.concat() == ''
         assert result.status == 'up_to_date'
-        assert result.to_version == 0
+        assert result.version.to_version == 0
         assert read_version() is None
 
     def test_only_the_versions_after_the_record_run(self, mod):
@@ -114,9 +114,9 @@ INFO | [ConfigMigration] ":memory:" example_mod v2 migrate_opsi_general: set Ops
 INFO | [ConfigMigration] ":memory:" example_mod v2 migrate_main_stop_condition: del Main.StopCondition.RunCount
 INFO | [ConfigMigration] ":memory:" example_mod v1 -> v3
 """
-        assert result.from_version == 1
-        assert result.to_version == 3
-        assert result.versions == (2, 3)
+        assert result.version.from_version == 1
+        assert result.version.to_version == 3
+        assert result.version.runs == (2, 3)
         assert row_value('OpsiGeneral', 'OpsiGeneral') == {'OilLimit': 500}
         assert row_value('Main', 'StopCondition') == {}
         # v1 did not run, so its setting is the one the user wrote
@@ -133,7 +133,7 @@ INFO | [ConfigMigration] ":memory:" example_mod v1 -> v3
         assert capture.concat() == """\
 INFO | [ConfigMigration] ":memory:" example_mod v0 -> v1
 """
-        assert result.versions == (1,)
+        assert result.version.runs == (1,)
         assert read_version().version == 1
 
 
@@ -159,8 +159,8 @@ class TestNoUpdate:
 
         assert capture.concat() == ''
         assert result.status == 'up_to_date'
-        assert result.from_version == 3
-        assert result.to_version == 3
+        assert result.version.from_version == 3
+        assert result.version.to_version == 3
 
     def test_a_config_ahead_of_the_chain_reads_no_index(self, monkeypatch, mod):
         write_version(4)
@@ -193,7 +193,7 @@ WARNING | [ConfigMigration] ":memory:" is left as it is: it belongs to mod "othe
         write_version(3)
         forbid_index(monkeypatch, mod)
 
-        assert migrate(mod).to_version == 3
+        assert migrate(mod).version.to_version == 3
 
     def test_a_config_that_needs_a_run_reads_the_index(self, monkeypatch, mod):
         """The counterpart: a run does read the chain it is about to execute"""
@@ -237,8 +237,8 @@ INFO | [ConfigMigration] ":memory:" example_mod v1 migrate_mode: set Main.Emotio
 INFO | [ConfigMigration] ":memory:" example_mod v3 migrate_oil: add Main.StopCondition.OilLimit=2000
 INFO | [ConfigMigration] ":memory:" example_mod v0 -> v3
 """
-        assert result.versions == (1, 3)
-        assert result.to_version == 3
+        assert result.version.runs == (1, 3)
+        assert result.version.to_version == 3
         assert row_value('Main', 'Emotion') == {'Mode': 'calculate_ignore'}
         assert row_value('Main', 'StopCondition') == {'OilLimit': 2000, 'RunCount': 5}
 
@@ -259,7 +259,7 @@ WARNING | Config migration v1 ("_migrate/v1.py") cannot load: ImportError: file 
 INFO | [ConfigMigration] ":memory:" example_mod v2 migrate_mode: set Main.Emotion.Mode='calculate_ignore'
 INFO | [ConfigMigration] ":memory:" example_mod v0 -> v2
 """
-        assert result.versions == (2,)
+        assert result.version.runs == (2,)
         assert row_value('Main', 'Emotion') == {'Mode': 'calculate_ignore'}
         assert read_version().version == 2
 
@@ -285,8 +285,8 @@ WARNING | Config migration v1 ("_migrate/v1.py") cannot load: ImportError: file 
 INFO | [ConfigMigration] ":memory:" example_mod v0 -> v1
 """
         assert result.status == 'migrated'
-        assert result.versions == ()
-        assert result.to_version == 1
+        assert result.version.runs == ()
+        assert result.version.to_version == 1
         assert read_version() == ConfigVersion(mod=MOD_NAME, version=1, alasio_version=0)
         assert row_value('Main', 'Emotion') == {'Mode': 'ignore'}
 
@@ -309,8 +309,8 @@ WARNING | Config migration v3 ("_migrate/v3.py") cannot load: ImportError: file 
 INFO | [ConfigMigration] ":memory:" example_mod v1 migrate_mode: set Main.Emotion.Mode='calculate_ignore'
 INFO | [ConfigMigration] ":memory:" example_mod v0 -> v3
 """
-        assert result.versions == (1,)
-        assert result.to_version == 3
+        assert result.version.runs == (1,)
+        assert result.version.to_version == 3
         assert read_version().version == 3
         assert row_value('Main', 'Emotion') == {'Mode': 'calculate_ignore'}
 
@@ -328,7 +328,7 @@ INFO | [ConfigMigration] ":memory:" example_mod v0 -> v3
 
         assert capture.concat() == ''
         assert result.status == 'up_to_date'
-        assert result.to_version == 0
+        assert result.version.to_version == 0
         assert read_version() is None
         assert row_value('Main', 'Emotion') == {'Mode': 'ignore'}
 
@@ -351,7 +351,7 @@ WARNING | Config migration index of "example_mod": invalid version "one", skippe
 INFO | [ConfigMigration] ":memory:" example_mod v1 migrate_mode: set Main.Emotion.Mode='calculate_ignore'
 INFO | [ConfigMigration] ":memory:" example_mod v0 -> v1
 """
-        assert result.versions == (1,)
+        assert result.version.runs == (1,)
         assert row_value('Main', 'Emotion') == {'Mode': 'calculate_ignore'}
 
     def test_a_duplicate_version_keeps_the_first_entry(self, monkeypatch, mod):
@@ -376,7 +376,7 @@ WARNING | Config migration index of "example_mod": duplicate version 1, skipped
 INFO | [ConfigMigration] ":memory:" example_mod v1 migrate_mode: set Main.Emotion.Mode='calculate_ignore'
 INFO | [ConfigMigration] ":memory:" example_mod v0 -> v1
 """
-        assert result.versions == (1,)
+        assert result.version.runs == (1,)
         assert row_value('Main', 'Emotion') == {'Mode': 'calculate_ignore'}
 
     def test_a_config_ahead_of_the_chain_is_left_alone(self, mod):
@@ -393,8 +393,8 @@ WARNING | [ConfigMigration] ":memory:" is left as it is: {reason}
 """
         assert result.status == 'skipped'
         assert result.reason == reason
-        assert result.from_version == 4
-        assert result.to_version == 4
+        assert result.version.from_version == 4
+        assert result.version.to_version == 4
         assert read_version() == ConfigVersion(mod=MOD_NAME, version=4, alasio_version=0)
         assert row_value('Main', 'Emotion') == {'Mode': 'ignore'}
 
@@ -642,7 +642,7 @@ INFO | [ConfigMigration] ":memory:" example_mod v0 -> v1
 """
         # the entry order of the index is the order of the functions
         assert events == ['emotion', 'submarine']
-        assert result.versions == (1,)
+        assert result.version.runs == (1,)
         assert result.rows_written == 2
         assert row_value('Main', 'Emotion') == {'Mode': 'calculate_ignore'}
         assert row_value('Main', 'Submarine') == {'Fleet': 2, 'Mode': 'hunt_only'}
@@ -873,8 +873,8 @@ WARNING | [ConfigMigration] ":memory:" example_mod v1: failed
 INFO | [ConfigMigration] ":memory:" example_mod v2 migrate_mode: set Main.Emotion.Mode='calculate_ignore'
 INFO | [ConfigMigration] ":memory:" example_mod v0 -> v2
 """
-        assert result.versions == (2,)
-        assert result.to_version == 2
+        assert result.version.runs == (2,)
+        assert result.version.to_version == 2
         assert row_value('Main', 'Emotion') == {'Mode': 'calculate_ignore'}
 
     def test_a_failing_version_does_not_hold_the_stamp_back(self, monkeypatch, mod):
@@ -901,8 +901,8 @@ INFO | [ConfigMigration] ":memory:" example_mod v2 migrate_two: add Main.StopCon
 WARNING | [ConfigMigration] ":memory:" example_mod v2: failed
 INFO | [ConfigMigration] ":memory:" example_mod v0 -> v2
 """
-        assert result.versions == (1,)
-        assert result.to_version == 2
+        assert result.version.runs == (1,)
+        assert result.version.to_version == 2
         assert read_version().version == 2
         # a version that fails hands its partial change on: the rows are written
         # once, at the end of the chain, and the failed version is not retried
@@ -924,7 +924,7 @@ WARNING | [ConfigMigration] ":memory:" example_mod v1: failed
 INFO | [ConfigMigration] ":memory:" example_mod v0 -> v1
 """
         assert result.status == 'migrated'
-        assert result.versions == ()
+        assert result.version.runs == ()
         assert read_version() == ConfigVersion(mod=MOD_NAME, version=1, alasio_version=0)
 
     def test_an_async_function_is_not_run(self, monkeypatch, mod):
@@ -978,7 +978,7 @@ class TestFailedVersion:
 
         assert events == ['v1', 'v2']
         assert first.status == 'migrated'
-        assert first.to_version == 2
+        assert first.version.to_version == 2
         assert second.status == 'up_to_date'
         assert capture.concat() == ''
         assert read_version() == ConfigVersion(mod=MOD_NAME, version=2, alasio_version=0)
@@ -1016,7 +1016,7 @@ INFO | [ConfigMigration] ":memory:" example_mod v2 migrate_two: add Main.Submari
 WARNING | Config data inconsistent at ":memory:" Main.Emotion: Object contains unknown field `RetireMode`
 INFO | [ConfigMigration] ":memory:" example_mod v0 -> v2
 """
-        assert result.to_version == 2
+        assert result.version.to_version == 2
         # the arg the model does not declare is gone, as a read of the row drops it
         assert row_value('Main', 'Emotion') == {}
         assert read_version() == ConfigVersion(mod=MOD_NAME, version=2, alasio_version=0)
@@ -1272,8 +1272,8 @@ INFO | [ConfigMigration] ":memory:" example_mod v1 -> v2
 """
         assert events == ['v2']
         assert result.status == 'migrated'
-        assert result.from_version == 1
-        assert result.versions == (2,)
+        assert result.version.from_version == 1
+        assert result.version.runs == (2,)
         # v1 belongs to the other session, its row is left as that session wrote it
         assert row_value('Main', 'Emotion') == {'Mode': 'ignore'}
         assert row_value('Main', 'Submarine') == {'Fleet': 2, 'Mode': 'hunt_only'}
@@ -1312,8 +1312,8 @@ INFO | [ConfigMigration] ":memory:" example_mod v1 -> v2
         result = migrate(mod)
 
         assert events == ['v2', 'v3']
-        assert result.from_version == 1
-        assert result.versions == (2, 3)
+        assert result.version.from_version == 1
+        assert result.version.runs == (2, 3)
         assert read_version() == ConfigVersion(mod=MOD_NAME, version=3, alasio_version=0)
 
     def test_every_declared_row_is_read_in_one_query(self, monkeypatch, mod):
@@ -1361,7 +1361,7 @@ INFO | [ConfigMigration] ":memory:" example_mod v1 -> v2
         result = migrate(mod)
 
         assert sizes == [100, 100, 100, 100, 100, 50]
-        assert result.versions == (1,)
+        assert result.version.runs == (1,)
         assert result.rows_written == 2
         assert row_value('Main', 'Group0') == {'Mode': 'ignore'}
         assert row_value('Main', 'Group549') == {'Mode': 'ignore'}
@@ -1423,7 +1423,7 @@ INFO | [ConfigMigration] ":memory:" example_mod v1 migrate: set Main.Emotion.Mod
 INFO | [ConfigMigration] ":memory:" example_mod v0 -> v3
 """
         assert result.status == 'migrated'
-        assert result.from_version == 0
+        assert result.version.from_version == 0
         assert row_value('Main', 'Emotion') == {'Mode': 'calculate_ignore'}
         assert read_version() == ConfigVersion(mod=MOD_NAME, version=3, alasio_version=0)
 
@@ -1500,7 +1500,7 @@ INFO | [ConfigMigration] ":memory:" example_mod v1 migrate: set Main.Emotion.Mod
 INFO | [ConfigMigration] ":memory:" example_mod v0 -> v3
 """
         assert result.status == 'migrated'
-        assert result.from_version == 0
+        assert result.version.from_version == 0
         # the record of the run names the mod the config already named
         assert read_version() == ConfigVersion(mod=MOD_NAME, version=3, alasio_version=0)
 
@@ -1564,7 +1564,7 @@ class TestMigrateConfig:
         result = migrate_config(mod, MEMORY)
 
         assert result.status == 'migrated'
-        assert result.versions == (1, 2, 3)
+        assert result.version.runs == (1, 2, 3)
         assert row_value('Main', 'Emotion') == {'Mode': 'calculate_ignore'}
 
     def test_a_raising_pass_is_reported_instead_of_raised(self, monkeypatch, mod):

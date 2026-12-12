@@ -40,7 +40,7 @@ INFO | [ConfigMigration] ":memory:" example_mod v3 migrate_main_enemy_priority: 
 INFO | [ConfigMigration] ":memory:" example_mod v0 -> v3
 """
         assert report.result.status == 'migrated'
-        assert report.result.versions == (1, 2, 3)
+        assert report.result.version.runs == (1, 2, 3)
         assert report.get_version() == 3
         assert report.get_alasio_version() == migrate.mod.alasio_config_version
         assert report.effective('Main', 'Emotion') == {'Mode': 'calculate_ignore'}
@@ -194,8 +194,8 @@ INFO | [ConfigMigration] ":memory:" example_mod v0 -> v3
         first = migrate.run()
         second = migrate.run()
 
-        assert first.result.versions == (1, 2, 3)
-        assert second.result.versions == (1, 2, 3)
+        assert first.result.version.runs == (1, 2, 3)
+        assert second.result.version.runs == (1, 2, 3)
         assert first.get_version() == second.get_version() == 3
         assert second.effective('Main', 'Emotion') == {'Mode': 'calculate_ignore'}
 
@@ -269,7 +269,7 @@ class TestSyntheticChain:
             synthetic.run()
 
         assert 'migrate_one() raised: RuntimeError: boom' in str(e.value)
-        assert e.value.report.result.versions == ()
+        assert e.value.report.result.version.runs == ()
 
     def test_an_incomplete_chain_is_accepted_on_request(self, synthetic, monkeypatch):
         use_chain(monkeypatch, synthetic.mod, {
@@ -282,10 +282,10 @@ class TestSyntheticChain:
 
         report = synthetic.run(check_warnings=False, allow_incomplete=True)
 
-        assert report.result.versions == (1,)
+        assert report.result.version.runs == (1,)
         # a version that failed does not hold the record back: the target is
         # stamped, so the next pass does not run the failed version again
-        assert report.result.to_version == 2
+        assert report.result.version.to_version == 2
         assert report.get_version() == 2
         assert report.effective('Main', 'Emotion') == {'Mode': 'calculate_ignore'}
 
@@ -307,7 +307,7 @@ class TestSyntheticChain:
             '(the chain ran [1] of [1, 2], missing [2]): '
             'the version failed or could not load, the reason is in the log')
         # the record still names the target: the failed version is not retried
-        assert e.value.report.result.to_version == 2
+        assert e.value.report.result.version.to_version == 2
         assert e.value.report.get_version() == 2
 
 
@@ -335,7 +335,7 @@ class TestOnStep:
                     (chain, version, sorted(values), sorted(models, key=str))),
             ).ensure()
 
-        assert result.versions == (1, 2)
+        assert result.version.runs == (1, 2)
         assert [(chain, version) for chain, version, _values, _models in calls] == [
             ('example_mod', 1), ('example_mod', 2)]
         assert calls[0][2] == [('Main', 'Emotion')]

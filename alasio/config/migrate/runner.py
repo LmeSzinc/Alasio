@@ -194,8 +194,8 @@ class ConfigMigrator:
         reader of the model, the way a row written by an older release is.
 
         Returns:
-            ConfigMigrationResult: Versions run, rows written and the reason a
-                config was left as it is.
+            ConfigMigrationResult: Versions run on both chains, rows written and
+                the reason a config was left as it is.
         """
         started = time.perf_counter()
         target = self.target_version
@@ -242,8 +242,10 @@ class ConfigMigrator:
                         applied, alasio_applied, target, alasio_target)
 
                 rows, values = self._read_rows(keys, _cursor_=c)
+                ran_alasio = []
                 for version, (ref, module) in alasio_chain.items():
-                    self._run_version(f'alasio v{version}', ref, module, values)
+                    if self._run_version(f'alasio v{version}', ref, module, values):
+                        ran_alasio.append(version)
                     self._observe_step(self.alasio.name, version, values, models)
                 # The scripts of the mod are written against the rows alasio
                 # produces, so alasio goes first; a version of alasio that failed
@@ -265,7 +267,8 @@ class ConfigMigrator:
             error = stringify_event(e)
             logger.warning(f'[ConfigMigration] "{self.config_name}": {error}')
             return ConfigMigrationResult.create(
-                self.config_name, self.mod.name, 'skipped', started, applied, reason=error)
+                self.config_name, self.mod.name, 'skipped', started, applied,
+                alasio_from_version=alasio_applied, reason=error)
 
         if alasio_target != alasio_applied:
             logger.info(f'[ConfigMigration] "{self.config_name}" alasio v{alasio_applied} -> v{alasio_target}')
@@ -273,7 +276,9 @@ class ConfigMigrator:
             logger.info(f'[ConfigMigration] "{self.config_name}" {self.mod.name} v{applied} -> v{target}')
         return ConfigMigrationResult.create(
             self.config_name, self.mod.name, 'migrated', started, applied, to_version=target,
-            versions=ran, rows_written=self._rows_written, rows_unchanged=self._rows_unchanged)
+            versions=ran, alasio_from_version=alasio_applied, alasio_to_version=alasio_target,
+            alasio_versions=ran_alasio,
+            rows_written=self._rows_written, rows_unchanged=self._rows_unchanged)
 
     """
     The chain
@@ -842,20 +847,25 @@ class ConfigMigrator:
         if error:
             logger.warning(f'[ConfigMigration] "{self.config_name}" is left as it is: {error}')
             return ConfigMigrationResult.create(
-                self.config_name, self.mod.name, 'skipped', started, applied, reason=error)
+                self.config_name, self.mod.name, 'skipped', started, applied,
+                alasio_from_version=alasio_applied, reason=error)
         if applied > target:
             error = f'it is at version {applied}, ahead of the chain of "{self.mod.name}" at version {target}'
             logger.warning(f'[ConfigMigration] "{self.config_name}" is left as it is: {error}')
             return ConfigMigrationResult.create(
-                self.config_name, self.mod.name, 'skipped', started, applied, reason=error)
+                self.config_name, self.mod.name, 'skipped', started, applied,
+                alasio_from_version=alasio_applied, reason=error)
         if alasio_applied > alasio_target:
             error = (f'it is at alasio version {alasio_applied}, ahead of the chain of alasio '
                      f'at version {alasio_target}')
             logger.warning(f'[ConfigMigration] "{self.config_name}" is left as it is: {error}')
             return ConfigMigrationResult.create(
-                self.config_name, self.mod.name, 'skipped', started, applied, reason=error)
+                self.config_name, self.mod.name, 'skipped', started, applied,
+                alasio_from_version=alasio_applied, reason=error)
         if applied == target and alasio_applied == alasio_target:
-            return ConfigMigrationResult.create(self.config_name, self.mod.name, 'up_to_date', started, applied)
+            return ConfigMigrationResult.create(
+                self.config_name, self.mod.name, 'up_to_date', started, applied,
+                alasio_from_version=alasio_applied)
         return _State(applied=applied, alasio_applied=alasio_applied)
 
 

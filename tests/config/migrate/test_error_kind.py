@@ -159,7 +159,7 @@ WARNING | _migrate/v1.py: migrate_one() raised: TypeError: unsupported operand t
 WARNING | [ConfigMigration] ":memory:" example_mod v1: failed
 INFO | [ConfigMigration] ":memory:" example_mod v0 -> v1
 """
-        assert result.versions == ()
+        assert result.version.runs == ()
         assert row_value('Main', 'Emotion') == {'Mode': 'ignore'}
 
     def test_a_type_error_of_a_function_the_body_calls_is_reported_as_raised(self, monkeypatch, mod):
@@ -205,7 +205,7 @@ WARNING | _migrate/v1.py: migrate_one() was not run, TypeError: {TYPE_ERROR}
 WARNING | [ConfigMigration] ":memory:" example_mod v1: failed
 INFO | [ConfigMigration] ":memory:" example_mod v0 -> v1
 """
-        assert result.versions == ()
+        assert result.version.runs == ()
         assert row_value('Main', 'Emotion') == {'Mode': 'ignore'}
 
     def test_a_decorated_function_that_was_not_run_is_reported_as_not_run(self, monkeypatch, mod):
@@ -236,7 +236,7 @@ WARNING | _migrate/v1.py: migrate_one() was not run, TypeError: {TYPE_ERROR}
 WARNING | [ConfigMigration] ":memory:" example_mod v1: failed
 INFO | [ConfigMigration] ":memory:" example_mod v0 -> v1
 """
-        assert result.versions == ()
+        assert result.version.runs == ()
         assert row_value('Main', 'Emotion') == {'Mode': 'ignore'}
 
     def test_a_decorated_function_that_raised_is_reported_as_raised(self, monkeypatch, mod):
@@ -317,5 +317,5 @@ INFO | [ConfigMigration] ":memory:" example_mod v0 -> v1
 """
         # the migration still ran, the failing version is stamped
         assert result.status == 'migrated'
-        assert result.versions == ()
+        assert result.version.runs == ()
         assert row_value('Main', 'Emotion') == {'Mode': 'ignore'}
