@@ -162,7 +162,11 @@
             <Button class="min-w-20" onclick={save} disabled={blocked}>{t.Input.Save()}</Button>
           </DialogFooter>
         {:else if textPage}
-          <div data-slot="filter-dialog-body" class={cn("mt-3 flex min-h-0 flex-1 flex-col sm:mt-6", BODY_MARGIN)}>
+          <!-- The text page ends in its own footer (back / confirm), so the body
+               must not add the bottom margin of the order view: below those
+               buttons it would be that margin plus the padding of the dialog,
+               and the action row would float off the bottom edge -->
+          <div data-slot="filter-dialog-body" class="mt-3 flex min-h-0 flex-1 flex-col sm:mt-6">
             {@render textPage({ close: () => (mode = "order") })}
           </div>
         {/if}

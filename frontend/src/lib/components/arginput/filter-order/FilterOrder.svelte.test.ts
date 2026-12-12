@@ -2087,4 +2087,27 @@ describe("TestFilterImportExportPage", () => {
     expect(regexRows()[0].querySelector(`[aria-label="${t.Input.FilterRegexOutOfTable()}"]`)).not.toBeNull();
     expect(footerButton(t.Input.Save()).disabled).toBe(false);
   });
+
+  it("keeps the text page buttons on the bottom edge of the dialog", async () => {
+    // The text page ends in its own footer: the wrapper of the body must not
+    // add the bottom margin of the order view, or those buttons would sit the
+    // margin plus the dialog padding off the bottom edge
+    const { target } = await mountArg(makeArg());
+    await openImportExport(target);
+
+    /** The classes of the body wrapper of the dialog, the view on screen */
+    function bodyClasses(): string[] {
+      const body = dialog()!.querySelector<HTMLElement>('[data-slot="filter-dialog-body"]');
+      expect(body, "no body wrapper in the dialog").not.toBeNull();
+      return [...body!.classList];
+    }
+
+    expect(bodyClasses().some((name) => name.startsWith("mb-") || name === "sm:mb-6")).toBe(false);
+
+    footerButton(t.Input.FilterOrderBackToOrder()).click();
+    await settle();
+
+    // The order view keeps its margin: its footer is a sibling of the body
+    expect(bodyClasses()).toContain("mb-3");
+  });
 });

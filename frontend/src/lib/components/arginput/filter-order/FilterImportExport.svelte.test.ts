@@ -127,6 +127,12 @@ describe("TestFilterImportExportOpen", () => {
     expect(segment("invalid")).toBe("");
     expect(segment("duplicate")).toBe("");
   });
+  it("opens without focusing the text", async () => {
+    // Importing / exporting runs through the clipboard: typing is the rare
+    // path, so the page must not steal the focus (and scroll to the caret)
+    await mountPage(["Fleet-1", "Fleet-2"]);
+    expect(document.activeElement).not.toBe(textarea());
+  });
   it("shows the empty state for an empty draft", async () => {
     await mountPage([]);
     expect(textarea().value).toBe("");

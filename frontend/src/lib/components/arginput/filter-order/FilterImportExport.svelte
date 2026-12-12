@@ -111,9 +111,10 @@
     clearTimeout(noticeTimer);
   });
 
-  $effect(() => {
-    textarea?.focus();
-  });
+  // The page opens without focusing the text: importing / exporting runs
+  // through the clipboard, typing in the field is the rare path. Stealing the
+  // focus would also scroll the text to the caret and hide the top of a long
+  // draft before the user even asked to edit it.
 
   const duplicates = $derived(duplicateIndexes(items));
   const invalidItems = $derived(items.filter((item) => isInvalid(item)));
@@ -197,8 +198,11 @@
   }
 </script>
 
-<div class={cn("flex min-h-0 flex-1 flex-col gap-3", className)} data-slot="filter-import-export">
-  <div class="flex shrink-0 flex-col gap-y-1">
+<!-- The spacing is set per element instead of one gap: the help text and the
+     buttons read as one block (8px apart), the field follows the buttons
+     closely (8px), and the summary is 8px away from the field and the footer -->
+<div class={cn("flex min-h-0 flex-1 flex-col", className)} data-slot="filter-import-export">
+  <div class="flex shrink-0 flex-col gap-y-2">
     <div class="text-xs text-muted-foreground" id="filter-import-export-help">
       {t.Input.FilterOrderImportExportHelp()}
     </div>
@@ -227,7 +231,7 @@
     bind:value={text}
     bind:ref={textarea}
     oninput={scheduleParse}
-    class="field-sizing-fixed min-h-0 flex-1 resize-none bg-accent font-mono text-xs shadow-none md:text-xs"
+    class="mt-2 field-sizing-fixed min-h-0 flex-1 resize-none bg-accent font-mono text-xs shadow-none md:text-xs"
     spellcheck="false"
     autocapitalize="off"
     autocomplete="off"
@@ -247,7 +251,7 @@
        the line box centre, so a box-centred icon reads slightly high. The
        triangle is left alone, its wide base bar already puts its ink low. -->
   <div
-    class="flex h-5 shrink-0 items-center gap-x-3 overflow-hidden text-xs"
+    class="mt-2 flex h-5 shrink-0 items-center gap-x-3 overflow-hidden text-xs"
     aria-live="polite"
     data-slot="filter-import-export-summary"
   >
@@ -345,7 +349,11 @@
        views does not resize the action buttons. A narrow screen splits it into
        two columns like the order view (the back on the left, the confirm on the
        right), so neither button is stretched over the whole width -->
-  <div class="mt-auto grid shrink-0 grid-cols-2 gap-2 sm:flex sm:flex-row sm:justify-between">
+  <!-- The summary sits 8px from the field above and 8px from the actions
+       below: `mt-auto` only pushes the footer down when the field leaves free
+       space, so the lower distance is carried by the padding of the footer
+       instead of the gap of the container -->
+  <div class="mt-auto grid shrink-0 grid-cols-2 gap-2 pt-2 sm:flex sm:flex-row sm:justify-between">
     <Button variant="outline" onclick={onBack} data-slot="filter-import-export-back">
       {t.Input.FilterOrderBackToOrder()}
     </Button>
