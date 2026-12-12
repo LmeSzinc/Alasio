@@ -137,8 +137,14 @@ def snapshot_tree(folder):
     Every file of a folder tree, with the size and the modification time.
 
     A tree that is only read answers the same snapshot before and after a run: a
-    file rewritten there, or one added to it (a bytecode cache, a pack written
-    next to its json), changes the snapshot.
+    file rewritten there, or one added to it (a pack written next to its json)
+    changes the snapshot.
+
+    Bytecode caches stay out of the snapshot. The tree belongs to the checkout,
+    so any process that imports the mod may add a cache to it, and an assertion
+    that counted the caches would depend on whether that other process ran in
+    between. A cache is a reading of a source file, never an edit of the mod,
+    so a tree without them is the tree the run was handed.
 
     Args:
         folder (PathStr): Root of the tree to read
@@ -147,8 +153,11 @@ def snapshot_tree(folder):
         dict: key: path of the file, value: (size in bytes, mtime in ns)
     """
     out = {}
-    for dirpath, _, filenames in os.walk(str(folder)):
+    for dirpath, dirnames, filenames in os.walk(str(folder)):
+        dirnames[:] = [name for name in dirnames if name != '__pycache__']
         for name in filenames:
+            if name.endswith(('.pyc', '.pyo')):
+                continue
             path = os.path.join(dirpath, name)
             st = os.stat(path)
             out[path] = (st.st_size, st.st_mtime_ns)
@@ -237,9 +246,9 @@ class TestExampleModInstall:
     def test_the_child_sweeps_the_shipped_mod_under_the_root_it_was_handed(
             self, manager, capture, monkeypatch):
         """The rows of the config are validated by the models of ExampleMod."""
-        # The child is a second interpreter and it loads the model files of the
-        # checkout: the flag keeps it from dropping bytecode caches next to
-        # them, so the mod is only ever read
+        # The sweep validates the values on its own, so a cache written next to
+        # the model files would only be a reading of them. The snapshot skips
+        # the caches anyway: another worker of the pool may import the mod.
         monkeypatch.setenv('PYTHONDONTWRITEBYTECODE', '1')
         config_name = f'sweep_real_{os.getpid()}'
         try:
@@ -290,7 +299,7 @@ INFO | [WorkerManager] Worker stopped: config_sweep, exitcode=0
 """
 
             # The pass only read the mod: no model file rewritten there, and no
-            # bytecode cache added next to them
+            # file added next to them
             assert snapshot_tree(mod_tree) == before
         finally:
             remove_config(config_name)
