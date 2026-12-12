@@ -302,11 +302,14 @@
     {/if}
   </div>
 
+  <!-- The footer keeps the default button size of the order view footer (it
+       replaces it while the text page is open), so switching between the two
+       views does not resize the action buttons -->
   <div class="mt-auto flex shrink-0 flex-col-reverse gap-2 sm:flex-row sm:justify-between">
-    <Button variant="outline" class="h-8" onclick={onBack} data-slot="filter-import-export-back">
+    <Button variant="outline" onclick={onBack} data-slot="filter-import-export-back">
       {t.Input.FilterOrderBackToOrder()}
     </Button>
-    <Button class="h-8" onclick={confirm} data-slot="filter-import-export-confirm">
+    <Button onclick={confirm} data-slot="filter-import-export-confirm">
       {t.Input.FilterOrderConfirmImport()}
     </Button>
   </div>
