@@ -152,8 +152,18 @@
                 : ''} sm:col-auto sm:mr-auto sm:flex sm:flex-wrap sm:items-center"
             >
               {#if textPage}
+                <!-- Both clipboard actions and the back button of the text page
+                     share one width: each stacks the other label invisibly in
+                     the same grid cell, so its width is the wider of the two
+                     labels and switching between the views does not move the
+                     footer row -->
                 <Button variant="outline" data-slot="filter-order-import-export" onclick={() => (mode = "text")}>
-                  {t.Input.FilterOrderImportExport()}
+                  <span class="grid place-items-center">
+                    <span class="col-start-1 row-start-1">{t.Input.FilterOrderImportExport()}</span>
+                    <span class="invisible col-start-1 row-start-1" aria-hidden="true" data-slot="button-reserve">
+                      {t.Input.FilterOrderBackToOrder()}
+                    </span>
+                  </span>
                 </Button>
               {/if}
               <Button variant="ghost" onclick={resetDefault}>{t.Input.FilterOrderResetDefault()}</Button>

@@ -245,9 +245,19 @@ function rowButton(columnName: "selected" | "unused", action: string, item: stri
   return button!;
 }
 
+/**
+ * The text a user reads on a button: the invisible label a button reserves to
+ * match the width of its counterpart is left out of the comparison.
+ */
+function buttonLabel(el: Element): string {
+  const clone = el.cloneNode(true) as HTMLElement;
+  for (const reserve of clone.querySelectorAll('[data-slot="button-reserve"]')) reserve.remove();
+  return clone.textContent?.trim() ?? "";
+}
+
 /** The footer button of the dialog with the given label. */
 function footerButton(label: string): HTMLButtonElement {
-  const button = [...dialog()!.querySelectorAll("button")].find((el) => el.textContent?.trim() === label);
+  const button = [...dialog()!.querySelectorAll("button")].find((el) => buttonLabel(el) === label);
   expect(button, `no "${label}" button in the dialog footer`).not.toBeNull();
   return button as HTMLButtonElement;
 }
@@ -1997,7 +2007,7 @@ describe("TestFilterImportExportPage", () => {
 
     expect(importExportTextarea().value).toBe("Fleet-1 > Fleet-2 > Submarine");
     // The text page has its own footer: the save of the order view is not reachable
-    const labels = [...dialog()!.querySelectorAll("button")].map((el) => el.textContent?.trim());
+    const labels = [...dialog()!.querySelectorAll("button")].map((el) => buttonLabel(el));
     expect(labels).toContain(t.Input.FilterOrderConfirmImport());
     expect(labels).not.toContain(t.Input.Save());
 

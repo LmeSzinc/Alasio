@@ -371,8 +371,16 @@
        space, so the lower distance is carried by the padding of the footer
        instead of the gap of the container -->
   <div class="mt-auto grid shrink-0 grid-cols-2 gap-2 pt-2 sm:flex sm:flex-row sm:justify-between">
+    <!-- The back button and the import / export button of the order view share
+         one width: each stacks the other label invisibly in the same grid cell,
+         so switching between the views does not move the footer row -->
     <Button variant="outline" onclick={onBack} data-slot="filter-import-export-back">
-      {t.Input.FilterOrderBackToOrder()}
+      <span class="grid place-items-center">
+        <span class="col-start-1 row-start-1">{t.Input.FilterOrderBackToOrder()}</span>
+        <span class="invisible col-start-1 row-start-1" aria-hidden="true" data-slot="button-reserve">
+          {t.Input.FilterOrderImportExport()}
+        </span>
+      </span>
     </Button>
     <Button class="min-w-20" onclick={confirm} data-slot="filter-import-export-confirm">
       {t.Input.FilterOrderConfirmImport()}
