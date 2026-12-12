@@ -6,7 +6,9 @@ PermissionError, which proves the loop runs but not that a real conflict
 produces that error. Here a thread of the test keeps the file open with a
 plain open(), an Event tells the main thread the file is held, and the atomic
 function is called while the handle is still open. The answer comes from the
-operating system, not from a stub.
+operating system, not from a stub. The holder lets go after the first attempt
+was refused, so the order of the conflict and the release is a fact of the
+test instead of a race against the clock.
 
 The two platforms disagree on what a held open() blocks, and the retry exists
 for the Windows half only:
@@ -52,10 +54,6 @@ WINDOWS_ONLY = pytest.mark.skipif(
 POSIX_ONLY = pytest.mark.skipif(
     env.WINDOWS, reason='POSIX replaces and unlinks a path whatever holds the old file')
 
-# Seconds the holder keeps the file before it lets go. The first backoff is
-# 0.05s, so the retry is needed at least twice and the release lands inside
-# the retry window.
-HOLD_SECONDS = 0.12
 # A deadlock in the holder must fail the test instead of hanging it
 TIMEOUT = 10.0
 
@@ -66,9 +64,10 @@ class Holder:
 
     The thread signals through an Event once the handle is open, so the main
     thread never races the holder: the file is held before the atomic call
-    starts, and it stays held until let_go() or the end of the block. The
-    handle stays readable from the test, so it can tell which file the holder
-    is looking at after the path moved on.
+    starts, and it stays held until the caller releases it or the block ends.
+    The handle stays readable from the test, so it can tell which file the
+    holder is looking at after the path moved on. A second Event reports the
+    handle closed, which is what an attempt after the release has to wait for.
     """
 
     def __init__(self, path):
@@ -80,6 +79,7 @@ class Holder:
         self.handle = None
         self.opened = threading.Event()
         self.release = threading.Event()
+        self.closed = threading.Event()
         self.thread = threading.Thread(target=self._hold, daemon=True)
 
     def _hold(self):
@@ -88,6 +88,7 @@ class Holder:
             self.handle = f
             self.opened.set()
             self.release.wait(TIMEOUT)
+        self.closed.set()
 
     def __enter__(self):
         """
@@ -105,16 +106,17 @@ class Holder:
         self.release.set()
         self.thread.join(TIMEOUT)
 
-    def let_go_after(self, delay):
+    def wait_closed(self, timeout=TIMEOUT):
         """
-        Release the file after a delay, from a timer thread.
+        Wait until the handle of the holder is closed.
 
         Args:
-            delay (float): Seconds to hold the file before releasing it
+            timeout (float): Seconds to wait. Defaults to TIMEOUT
+
+        Returns:
+            bool: True if the handle was closed in time
         """
-        timer = threading.Timer(delay, self.release.set)
-        timer.daemon = True
-        timer.start()
+        return self.closed.wait(timeout)
 
     def read(self):
         """
@@ -125,6 +127,44 @@ class Holder:
         """
         self.handle.seek(0)
         return self.handle.read()
+
+
+def release_on_first_refusal(call, holder):
+    """
+    Let the holder go once the first call of a syscall was refused.
+
+    A timer can not order the release against the first attempt: the attempt
+    of atomic_write() comes after the tmp file was written and flushed, and a
+    loaded runner may take longer than any delay picked up front, which leaves
+    the attempt landing on a released file and no retry to observe. Releasing
+    on the first refused call makes the order a fact of the test: the attempt
+    meets the held file, the holder lets go in its wake, and every later
+    attempt waits until the handle is really closed before it is made.
+
+    Args:
+        call (callable): Patched syscall, a mock wrapping the real one, so its
+            call_count keeps counting the attempts
+        holder (Holder): Holder of the file the syscall is refused on
+
+    Returns:
+        callable: Syscall that keeps the file held for the first attempt only
+    """
+    attempts = 0
+
+    def patched(*args, **kwargs):
+        nonlocal attempts
+        if attempts:
+            assert holder.wait_closed(TIMEOUT), 'the holder did not close the file in time'
+        attempts += 1
+        try:
+            return call(*args, **kwargs)
+        finally:
+            if attempts == 1:
+                # the first attempt was refused by the held handle, the next
+                # one has a released file to land on
+                holder.release.set()
+
+    return patched
 
 
 @pytest.fixture
@@ -197,10 +237,10 @@ class TestWindowsRetriesTheHeldFile:
     def test_write_retries_until_released(self, folder, monkeypatch):
         """The write lands after the holder releases the file."""
         path = make_file(folder, 'a.bin', b'old')
+        holder = Holder(path)
         replaces = mock.Mock(wraps=os.replace)
-        monkeypatch.setattr(os, 'replace', replaces)
-        with Holder(path) as holder:
-            holder.let_go_after(HOLD_SECONDS)
+        monkeypatch.setattr(os, 'replace', release_on_first_refusal(replaces, holder))
+        with holder:
             started = time.perf_counter()
             atomic_write(path, b'new')
             elapsed = time.perf_counter() - started
@@ -239,10 +279,10 @@ class TestWindowsRetriesTheHeldFile:
         """The move lands after the holder releases the target."""
         source = make_file(folder, 'source.bin', b'new')
         target = make_file(folder, 'target.bin', b'old')
+        holder = Holder(target)
         replaces = mock.Mock(wraps=os.replace)
-        monkeypatch.setattr(os, 'replace', replaces)
-        with Holder(target) as holder:
-            holder.let_go_after(HOLD_SECONDS)
+        monkeypatch.setattr(os, 'replace', release_on_first_refusal(replaces, holder))
+        with holder:
             started = time.perf_counter()
             assert atomic_replace(source, target) is False
             elapsed = time.perf_counter() - started
@@ -256,10 +296,10 @@ class TestWindowsRetriesTheHeldFile:
     def test_remove_retries_until_released(self, folder, monkeypatch):
         """The unlink lands after the holder releases the file."""
         path = make_file(folder, 'a.bin', b'old')
+        holder = Holder(path)
         unlinks = mock.Mock(wraps=os.unlink)
-        monkeypatch.setattr(os, 'unlink', unlinks)
-        with Holder(path) as holder:
-            holder.let_go_after(HOLD_SECONDS)
+        monkeypatch.setattr(os, 'unlink', release_on_first_refusal(unlinks, holder))
+        with holder:
             assert atomic_remove(path) is True
 
         assert not os.path.exists(path)
