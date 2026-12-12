@@ -1881,3 +1881,136 @@ describe("TestFilterRegex", () => {
     expect(footerButton(t.Input.Save()).disabled).toBe(false);
   });
 });
+
+describe("TestFilterImportExportPage", () => {
+  /** Wait for the 50ms debounce of the text page */
+  function waitParse() {
+    return new Promise((resolve) => setTimeout(resolve, 80));
+  }
+
+  function importExportTextarea(): HTMLTextAreaElement {
+    const area = dialog()?.querySelector<HTMLTextAreaElement>('[data-slot="filter-import-export-textarea"]');
+    expect(area, "no import / export textarea").not.toBeNull();
+    return area!;
+  }
+
+  function summaryLine(): string {
+    return (
+      dialog()
+        ?.querySelector<HTMLElement>('[data-slot="filter-import-export-summary"]')
+        ?.textContent?.replace(/\s+/g, " ")
+        .trim() ?? ""
+    );
+  }
+
+  /** Type into the text page the way a keystroke would */
+  async function typeText(value: string) {
+    const area = importExportTextarea();
+    area.value = value;
+    area.dispatchEvent(new Event("input", { bubbles: true }));
+  }
+
+  /** Open the editor of the row, then its import / export page */
+  async function openImportExport(target: HTMLElement) {
+    await openDialog(target);
+    footerButton(t.Input.FilterOrderImportExport()).click();
+    await settle();
+  }
+
+  it("shows the draft as text and imports it back as the order", async () => {
+    const { target, handleEdit } = await mountArg(makeArg());
+    await openImportExport(target);
+
+    expect(importExportTextarea().value).toBe("Fleet-1 > Fleet-2 > Submarine");
+    // The text page has its own footer: the save of the order view is not reachable
+    const labels = [...dialog()!.querySelectorAll("button")].map((el) => el.textContent?.trim());
+    expect(labels).toContain(t.Input.FilterOrderConfirmImport());
+    expect(labels).not.toContain(t.Input.Save());
+
+    await typeText("Fleet-3 > Fleet-1");
+    await waitParse();
+    await settle();
+    footerButton(t.Input.FilterOrderConfirmImport()).click();
+    await settle();
+
+    // Back on the order view, the draft is the imported order
+    expect(columnLabels("selected")).toEqual(["Fleet-3", "Fleet-1"]);
+    expect(footerButton(t.Input.Save()).disabled).toBe(false);
+
+    footerButton(t.Input.Save()).click();
+    await settle();
+    expect(handleEdit).toHaveBeenCalledTimes(1);
+    expect(handleEdit.mock.calls[0][0].value).toEqual(["Fleet-3", "Fleet-1"]);
+  });
+
+  it("blocks saving an unknown item imported from the text", async () => {
+    const { target } = await mountArg(makeArg());
+    await openImportExport(target);
+
+    await typeText("Fleet-1 > NotAnOption");
+    await waitParse();
+    await settle();
+    footerButton(t.Input.FilterOrderConfirmImport()).click();
+    await settle();
+
+    // The unknown item is kept and marked, the save waits for the user to fix it
+    expect(columnLabels("selected")).toEqual(["Fleet-1", "NotAnOption"]);
+    expect(footerButton(t.Input.Save()).disabled).toBe(true);
+  });
+
+  it("returns to the order view without touching the draft", async () => {
+    const { target } = await mountArg(makeArg());
+    await openImportExport(target);
+
+    await typeText("Fleet-3");
+    await waitParse();
+    await settle();
+    footerButton(t.Input.FilterOrderBackToOrder()).click();
+    await settle();
+
+    expect(columnLabels("selected")).toEqual(["Fleet-1", "Fleet-2", "Submarine"]);
+  });
+
+  it("does not flag an item the pattern can read but the draft does not hold yet", async () => {
+    // The decode cache is built from the draft, an imported item is not in it
+    const { target } = await mountArg(makeRegexArg({ value: ["S9-DR-0.5"], option_i18n: {} }));
+    await openImportExport(target);
+
+    await typeText("S9-Q-0.5");
+    await waitParse();
+    await settle();
+
+    expect(summaryLine()).toContain(t.Input.FilterOrderImportSummary({ count: 1 }));
+    expect(summaryLine()).toContain(t.Input.FilterOrderImportAllValid());
+    expect(dialog()?.querySelector('[data-slot="filter-import-export-summary-invalid"]')).toBeNull();
+  });
+
+  it("reports a level value outside the tables and still imports it", async () => {
+    // "agir" is decoded by the pattern but declared in no level table: the item
+    // never matches anything, it is not an error and does not block saving
+    const { target } = await mountArg(makeRegexArg({ value: ["S9-DR-0.5"], option_i18n: {} }));
+    await openImportExport(target);
+
+    await typeText("S8-agir-0.5");
+    await waitParse();
+    await settle();
+
+    const scope = dialog()!;
+    const misfit = scope.querySelector<HTMLElement>('[data-slot="filter-import-export-summary-misfit"]');
+    expect(misfit, "no out-of-table segment in the summary").not.toBeNull();
+    expect(misfit!.textContent).toContain(t.Input.FilterOrderImportMisfit({ count: 1 }));
+    // The same mark as the row of the order view
+    expect(misfit!.querySelector(".text-sky-600")).not.toBeNull();
+    // It is not an error, and it is not hidden behind "all can be imported"
+    expect(scope.querySelector('[data-slot="filter-import-export-summary-invalid"]')).toBeNull();
+    expect(scope.querySelector('[data-slot="filter-import-export-summary-valid"]')).toBeNull();
+
+    footerButton(t.Input.FilterOrderConfirmImport()).click();
+    await settle();
+
+    // The row is kept and marked, saving is not blocked
+    expect(regexPreview(regexRows()[0]).textContent?.trim()).toBe("S8-agir-0.5");
+    expect(regexRows()[0].querySelector(`[aria-label="${t.Input.FilterRegexOutOfTable()}"]`)).not.toBeNull();
+    expect(footerButton(t.Input.Save()).disabled).toBe(false);
+  });
+});

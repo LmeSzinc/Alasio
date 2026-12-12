@@ -496,6 +496,84 @@ export function regexOutOfTable(levels: readonly RegexLevel[], values: RegexValu
 }
 
 /**
+ * The item separator of the import / export text
+ *
+ * The editor writes the raw items as `item1 > item2`, the same `>` the yaml
+ * default value of the arg is written with.
+ */
+export const TEXT_SEPARATOR = " > ";
+
+/**
+ * The look-alike characters, folded to ">" before the split
+ *
+ * Every character a human eye reads as `>`: the fullwidth and small forms, the
+ * angle quotes, the angle brackets and the Chinese book title mark. Arrows
+ * (they have a shaft), comparison operators (`>=`, `>>`) and ASCII arrow
+ * spellings (`->`) are deliberately absent, they are not confusable glyphs.
+ *
+ * `>` itself is not in the class, it is already the separator. A character that
+ * is part of an item is folded as well.
+ */
+const LOOK_ALIKE = /[＞﹥›»❯❱❭⟩〉〉》]/g;
+
+/**
+ * Invisible characters that never belong to an item
+ *
+ * A text copied from a browser or a document carries zero width spaces, a BOM,
+ * direction marks and emoji variation selectors. They survive trim() and would
+ * make an otherwise correct item unreadable.
+ */
+const INVISIBLE = /[\u00AD\u180E\u200B-\u200F\u2060-\u2064\uFE00-\uFE0F\uFEFF]/g;
+
+/**
+ * Format the items of a filter value as the text of the import / export page.
+ *
+ * The items are written as they are stored: no translation, no escaping, no
+ * quotes. The order is the value order, nothing is sorted.
+ *
+ * @param items The items of the value
+ * @returns The raw items joined by " > "
+ */
+export function formatFilterText(items: readonly any[]): string {
+  return items.map(String).join(TEXT_SEPARATOR);
+}
+
+/**
+ * A short list of tokens for a tooltip, e.g. "Foo、Bar…"
+ *
+ * The tokens are deduplicated and kept in their first-seen order, so the list
+ * reads the same as the order of the value rather than alphabetical.
+ *
+ * @param tokens The tokens to list
+ * @param max Most tokens to write before the ellipsis
+ * @returns The joined tokens, empty for an empty list
+ */
+export function formatTokenList(tokens: readonly any[], max = 3): string {
+  const unique = [...new Set(tokens.map(String))];
+  return unique.slice(0, max).join("、") + (unique.length > max ? "…" : "");
+}
+
+/**
+ * Parse the text of the import / export page into items.
+ *
+ * Every look-alike character is read as ">", then the text is split on ">" and
+ * on newlines, so one item per line works as well. Whitespace and invisible
+ * characters around an item are dropped, empty items are ignored, the order and
+ * the duplicates are kept as they are.
+ *
+ * @param text The text of the textarea
+ * @returns The items in text order, duplicates and invalid items included
+ */
+export function parseFilterText(text: string): string[] {
+  return text
+    .replace(/\r\n?/g, "\n")
+    .replace(LOOK_ALIKE, ">")
+    .split(/[>\n]/)
+    .map((item) => item.replace(INVISIBLE, "").trim())
+    .filter((item) => item !== "");
+}
+
+/**
  * The item that results from changing one level of an item, the other levels
  * are kept as they are.
  *

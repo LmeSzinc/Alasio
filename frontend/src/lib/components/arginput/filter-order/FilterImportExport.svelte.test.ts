@@ -1,0 +1,401 @@
+/**
+ * Tests for the import / export page of the ordered filter editors
+ * (FilterImportExport.svelte)
+ *
+ * The page is a textarea over the draft of its editor, with a clipboard driven
+ * copy / paste and a summary that must stay on a single line. The editor itself
+ * (order view, save, cancel) is covered by FilterOrder.svelte.test.ts.
+ *
+ * The file name ends with `.svelte.test.ts`, so the svelte plugin compiles it as
+ * a svelte module: the tests can use runes (`$state`) directly.
+ */
+import { mount, unmount } from "svelte";
+import { toast } from "svelte-sonner";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { t } from "$lib/i18n";
+import { flushEffects } from "$lib/test-utils/flush-effects";
+import { copyText, readText } from "./clipboard";
+import FilterImportExport from "./FilterImportExport.svelte";
+import { formatFilterText, parseFilterText } from "./filterOrder";
+
+// The toast and the clipboard are side effects, the tests assert on the calls
+vi.mock("svelte-sonner", () => ({
+  toast: { info: vi.fn(), error: vi.fn(), success: vi.fn() },
+}));
+vi.mock("./clipboard", () => ({ copyText: vi.fn(), readText: vi.fn() }));
+// A partial mock: the real parser runs, its calls are counted
+vi.mock("./filterOrder", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./filterOrder")>();
+  return { ...actual, parseFilterText: vi.fn(actual.parseFilterText) };
+});
+
+const copyMock = vi.mocked(copyText);
+const readMock = vi.mocked(readText);
+const parseMock = vi.mocked(parseFilterText);
+
+/** True for the items the test treats as not in the candidate set */
+function isInvalid(item: string): boolean {
+  return item.startsWith("Bad");
+}
+
+/** True for the items the test treats as decodable but outside the level tables */
+function isMisfit(item: string): boolean {
+  return item.startsWith("Odd");
+}
+
+let mounted: any[] = [];
+
+async function mountPage(
+  value: string[] = ["Fleet-1", "Fleet-2"],
+  props: { isMisfit?: (item: string) => boolean } = {},
+) {
+  const target = document.createElement("div");
+  document.body.appendChild(target);
+  const onImport = vi.fn();
+  const onBack = vi.fn();
+  mounted.push(mount(FilterImportExport, { target, props: { value, isInvalid, onImport, onBack, ...props } }));
+  await flushEffects();
+  return { target, onImport, onBack };
+}
+
+function textarea(): HTMLTextAreaElement {
+  const area = document.querySelector<HTMLTextAreaElement>('[data-slot="filter-import-export-textarea"]');
+  expect(area, "no textarea on the page").not.toBeNull();
+  return area!;
+}
+
+/** The total count of the summary, the first segment */
+function summary(): string {
+  const el = document.querySelector<HTMLElement>('[data-slot="filter-import-export-summary-text"]');
+  expect(el, "no summary on the page").not.toBeNull();
+  return el!.textContent?.trim() ?? "";
+}
+
+function summaryBox(): HTMLElement {
+  return document.querySelector<HTMLElement>('[data-slot="filter-import-export-summary"]')!;
+}
+
+/** The text of one problem segment of the summary, empty when it is not rendered */
+function segment(kind: "invalid" | "duplicate" | "misfit"): string {
+  const el = summaryBox().querySelector<HTMLElement>(`[data-slot="filter-import-export-summary-${kind}"]`);
+  return el?.textContent?.replace(/\s+/g, " ").trim() ?? "";
+}
+
+function slot(name: string): HTMLButtonElement {
+  const el = document.querySelector<HTMLButtonElement>(`[data-slot="${name}"]`);
+  expect(el, `no ${name} button`).not.toBeNull();
+  return el!;
+}
+
+/** Type into the textarea the way a keystroke would */
+async function type(value: string) {
+  const area = textarea();
+  area.value = value;
+  area.dispatchEvent(new Event("input", { bubbles: true }));
+  await flushEffects();
+}
+
+beforeEach(() => {
+  copyMock.mockReset();
+  readMock.mockReset();
+  parseMock.mockClear();
+  vi.mocked(toast.info).mockClear();
+  vi.mocked(toast.success).mockClear();
+  vi.mocked(toast.error).mockClear();
+});
+
+afterEach(async () => {
+  for (const component of mounted) await unmount(component);
+  mounted = [];
+  vi.useRealTimers();
+  document.body.innerHTML = "";
+});
+
+describe("TestFilterImportExportOpen", () => {
+  it("shows the draft as text and summarises it at once", async () => {
+    await mountPage(["Fleet-1", "Fleet-2"]);
+    expect(textarea().value).toBe("Fleet-1 > Fleet-2");
+    // The initial summary does not wait for the debounce
+    expect(summary()).toBe(t.Input.FilterOrderImportSummary({ count: 2 }));
+    expect(summaryBox().textContent).toContain(t.Input.FilterOrderImportAllValid());
+    expect(segment("invalid")).toBe("");
+    expect(segment("duplicate")).toBe("");
+  });
+  it("shows the empty state for an empty draft", async () => {
+    await mountPage([]);
+    expect(textarea().value).toBe("");
+    expect(summary()).toBe(t.Input.FilterOrderImportEmpty());
+    // An empty text has nothing valid to report
+    expect(summaryBox().textContent).not.toContain(t.Input.FilterOrderImportAllValid());
+  });
+});
+
+describe("TestFilterImportExportSummary", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  it("writes one segment per problem, each with its own mark", async () => {
+    await mountPage([]);
+    await type("Fleet-1 > Bad-1 > Fleet-1");
+    vi.advanceTimersByTime(50);
+    await flushEffects();
+
+    expect(summary()).toBe(t.Input.FilterOrderImportSummary({ count: 3 }));
+    // The mark separates the counts, so no punctuation between the segments
+    const text = summaryBox().textContent ?? "";
+    expect(text).not.toContain("·");
+    expect(segment("invalid")).toBe(t.Input.FilterOrderImportInvalid({ count: 1 }));
+    expect(segment("duplicate")).toBe(t.Input.FilterOrderImportDuplicate({ count: 1 }));
+    // The tokens live in the tooltip, never in the line
+    expect(text).not.toContain("Bad-1");
+    expect(text).not.toContain("Fleet-1");
+  });
+
+  it("uses the same mark icons as the rows", async () => {
+    await mountPage([]);
+    await type("Bad-1 > Fleet-1 > Fleet-1");
+    vi.advanceTimersByTime(50);
+    await flushEffects();
+
+    const invalid = summaryBox().querySelector('[data-slot="filter-import-export-summary-invalid"]')!;
+    const duplicate = summaryBox().querySelector('[data-slot="filter-import-export-summary-duplicate"]')!;
+    // Same icon and colour as FilterItemMarks.svelte
+    expect(invalid.querySelector(".text-destructive")).not.toBeNull();
+    expect(duplicate.querySelector(".text-amber-600")).not.toBeNull();
+  });
+
+  it("marks a clean text with a green check", async () => {
+    await mountPage(["Fleet-1"]);
+    await type("Fleet-1 > Fleet-2");
+    vi.advanceTimersByTime(50);
+    await flushEffects();
+
+    const valid = summaryBox().querySelector('[data-slot="filter-import-export-summary-valid"]');
+    expect(valid, "no success segment on a clean text").not.toBeNull();
+    expect(valid!.textContent).toContain(t.Input.FilterOrderImportAllValid());
+    // A green check, not the plain muted text of before
+    expect(valid!.querySelector(".lucide-circle-check")).not.toBeNull();
+    expect(valid!.querySelector(".text-emerald-600")).not.toBeNull();
+  });
+
+  it("centres every segment in a flex trigger, not a button line box", async () => {
+    // A plain <button> adds a line box below its text, which pushed the segment
+    // half a pixel off the total count next to it (measured in the browser)
+    await mountPage([]);
+    await type("Bad-1 > Fleet-1 > Fleet-1");
+    vi.advanceTimersByTime(50);
+    await flushEffects();
+
+    for (const slot of ["invalid", "duplicate"]) {
+      const mark = summaryBox().querySelector(`[data-slot="filter-import-export-summary-${slot}"]`)!;
+      const trigger = mark.closest('[data-slot="tooltip-trigger"]')!;
+      expect(trigger).not.toBeNull();
+      expect(trigger.className).toContain("inline-flex");
+      expect(trigger.className).toContain("items-center");
+    }
+  });
+
+  it("drops a segment when its problem is gone", async () => {
+    await mountPage([]);
+    await type("Fleet-1 > Bad-1");
+    vi.advanceTimersByTime(50);
+    await flushEffects();
+    expect(segment("invalid")).not.toBe("");
+    expect(segment("duplicate")).toBe("");
+
+    await type("Fleet-1 > Fleet-2");
+    vi.advanceTimersByTime(50);
+    await flushEffects();
+    expect(segment("invalid")).toBe("");
+    expect(summaryBox().textContent).toContain(t.Input.FilterOrderImportAllValid());
+  });
+
+  it("reports an item that decodes but never matches as its own segment", async () => {
+    // An out-of-table item is legal: it neither joins the invalid ones nor
+    // hides them behind "all can be imported"
+    await mountPage(["Fleet-1"], { isMisfit });
+    await type("Fleet-1 > Odd-1 > Bad-1");
+    vi.advanceTimersByTime(50);
+    await flushEffects();
+
+    expect(segment("misfit")).toBe(t.Input.FilterOrderImportMisfit({ count: 1 }));
+    expect(segment("invalid")).toBe(t.Input.FilterOrderImportInvalid({ count: 1 }));
+    // The same mark as the rows, and the tokens stay in the tooltip
+    const mark = summaryBox().querySelector('[data-slot="filter-import-export-summary-misfit"]')!;
+    expect(mark.querySelector(".text-sky-600")).not.toBeNull();
+    expect(summaryBox().textContent).not.toContain("Odd-1");
+
+    const trigger = mark.closest('[data-slot="tooltip-trigger"]')!;
+    expect(trigger.className).toContain("inline-flex");
+    expect(trigger.className).toContain("items-center");
+  });
+
+  it("does not call a lone out-of-table item all importable", async () => {
+    await mountPage([], { isMisfit });
+    await type("Odd-1");
+    vi.advanceTimersByTime(50);
+    await flushEffects();
+
+    expect(segment("misfit")).toBe(t.Input.FilterOrderImportMisfit({ count: 1 }));
+    expect(summaryBox().querySelector('[data-slot="filter-import-export-summary-valid"]')).toBeNull();
+  });
+
+  it("shows no misfit segment for an editor without level tables", async () => {
+    await mountPage(["Fleet-1"]);
+    await type("Odd-1");
+    vi.advanceTimersByTime(50);
+    await flushEffects();
+
+    expect(segment("misfit")).toBe("");
+    expect(summaryBox().textContent).toContain(t.Input.FilterOrderImportAllValid());
+  });
+
+  it("is a single fixed line in every state", async () => {
+    await mountPage([]);
+    const box = summaryBox();
+    expect(box.className).toContain("h-5");
+    expect(box.className).toContain("shrink-0");
+    const line = box.querySelector<HTMLElement>('[data-slot="filter-import-export-summary-text"]')!;
+    expect(line.className).toContain("truncate");
+    expect(line.className).toContain("min-w-0");
+
+    const states = ["", "Fleet-1 > Fleet-2", "Fleet-1 > Bad-1", "Fleet-1 > Fleet-1", "Bad-1 > Bad-1"];
+    for (const text of states) {
+      await type(text);
+      vi.advanceTimersByTime(50);
+      await flushEffects();
+      expect(summaryBox().textContent).not.toContain("\n");
+      // The box height class never changes with the content
+      expect(summaryBox().className).toContain("h-5");
+    }
+  });
+});
+
+describe("TestFilterImportExportDebounce", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  it("updates the summary after 50ms, not during a burst", async () => {
+    await mountPage([]);
+    const initialCalls = parseMock.mock.calls.length;
+
+    await type("Fleet-1");
+    await type("Fleet-1 >");
+    await type("Fleet-1 > Fleet-2");
+    // A burst of keystrokes only schedules the parse
+    expect(parseMock.mock.calls.length).toBe(initialCalls);
+    expect(summary()).toBe(t.Input.FilterOrderImportEmpty());
+
+    vi.advanceTimersByTime(50);
+    await flushEffects();
+    // The burst collapsed into one parse, of the latest text
+    expect(parseMock.mock.calls.length).toBe(initialCalls + 1);
+    expect(parseMock).toHaveBeenLastCalledWith("Fleet-1 > Fleet-2");
+    expect(summary()).toContain(t.Input.FilterOrderImportSummary({ count: 2 }));
+  });
+
+  it("does not parse again after the page is unmounted", async () => {
+    await mountPage([]);
+
+    await type("Fleet-1");
+    const callsBeforeUnmount = parseMock.mock.calls.length;
+    for (const component of mounted) await unmount(component);
+    mounted = [];
+
+    vi.advanceTimersByTime(200);
+    // The pending timer was cleared with the component, nothing ran after teardown
+    expect(parseMock.mock.calls.length).toBe(callsBeforeUnmount);
+  });
+});
+
+describe("TestFilterImportExportActions", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  it("copies the current text", async () => {
+    copyMock.mockResolvedValue(true);
+    await mountPage(["Fleet-1"]);
+    await type("Fleet-1 > Fleet-2");
+
+    slot("filter-import-export-copy").click();
+    await flushEffects();
+
+    expect(copyMock).toHaveBeenCalledWith("Fleet-1 > Fleet-2");
+    expect(toast.success).toHaveBeenCalledWith(t.Input.FilterOrderCopied(), { duration: 2000 });
+  });
+
+  it("selects the text when the clipboard can not be written", async () => {
+    copyMock.mockResolvedValue(false);
+    await mountPage(["Fleet-1"]);
+
+    slot("filter-import-export-copy").click();
+    await flushEffects();
+
+    expect(toast.error).toHaveBeenCalledWith(t.Input.FilterOrderCopyFailed(), { duration: 4000 });
+    // The user only has to press Ctrl+C
+    expect(document.activeElement).toBe(textarea());
+  });
+
+  it("pastes over the whole text", async () => {
+    readMock.mockResolvedValue("Fleet-3 > Fleet-4");
+    await mountPage(["Fleet-1"]);
+
+    slot("filter-import-export-paste").click();
+    await flushEffects();
+    await flushEffects();
+
+    expect(readMock).toHaveBeenCalled();
+    expect(textarea().value).toBe("Fleet-3 > Fleet-4");
+    vi.advanceTimersByTime(50);
+    await flushEffects();
+    expect(summary()).toContain(t.Input.FilterOrderImportSummary({ count: 2 }));
+  });
+
+  it("asks for a manual paste when the clipboard can not be read", async () => {
+    readMock.mockResolvedValue(null);
+    await mountPage(["Fleet-1"]);
+
+    slot("filter-import-export-paste").click();
+    await flushEffects();
+    await flushEffects();
+
+    expect(toast.info).toHaveBeenCalledWith(t.Input.FilterOrderPasteFailed(), { duration: 4000 });
+    expect(document.activeElement).toBe(textarea());
+    expect(textarea().value).toBe(formatFilterText(["Fleet-1"]));
+  });
+
+  it("imports the parsed items, flushing the pending parse", async () => {
+    const { onImport } = await mountPage([]);
+
+    // No timer advanced: the click lands inside the debounce window
+    await type("Fleet-1 > Fleet-2");
+    slot("filter-import-export-confirm").click();
+    await flushEffects();
+
+    // The last characters are not lost
+    expect(onImport).toHaveBeenCalledWith(["Fleet-1", "Fleet-2"]);
+    expect(toast.info).toHaveBeenCalledWith(t.Input.FilterOrderImported({ count: 2 }), { duration: 2000 });
+  });
+
+  it("imports an empty list for an empty text", async () => {
+    const { onImport } = await mountPage(["Fleet-1"]);
+    await type("   ");
+    slot("filter-import-export-confirm").click();
+    await flushEffects();
+
+    expect(onImport).toHaveBeenCalledWith([]);
+    expect(toast.info).toHaveBeenCalledWith(t.Input.FilterOrderImportCleared(), { duration: 2000 });
+  });
+
+  it("returns to the order view without importing", async () => {
+    const { onImport, onBack } = await mountPage(["Fleet-1"]);
+    await type("Fleet-1 > Fleet-2");
+    slot("filter-import-export-back").click();
+
+    expect(onBack).toHaveBeenCalled();
+    expect(onImport).not.toHaveBeenCalled();
+  });
+});

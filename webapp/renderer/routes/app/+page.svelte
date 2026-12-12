@@ -189,5 +189,6 @@
     class:opacity-100={iframeVisible}
     title="Alasio App"
     sandbox="allow-scripts allow-same-origin allow-forms"
+    allow="clipboard-read; clipboard-write"
   ></iframe>
 </div>

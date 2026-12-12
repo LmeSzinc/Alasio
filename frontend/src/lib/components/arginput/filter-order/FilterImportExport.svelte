@@ -1,0 +1,283 @@
+<script lang="ts">
+  import { toast } from "svelte-sonner";
+  import CircleCheck from "@lucide/svelte/icons/circle-check";
+  import CircleQuestionMark from "@lucide/svelte/icons/circle-question-mark";
+  import Copy from "@lucide/svelte/icons/copy";
+  import TriangleAlert from "@lucide/svelte/icons/triangle-alert";
+  import { Button } from "$lib/components/ui/button";
+  import { Textarea } from "$lib/components/ui/textarea";
+  import * as Tooltip from "$lib/components/ui/tooltip";
+  import { t } from "$lib/i18n";
+  import { cn } from "$lib/utils";
+  import { copyText, readText } from "./clipboard";
+  import { duplicateIndexes, formatFilterText, formatTokenList, parseFilterText } from "./filterOrder";
+
+  /**
+   * The import / export page of the ordered filter editors
+   *
+   * It shows the draft of its editor as text: the items are the raw stored
+   * values joined by " > ", the same form the yaml default value is written in.
+   * Copy exports, paste or typing imports; nothing is committed until the user
+   * presses confirm, which returns to the order view with the parsed items.
+   *
+   * The summary under the text is one fixed line: the textarea fills the dialog,
+   * so a summary that grew with the error count would shrink it and reflow the
+   * text the user is typing. The tokens behind the counts live in a tooltip.
+   *
+   * A dt="filter-regex" item may decode and still never match (a level value
+   * outside its tables). It is not an error and does not block importing, so it
+   * is reported as a segment of its own instead of joining the invalid ones.
+   */
+  type Props = {
+    /** The draft of the editor when the text page opens */
+    value: any[];
+    /** True for an item the editor marks invalid (not a candidate / undecodable) */
+    isInvalid: (item: string) => boolean;
+    /**
+     * True for an item that decodes but names a level value outside its tables.
+     * Absent for the editors without level tables.
+     */
+    isMisfit?: (item: string) => boolean;
+    /** Replace the editor draft with the parsed items */
+    onImport: (items: string[]) => void;
+    /** Return to the order view without changing the draft */
+    onBack: () => void;
+    class?: string;
+  };
+  let { value, isInvalid, isMisfit, onImport, onBack, class: className }: Props = $props();
+
+  /** Debounce of the summary parse, in ms. Short enough to feel instant */
+  const PARSE_DEBOUNCE_MS = 50;
+
+  // The text page is mounted again every time it is opened, so the draft is read
+  // once here and never followed: an external change must not overwrite the text
+  // the user is typing.
+  // svelte-ignore state_referenced_locally
+  let text = $state(formatFilterText(value));
+  let textarea = $state<HTMLTextAreaElement | null>(null);
+
+  /** The parsed snapshot that drives the summary, refreshed by the debounce */
+  // svelte-ignore state_referenced_locally
+  let items = $state(parseFilterText(text));
+  let timer: ReturnType<typeof setTimeout> | undefined;
+
+  /** A keystroke only schedules the parse, a burst of them runs it once */
+  function scheduleParse() {
+    clearTimeout(timer);
+    timer = setTimeout(() => (items = parseFilterText(text)), PARSE_DEBOUNCE_MS);
+  }
+
+  /**
+   * The text as it is now, for an action that can not wait for the debounce
+   *
+   * A confirm click can land inside the debounce window, and the snapshot would
+   * then miss the last few characters the user typed.
+   */
+  function parseNow(): string[] {
+    clearTimeout(timer);
+    timer = undefined;
+    return parseFilterText(text);
+  }
+
+  // A timer that is still pending when the page closes must not write after teardown
+  $effect(() => () => clearTimeout(timer));
+
+  $effect(() => {
+    textarea?.focus();
+  });
+
+  const duplicates = $derived(duplicateIndexes(items));
+  const invalidItems = $derived(items.filter((item) => isInvalid(item)));
+  const misfitItems = $derived(isMisfit ? items.filter((item) => isMisfit(item)) : []);
+  // The duplicates by token, not by occurrence: the count and the tooltip list
+  // then read the same way
+  const duplicateTokens = $derived(
+    [...new Set([...duplicates].map((index) => items[index]))].filter((item): item is string => item !== undefined),
+  );
+
+  const invalidTokens = $derived(formatTokenList(invalidItems));
+  const duplicateTokenList = $derived(formatTokenList(duplicateTokens));
+  const misfitTokens = $derived(formatTokenList(misfitItems));
+
+  /** The total count, or the empty placeholder instead */
+  const totalText = $derived(
+    items.length === 0 ? t.Input.FilterOrderImportEmpty() : t.Input.FilterOrderImportSummary({ count: items.length }),
+  );
+  const invalidText = $derived(t.Input.FilterOrderImportInvalid({ count: invalidItems.length }));
+  const duplicateText = $derived(t.Input.FilterOrderImportDuplicate({ count: duplicateTokens.length }));
+  const misfitText = $derived(t.Input.FilterOrderImportMisfit({ count: misfitItems.length }));
+
+  async function copy() {
+    if (await copyText(text)) {
+      toast.success(t.Input.FilterOrderCopied(), { duration: 2000 });
+      return;
+    }
+    // The clipboard is out of reach: select the text so Ctrl+C is one keystroke
+    textarea?.focus();
+    textarea?.select();
+    toast.error(t.Input.FilterOrderCopyFailed(), { duration: 4000 });
+  }
+
+  async function paste() {
+    const clipboard = await readText();
+    if (clipboard === null) {
+      textarea?.focus();
+      toast.info(t.Input.FilterOrderPasteFailed(), { duration: 4000 });
+      return;
+    }
+    const area = textarea;
+    if (!area) return;
+    // Replace the whole text through the element, so the browser keeps one undo
+    // step and the binding sees a normal input event
+    area.focus();
+    area.setRangeText(clipboard, 0, area.value.length, "end");
+    area.dispatchEvent(new Event("input", { bubbles: true }));
+  }
+
+  function confirm() {
+    // The click can land inside the debounce window: parse the live text
+    const next = parseNow();
+    if (next.length === 0) {
+      toast.info(t.Input.FilterOrderImportCleared(), { duration: 2000 });
+    } else {
+      toast.info(t.Input.FilterOrderImported({ count: next.length }), { duration: 2000 });
+    }
+    onImport(next);
+  }
+</script>
+
+<div class={cn("flex min-h-0 flex-1 flex-col gap-3", className)} data-slot="filter-import-export">
+  <div class="flex shrink-0 flex-col gap-y-1">
+    <div class="text-xs text-muted-foreground" id="filter-import-export-help">
+      {t.Input.FilterOrderImportExportHelp()}
+    </div>
+    <div class="flex flex-wrap items-center gap-2">
+      <Button variant="outline" size="sm" class="h-7" onclick={copy} data-slot="filter-import-export-copy">
+        {t.Input.FilterOrderCopy()}
+      </Button>
+      <Button variant="outline" size="sm" class="h-7" onclick={paste} data-slot="filter-import-export-paste">
+        {t.Input.FilterOrderPaste()}
+      </Button>
+    </div>
+  </div>
+
+  <!-- field-sizing-fixed overrides the field-sizing-content of the shadcn textarea:
+       the field fills the flex slot and scrolls inside, it must not grow with its
+       content and push the summary / footer out of the dialog -->
+  <Textarea
+    bind:value={text}
+    bind:ref={textarea}
+    oninput={scheduleParse}
+    class="field-sizing-fixed min-h-0 flex-1 resize-none bg-accent font-mono text-xs shadow-none md:text-xs"
+    spellcheck="false"
+    autocapitalize="off"
+    autocomplete="off"
+    aria-label={t.Input.FilterOrderImportExportTitle()}
+    aria-describedby="filter-import-export-help"
+    data-slot="filter-import-export-textarea"
+  />
+
+  <!-- One line, always the same height: the textarea above is flex-1, so a
+       summary that grows with the error count would shrink it and reflow the
+       text the user is typing. The problem counts carry the same marks as the
+       rows (FilterItemMarks.svelte), the mark itself separates the counts, so
+       no punctuation is needed between them. -->
+  <div
+    class="flex h-5 shrink-0 items-center gap-x-3 overflow-hidden text-xs"
+    aria-live="polite"
+    data-slot="filter-import-export-summary"
+  >
+    <span class="min-w-0 truncate" data-slot="filter-import-export-summary-text">{totalText}</span>
+
+    {#if invalidItems.length > 0}
+      <Tooltip.Provider>
+        <Tooltip.Root>
+          <!-- The trigger is a flex box of its own: as a plain button its line
+               box adds a pixel below the text, which pushes the segment half a
+               pixel off the total count next to it -->
+          <Tooltip.Trigger class="inline-flex shrink-0 items-center">
+            <span
+              class="inline-flex shrink-0 items-center gap-x-1"
+              data-slot="filter-import-export-summary-invalid"
+              data-kind="invalid"
+            >
+              <TriangleAlert class="size-3 shrink-0 text-destructive" />
+              <span class="whitespace-nowrap">{invalidText}</span>
+            </span>
+          </Tooltip.Trigger>
+          <Tooltip.Content class="max-w-72 flex-col gap-1">
+            <p class="font-mono break-all">
+              {t.Input.FilterOrderImportInvalidDetail({ items: invalidTokens })}
+            </p>
+            <p>{t.Input.FilterOrderImportFixHint()}</p>
+          </Tooltip.Content>
+        </Tooltip.Root>
+      </Tooltip.Provider>
+    {/if}
+
+    {#if duplicateTokens.length > 0}
+      <Tooltip.Provider>
+        <Tooltip.Root>
+          <Tooltip.Trigger class="inline-flex shrink-0 items-center">
+            <span
+              class="inline-flex shrink-0 items-center gap-x-1"
+              data-slot="filter-import-export-summary-duplicate"
+              data-kind="duplicate"
+            >
+              <Copy class="size-3 shrink-0 text-amber-600 dark:text-amber-400" />
+              <span class="whitespace-nowrap">{duplicateText}</span>
+            </span>
+          </Tooltip.Trigger>
+          <Tooltip.Content class="max-w-72 flex-col gap-1">
+            <p class="font-mono break-all">
+              {t.Input.FilterOrderImportDuplicateDetail({ items: duplicateTokenList })}
+            </p>
+            <p>{t.Input.FilterOrderImportFixHint()}</p>
+          </Tooltip.Content>
+        </Tooltip.Root>
+      </Tooltip.Provider>
+    {/if}
+
+    {#if misfitItems.length > 0}
+      <Tooltip.Provider>
+        <Tooltip.Root>
+          <Tooltip.Trigger class="inline-flex shrink-0 items-center">
+            <span
+              class="inline-flex shrink-0 items-center gap-x-1"
+              data-slot="filter-import-export-summary-misfit"
+              data-kind="misfit"
+            >
+              <CircleQuestionMark class="size-3 shrink-0 text-sky-600 dark:text-sky-400" />
+              <span class="whitespace-nowrap">{misfitText}</span>
+            </span>
+          </Tooltip.Trigger>
+          <Tooltip.Content class="max-w-72 flex-col gap-1">
+            <p class="font-mono break-all">
+              {t.Input.FilterOrderImportMisfitDetail({ items: misfitTokens })}
+            </p>
+            <p>{t.Input.FilterOrderImportMisfitHint()}</p>
+          </Tooltip.Content>
+        </Tooltip.Root>
+      </Tooltip.Provider>
+    {/if}
+
+    {#if invalidItems.length === 0 && duplicateTokens.length === 0 && misfitItems.length === 0 && items.length > 0}
+      <span
+        class="inline-flex shrink-0 items-center gap-x-1 text-muted-foreground"
+        data-slot="filter-import-export-summary-valid"
+      >
+        <CircleCheck class="size-3 shrink-0 text-emerald-600 dark:text-emerald-400" />
+        <span class="whitespace-nowrap">{t.Input.FilterOrderImportAllValid()}</span>
+      </span>
+    {/if}
+  </div>
+
+  <div class="mt-auto flex shrink-0 flex-col-reverse gap-2 sm:flex-row sm:justify-between">
+    <Button variant="outline" class="h-8" onclick={onBack} data-slot="filter-import-export-back">
+      {t.Input.FilterOrderBackToOrder()}
+    </Button>
+    <Button class="h-8" onclick={confirm} data-slot="filter-import-export-confirm">
+      {t.Input.FilterOrderConfirmImport()}
+    </Button>
+  </div>
+</div>

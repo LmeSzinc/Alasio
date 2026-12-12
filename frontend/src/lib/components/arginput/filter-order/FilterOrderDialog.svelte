@@ -3,6 +3,7 @@
   import { type DndEndCallbackDetail } from "$lib/components/dnd";
   import { t } from "$lib/i18n";
   import { scrollToEnd } from "$lib/use/scroll.svelte";
+  import FilterImportExport from "./FilterImportExport.svelte";
   import FilterOrderColumn from "./FilterOrderColumn.svelte";
   import FilterOrderGroupHeader from "./FilterOrderGroupHeader.svelte";
   import FilterOrderItem from "./FilterOrderItem.svelte";
@@ -343,6 +344,18 @@
   {onReset}
   overlayLabel={(item) => fullLabelOf(item)}
 >
+  {#snippet textPage({ close })}
+    <FilterImportExport
+      value={draft}
+      {isInvalid}
+      onImport={(next) => {
+        draft = next;
+        close();
+      }}
+      onBack={close}
+    />
+  {/snippet}
+
   {#snippet children({ dropIndicator })}
     <div class="grid min-h-0 flex-1 grid-cols-2 gap-4">
       <!-- Selected: the user order, every row carries the up / down /

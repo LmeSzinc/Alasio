@@ -132,6 +132,160 @@
     "zh-TW": "新增",
     "es-ES": "Añadir"
   },
+  "FilterOrderImportEmpty": {
+    "en-US": "The text is empty, importing will clear the current order",
+    "zh-CN": "文本为空，确认导入将清空当前顺序",
+    "ja-JP": "テキストが空です。インポートすると現在の順序が消去されます",
+    "zh-TW": "文字框為空，確認匯入將清空目前順序",
+    "es-ES": "El texto está vacío, importar borrará el orden actual"
+  },
+  "FilterOrderImportSummary": {
+    "en-US": "{count} items",
+    "zh-CN": "共 {count} 项",
+    "ja-JP": "{count} 項目",
+    "zh-TW": "共 {count} 項",
+    "es-ES": "{count} elementos"
+  },
+  "FilterOrderImportInvalid": {
+    "en-US": "{count} not recognized",
+    "zh-CN": "{count} 项无法识别",
+    "ja-JP": "{count} 件を認識できません",
+    "zh-TW": "{count} 項無法辨識",
+    "es-ES": "{count} no reconocidos"
+  },
+  "FilterOrderImportDuplicate": {
+    "en-US": "{count} duplicates",
+    "zh-CN": "{count} 项重复",
+    "ja-JP": "{count} 件の重複",
+    "zh-TW": "{count} 項重複",
+    "es-ES": "{count} duplicados"
+  },
+  "FilterOrderImportMisfit": {
+    "en-US": "{count} never match anything",
+    "zh-CN": "{count} 项不会匹配任何内容",
+    "ja-JP": "{count} 件は一致しません",
+    "zh-TW": "{count} 項不會符合任何內容",
+    "es-ES": "{count} nunca coinciden"
+  },
+  "FilterOrderCopied": {
+    "en-US": "Copied to clipboard",
+    "zh-CN": "已复制到剪贴板",
+    "ja-JP": "クリップボードにコピーしました",
+    "zh-TW": "已複製到剪貼簿",
+    "es-ES": "Copiado al portapapeles"
+  },
+  "FilterOrderCopyFailed": {
+    "en-US": "Clipboard unavailable, the text is selected, press Ctrl+C to copy",
+    "zh-CN": "无法访问剪贴板，已选中文本，请按 Ctrl+C 复制",
+    "ja-JP": "クリップボードにアクセスできません。テキストを選択しましたので Ctrl+C でコピーしてください",
+    "zh-TW": "無法存取剪貼簿，已選取文字，請按 Ctrl+C 複製",
+    "es-ES": "Portapapeles no disponible, el texto está seleccionado, pulsa Ctrl+C para copiar"
+  },
+  "FilterOrderPasteFailed": {
+    "en-US": "Clipboard unavailable, press Ctrl+V to paste",
+    "zh-CN": "无法读取剪贴板，请按 Ctrl+V 粘贴",
+    "ja-JP": "クリップボードを読み取れません。Ctrl+V で貼り付けてください",
+    "zh-TW": "無法讀取剪貼簿，請按 Ctrl+V 貼上",
+    "es-ES": "No se puede leer el portapapeles, pulsa Ctrl+V para pegar"
+  },
+  "FilterOrderImportCleared": {
+    "en-US": "Order cleared, save to apply",
+    "zh-CN": "已清空当前顺序，保存后生效",
+    "ja-JP": "順序を消去しました。保存で反映されます",
+    "zh-TW": "已清空目前順序，儲存後生效",
+    "es-ES": "Orden borrado, guarda para aplicar"
+  },
+  "FilterOrderImported": {
+    "en-US": "Imported {count} items, save to apply",
+    "zh-CN": "已导入 {count} 项，保存后生效",
+    "ja-JP": "{count} 項目をインポートしました。保存で反映されます",
+    "zh-TW": "已匯入 {count} 項，儲存後生效",
+    "es-ES": "Se importaron {count} elementos, guarda para aplicar"
+  },
+  "FilterOrderImportExportHelp": {
+    "en-US": "The text shows the order being edited, including unsaved changes. Join items with > or one per line; fullwidth ＞, angle quotes › and other look-alike characters also work. Use the raw values stored in the config, not the translated names.",
+    "zh-CN": "文本框显示当前编辑中的顺序（包括尚未保存的改动）。使用 > 连接条目，也可以每行一条；全角 ＞、尖角 › 等形近字符也当作分隔符。请使用配置中存储的原始值，不要使用界面上的翻译名称。",
+    "ja-JP": "テキストには編集中の順序（未保存の変更を含む）が表示されます。項目は > で連結するか 1 行に 1 項目ずつ入力してください。全角 ＞ や山形引用符 › などの似た文字も区切りとして扱われます。設定に保存されている元の値を使用し、画面の翻訳名は使用しないでください。",
+    "zh-TW": "文字框顯示目前編輯中的順序（包含尚未儲存的變更）。使用 > 連接項目，也可以每行一項；全形 ＞、尖角 › 等形近字元也視為分隔符號。請使用設定中儲存的原始值，不要使用介面上的翻譯名稱。",
+    "es-ES": "El texto muestra el orden en edición, incluidos los cambios sin guardar. Une los elementos con > o uno por línea; la ＞ de ancho completo, las comillas angulares › y otros caracteres similares también sirven. Usa los valores originales del archivo de configuración, no los nombres traducidos."
+  },
+  "FilterOrderCopy": {
+    "en-US": "Copy",
+    "zh-CN": "复制",
+    "ja-JP": "コピー",
+    "zh-TW": "複製",
+    "es-ES": "Copiar"
+  },
+  "FilterOrderPaste": {
+    "en-US": "Paste",
+    "zh-CN": "粘贴",
+    "ja-JP": "貼り付け",
+    "zh-TW": "貼上",
+    "es-ES": "Pegar"
+  },
+  "FilterOrderImportExportTitle": {
+    "en-US": "Import / Export",
+    "zh-CN": "导入 / 导出",
+    "ja-JP": "インポート / エクスポート",
+    "zh-TW": "匯入 / 匯出",
+    "es-ES": "Importar / Exportar"
+  },
+  "FilterOrderImportInvalidDetail": {
+    "en-US": "Not recognized: {items}",
+    "zh-CN": "无法识别：{items}",
+    "ja-JP": "認識できない項目：{items}",
+    "zh-TW": "無法辨識：{items}",
+    "es-ES": "No reconocidos: {items}"
+  },
+  "FilterOrderImportFixHint": {
+    "en-US": "Fix them on the order page before saving.",
+    "zh-CN": "导入后可在顺序调整页修正，保存前必须处理完。",
+    "ja-JP": "インポート後に順序編集ページで修正してください。保存前に処理が必要です。",
+    "zh-TW": "匯入後可在順序調整頁修正，儲存前必須處理完。",
+    "es-ES": "Corrígelos en la página de orden antes de guardar."
+  },
+  "FilterOrderImportDuplicateDetail": {
+    "en-US": "Duplicates: {items}",
+    "zh-CN": "重复：{items}",
+    "ja-JP": "重複：{items}",
+    "zh-TW": "重複：{items}",
+    "es-ES": "Duplicados: {items}"
+  },
+  "FilterOrderImportMisfitDetail": {
+    "en-US": "Level value not in its options: {items}",
+    "zh-CN": "层级值不在可选项中：{items}",
+    "ja-JP": "レベル値が選択肢にありません：{items}",
+    "zh-TW": "層級值不在可選項中：{items}",
+    "es-ES": "Valor de nivel fuera de sus opciones: {items}"
+  },
+  "FilterOrderImportMisfitHint": {
+    "en-US": "They never match anything, but they do not block saving; fix them on the order page.",
+    "zh-CN": "这些项不会匹配任何内容，但不影响保存；可在顺序调整页修正。",
+    "ja-JP": "一致しませんが保存は妨げません。順序編集ページで修正できます。",
+    "zh-TW": "這些項不會符合任何內容，但不影響儲存；可在順序調整頁修正。",
+    "es-ES": "Nunca coinciden con nada, pero no bloquean el guardado; corrígelos en la página de orden."
+  },
+  "FilterOrderImportAllValid": {
+    "en-US": "all can be imported",
+    "zh-CN": "全部可导入",
+    "ja-JP": "すべてインポートできます",
+    "zh-TW": "全部可匯入",
+    "es-ES": "todos se pueden importar"
+  },
+  "FilterOrderBackToOrder": {
+    "en-US": "Back to order",
+    "zh-CN": "返回顺序调整",
+    "ja-JP": "順序編集に戻る",
+    "zh-TW": "返回順序調整",
+    "es-ES": "Volver al orden"
+  },
+  "FilterOrderConfirmImport": {
+    "en-US": "Import",
+    "zh-CN": "确认导入",
+    "ja-JP": "インポート",
+    "zh-TW": "確認匯入",
+    "es-ES": "Importar"
+  },
   "FilterOrderInvalid": {
     "en-US": "Invalid item, it is not in the option list",
     "zh-CN": "无效项，不在可选项列表中",
@@ -222,6 +376,13 @@
     "ja-JP": "編集を破棄しました",
     "zh-TW": "編輯已還原",
     "es-ES": "Ediciones descartadas"
+  },
+  "FilterOrderImportExport": {
+    "en-US": "Import / Export",
+    "zh-CN": "导入 / 导出",
+    "ja-JP": "インポート / エクスポート",
+    "zh-TW": "匯入 / 匯出",
+    "es-ES": "Importar / Exportar"
   },
   "FilterOrderResetDefault": {
     "en-US": "Reset to default",

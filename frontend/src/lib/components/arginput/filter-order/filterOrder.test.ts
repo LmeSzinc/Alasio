@@ -22,10 +22,13 @@ import {
   defaultItem,
   duplicateIndexes,
   encodeRegex,
+  formatFilterText,
+  formatTokenList,
   insertRow,
   moveItem,
   moveRow,
   primaryOf,
+  parseFilterText,
   regexCandidates,
   regexOutOfTable,
   removeAt,
@@ -513,5 +516,85 @@ describe("TestSetRegexLevel", () => {
 
   it("returns null for an item it can not read", () => {
     expect(setRegexLevel(RESEARCH_LEVELS, RESEARCH_PATTERN, "reset", "series", "S9")).toBeNull();
+  });
+});
+
+describe("TestFormatFilterText", () => {
+  it.each([
+    { items: [] as string[], expected: "" },
+    { items: ["a"], expected: "a" },
+    { items: ["a", "b"], expected: "a > b" },
+    { items: ["Fleet-1", "Fleet-2", "Submarine"], expected: "Fleet-1 > Fleet-2 > Submarine" },
+    { items: ["PlateT4-gun", "BookT3-red", "Chip"], expected: "PlateT4-gun > BookT3-red > Chip" },
+    { items: ["UrgentCube-1:30", "shortest"], expected: "UrgentCube-1:30 > shortest" },
+  ])("writes $expected", ({ items, expected }) => {
+    expect(formatFilterText(items)).toBe(expected);
+  });
+});
+
+describe("TestFormatTokenList", () => {
+  it.each([
+    { tokens: [] as string[], expected: "" },
+    { tokens: ["a"], expected: "a" },
+    { tokens: ["a", "b"], expected: "a、b" },
+    { tokens: ["a", "b", "c"], expected: "a、b、c" },
+    // More than three: the rest is an ellipsis
+    { tokens: ["a", "b", "c", "d"], expected: "a、b、c…" },
+    // Duplicates are dropped, the first-seen order is kept
+    { tokens: ["b", "a", "b", "c"], expected: "b、a、c" },
+  ])("writes $expected", ({ tokens, expected }) => {
+    expect(formatTokenList(tokens)).toBe(expected);
+  });
+
+  it("honours a custom limit", () => {
+    expect(formatTokenList(["a", "b", "c"], 2)).toBe("a、b…");
+  });
+});
+
+describe("TestParseFilterText", () => {
+  it.each([
+    // Separators
+    { text: "", expected: [] as string[] },
+    { text: "   ", expected: [] },
+    { text: "> >", expected: [] },
+    { text: "a", expected: ["a"] },
+    { text: "a > b", expected: ["a", "b"] },
+    { text: "a>b>c", expected: ["a", "b", "c"] },
+    { text: "a\nb\r\nc", expected: ["a", "b", "c"] },
+    { text: " a > > b > ", expected: ["a", "b"] },
+    // Look-alike characters are folded to ">"
+    { text: "a ＞ b", expected: ["a", "b"] },
+    { text: "a ﹥ b", expected: ["a", "b"] },
+    { text: "a › b » c", expected: ["a", "b", "c"] },
+    { text: "a ❯ b ❱ c ❭ 〉 d", expected: ["a", "b", "c", "d"] },
+    { text: "a ⟩ b 〉 c", expected: ["a", "b", "c"] },
+    { text: "a 》 b", expected: ["a", "b"] },
+    // Not separators
+    { text: "a → b", expected: ["a → b"] },
+    { text: "a ⇒ b ➡ c", expected: ["a ⇒ b ➡ c"] },
+    { text: "a ≥ b", expected: ["a ≥ b"] },
+    { text: "a -> b", expected: ["a -", "b"] },
+    // Invisible characters
+    { text: "a\u200B > \uFEFFb", expected: ["a", "b"] },
+    // Duplicates and order are kept
+    { text: "a > b > a", expected: ["a", "b", "a"] },
+    // Item internal separators are kept
+    { text: "PlateT4-gun > BookT3-red", expected: ["PlateT4-gun", "BookT3-red"] },
+    { text: "S9-E-315 > reset", expected: ["S9-E-315", "reset"] },
+    // Unicode
+    { text: "你好 ＞ 世界", expected: ["你好", "世界"] },
+  ])("parses $text", ({ text, expected }) => {
+    expect(parseFilterText(text)).toEqual(expected);
+  });
+
+  it("keeps a look-alike character that is part of an item split", () => {
+    // Documented tradeoff: the character is read as a separator
+    expect(parseFilterText("A＞B")).toEqual(["A", "B"]);
+  });
+
+  it("round trips a value without look-alike characters", () => {
+    const items = ["Fleet-1", "Fleet-2", "Submarine"];
+    expect(parseFilterText(formatFilterText(items))).toEqual(items);
+    expect(parseFilterText(formatFilterText([]))).toEqual([]);
   });
 });

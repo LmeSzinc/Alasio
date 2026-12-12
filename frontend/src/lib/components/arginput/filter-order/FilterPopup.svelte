@@ -36,6 +36,15 @@
     onReset?: () => void;
     /** The body of the dialog, the rows read the drop indicator from it */
     children: Snippet<[{ dropIndicator: DropIndicatorState }]>;
+    /**
+     * The body of the import / export view, absent when the editor has none.
+     *
+     * It replaces the body and the footer of the dialog while it is open: the
+     * text page has its own footer (back / confirm), and the save of the order
+     * view must not be reachable from it. `close` returns to the order view
+     * without closing the dialog.
+     */
+    textPage?: Snippet<[{ close: () => void }]>;
     /** The label of the row being dragged, shown in the drag overlay */
     overlayLabel: (item: string) => string;
   };
@@ -49,8 +58,17 @@
     onSave,
     onReset,
     children,
+    textPage = undefined,
     overlayLabel,
   }: Props = $props();
+
+  /** Which view of the dialog is on screen */
+  let mode = $state<"order" | "text">("order");
+
+  $effect(() => {
+    // Every open starts on the order view, an unfinished text page is abandoned
+    if (!open) mode = "order";
+  });
 
   function save() {
     if (blocked) return;
@@ -98,12 +116,23 @@
         <DialogHeader>
           <DialogTitle>{title}</DialogTitle>
         </DialogHeader>
-        {@render children({ dropIndicator })}
-        <DialogFooter>
-          <Button variant="ghost" onclick={resetDefault}>{t.Input.FilterOrderResetDefault()}</Button>
-          <Button variant="outline" onclick={cancel}>{t.Input.Cancel()}</Button>
-          <Button onclick={save} disabled={blocked}>{t.Input.Save()}</Button>
-        </DialogFooter>
+        {#if mode === "order"}
+          {@render children({ dropIndicator })}
+          <DialogFooter>
+            <div class="mr-auto flex flex-wrap items-center gap-2">
+              {#if textPage}
+                <Button variant="outline" data-slot="filter-order-import-export" onclick={() => (mode = "text")}>
+                  {t.Input.FilterOrderImportExport()}
+                </Button>
+              {/if}
+              <Button variant="ghost" onclick={resetDefault}>{t.Input.FilterOrderResetDefault()}</Button>
+            </div>
+            <Button variant="outline" onclick={cancel}>{t.Input.Cancel()}</Button>
+            <Button onclick={save} disabled={blocked}>{t.Input.Save()}</Button>
+          </DialogFooter>
+        {:else if textPage}
+          {@render textPage({ close: () => (mode = "order") })}
+        {/if}
       </DialogContent>
     {/snippet}
 
