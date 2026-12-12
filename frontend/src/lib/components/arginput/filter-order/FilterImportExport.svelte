@@ -181,7 +181,12 @@
        summary that grows with the error count would shrink it and reflow the
        text the user is typing. The problem counts carry the same marks as the
        rows (FilterItemMarks.svelte), the mark itself separates the counts, so
-       no punctuation is needed between them. -->
+       no punctuation is needed between them.
+
+       The marks are nudged down by one pixel: `items-center` centres their box
+       on the line box, while the ink of the 12px text sits about a pixel below
+       the line box centre, so a box-centred icon reads slightly high. The
+       triangle is left alone, its wide base bar already puts its ink low. -->
   <div
     class="flex h-5 shrink-0 items-center gap-x-3 overflow-hidden text-xs"
     aria-live="polite"
@@ -224,7 +229,7 @@
               data-slot="filter-import-export-summary-duplicate"
               data-kind="duplicate"
             >
-              <Copy class="size-3 shrink-0 text-amber-600 dark:text-amber-400" />
+              <Copy class="size-3 shrink-0 translate-y-px text-amber-600 dark:text-amber-400" />
               <span class="whitespace-nowrap">{duplicateText}</span>
             </span>
           </Tooltip.Trigger>
@@ -247,7 +252,7 @@
               data-slot="filter-import-export-summary-misfit"
               data-kind="misfit"
             >
-              <CircleQuestionMark class="size-3 shrink-0 text-sky-600 dark:text-sky-400" />
+              <CircleQuestionMark class="size-3 shrink-0 translate-y-px text-sky-600 dark:text-sky-400" />
               <span class="whitespace-nowrap">{misfitText}</span>
             </span>
           </Tooltip.Trigger>
@@ -266,7 +271,7 @@
         class="inline-flex shrink-0 items-center gap-x-1 text-muted-foreground"
         data-slot="filter-import-export-summary-valid"
       >
-        <CircleCheck class="size-3 shrink-0 text-emerald-600 dark:text-emerald-400" />
+        <CircleCheck class="size-3 shrink-0 translate-y-px text-emerald-600 dark:text-emerald-400" />
         <span class="whitespace-nowrap">{t.Input.FilterOrderImportAllValid()}</span>
       </span>
     {/if}
