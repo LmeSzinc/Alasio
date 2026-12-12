@@ -108,9 +108,12 @@
   <DndProvider orientation="vertical" {dndRules} {onDndEnd}>
     {#snippet children({ dropIndicator }: { dropIndicator: DropIndicatorState })}
       <!-- The base class centres the dialog in the viewport; `top` and
-           `max-height` move it below the drag band of the desktop client -->
+           `max-height` move it below the drag band of the desktop client.
+           A narrow dialog spends its height on the two lists, so the rows are
+           separated by a tighter gap there: the title sits closer to the lists
+           and the lists closer to the buttons -->
       <DialogContent
-        class="flex h-[640px] flex-col gap-6 sm:max-w-[720px]"
+        class="flex h-[640px] flex-col gap-3 sm:max-w-[720px] sm:gap-6"
         style="top: {band.top}; max-height: {band.maxHeight};"
       >
         <DialogHeader>
@@ -118,8 +121,17 @@
         </DialogHeader>
         {#if mode === "order"}
           {@render children({ dropIndicator })}
-          <DialogFooter>
-            <div class="mr-auto flex flex-wrap items-center gap-2">
+          <!-- A narrow dialog splits the footer into a two column grid: import /
+               export and reset share one row, cancel and save the next, so no
+               button is stretched over the whole width. From `sm` on the footer
+               returns to the row layout of its default (flex-col-reverse on a
+               narrow screen would get in the way of the grid). -->
+          <DialogFooter class="grid grid-cols-2 gap-2 sm:flex sm:flex-row">
+            <div
+              class="col-span-2 grid gap-2 {textPage
+                ? 'grid-cols-2'
+                : ''} sm:col-auto sm:mr-auto sm:flex sm:flex-wrap sm:items-center"
+            >
               {#if textPage}
                 <Button variant="outline" data-slot="filter-order-import-export" onclick={() => (mode = "text")}>
                   {t.Input.FilterOrderImportExport()}
@@ -127,8 +139,8 @@
               {/if}
               <Button variant="ghost" onclick={resetDefault}>{t.Input.FilterOrderResetDefault()}</Button>
             </div>
-            <Button variant="outline" onclick={cancel}>{t.Input.Cancel()}</Button>
-            <Button onclick={save} disabled={blocked}>{t.Input.Save()}</Button>
+            <Button variant="outline" class="min-w-20" onclick={cancel}>{t.Input.Cancel()}</Button>
+            <Button class="min-w-20" onclick={save} disabled={blocked}>{t.Input.Save()}</Button>
           </DialogFooter>
         {:else if textPage}
           {@render textPage({ close: () => (mode = "order") })}

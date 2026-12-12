@@ -304,12 +304,14 @@
 
   <!-- The footer keeps the default button size of the order view footer (it
        replaces it while the text page is open), so switching between the two
-       views does not resize the action buttons -->
-  <div class="mt-auto flex shrink-0 flex-col-reverse gap-2 sm:flex-row sm:justify-between">
+       views does not resize the action buttons. A narrow screen splits it into
+       two columns like the order view (the back on the left, the confirm on the
+       right), so neither button is stretched over the whole width -->
+  <div class="mt-auto grid shrink-0 grid-cols-2 gap-2 sm:flex sm:flex-row sm:justify-between">
     <Button variant="outline" onclick={onBack} data-slot="filter-import-export-back">
       {t.Input.FilterOrderBackToOrder()}
     </Button>
-    <Button onclick={confirm} data-slot="filter-import-export-confirm">
+    <Button class="min-w-20" onclick={confirm} data-slot="filter-import-export-confirm">
       {t.Input.FilterOrderConfirmImport()}
     </Button>
   </div>

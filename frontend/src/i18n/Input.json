@@ -134,9 +134,9 @@
   },
   "FilterOrderImportEmpty": {
     "en-US": "The text is empty, importing will clear the current order",
-    "zh-CN": "文本为空，确认导入将清空当前顺序",
+    "zh-CN": "文本为空，导入将清空当前顺序",
     "ja-JP": "テキストが空です。インポートすると現在の順序が消去されます",
-    "zh-TW": "文字框為空，確認匯入將清空目前順序",
+    "zh-TW": "文字框為空，匯入將清空目前順序",
     "es-ES": "El texto está vacío, importar borrará el orden actual"
   },
   "FilterOrderImportSummary": {
@@ -288,9 +288,9 @@
   },
   "FilterOrderConfirmImport": {
     "en-US": "Import",
-    "zh-CN": "确认导入",
+    "zh-CN": "导入",
     "ja-JP": "インポート",
-    "zh-TW": "確認匯入",
+    "zh-TW": "匯入",
     "es-ES": "Importar"
   },
   "FilterOrderInvalid": {
