@@ -49,6 +49,8 @@
 
   /** Debounce of the summary parse, in ms. Short enough to feel instant */
   const PARSE_DEBOUNCE_MS = 50;
+  /** How long a clipboard notice stays next to the buttons, in ms */
+  const NOTICE_MS = 1000;
 
   // The text page is mounted again every time it is opened, so the draft is read
   // once here and never followed: an external change must not overwrite the text
@@ -80,8 +82,34 @@
     return parseFilterText(text);
   }
 
+  /**
+   * The clipboard notice next to the buttons: the text of a copy / paste that
+   * just went through. A toast would cover the page for longer than the
+   * confirmation is worth, and the buttons are where the user is looking.
+   */
+  let notice = $state<string | null>(null);
+  let noticeTimer: ReturnType<typeof setTimeout> | undefined;
+
+  /**
+   * Show a notice next to the buttons for NOTICE_MS
+   *
+   * A repeat click replaces the text at once and restarts the countdown, so a
+   * burst of clicks never leaves a stale message or a second pending timer.
+   */
+  function showNotice(message: string) {
+    clearTimeout(noticeTimer);
+    notice = message;
+    noticeTimer = setTimeout(() => {
+      notice = null;
+      noticeTimer = undefined;
+    }, NOTICE_MS);
+  }
+
   // A timer that is still pending when the page closes must not write after teardown
-  $effect(() => () => clearTimeout(timer));
+  $effect(() => () => {
+    clearTimeout(timer);
+    clearTimeout(noticeTimer);
+  });
 
   $effect(() => {
     textarea?.focus();
@@ -131,7 +159,7 @@
 
   async function copy() {
     if (await copyText(text)) {
-      toast.success(t.Input.FilterOrderCopied(), { duration: 2000 });
+      showNotice(t.Input.FilterOrderCopied());
       return;
     }
     // The clipboard is out of reach: select the text so Ctrl+C is one keystroke
@@ -154,6 +182,7 @@
     area.focus();
     area.setRangeText(clipboard, 0, area.value.length, "end");
     area.dispatchEvent(new Event("input", { bubbles: true }));
+    showNotice(t.Input.FilterOrderPasted());
   }
 
   function confirm() {
@@ -180,6 +209,14 @@
       <Button variant="outline" size="sm" class="h-7" onclick={paste} data-slot="filter-import-export-paste">
         {t.Input.FilterOrderPaste()}
       </Button>
+      <!-- The clipboard notice sits to the right of the buttons, where the
+           click just happened. It is removed from the flow when it expires, so
+           it never reserves an empty slot between the buttons and the edge -->
+      {#if notice}
+        <span class="text-xs text-green" aria-live="polite" data-slot="filter-import-export-notice">
+          {notice}
+        </span>
+      {/if}
     </div>
   </div>
 

@@ -202,6 +202,13 @@
     "zh-TW": "無法讀取剪貼簿，請按 Ctrl+V 貼上",
     "es-ES": "No se puede leer el portapapeles, pulsa Ctrl+V para pegar"
   },
+  "FilterOrderPasted": {
+    "en-US": "Pasted from clipboard",
+    "zh-CN": "已从剪贴板粘贴",
+    "ja-JP": "クリップボードから貼り付けました",
+    "zh-TW": "已從剪貼簿貼上",
+    "es-ES": "Pegado desde el portapapeles"
+  },
   "FilterOrderImportCleared": {
     "en-US": "Order cleared, save to apply",
     "zh-CN": "已清空当前顺序，保存后生效",

@@ -87,6 +87,12 @@ function slot(name: string): HTMLButtonElement {
   return el!;
 }
 
+/** The clipboard notice next to the buttons, empty when it is not shown */
+function notice(): string {
+  const el = document.querySelector<HTMLElement>('[data-slot="filter-import-export-notice"]');
+  return el?.textContent?.trim() ?? "";
+}
+
 /** Type into the textarea the way a keystroke would */
 async function type(value: string) {
   const area = textarea();
@@ -391,7 +397,7 @@ describe("TestFilterImportExportActions", () => {
     vi.useFakeTimers();
   });
 
-  it("copies the current text", async () => {
+  it("copies the current text and confirms next to the buttons", async () => {
     copyMock.mockResolvedValue(true);
     await mountPage(["Fleet-1"]);
     await type("Fleet-1 > Fleet-2");
@@ -400,7 +406,66 @@ describe("TestFilterImportExportActions", () => {
     await flushEffects();
 
     expect(copyMock).toHaveBeenCalledWith("Fleet-1 > Fleet-2");
-    expect(toast.success).toHaveBeenCalledWith(t.Input.FilterOrderCopied(), { duration: 2000 });
+    expect(notice()).toBe(t.Input.FilterOrderCopied());
+    // The confirmation is the inline notice, not a toast over the dialog
+    expect(toast.success).not.toHaveBeenCalled();
+  });
+
+  it("hides the notice after one second", async () => {
+    copyMock.mockResolvedValue(true);
+    await mountPage(["Fleet-1"]);
+
+    slot("filter-import-export-copy").click();
+    await flushEffects();
+    expect(notice()).toBe(t.Input.FilterOrderCopied());
+
+    vi.advanceTimersByTime(999);
+    await flushEffects();
+    expect(notice()).toBe(t.Input.FilterOrderCopied());
+
+    vi.advanceTimersByTime(1);
+    await flushEffects();
+    expect(notice()).toBe("");
+  });
+
+  it("restarts the countdown on a repeat click", async () => {
+    copyMock.mockResolvedValue(true);
+    await mountPage(["Fleet-1"]);
+
+    slot("filter-import-export-copy").click();
+    await flushEffects();
+    vi.advanceTimersByTime(600);
+
+    slot("filter-import-export-copy").click();
+    await flushEffects();
+    // The second click restarted the countdown instead of letting the first run out
+    vi.advanceTimersByTime(600);
+    await flushEffects();
+    expect(notice()).toBe(t.Input.FilterOrderCopied());
+
+    vi.advanceTimersByTime(400);
+    await flushEffects();
+    expect(notice()).toBe("");
+  });
+
+  it("switches the notice text at once when the other button is clicked", async () => {
+    copyMock.mockResolvedValue(true);
+    readMock.mockResolvedValue("Fleet-3");
+    await mountPage(["Fleet-1"]);
+
+    slot("filter-import-export-copy").click();
+    await flushEffects();
+    expect(notice()).toBe(t.Input.FilterOrderCopied());
+
+    slot("filter-import-export-paste").click();
+    await flushEffects();
+    await flushEffects();
+    expect(notice()).toBe(t.Input.FilterOrderPasted());
+
+    // The countdown belongs to the notice on screen, not to the first click
+    vi.advanceTimersByTime(1000);
+    await flushEffects();
+    expect(notice()).toBe("");
   });
 
   it("selects the text when the clipboard can not be written", async () => {
@@ -425,6 +490,7 @@ describe("TestFilterImportExportActions", () => {
 
     expect(readMock).toHaveBeenCalled();
     expect(textarea().value).toBe("Fleet-3 > Fleet-4");
+    expect(notice()).toBe(t.Input.FilterOrderPasted());
     vi.advanceTimersByTime(50);
     await flushEffects();
     expect(summary()).toContain(t.Input.FilterOrderImportSummary({ count: 2 }));
