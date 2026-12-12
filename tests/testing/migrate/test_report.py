@@ -16,7 +16,8 @@ class TestVersion:
 
         assert report.record.mod == 'example_mod'
         assert report.get_version() == 3
-        assert report.get_alasio_version() == 0
+        # the declared target of the library is what the record has to reach
+        assert report.get_alasio_version() == migrate.mod.alasio_config_version
 
     def test_a_report_without_a_record_answers_none(self, mod):
         report = MigrateReport(mod, None, (), None, None, {}, {})

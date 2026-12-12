@@ -11,7 +11,8 @@ import pytest
 
 from alasio.config.entry.mod import Mod
 from alasio.config.entry.mod_base import ModBase
-from alasio.config.entry.mod_entry import ModEntry, ModEntryError, ModEntryModel
+from alasio.config.entry.mod_entry import ALASIO_CONFIG, ModEntry, ModEntryError, ModEntryModel
+from alasio.config_dev.migrate.discover import MIGRATE_FOLDER, discover_versions
 from alasio.ext import env
 from alasio.testing.filesystem import fs  # noqa: F401
 
@@ -57,8 +58,10 @@ class TestDeclaredVersions:
         mod = Mod(ModEntry(env.ALASIO_ROOT.joinpath(EXAMPLE_MOD)))
 
         assert mod.config_version == 3
-        # the library ships no version file yet
-        assert mod.alasio_config_version == 0
+        # the declared target of the library is the chain the library ships, so
+        # the test follows the release instead of restating its version
+        assert mod.alasio_config_version == discover_versions(
+            env.ALASIO_ROOT.joinpath(f'{ALASIO_CONFIG}/{MIGRATE_FOLDER}'))[0]
 
 
 class TestDeclarationModel:

@@ -12,6 +12,14 @@ the mistakes are.
 
 Two facts shape the tool:
 
+- a test of a mod states the data the scripts of the mod receive, and the
+  scripts of the mod are written against the release of the library they ship
+  with: a run starts with the chain of alasio at the target the mod declares,
+  as if the library were as old as the mod and had already converted the data.
+  A release of the library that ships a version file therefore changes no seed,
+  no stored row and no log of a test of the mod. A test that has to see the
+  chain of alasio run states the version it starts at,
+  ``at_version(version, alasio_version=0)``.
 - the executor never raises: a version whose function crashes or writes a
   value the model refuses is reported as a WARNING and skipped, and the chain
   still reaches its version. A test that only asserts the version would pass on
@@ -486,7 +494,8 @@ class Migrate:
         check_generation (bool): True to check the generated files against the
             version files, once per mod, before the first run
         version (int): Version the next run starts at, see at_version()
-        alasio_version (int): Alasio version the next run starts at
+        alasio_version (int): Alasio version the next run starts at, the target
+            the mod declares by default, see at_version()
         declared_target (int): Version the declaration of the mod states, read
             once at construction, so lowering the version of a stage does not
             make the next generation check call it stale
@@ -515,10 +524,15 @@ class Migrate:
         self.mod = mod
         self.check_generation = check_generation
         self.version = 0
-        self.alasio_version = 0
         self._seeded = {}
         try:
             self.declared_target = mod.config_version
+            # The tests of a mod assume the library is the release in use: a
+            # config a test states has already been through the chain of alasio
+            # of that release, so a library release does not change the log of a
+            # test of the mod. A test that needs the chain of alasio to run
+            # states the version it starts at with at_version().
+            self.alasio_version = mod.alasio_config_version
         except (FileNotFoundError, ModEntryError) as e:
             raise MigrateFailure(
                 f'"{mod.root}" does not declare a readable mod entry: {e}; '
@@ -581,7 +595,7 @@ class Migrate:
         """
         SQLITE_POOL.delete_file(MEMORY)
 
-    def at_version(self, version, alasio_version=0):
+    def at_version(self, version, alasio_version=None):
         """
         Set the versions the next run starts at.
 
@@ -591,13 +605,17 @@ class Migrate:
 
         Args:
             version (int): Mod version the config is at
-            alasio_version (int): Alasio version the config is at
+            alasio_version (int): Alasio version the config is at. Defaults to
+                the target of the library the mod declares, the release in use:
+                its chain has already run, so a test of the mod is not affected
+                by a library release
 
         Returns:
             Migrate: This tool
         """
         self.version = version
-        self.alasio_version = alasio_version
+        if alasio_version is not None:
+            self.alasio_version = alasio_version
         return self
 
     def seed(self, task, group, value):
@@ -811,6 +829,11 @@ class Migrate:
     def _check_start(self, start, alasio_version, target, alasio_target):
         """
         Check the versions a run starts at against the chains.
+
+        The tool tests the chain of a mod. A config already at the target of the
+        mod has no version for a test of the mod to check, and a chain of alasio
+        alone is tested by the tests of alasio, not here, so a start that equals
+        the target is refused even when the chain of alasio has work.
 
         Args:
             start (int): Mod version the run starts at

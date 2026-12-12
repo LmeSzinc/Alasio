@@ -36,12 +36,16 @@ class TestConfigMigrationOnLoad:
         """
         monkeypatch.setattr(env, 'PROCESS_ROLE', 'backend')
 
-    def test_an_old_config_is_brought_to_the_target_version(self, config_cls):
+    def test_an_old_config_is_brought_to_the_target_version(self, config_cls, example_mod):
         """
         A config behind the chain is migrated on load, and the snapshot the
         config binds is the rows the chain produced
         """
         write_mod()
+        # the config is behind the chain of the mod, the library is the release in
+        # use: its chain has already run, and a library release does not change
+        # the expectation of a test of the mod
+        write_version(0, alasio_version=example_mod.alasio_config_version)
         write_row('Main', 'Emotion', {'Mode': 'ignore'})
 
         with logger.mock_capture_writer() as capture:
@@ -51,14 +55,15 @@ class TestConfigMigrationOnLoad:
 INFO | [ConfigMigration] ":memory:" example_mod v1 migrate: set Main.Emotion.Mode='calculate_ignore'
 INFO | [ConfigMigration] ":memory:" example_mod v0 -> v3
 """
-        assert read_version() == ConfigVersion(mod=MOD_NAME, version=3, alasio_version=0)
+        assert read_version() == ConfigVersion(
+            mod=MOD_NAME, version=3, alasio_version=example_mod.alasio_config_version)
         assert row_value('Main', 'Emotion') == {'Mode': 'calculate_ignore'}
         assert config.Emotion.Mode == 'calculate_ignore'
 
-    def test_a_config_at_the_target_version_writes_nothing(self, config_cls):
+    def test_a_config_at_the_target_version_writes_nothing(self, config_cls, example_mod):
         """The chains are idempotent: a converged config answers with key reads"""
         write_mod()
-        write_version(3)
+        write_version(3, alasio_version=example_mod.alasio_config_version)
         write_row('Main', 'Emotion', {'Mode': 'ignore'})
         stored = read_row('Main', 'Emotion').value
 

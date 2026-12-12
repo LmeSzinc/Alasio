@@ -8,9 +8,9 @@ A version that fails is reported and never retried: the record of both chains is
 stamped at their target. The chain of the mod on its own is tested in
 ``test_runner.py``.
 
-The config of the tests is the memory database, the mod is the shipped
-ExampleMod, and the chain of alasio is declared in memory: the installation of
-the tests ships no version file of its own.
+The config of the tests is the memory database and the mod is the shipped
+ExampleMod. A test that needs a chain of its own for the library declares it in
+memory, see ``use_alasio_chain()``.
 """
 from alasio.config.table.config import AlasioConfigTable
 from alasio.config.table.key import ConfigVersion
@@ -301,9 +301,12 @@ INFO | [ConfigMigration] ":memory:" example_mod v0 -> v1
         """A release of alasio without a migration has no index at all"""
         write_mod()
         write_row('Main', 'Emotion', {'Mode': 'ignore'})
+        # the chain of alasio is declared empty, which is the state of a
+        # release that ships no version file
+        alasio = use_alasio_chain(monkeypatch, mod, {})
 
         with logger.mock_capture_writer() as capture:
-            result = migrate(mod)
+            result = migrate(mod, alasio)
 
         # the index of alasio is missing in the installation, which is no
         # report: the chain of the mod runs as it did before
@@ -324,11 +327,17 @@ class TestRecord:
         write_mod()
         write_row('Main', 'Emotion', {'Mode': 'ignore'})
         write_version(0)
+        # both chains are declared here, so the test does not depend on the
+        # release of alasio the installation ships
+        alasio = use_alasio_chain(monkeypatch, mod, {
+            1: step('migrate_alasio', {'Main_Emotion': ('Main', 'Emotion')},
+                    "Main_Emotion['Mode'] = 'calculate_ignore'"),
+        })
         use_chain(monkeypatch, mod, {
             1: step('migrate_mode', {'Main_Emotion': ('Main', 'Emotion')},
                     "Main_Emotion['Mode'] = 'calculate_ignore'"),
         })
 
-        migrate(mod)
+        migrate(mod, alasio)
 
-        assert read_version() == ConfigVersion(mod=MOD_NAME, version=1, alasio_version=0)
+        assert read_version() == ConfigVersion(mod=MOD_NAME, version=1, alasio_version=1)

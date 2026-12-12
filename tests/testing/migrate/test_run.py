@@ -16,7 +16,7 @@ from alasio.ext import env
 from alasio.ext.path import PathStr
 from alasio.logger import logger
 from alasio.testing.migrate import Migrate, MigrateFailure
-from tests.config.migrate.helpers import EXAMPLE_MOD, step, use_chain
+from tests.config.migrate.helpers import EXAMPLE_MOD, step, use_alasio_chain, use_chain, use_no_alasio_chain
 
 MEMORY = ':memory:'
 
@@ -42,7 +42,7 @@ INFO | [ConfigMigration] ":memory:" example_mod v0 -> v3
         assert report.result.status == 'migrated'
         assert report.result.versions == (1, 2, 3)
         assert report.get_version() == 3
-        assert report.get_alasio_version() == 0
+        assert report.get_alasio_version() == migrate.mod.alasio_config_version
         assert report.effective('Main', 'Emotion') == {'Mode': 'calculate_ignore'}
         assert report.effective('OpsiGeneral', 'OpsiGeneral')['OilLimit'] == 500
         assert report.effective('Main', 'StopCondition')['RunCount'] == 0
@@ -59,6 +59,22 @@ INFO | [ConfigMigration] ":memory:" example_mod v0 -> v3
             'example_mod: nothing to run: the start version equals the target 3; '
             'use at_version(2) or lower')
 
+    def test_a_library_chain_with_work_does_not_unlock_a_run(self, mod, synthetic, monkeypatch):
+        """A chain of alasio alone is tested by alasio, not by the tool of a mod"""
+        use_alasio_chain(monkeypatch, mod, {
+            1: step('migrate_alasio', {'Main_Emotion': ('Main', 'Emotion')},
+                    "Main_Emotion['Mode'] = 'calculate_ignore'"),
+        })
+        assert mod.alasio_config_version == 1
+        synthetic.at_version(3, alasio_version=0)
+
+        with pytest.raises(MigrateFailure) as e:
+            synthetic.run()
+
+        assert str(e.value) == (
+            'example_mod: nothing to run: the start version equals the target 3; '
+            'use at_version(2) or lower')
+
     def test_a_start_version_ahead_of_the_chain_fails(self, migrate):
         migrate.at_version(4)
 
@@ -69,14 +85,15 @@ INFO | [ConfigMigration] ":memory:" example_mod v0 -> v3
             'example_mod: the start version 4 is ahead of the chain at 3, nothing can run')
 
     def test_a_start_alasio_version_ahead_of_the_chain_fails(self, migrate):
-        migrate.at_version(2, alasio_version=1)
+        ahead = migrate.mod.alasio_config_version + 1
+        migrate.at_version(2, alasio_version=ahead)
 
         with pytest.raises(MigrateFailure) as e:
             migrate.run()
 
         assert str(e.value) == (
-            'example_mod: the start alasio version 1 is ahead of the chain of alasio at 0, '
-            'nothing can run')
+            f'example_mod: the start alasio version {ahead} is ahead of the chain of alasio at '
+            f'{migrate.mod.alasio_config_version}, nothing can run')
 
     def test_a_stale_declaration_is_reported_before_the_run(self, migrate):
         # a v4.py exists but the generator was not run: mod_entry.yaml still
@@ -123,10 +140,11 @@ INFO | [ConfigMigration] ":memory:" example_mod v0 -> v3
         """A library release that ships a version file needs the mod regenerated"""
         original = migrate_module.discover_versions
         library = env.ALASIO_ROOT.joinpath('alasio/config/_migrate')
+        ahead = mod.alasio_config_version + 1
 
         def spy(folder):
             if PathStr.new(folder) == library:
-                return 1, ()
+                return ahead, ()
             return original(folder)
 
         monkeypatch.setattr(migrate_module, 'discover_versions', spy)
@@ -135,9 +153,9 @@ INFO | [ConfigMigration] ":memory:" example_mod v0 -> v3
             migrate.run()
 
         assert str(e.value) == (
-            'the generated config of "example_mod" is stale: alasio ships the config migration '
-            'chain at v1, mod_entry.yaml declares alasio v0; run the config generator of the mod '
-            '(e.g. python -m module.config.gen)')
+            f'the generated config of "example_mod" is stale: alasio ships the config migration '
+            f'chain at v{ahead}, mod_entry.yaml declares alasio v{mod.alasio_config_version}; '
+            f'run the config generator of the mod (e.g. python -m module.config.gen)')
 
     def test_the_generation_is_checked_once_per_mod(self, mod, monkeypatch):
         """The answer is kept per mod, not per tool: a new Mod of the root reuses it"""
@@ -297,6 +315,10 @@ class TestOnStep:
         assert ConfigMigrator(mod, MEMORY).on_step is None
 
     def test_the_observer_sees_every_version(self, mod, monkeypatch):
+        # the executor is built here instead of through the tool, so the chain
+        # of the library is declared empty: the test is about the observer of
+        # the chain of the mod
+        use_no_alasio_chain(monkeypatch, mod)
         use_chain(monkeypatch, mod, {
             1: ("def migrate_one(Main_Emotion: dict) -> None:\n    pass\n",
                 [('migrate_one', {'Main_Emotion': ('Main', 'Emotion')})]),
@@ -315,3 +337,32 @@ class TestOnStep:
         assert result.versions == (1, 2)
         assert [version for version, _values, _models in calls] == [1, 2]
         assert calls[0][1] == [('Main', 'Emotion')]
+
+
+class TestLibraryChain:
+    """
+    A test of a mod assumes the library is the release in use.
+
+    The chain of alasio of the installation converts the rows of the library,
+    and a mod test states the data its own scripts receive: the run starts at
+    the target the mod declares for the library, so a release of the library
+    changes no seed, no log and no expectation of a mod test.
+    """
+
+    def test_a_run_starts_with_the_library_at_its_declared_target(self, migrate):
+        assert migrate.alasio_version == migrate.mod.alasio_config_version
+        migrate.seed('Main', 'Emotion', {'Mode': 'ignore'})
+
+        report = migrate.run()
+
+        # no line of the chain of alasio: only the chain of the mod ran
+        assert 'alasio v' not in report.capture.concat()
+        assert report.get_alasio_version() == migrate.mod.alasio_config_version
+
+    def test_a_test_that_needs_the_library_chain_states_its_start(self, migrate):
+        """A version the test names replaces the default, a mod version does not"""
+        migrate.at_version(2)
+        assert migrate.alasio_version == migrate.mod.alasio_config_version
+
+        migrate.at_version(2, alasio_version=0)
+        assert migrate.alasio_version == 0

@@ -25,8 +25,15 @@ from alasio.db.table import AlasioTable
 from alasio.logger import logger
 from tests.config.migrate.helpers import (
     DECODE_ERROR, MEMORY, MOD_NAME, TYPE_ERROR, forbid_index, migrate, migrate_ref, migrate_source, read_row,
-    read_version, row_value, step, use_chain, use_files, use_index, write_mod, write_row, write_version
+    read_version, row_value, step, use_chain, use_files, use_index, use_no_alasio_chain, write_mod, write_row,
+    write_version
 )
+
+
+@pytest.fixture(autouse=True)
+def no_alasio_chain(monkeypatch, mod):
+    """The tests of this module state the chain of the mod on its own"""
+    use_no_alasio_chain(monkeypatch, mod)
 
 
 class TestShippedChain:

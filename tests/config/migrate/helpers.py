@@ -246,6 +246,25 @@ def use_alasio_chain(monkeypatch, mod, versions, context=None):
     )
 
 
+def use_no_alasio_chain(monkeypatch, mod):
+    """
+    Declare that the installation ships no chain of alasio.
+
+    The tests of the chain of a mod on its own state the data a config holds when
+    the library has nothing to convert: the chain of alasio of the installed
+    release is not part of the run, whatever that release ships.
+    ``test_runner_alasio.py`` states both chains instead.
+
+    Args:
+        monkeypatch (MonkeyPatch): The test fixture
+        mod (Mod): The mod whose declared alasio version is cleared
+    """
+    monkeypatch.setattr(mod, 'alasio_config_version', 0)
+    # The executor reads the chain through a cached property of its class, so
+    # the stand-in is installed there and every migrator of the test sees it
+    monkeypatch.setattr(ConfigMigrator, 'alasio_migrate_index_data', {})
+
+
 def write_row(task, group, value):
     """
     Write a config row, a dict or raw bytes.
