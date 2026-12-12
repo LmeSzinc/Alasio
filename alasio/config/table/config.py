@@ -25,6 +25,10 @@ class AlasioConfigTable(AlasioConfigDB):
     );
     """
     MODEL = ConfigRow
+    # One key binds two SQL variables, and older SQLite runtimes default to 999
+    # variables per statement (Win7 / Python 3.8). A long list of keys, such as
+    # the rows a long migration chain declares, is read in chunks of this size.
+    READ_ROWS_CHUNK = 100
 
     def read_task_rows(self, tasks, groups):
         """
@@ -72,6 +76,13 @@ class AlasioConfigTable(AlasioConfigDB):
 
     def read_rows(self, events, _cursor_=None):
         """
+        Read the given rows, one statement per chunk of READ_ROWS_CHUNK keys.
+
+        A list that fits one statement goes straight to the read: it is not
+        copied and no second statement is sent. A cursor keeps every chunk of
+        one read on the same snapshot, so a read inside a transaction still
+        sees one state of the table.
+
         Args:
             events (list): List of objects that have attribute "task" and "group"
             _cursor_:
@@ -79,18 +90,31 @@ class AlasioConfigTable(AlasioConfigDB):
         Returns:
             list[ConfigRow]:
         """
-        conditions = []
-        params = []
-        for event in events:
-            # ("task"="Main" AND "group"="Emotion")
-            conditions.append(f'("task"=? AND "group"=?)')
-            # Unpack and repack to ensure it's a [<task>, <group>]
-            params.append(event.task)
-            params.append(event.group)
-
-        conditions = ' OR '.join(conditions)
-        sql = f'SELECT * FROM "{self.TABLE_NAME}" WHERE {conditions}'
-
-        # query
-        rows: "list[ConfigRow]" = self.select_by_sql(sql, params, _cursor_=_cursor_)
+        if not events:
+            return []
+        count = len(events)
+        if count <= self.READ_ROWS_CHUNK:
+            return self._read_rows_chunk(events, _cursor_=_cursor_)
+        rows = []
+        for start in range(0, count, self.READ_ROWS_CHUNK):
+            rows.extend(
+                self._read_rows_chunk(events[start:start + self.READ_ROWS_CHUNK], _cursor_=_cursor_))
         return rows
+
+    def _read_rows_chunk(self, events, _cursor_=None):
+        """
+        Read 1..READ_ROWS_CHUNK rows in one statement.
+
+        Args:
+            events (list): List of objects that have attribute "task" and "group"
+            _cursor_:
+
+        Returns:
+            list[ConfigRow]:
+        """
+        # One (task, group) pair per key, in the order the statement asks for
+        condition = '("task"=? AND "group"=?)'
+        params = [value for event in events for value in (event.task, event.group)]
+        conditions = ' OR '.join([condition] * len(events))
+        sql = f'SELECT * FROM "{self.TABLE_NAME}" WHERE {conditions}'
+        return self.select_by_sql(sql, params, _cursor_=_cursor_)

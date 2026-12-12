@@ -422,7 +422,12 @@ class ConfigMigrator:
 
     def _read_rows(self, keys, _cursor_):
         """
-        Read every declared row in one query and decode it into a dict.
+        Read every declared row and decode it into a dict.
+
+        The table reads a long list of keys in chunks, so a chain that declares
+        more keys than one SQL statement can bind stays readable on older SQLite
+        runtimes. Every chunk shares the cursor of the transaction, so the rows
+        still come from one snapshot.
 
         A row that does not exist is an empty dict, which lets a version create
         a group. A stored value that is not a map is reported and also read as

@@ -1339,6 +1339,33 @@ INFO | [ConfigMigration] ":memory:" example_mod v1 -> v2
 
         assert calls == [2]
 
+    def test_a_long_chain_reads_its_rows_in_chunks(self, monkeypatch, mod):
+        write_mod()
+        # 550 keys bind 1100 SQL variables, more than the 999 an old SQLite
+        # runtime accepts per statement, so the read must not build one query
+        args = {f'Main_Group{i}': ('Main', f'Group{i}') for i in range(550)}
+        source = migrate_source('migrate_many', args, [
+            "Main_Group0['Mode'] = 'ignore'",
+            "Main_Group549['Mode'] = 'ignore'",
+        ])
+        use_chain(monkeypatch, mod, {1: (source, [('migrate_many', args)])})
+
+        sizes = []
+        original = AlasioConfigTable.select_by_sql
+
+        def spy(self, sql, params=None, _cursor_=None):
+            sizes.append(sql.count('?') // 2)
+            return original(self, sql, params, _cursor_=_cursor_)
+
+        monkeypatch.setattr(AlasioConfigTable, 'select_by_sql', spy)
+        result = migrate(mod)
+
+        assert sizes == [100, 100, 100, 100, 100, 50]
+        assert result.versions == (1,)
+        assert result.rows_written == 2
+        assert row_value('Main', 'Group0') == {'Mode': 'ignore'}
+        assert row_value('Main', 'Group549') == {'Mode': 'ignore'}
+
     def test_the_preflight_reads_the_state_on_one_cursor(self, monkeypatch, mod):
         write_mod()
         write_version(2)
