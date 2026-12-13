@@ -19,6 +19,13 @@ installer of the client (SimplePip). Nothing is resolved: no dependency of the
 distribution is read, no index of another name is requested, so the pin is what
 lands, exactly as the requirements file declares it.
 
+The version of a pin is compared with the one the folder records for the
+distribution as text first: the metadata of a healthy installation records the
+pin as the requirements file writes it, so the ordinary run parses nothing.
+Only two different texts reach the PEP 440 rule ('1.0' and '1.0.0' name one
+version), and the parser of alasio.deploy.pip_download is imported on that path
+rather than with this module, see PipPypi._is_installed.
+
 The wheels are kept below {site_packages}/.pip/wheels, next to the pack area
 of the deployment. The fetcher reuses a file that matches the hash of its index
 link, so a retry of a failed install does not transfer the bytes again, and
@@ -40,7 +47,6 @@ selection.
 
 import trio
 
-from alasio.deploy.pip_download._version import InvalidVersion, Version
 from alasio.deploy.simple_pip.pip_list import PipList, normalize_name
 from alasio.ext.cache import InstanceCacheOperation, cached_property, cached_property_async
 from alasio.ext.path.validate import validate_filename
@@ -82,7 +88,14 @@ def parse_version(text):
     The versions of a requirements file, of a wheel filename and of the
     METADATA of an installation name the same version in the PEP 440 rule,
     which a string compare does not answer: '1.0' and '1.0.0' are one version.
-    Every comparison converts its two sides with this function first.
+    The comparison of an installation converts its two sides with this
+    function, but only when their texts differ: the folder usually records
+    the pin as it is written, so the parse belongs to the rare case (see
+    PipPypi._is_installed).
+
+    The parser is imported here rather than with the module: the import of
+    this module does not load it, and neither does a comparison of equal
+    texts.
 
     Args:
         text (str): Version text, e.g. '1.0.0'
@@ -91,6 +104,8 @@ def parse_version(text):
         Version | None: The version, None when the text is not a PEP 440
             version (e.g. a broken METADATA of an installation)
     """
+    from alasio.deploy.pip_download._version import InvalidVersion, Version
+
     try:
         return Version(text)
     except InvalidVersion:
@@ -184,12 +199,15 @@ class PipPypi:
 
         The folder is scanned once per instance and every install decision
         reads this mapping, instead of scanning the folder once per
-        distribution. The mapping is keyed by the PEP 503 normalized name and
-        holds the version the METADATA of the installation records, the value
-        the installs compare their pin with. An installation whose metadata
-        records no version maps to the empty string, so a damaged installation
-        is never taken as a satisfied pin. A successful install records its pin
-        here, so a second install of the same pin reads no folder.
+        distribution. A caller that listed the folder already sets the mapping
+        on this cached property, and the instance scans nothing (see
+        InstallBase.install_pip()). The mapping is keyed by the PEP 503
+        normalized name and holds the version the METADATA of the installation
+        records, the value the installs compare their pin with. An installation
+        whose metadata records no version maps to the empty string, so a
+        damaged installation is never taken as a satisfied pin. A successful
+        install records its pin here, so a second install of the same pin
+        reads no folder.
 
         The pack ledgers of the folder are not read: a distribution the mod
         updates by pack is installed by the pack channel, never here.
@@ -272,19 +290,22 @@ class PipPypi:
 
         The listing of the instance is read first (installed, one scan of the
         folder per instance): a distribution already at that version is
-        reported and nothing else happens. Otherwise the index page of the
-        distribution is fetched on a mirror with the fetcher of the instance,
-        the most preferred wheel of the version for the running interpreter is
-        downloaded, and the wheel is installed with SimplePip, which replaces
-        the files of a previous version of the same distribution. A successful
-        install records its pin in the listing, so a second install of the same
-        pin is answered from it.
+        reported and nothing else happens. The version the folder records is
+        compared with the pin as text first, and that is the text a healthy
+        installation records, so the common answer parses nothing. Only two
+        different texts need the PEP 440 parser (see parse_version), which is
+        imported on that path: a pin of '1.0' is still satisfied by an
+        installation whose METADATA records '1.0.0'. Otherwise the index page
+        of the distribution is fetched on a mirror with the fetcher of the
+        instance, the most preferred wheel of the version for the running
+        interpreter is downloaded, and the wheel is installed with SimplePip,
+        which replaces the files of a previous version of the same
+        distribution. A successful install records its pin in the listing, so a
+        second install of the same pin is answered from it.
 
-        The versions compare by the PEP 440 rule (see parse_version), so a pin
-        of '1.0' is satisfied by an installation whose METADATA records
-        '1.0.0'. The pin itself is what installs: no dependency of the
-        distribution is resolved, so a requirements file that does not pin its
-        whole closure leaves the missing names to the environment.
+        The pin itself is what installs: no dependency of the distribution is
+        resolved, so a requirements file that does not pin its whole closure
+        leaves the missing names to the environment.
 
         Args:
             name (str): Name of the distribution, e.g. 'httpx' or
@@ -297,8 +318,9 @@ class PipPypi:
 
         Raises:
             ValueError: If the name or the version is not a usable single path
-                component, the version is not a PEP 440 version, or no mirror
-                publishes a wheel of the version (nothing is installed then)
+                component, the version is not a PEP 440 version and the
+                folder does not record it as text, or no mirror publishes a
+                wheel of the version (nothing is installed then)
             OSError: When the wheel can not be written or read
             csv.Error: When a RECORD of the previous installation is corrupt
             zipfile.BadZipFile: When the downloaded wheel is not a zip file
@@ -310,13 +332,8 @@ class PipPypi:
         dist_key = normalize_name(name)
         validate_filename(dist_key)
         validate_filename(version)
-        try:
-            pinned = Version(version)
-        except InvalidVersion as e:
-            raise ValueError(
-                f'The version of "{name}" is not a PEP 440 version: {version!r}, {e}') from None
 
-        if await self._is_installed(dist_key, pinned):
+        if await self._is_installed(dist_key, name, version):
             logger.info(f'The dependency "{name}=={version}" is already installed')
             return True
 
@@ -332,23 +349,45 @@ class PipPypi:
         logger.info(f'Installed "{name}=={version}"')
         return True
 
-    async def _is_installed(self, dist_key, pinned):
+    async def _is_installed(self, dist_key, name, version):
         """
         Whether the folder holds the distribution at the version.
 
         The listing of the instance is read, the folder is not scanned: the
-        scan is done once per instance, see installed.
+        scan is done once per instance, see installed. The version is compared
+        with the pin as text first, because the metadata of an installation
+        usually records the pin as the requirements file writes it: that
+        answer needs neither a parse nor the parser import. Only two different
+        texts are compared by the PEP 440 rule, and only that path imports the
+        parser (see parse_version).
 
         Args:
             dist_key (str): PEP 503 normalized distribution name
-            pinned (Version): Version to compare the installation with
+            name (str): Name of the distribution, named in the error
+            version (str): Version to compare the installation with, e.g.
+                '0.28.1'
 
         Returns:
             bool: True when the METADATA of an installation records the
-                version; an installation without a readable version is not it
+                version, as text or in the PEP 440 rule; an installation
+                without a readable version is not it
+
+        Raises:
+            ValueError: When the pin is not a PEP 440 version and the folder
+                does not record it as text
         """
         installed = await self.installed
-        return parse_version(installed.get(dist_key, '')) == pinned
+        current = installed.get(dist_key, '')
+        if current == version:
+            return True
+        # the texts differ, so the PEP 440 rule decides, and the parser is
+        # imported here rather than with the module; an installation without a
+        # readable version parses to None and matches nothing
+        pinned = parse_version(version)
+        if pinned is None:
+            raise ValueError(
+                f'The version of "{name}" is not a PEP 440 version: {version!r}')
+        return parse_version(current) == pinned
 
     async def _download(self, dist_key, version):
         """

@@ -14,7 +14,8 @@ filesystem.
 
 The decisions of one install: a distribution already at its pin is reported
 without a request, a wheel of the pin is downloaded and installed otherwise,
-and the versions compare by the PEP 440 rule rather than by their text.
+and the versions compare by their text, the PEP 440 rule deciding only when
+the two texts differ.
 """
 import os
 from types import SimpleNamespace
@@ -25,6 +26,7 @@ from alasio.config.entry.mod_entry import ModEntry, ModEntryModel
 from alasio.deploy.pip_download import pypi_file
 from alasio.deploy.simple_pip import pip_pypi
 from alasio.deploy.simple_pip.pip_pypi import PipPypi
+from alasio.ext.cache import AsyncCacheOperation
 from alasio.ext.path import PathStr
 from alasio.ext.path.atomic import file_read_bytes
 from alasio.logger import logger
@@ -205,6 +207,21 @@ class TestPipPypiWhenIndex:
         assert capture.fd.any_contains('The dependency "httpx==0.28.1" is already installed')
 
     @pytest.mark.trio
+    async def test_a_satisfied_pin_needs_no_parser(self, fs, probe, monkeypatch):
+        """The folder records the pin as it is written: the text compare
+        answers the install, and the PEP 440 parser is not read."""
+        create_dist(fs, {}, name='httpx', version='0.28.1')
+        index = MockIndex(INDEX)
+
+        def parse_version(text):
+            raise AssertionError('the parser must not be read')
+
+        monkeypatch.setattr(pip_pypi, 'parse_version', parse_version)
+        pypi = PipPypi(make_mod(fs), client=make_client(index))
+        assert await pypi.install('httpx', '0.28.1') is True
+        assert index.requests == []
+
+    @pytest.mark.trio
     async def test_the_pep_440_equivalence_satisfies_a_pin(self, fs, probe):
         """'1.0.0' installed satisfies the pin '1.0': PEP 440 names one
         version with both texts, so nothing is downloaded."""
@@ -310,6 +327,51 @@ class TestPipPypiWhenShared:
         assert len(listings) == 1
         assert index.requests == []
         assert 'one-1.0.dist-info' in list_folders(site)
+
+    @pytest.mark.trio
+    async def test_an_injected_listing_is_not_scanned(self, fs, probe, monkeypatch):
+        """A caller that listed the folder hands the mapping over: the instance
+        scans nothing, and its install is recorded in that mapping."""
+        site = probe.site_packages
+        fs.create_dir(site)
+        index = MockIndex(INDEX)
+        wheel = build_wheel('/w/one-1.0-py3-none-any.whl', name='one', version='1.0')
+        index.register('one', '1.0', content=file_read_bytes(wheel))
+        listed = {}
+        pip_list_class = pip_pypi.PipList
+
+        class RefusedPipList(pip_list_class):
+            """The listing of the folder, refused"""
+
+            def list(self):
+                raise AssertionError('an injected listing must not be scanned')
+
+        monkeypatch.setattr(pip_pypi, 'PipList', RefusedPipList)
+        pypi = PipPypi(make_mod(fs), client=make_client(index))
+        AsyncCacheOperation.set(pypi, 'installed', listed)
+        assert await pypi.install('one', '1.0') is True
+        assert listed == {'one': '1.0'}
+        assert 'one-1.0.dist-info' in list_folders(site)
+
+    @pytest.mark.trio
+    async def test_an_injected_listing_answers_a_satisfied_pin(self, fs, probe, monkeypatch):
+        """A pin the injected mapping records costs no request and no install,
+        the scan of the folder included."""
+        index = MockIndex(INDEX)
+        listed = {'httpx': '0.28.1'}
+        pip_list_class = pip_pypi.PipList
+
+        class RefusedPipList(pip_list_class):
+            """The listing of the folder, refused"""
+
+            def list(self):
+                raise AssertionError('an injected listing must not be scanned')
+
+        monkeypatch.setattr(pip_pypi, 'PipList', RefusedPipList)
+        pypi = PipPypi(make_mod(fs), client=make_client(index))
+        AsyncCacheOperation.set(pypi, 'installed', listed)
+        assert await pypi.install('httpx', '0.28.1') is True
+        assert index.requests == []
 
     @pytest.mark.trio
     async def test_the_fetcher_is_built_once(self, fs, probe, monkeypatch, fake_compile):

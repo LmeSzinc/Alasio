@@ -205,26 +205,38 @@ class RequirementSpec(Struct, frozen=True, dict=True):
         no version. A consumer that installs a pinned environment reads this
         (the client); a consumer that resolves versions reads ``specifiers``.
 
+        The version is read from the text of the specifier, never from a parsed
+        constraint: one '==' specifier fixes the version, so there is no
+        constraint to resolve and no other value to reconcile with, and the
+        PEP 440 parser of the deploy side is not loaded for the pins of a
+        common requirements file. Every other specifier is no pin, and the
+        parser validates it in RequirementSpec.from_line.
+
         Returns:
             str | None: The version, e.g. '0.28.1' of '==0.28.1', None when the
                 requirement is not an exact pin
-
-        Raises:
-            ValueError: If the text is not a PEP 440 specifier, see specifiers
         """
-        specifiers = self.specifiers
-        if len(specifiers) != 1:
+        specifier = self.specifier
+        if not specifier:
             return None
-        spec = next(iter(specifiers))
-        if spec.operator != '==':
+        # a set of specifiers is one constraint, and only a set of one is a
+        # pin: the text of the same specifier repeated is one specifier
+        parts = {part.strip() for part in specifier.split(',')}
+        if len(parts) != 1:
             return None
-        version = spec.version
-        if version.endswith('.*'):
+        part = parts.pop()
+        # '===' is the arbitrary equality, not the exact one, and a specifier
+        # that pins no version is no pin
+        if not part.startswith('==') or part.startswith('==='):
             return None
-        if not re.search(r'[0-9]', version):
-            # a version carries a digit, e.g. 1.0.dev0 does and a text like
-            # 'dev' does not: a text without a digit is not a version, no
-            # wheel can carry it
+        version = part[2:].strip()
+        # The text shape of a version, PEP 440: the release segment after an
+        # optional 'v', then letters, digits and the separators, every
+        # separator followed by a letter or a digit. A wildcard, an operator,
+        # a comment marker and a trailing or a doubled separator are not part
+        # of a version, so they make no pin. The pattern is written here rather
+        # than at module level: the cache of re compiles it once, see from_line
+        if not re.fullmatch(r'(?i)v?[0-9](?:[a-z0-9!]|[._+-](?=[a-z0-9]))*', version):
             return None
         return version
 
@@ -233,13 +245,14 @@ class RequirementSpec(Struct, frozen=True, dict=True):
         """
         Parse one requirement line of a dependency file.
 
-        The requirement is read, not resolved: the specifier is validated by
-        the specifier parser itself (:attr:`specifiers`, read once and kept on
-        the requirement) and left as written, the extras are validated by the
-        rule of PEP 508, and the marker is kept as written. A direct reference
-        (``name @ url``) is read too, its url in the field: whether a url is
-        usable is the decision of the caller, the client that installs skips it
-        and the compiler refuses it.
+        The requirement is read, not resolved: an exact pin is read from the
+        text of its version (:attr:`pin_version`), every other specifier is
+        validated by the specifier parser (:attr:`specifiers`, read once and
+        kept on the requirement) and left as written, the extras are validated
+        by the rule of PEP 508, and the marker is kept as written. A direct
+        reference (``name @ url``) is read too, its url in the field: whether a
+        url is usable is the decision of the caller, the client that installs
+        skips it and the compiler refuses it.
 
         The patterns are written in the method rather than at module level: the
         `re` module keeps its own cache of the last patterns it compiled, so a
@@ -295,14 +308,15 @@ class RequirementSpec(Struct, frozen=True, dict=True):
         spec = cls(
             name=match.group('name'), extras=tuple(extras),
             specifier=(text or '').strip(), marker=marker)
-        try:
-            # the specifier parser is the one authority on the PEP 440 rules,
-            # and its answer is kept on the requirement: the consumer that
-            # evaluates the constraint reads it from there, it does not parse
-            # the text again
-            _ = spec.specifiers
-        except ValueError:
-            return None
+        # an exact pin is fixed by its text, see pin_version: only the text of
+        # another constraint needs the parser, the one authority on the PEP 440
+        # rules, and its answer is kept on the requirement for the consumer
+        # that evaluates the constraint
+        if spec.pin_version is None:
+            try:
+                _ = spec.specifiers
+            except ValueError:
+                return None
         return spec
 
 

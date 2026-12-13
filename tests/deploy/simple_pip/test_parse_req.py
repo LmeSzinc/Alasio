@@ -333,6 +333,10 @@ class TestPinVersion:
     @pytest.mark.parametrize('specifier, expected', [
         ('==0.28.1', '0.28.1'),
         ('==1!2.0+local.1', '1!2.0+local.1'),
+        ('== 0.28.1', '0.28.1'),
+        # the text of the same specifier repeated is one pin, a set of two is
+        # one constraint
+        ('==1.0,==1.0', '1.0'),
         ('', None),
         ('>=0.28.1', None),
         ('<=0.28.1', None),
@@ -350,12 +354,54 @@ class TestPinVersion:
         assert spec is not None, specifier
         assert spec.pin_version == expected
 
+    @pytest.mark.parametrize('specifier, expected', [
+        # the shapes of a version, PEP 440
+        ('==1.0.post1.dev2', '1.0.post1.dev2'),
+        ('==1.0-1', '1.0-1'),
+        ('==1.0rc2', '1.0rc2'),
+        ('==v1.0', 'v1.0'),
+        ('==1.0.0', '1.0.0'),
+        # the text is no version
+        ('==1.2*', None),
+        ('==1.2.*', None),
+        ('==', None),
+        ('==1.0.', None),
+        ('==.1.0', None),
+        ('==1.0-', None),
+        ('==1.0_', None),
+        ('==1.0..1', None),
+        ('==1.0+', None),
+        ('==dev', None),
+        ('==1.0,', None),
+    ])
+    def test_pin_version_of_the_text(self, specifier, expected):
+        """The version is read from the text, not from a parsed constraint: a
+        text no specifier parser accepts pins nothing either."""
+        spec = parse_req.RequirementSpec(name='demo', specifier=specifier)
+
+        assert spec.pin_version == expected
+
     def test_it_is_cached(self):
         """The version is read once and kept on the requirement."""
         spec = parse_req.RequirementSpec.from_line('demo==1.0')
 
         assert spec.pin_version == '1.0'
         assert 'pin_version' in spec.__dict__
+
+    def test_an_exact_pin_is_read_from_the_text(self):
+        """An exact pin of a plain release version needs no constraint parse:
+        the version is fixed by the text, so the specifier set stays unread."""
+        spec = parse_req.RequirementSpec.from_line('demo==1.0')
+
+        assert spec.pin_version == '1.0'
+        assert 'specifiers' not in spec.__dict__
+
+    def test_a_range_is_read_by_the_parser(self):
+        """A range pins nothing, and its text is read by the specifier set."""
+        spec = parse_req.RequirementSpec.from_line('demo>=1.0,<2.0')
+
+        assert spec.pin_version is None
+        assert 'specifiers' in spec.__dict__
 
 
 class TestSpecs:

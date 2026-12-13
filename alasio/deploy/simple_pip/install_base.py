@@ -23,7 +23,10 @@ simple index of the mod (entry.pypi_mirrors). The two channels are the two
 siblings of the deploy layer, PipPack and PipPypi, and one call of either
 reconciles one distribution: install_pack() hands a declared pin to its pack
 channel, install_pip() hands the other pins to PipPypi, which downloads the
-wheel from the index and installs it with SimplePip.
+wheel from the index and installs it with SimplePip. The folder is listed
+before the pip channel is imported: a pin whose installation records its
+version as text is answered by that listing, so a mod that is already at its
+dependencies never imports the channel.
 
 Usage:
     install = InstallBase(mod, site_packages)
@@ -38,7 +41,7 @@ import trio
 from alasio.deploy.httpclient.probe_mirrors import AllMirrorsFailedError
 from alasio.deploy.simple_pip.parse_req import Requirements
 from alasio.deploy.simple_pip.pip_list import DIST_INFO_SUFFIX, PipList, normalize_name
-from alasio.ext.cache import cached_property_async
+from alasio.ext.cache import AsyncCacheOperation, cached_property_async
 from alasio.ext.path import PathStr
 from alasio.ext.path.atomic import atomic_read_text
 from alasio.logger import logger
@@ -210,17 +213,27 @@ class InstallBase:
         """
         Install the requirements pins of the pip channel.
 
-        The pins the entry does not declare for pack updates are handed to
-        PipPypi one distribution at a time, the sibling of the PipPack flow
-        install_pack() runs: PipPypi downloads the wheel of the pin from the
-        PyPI simple index of the mod and installs it with SimplePip, the one
-        installer of the client. One instance serves every pin and reads the
-        environment once: the interpreter is probed once, the site-packages
-        folder is listed once for every install decision, and the fetcher of the
-        index is built once, so the pins cost one scan of the folder rather than
-        one per distribution. The instance is closed when the pins are done. A
-        pin the folder already holds at its version is reported True without a
-        request, a pin of another version is installed over the old one.
+        The pins the entry does not declare for pack updates are reconciled
+        against the site-packages folder before the channel is imported: the
+        folder is listed once (PipList), and a pin whose installation records
+        exactly its version text is reported True. The folder usually records
+        the pins of the file as they are written, so the ordinary run of a mod
+        that is already at its dependencies reads the folder and stops there --
+        PipPypi, and the download and install layer behind it, is imported only
+        for a pin the folder does not record.
+
+        The other pins are handed to PipPypi one distribution at a time, the
+        sibling of the PipPack flow install_pack() runs: PipPypi downloads the
+        wheel of the pin from the PyPI simple index of the mod and installs it
+        with SimplePip, the one installer of the client. The listing of the
+        folder above is set on the channel instance, so the folder is scanned
+        once for the whole call rather than once here and once in the channel,
+        and the instance probes the interpreter and builds the fetcher of the
+        index once for every missing pin. The instance is closed when the pins
+        are done. A pin of another version is installed over the old one; a pin
+        whose text differs but names the same version ('1.0' against '1.0.0')
+        is reported True by PipPypi from that listing, under the PEP 440 rule,
+        without a request.
 
         The version of a pin is installed as it is pinned: nothing is
         resolved, no dependency of a pin is read, so a requirements file that
@@ -242,22 +255,41 @@ class InstallBase:
                 the mod pins nothing outside pack_deps
 
         Raises:
-            ValueError: When the mod declares no usable pypi mirrors
-                (PipPypi refuses it), or the requirements file pins two
-                versions of one name (Requirements)
+            ValueError: When a pin is missing and the mod declares no usable
+                pypi mirrors (PipPypi refuses it), or the requirements file
+                pins two versions of one name (Requirements)
         """
         deps = await self._dict_pip
         if not deps:
             return {}
+        # The folder usually holds the pins as they are written, so the text
+        # compare answers them before the channel is imported. The pins the
+        # folder does answer need no index, no request and no parse.
+        pip_list = PipList(self.site_packages)
+        listing = await trio.to_thread.run_sync(pip_list.list)
+        out = {}
+        pending = {}
+        for name, version in deps.items():
+            dist = listing.get(name)
+            if dist is not None and dist.metadata_version == version:
+                logger.info(f'The dependency "{name}=={version}" is already installed')
+                out[name] = True
+            else:
+                pending[name] = version
+        if not pending:
+            return out
+
         from alasio.deploy.simple_pip.pip_pypi import PipPypi
 
-        # one instance serves every pin: it probes the interpreter once, lists
-        # the folder once, keeps the installer and reuses one fetcher, see
-        # PipPypi
+        # The listing above answers the install decisions of the channel too:
+        # the mapping is set on the cached property instead of scanning the
+        # folder again. One instance serves every missing pin, it probes the
+        # interpreter once and reuses one fetcher, see PipPypi
+        versions = {name: dist.metadata_version for name, dist in listing.items()}
         pypi = PipPypi(self.mod, client=self.client)
-        out = {}
+        AsyncCacheOperation.set(pypi, 'installed', versions)
         try:
-            for name, version in deps.items():
+            for name, version in pending.items():
                 try:
                     ok = await pypi.install(name, version)
                 except install_errors() as e:
@@ -340,10 +372,7 @@ class InstallBase:
         and a distribution the requirements file does not pin is never
         touched. The scan is one listing of the folder; the removal is best
         effort, like the pack flow: a directory that can not be removed is
-        logged and kept for the next call. The versions compare by the PEP 440
-        rule, the same rule install_pip() skips an installation by, so a pin
-        satisfied by an equivalent text ('1.0' against '1.0.0') keeps its
-        installation and still cleans the other versions.
+        logged and kept for the next call.
 
         Returns:
             list[str]: Paths of the removed metadata directories, sorted,
@@ -352,16 +381,12 @@ class InstallBase:
         pins = await self._requirements_deps
         if not pins:
             return []
-        from alasio.deploy.simple_pip.pip_pypi import parse_version
-
         pip_list = PipList(self.site_packages, mod=self.mod)
         listing = await trio.to_thread.run_sync(pip_list.pip_list)
         removed = []
         for name, version in pins.items():
-            pinned = parse_version(version)
             if not any(
-                dist.dist_key == name
-                and parse_version(dist.metadata_version) == pinned
+                dist.dist_key == name and dist.metadata_version == version
                 for dist in listing
             ):
                 # the pinned version is not installed: nothing to keep, so
@@ -422,17 +447,14 @@ def _cleanup_dist_info(listing, name, keep_version):
         list[str]: Paths of the removed metadata directories
     """
     dist_key = normalize_name(name)
-    from alasio.deploy.simple_pip.pip_pypi import parse_version
-
     dists = [
         dist
         for dist in listing
         if dist.dist_key == dist_key and dist.info.endswith(DIST_INFO_SUFFIX)
     ]
-    keep = parse_version(keep_version)
     # entries whose METADATA records the pin version; without one nothing
     # is removed
-    installed = [dist for dist in dists if parse_version(dist.metadata_version) == keep]
+    installed = [dist for dist in dists if dist.metadata_version == keep_version]
     if not installed:
         # the pin is not installed: keep the existing metadata
         logger.warning(
@@ -442,7 +464,7 @@ def _cleanup_dist_info(listing, name, keep_version):
         return []
     # entries whose directory name also carries the version decide the kept
     # installation; an entry under another name is a copy
-    named = [dist for dist in installed if parse_version(dist.dist_version) == keep]
+    named = [dist for dist in installed if dist.dist_version == keep_version]
     kept = {dist.info for dist in (named or installed)}
     removed = []
     for dist in dists:

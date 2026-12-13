@@ -770,6 +770,86 @@ class TestInstallPip:
         assert index.requests == []
 
     @pytest.mark.trio
+    async def test_a_satisfied_pin_does_not_reach_the_channel(self, fs, monkeypatch):
+        """The folder records the pin as it is written: the install answers it
+        from the listing, and the channel of the pip install is not imported
+        for it."""
+        site = site_packages(fs)
+        create_dist(fs, {}, name='httpx', version='0.28.1')
+        index = MockIndex('https://a.example/simple')
+        mod = make_mod(fs, content='httpx==0.28.1\n', pypi_mirrors=index.base)
+
+        def explode(*args, **kwargs):
+            raise AssertionError('the channel must not be used for a satisfied pin')
+
+        monkeypatch.setattr(pip_pypi, 'PipPypi', explode)
+        with logger.mock_capture_writer() as capture:
+            install = InstallBase(mod, site, client=make_client(index))
+            assert await install.install_pip() == {'httpx': True}
+        assert capture.fd.any_contains(
+            'The dependency "httpx==0.28.1" is already installed')
+        assert index.requests == []
+
+    @pytest.mark.trio
+    async def test_only_the_missing_pins_reach_the_channel(self, fs, fake_compile):
+        """The folder satisfies one pin and lacks the other: the channel only
+        installs the missing one."""
+        site = site_packages(fs)
+        create_dist(fs, {}, name='httpx', version='0.28.1')
+        index = MockIndex('https://a.example/simple')
+        wheel = build_wheel('/w/other-1.0-py3-none-any.whl', name='other', version='1.0')
+        index.register('other', '1.0', content=file_read_bytes(wheel))
+        mod = make_mod(
+            fs, content='httpx==0.28.1\nother==1.0\n', pypi_mirrors=index.base)
+
+        install = InstallBase(mod, site, client=make_client(index))
+        assert await install.install_pip() == {'httpx': True, 'other': True}
+        assert list_dist_infos(site) == ['httpx-0.28.1.dist-info', 'other-1.0.dist-info']
+        # the satisfied pin costs no page request, the missing one is fetched
+        assert index.page_requests() == [f'{index.base}/other/']
+        assert len(index.file_requests()) == 1
+
+    @pytest.mark.trio
+    async def test_the_folder_is_listed_once(self, fs, fake_compile, monkeypatch):
+        """The listing that answers the satisfied pin is the one the channel
+        decides its installs by: the folder is scanned once for the whole
+        call, not once here and once in PipPypi."""
+        site = site_packages(fs)
+        create_dist(fs, {}, name='httpx', version='0.28.1')
+        index = MockIndex('https://a.example/simple')
+        wheel = build_wheel('/w/other-1.0-py3-none-any.whl', name='other', version='1.0')
+        index.register('other', '1.0', content=file_read_bytes(wheel))
+        mod = make_mod(
+            fs, content='httpx==0.28.1\nother==1.0\n', pypi_mirrors=index.base)
+        listings = []
+        pip_list_class = install_base.PipList
+
+        class CountingPipList(pip_list_class):
+            """The listing of the folder, counted"""
+
+            def list(self):
+                listings.append(1)
+                return super().list()
+
+        monkeypatch.setattr(install_base, 'PipList', CountingPipList)
+        monkeypatch.setattr(pip_pypi, 'PipList', CountingPipList)
+
+        install = InstallBase(mod, site, client=make_client(index))
+        assert await install.install_pip() == {'httpx': True, 'other': True}
+        assert len(listings) == 1
+        assert list_dist_infos(site) == ['httpx-0.28.1.dist-info', 'other-1.0.dist-info']
+
+    @pytest.mark.trio
+    async def test_a_satisfied_pin_needs_no_pypi_mirrors(self, fs):
+        """A mod without a usable index still reconciles a pin the folder
+        already holds: nothing is installed, so no source is needed."""
+        site = site_packages(fs)
+        create_dist(fs, {}, name='plain', version='1.0')
+        mod = make_mod(fs, content='plain==1.0\n', pypi_mirrors='')
+        assert mod.entry.pypi_mirrors is None
+        assert await InstallBase(mod, site).install_pip() == {'plain': True}
+
+    @pytest.mark.trio
     async def test_the_pep_440_equivalence_satisfies_a_pin(self, fs):
         """'1.0.0' installed satisfies the pin '1.0': PEP 440 names one
         version with both texts."""
