@@ -4,7 +4,12 @@ import sys
 import traceback
 from typing import TYPE_CHECKING, Callable, Dict, List, Optional, Set
 
-import pytest
+# pytest is imported lazily, inside the functions that fail a test. The spawn
+# worker of this module runs in a child that inherits nothing from the parent,
+# and it has to unpickle its target from this module: a module level import
+# here would run in the child before the baseline is recorded. pytest reads csv
+# and zipfile at its own start up, so those two could then never be reported as
+# an addition of the code under measurement.
 
 if TYPE_CHECKING:
     from multiprocessing.connection import PipeConnection
@@ -433,6 +438,7 @@ def run_import_test_isolated(
         error_msg = f"Import test timed out ({timeout}s)"
         if test_name:
             error_msg = f"[{test_name}] {error_msg}"
+        import pytest
         pytest.fail(error_msg)
 
     # Check if results were successfully received
@@ -440,6 +446,7 @@ def run_import_test_isolated(
         error_msg = "Subprocess exited abnormally, no results returned"
         if test_name:
             error_msg = f"[{test_name}] {error_msg}"
+        import pytest
         pytest.fail(error_msg)
 
     # Check for errors
@@ -449,6 +456,7 @@ def run_import_test_isolated(
         error_msg = f"Import test execution failed:\n{error}\n\n{tb}"
         if test_name:
             error_msg = f"[{test_name}] {error_msg}"
+        import pytest
         pytest.fail(error_msg)
 
     # Deserialize violation information
@@ -514,5 +522,7 @@ class HeavyImportTest:
 
         # If violations exist, generate report and fail test
         if violations:
+            import pytest
+
             print(self.reporter.format_report(violations, self.test_name))
             pytest.fail(self.reporter.format_summary(violations))

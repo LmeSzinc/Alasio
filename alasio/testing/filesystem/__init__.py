@@ -104,8 +104,6 @@ Not supported (documented limitations):
 - do not combine the fixture with pytest tmp_path / tmpdir, the fake
   os.makedirs would create the tmp dirs in the fake filesystem
 """
-import pytest
-
 from .base import FakeDir, FakeFile, FakeSymlink
 from .entry import FakeDirEntry, FakeScandirIterator
 from .fake_fs import FakeFilesystem
@@ -123,54 +121,36 @@ __all__ = [
 ]
 
 
-@pytest.fixture
-def fs(monkeypatch):
+def __getattr__(name):
     """
-    An in-memory filesystem pytest fixture.
+    Serve the pytest fixture on first use.
 
-    The fixture patches builtins.open, io.open and the os / os.path
-    file functions, all file operations go to the memory filesystem
-    and the real disk is never touched. The patches are undone
-    automatically when the test finishes.
+    The fixture is the only part of this package that needs pytest, and a
+    subprocess that measures which modules a code path loads imports this
+    package to build a filesystem. pytest reads csv and zipfile at its own
+    start up, so importing it here would put the two archive handlers in the
+    baseline of the measurement before the code under test runs.
 
-    The logger caches its log file fd on the LogWriter singleton. The
-    fixture resets the logger caches before and after the test, so logs
-    during the test don't leak into the real log file, and the cached fd
-    left by the test doesn't point into the fake filesystem after
-    deactivation.
+    Args:
+        name (str): Attribute asked of the package
 
-    The scanners of the environment (EnvLibraryScanner) cache the physical
-    directories of the interpreter, read through os.path.realpath(), and the
-    named singleton hands them to every later test of the same project root.
-    The scanner of the project root is therefore built before the filesystem
-    is replaced: it reads the real disk, and the test and every later test of
-    that root reuse it without a new read. Its classification cache is not
-    affected either way, the import system reads the real disk on its own.
+    Returns:
+        The fs fixture for 'fs'
 
-    A root that is only reached inside the test is not covered by that. The
-    instances of the process are snapshotted too, and the ones the test
-    created itself are dropped afterwards: those cached the fake view, and
-    dropping them lets the next test of that root read the disk again.
-
-    Yields:
-        FakeFilesystem: The active fake filesystem
+    Raises:
+        AttributeError: For any other name
     """
-    from alasio.codegen.python.libscan import EnvLibraryScanner
-    from alasio.ext import env
-    from alasio.logger.writer import LogWriter
+    if name == 'fs':
+        from .fixture import fs
+        return fs
+    raise AttributeError(f'module {__name__!r} has no attribute {name!r}')
 
-    # While the disk is still the real one, so the cache of the process
-    # holds the real directories from here on
-    EnvLibraryScanner(env.PROJECT_ROOT)
-    scanners = dict(EnvLibraryScanner.singleton_items())
 
-    fake = FakeFilesystem()
-    fake.activate(monkeypatch)
-    LogWriter().close_fd()
-    try:
-        yield fake
-    finally:
-        LogWriter().close_fd()
-        fake.deactivate()
-        for name in dict(EnvLibraryScanner.singleton_items()):
-            EnvLibraryScanner.singleton_remove_unless(name, scanners.get(name))
+def __dir__():
+    """
+    Expose the lazily served fixture to dir().
+
+    Returns:
+        list[str]: Names of the package, the fs fixture included
+    """
+    return sorted(set(globals()) | {'fs'})
