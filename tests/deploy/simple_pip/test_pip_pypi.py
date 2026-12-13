@@ -176,6 +176,27 @@ class TestPipPypiWhenIndex:
             f'{INDEX}/httpx/httpx-0.28.1-py3-none-any.whl']
 
     @pytest.mark.trio
+    async def test_one_wheel_is_downloaded(self, fs, probe, fake_compile):
+        """The running interpreter installs one wheel of a version: the second
+        compatible wheel of the pin is not downloaded."""
+        site = probe.site_packages
+        fs.create_dir(site)
+        index = MockIndex(INDEX)
+        preferred = build_wheel(
+            '/w/one-1.0-py2.py3-none-any.whl', name='one', version='1.0')
+        fallback = build_wheel(
+            '/w/one-1.0-py3-none-any.whl', name='one', version='1.0')
+        index.register(
+            'one', '1.0', tags='py2.py3-none-any', content=file_read_bytes(preferred))
+        index.register(
+            'one', '1.0', tags='py3-none-any', content=file_read_bytes(fallback))
+
+        pypi = PipPypi(make_mod(fs), client=make_client(index))
+        assert await pypi.install('one', '1.0') is True
+        assert index.file_requests() == [f'{INDEX}/one/one-1.0-py2.py3-none-any.whl']
+        assert 'one-1.0.dist-info' in list_folders(site)
+
+    @pytest.mark.trio
     async def test_the_name_compares_normalized(self, fs, probe, fake_compile):
         """'Ruamel.YAML' and the page of 'ruamel-yaml' are the same
         distribution: the name is normalized before the page is requested."""

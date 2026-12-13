@@ -396,12 +396,12 @@ class PipPypi:
         The download is the one of the fetcher (PypiFile.download): the index
         page is the probed path, a mirror whose page has no wheel of the
         version is a failure of that mirror and the layer moves to the next
-        candidate, and the wheels of the version for the running interpreter
-        are selected by the fetcher. The most preferred wheel is the one
-        installed, the others of the version are the same installation. The
-        fetcher is the one of the instance (fetcher), so the mirror record is
-        resolved once for the whole run; its client outlives this call and is
-        closed by aclose().
+        candidate, and the fetcher answers the one wheel the running
+        interpreter installs, the most preferred of the compatible wheels of
+        the version (the others name the same installation and are not
+        transferred). The fetcher is the one of the instance (fetcher), so the
+        mirror record is resolved once for the whole run; its client outlives
+        this call and is closed by aclose().
 
         Args:
             dist_key (str): PEP 503 normalized distribution name
@@ -420,4 +420,5 @@ class PipPypi:
         from alasio.deploy.pip_download.pypi_file import DOWNLOAD_MODE_CURRENT
 
         wheels = await self.fetcher.download(dist_key, version, DOWNLOAD_MODE_CURRENT)
+        # the mode answers the one wheel the interpreter installs
         return wheels[0]

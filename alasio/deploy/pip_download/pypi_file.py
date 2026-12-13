@@ -6,9 +6,11 @@ The fetcher is the client side counterpart of
 downloads the wheels that match `mode` into the folder the caller gave, with
 the index parsed by the ported pip helpers (`_link`, `_wheel`, `_utils`):
 
-- `DOWNLOAD_MODE_CURRENT` (`current`): every wheel compatible with the target
-  interpreter (the running one by default), ordered by the tag preference of
-  PEP 425;
+- `DOWNLOAD_MODE_CURRENT` (`current`): the wheel the target interpreter
+  installs, the most preferred of the wheels compatible with it (the running
+  one by default) by the tag preference of PEP 425. One interpreter installs
+  one wheel of a version, so the other compatible wheels of the version are
+  not transferred;
 - `DOWNLOAD_MODE_PY3_ANY` (`py3-any`): every pure python wheel of python 3
   (`none-any` ABI and platform), the semantics of the release side wheel fetch;
 - `DOWNLOAD_MODE_ALL` (`all`): every wheel of the version, whatever its tags.
@@ -42,8 +44,10 @@ the failed mirror and retry it once:
   is the one `get_package_index()` selected.
 
 `download(name, version, mode)` is the two steps: the page of the distribution
-is fetched and filtered by `select_wheels()`, then every selected wheel is
-downloaded by `get_wheel()`. The selection runs inside the work of the page, so
+is fetched and filtered by `select_wheels()`, then the selected wheels are
+downloaded by `get_wheel()`. `current` answers the one wheel its interpreter
+installs and transfers only that file; `py3-any` and `all` transfer every
+selected wheel. The selection runs inside the work of the page, so
 a page that has no wheel of the version counts as a failure of that mirror:
 the probe layer reselects a mirror without it and retries the page once (the
 same rule the pack client uses for a pack that does not validate). A candidate
@@ -103,7 +107,7 @@ __all__ = [
 # The wheels a download asks for, see select_wheels()
 DownloadMode = Literal['current', 'py3-any', 'all']
 
-# every wheel compatible with the target interpreter
+# the wheel the target interpreter installs
 DOWNLOAD_MODE_CURRENT = 'current'
 # every pure python wheel of python 3 (`none-any` abi and platform)
 DOWNLOAD_MODE_PY3_ANY = 'py3-any'
@@ -235,8 +239,10 @@ def select_wheels(links, name, version, mode: DownloadMode, target=None):
     The filter of the links: a wheel of the distribution, of the version, that
     matches the mode, and that is not yanked (PEP 592) unless every candidate
     of the mode is yanked. The order of the answer: the tag preference of the
-    target for `current` (`Wheel.support_index_min`), the filename otherwise,
-    so the answer is deterministic.
+    target for `current` (`Wheel.support_index_min`), then the greatest build
+    tag, the filename otherwise, so the answer is deterministic. `current`
+    orders every wheel its interpreter can install; download() transfers the
+    first of them, the one that installs.
 
     Args:
         links (Iterable[Link]): Links of the index page
@@ -247,7 +253,8 @@ def select_wheels(links, name, version, mode: DownloadMode, target=None):
             for. Defaults to None, the running interpreter
 
     Returns:
-        list[WheelCandidate]: The wheels to download, most preferred first
+        list[WheelCandidate]: The candidate wheels of the mode, most preferred
+            first
 
     Raises:
         ValueError: If the mode is not one of DOWNLOAD_MODES
@@ -324,7 +331,18 @@ def select_wheels(links, name, version, mode: DownloadMode, target=None):
     # 4. the order of the answer
     if mode == DOWNLOAD_MODE_CURRENT:
         tags = target.get_sorted_tags()
-        eligible.sort(key=lambda candidate: (candidate.wheel.support_index_min(tags), candidate.filename))
+        # The order, most preferred first: the tag preference, so a compiled
+        # wheel of the platform wins over the pure python fallback; then the
+        # greatest build tag, the rule of PEP 427 that pip follows (a file
+        # with a build number wins over one without, and a greater number wins
+        # over a smaller one); then the filename. The sort is stable, so every
+        # pass ranks the files of one group of the pass above without
+        # disturbing the order inside the group.
+        eligible.sort(key=lambda candidate: candidate.filename)
+        # () is the build tag of a file without one: it sorts below (0, ''),
+        # as it does in pip
+        eligible.sort(key=lambda candidate: candidate.wheel.build_tag, reverse=True)
+        eligible.sort(key=lambda candidate: candidate.wheel.support_index_min(tags))
     else:
         eligible.sort(key=lambda candidate: candidate.filename)
     return eligible
@@ -461,11 +479,13 @@ class PypiFile(AsyncHttpProbe):
         Download the wheels of one version to the destination folder.
 
         The index page of the distribution is fetched on a mirror, the wheels of
-        the mode are selected from its links (see select_wheels()), and every
-        wheel is downloaded through get_wheel() to `{dest}/{filename}`. A file
-        that exists and matches the hash of its link is skipped, the other ones
-        are downloaded, checked against the hash of their link and written
-        atomically.
+        the mode are selected from its links (see select_wheels()), and the
+        selected wheels are downloaded through get_wheel() to
+        `{dest}/{filename}`. `current` transfers the one wheel its interpreter
+        installs, the most preferred compatible wheel; `py3-any` and `all`
+        transfer every selected wheel. A file that exists and matches the hash
+        of its link is skipped, the other ones are downloaded, checked against
+        the hash of their link and written atomically.
 
         The selection runs inside the work of the probed path, so a page that
         has no wheel of the version is a failure of the mirror and not of the
@@ -483,7 +503,8 @@ class PypiFile(AsyncHttpProbe):
                 or DOWNLOAD_MODE_ALL, see select_wheels()
 
         Returns:
-            list[PathStr]: Paths of the wheels, the order of select_wheels()
+            list[PathStr]: Paths of the wheels, the order of select_wheels();
+                one path for `current`
 
         Raises:
             ValueError: If the mode is not one of DOWNLOAD_MODES
@@ -498,6 +519,13 @@ class PypiFile(AsyncHttpProbe):
             raise ValueError(f'Invalid download mode: {mode!r}, expected one of {DOWNLOAD_MODES}')
         candidates = await self.get_package_index(
             name, lambda index: select_wheels(index.links, name, version, mode, self.target))
+        if mode == DOWNLOAD_MODE_CURRENT:
+            # one interpreter installs one wheel of a version: the most
+            # preferred candidate is that installation, the other compatible
+            # wheels of the version (e.g. the pure python fallback of a
+            # compiled wheel) would never be installed, so only the first is
+            # transferred
+            candidates = candidates[:1]
         return [(await self.get_wheel(candidate.link.url)).file for candidate in candidates]
 
     # ------------------------------------------------------------------

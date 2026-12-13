@@ -68,7 +68,7 @@ class MockIndex:
         self.requests = []
 
     def register(self, name, version, tags='py3-none-any', content=None, digest=None,
-                 requires_python=None, yanked=None):
+                 requires_python=None, yanked=None, build=''):
         """
         Register one wheel under the index of its distribution.
 
@@ -83,11 +83,14 @@ class MockIndex:
                 fragment
             requires_python (str | None): Value of `data-requires-python`
             yanked (str | None): Reason of `data-yanked`
+            build (str): Build tag of the filename, e.g. '2'. Defaults to '',
+                a wheel without a build tag
 
         Returns:
             bytes: Content of the registered wheel
         """
-        filename = f'{name.replace("-", "_")}-{version}-{tags}.whl'
+        build = f'-{build}' if build else ''
+        filename = f'{name.replace("-", "_")}-{version}{build}-{tags}.whl'
         if content is None:
             content = f'{filename} content'.encode('utf-8')
         if digest is None:
@@ -285,8 +288,8 @@ class TestDownload:
 
     @pytest.mark.trio
     async def test_current(self, index, dest):
-        """The wheels compatible with the target are downloaded, in the tag
-        preference order."""
+        """The most preferred wheel is downloaded: one interpreter installs one
+        wheel of a version, so the pure fallback is not transferred."""
         index.register('numpy', '2.1.0', tags='cp312-cp312-win_amd64')
         index.register('numpy', '2.1.0', tags='cp38-cp38-win_amd64')
         index.register('numpy', '2.1.0', tags='py3-none-any')
@@ -296,11 +299,9 @@ class TestDownload:
         assert capture.concat() == f"""\
 INFO | Download index page: "https://a.example/simple/numpy/"
 INFO | Download wheel: "https://a.example/simple/numpy/numpy-2.1.0-cp38-cp38-win_amd64.whl" -> "{dest}/numpy-2.1.0-cp38-cp38-win_amd64.whl"
-INFO | Download wheel: "https://a.example/simple/numpy/numpy-2.1.0-py3-none-any.whl" -> "{dest}/numpy-2.1.0-py3-none-any.whl"
 """
         assert [str(file) for file in files] == [
             str(dest.joinpath('numpy-2.1.0-cp38-cp38-win_amd64.whl')),
-            str(dest.joinpath('numpy-2.1.0-py3-none-any.whl')),
         ]
         assert all(isinstance(file, str) for file in files)
         assert dest.joinpath('numpy-2.1.0-cp38-cp38-win_amd64.whl').atomic_read_bytes() == \
@@ -308,8 +309,74 @@ INFO | Download wheel: "https://a.example/simple/numpy/numpy-2.1.0-py3-none-any.
         assert index.requests == [
             ('GET', index.page_url('numpy')),
             ('GET', index.file_url('numpy', 'numpy-2.1.0-cp38-cp38-win_amd64.whl')),
-            ('GET', index.file_url('numpy', 'numpy-2.1.0-py3-none-any.whl')),
         ]
+
+    @pytest.mark.trio
+    async def test_current_the_running_interpreter(self, index, dest):
+        """The download target is the running interpreter: it installs one wheel,
+        so the second compatible wheel is not transferred."""
+        index.register('numpy', '2.1.0', tags='py3-none-any')
+        index.register('numpy', '2.1.0', tags='py2.py3-none-any')
+        pypi = PypiFile(index.base, dest, client=make_client(index))
+        with logger.mock_capture_writer() as capture:
+            files = await pypi.download('numpy', '2.1.0', 'current')
+        assert capture.concat() == f"""\
+INFO | Download index page: "https://a.example/simple/numpy/"
+INFO | Download wheel: "https://a.example/simple/numpy/numpy-2.1.0-py2.py3-none-any.whl" -> "{dest}/numpy-2.1.0-py2.py3-none-any.whl"
+"""
+        assert [file.name for file in files] == ['numpy-2.1.0-py2.py3-none-any.whl']
+        assert index.file_requests() == [
+            index.file_url('numpy', 'numpy-2.1.0-py2.py3-none-any.whl')]
+
+    @pytest.mark.trio
+    async def test_current_the_greatest_build_tag(self, index, dest):
+        """Of two wheels of one tag, the greater build number is the one
+        downloaded, the rule of PEP 427."""
+        index.register('foo', '1.0', tags='cp38-cp38-win_amd64', build='1')
+        index.register('foo', '1.0', tags='cp38-cp38-win_amd64', build='2')
+        pypi = make_pypi(index, dest)
+        with logger.mock_capture_writer() as capture:
+            files = await pypi.download('foo', '1.0', 'current')
+        assert capture.concat() == f"""\
+INFO | Download index page: "https://a.example/simple/foo/"
+INFO | Download wheel: "https://a.example/simple/foo/foo-1.0-2-cp38-cp38-win_amd64.whl" -> "{dest}/foo-1.0-2-cp38-cp38-win_amd64.whl"
+"""
+        assert [file.name for file in files] == ['foo-1.0-2-cp38-cp38-win_amd64.whl']
+        assert index.file_requests() == [
+            index.file_url('foo', 'foo-1.0-2-cp38-cp38-win_amd64.whl')]
+
+    @pytest.mark.trio
+    async def test_current_the_compiled_wheel_of_a_complex_page(self, index, dest):
+        """A page of one version for many interpreters and platforms: the one
+        wheel the target installs is transferred, the compiled wheel of its
+        greatest build tag, and no fallback of the version is."""
+        page = (
+            ('cp312-cp312-win_amd64', ''),
+            ('cp38-cp38-win_amd64', ''),
+            ('cp38-cp38-win_amd64', '2'),
+            ('cp38-abi3-win_amd64', ''),
+            ('cp37-abi3-win_amd64', ''),
+            ('cp36-abi3-win_amd64', ''),
+            ('cp38-none-win_amd64', ''),
+            ('cp38-cp38-manylinux_2_17_x86_64', ''),
+            ('py3-none-any', ''),
+            ('py2.py3-none-any', ''),
+        )
+        for tags, build in page:
+            index.register('foo', '1.0', tags=tags, build=build)
+        pypi = make_pypi(index, dest)
+        with logger.mock_capture_writer() as capture:
+            files = await pypi.download('foo', '1.0', 'current')
+        assert capture.concat() == f"""\
+INFO | Download index page: "https://a.example/simple/foo/"
+INFO | Download wheel: "https://a.example/simple/foo/foo-1.0-2-cp38-cp38-win_amd64.whl" -> "{dest}/foo-1.0-2-cp38-cp38-win_amd64.whl"
+"""
+        assert [file.name for file in files] == ['foo-1.0-2-cp38-cp38-win_amd64.whl']
+        assert index.file_requests() == [
+            index.file_url('foo', 'foo-1.0-2-cp38-cp38-win_amd64.whl')]
+        # the wheels of the page the target does not install never land
+        assert not dest.joinpath('foo-1.0-py3-none-any.whl').exists()
+        assert not dest.joinpath('foo-1.0-cp38-abi3-win_amd64.whl').exists()
 
     @pytest.mark.trio
     async def test_py3_any(self, index, dest):

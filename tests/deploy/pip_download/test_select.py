@@ -140,6 +140,145 @@ class TestSelectFilters:
         ]
 
 
+class TestSelectOrder:
+    """The preference of the wheels a mode selects, most preferred first."""
+
+    def test_the_tag_preference_wins(self):
+        """A compiled wheel of the platform is preferred over the pure python
+        fallback of one version, the rule of PEP 425."""
+        links = make_links(
+            {'filename': 'foo-1.0-py3-none-any.whl'},
+            {'filename': 'foo-1.0-cp38-cp38-win_amd64.whl'},
+        )
+        assert filenames(select_wheels(links, 'foo', '1.0', 'current', PY38_WIN)) == [
+            'foo-1.0-cp38-cp38-win_amd64.whl',
+            'foo-1.0-py3-none-any.whl',
+        ]
+
+    def test_the_greatest_build_tag_wins(self):
+        """Of two files of one tag, the one with the greater build number is
+        preferred, the rule of PEP 427 that pip follows."""
+        links = make_links(
+            {'filename': 'foo-1.0-1-cp38-cp38-win_amd64.whl'},
+            {'filename': 'foo-1.0-2-cp38-cp38-win_amd64.whl'},
+        )
+        assert filenames(select_wheels(links, 'foo', '1.0', 'current', PY38_WIN)) == [
+            'foo-1.0-2-cp38-cp38-win_amd64.whl',
+            'foo-1.0-1-cp38-cp38-win_amd64.whl',
+        ]
+
+    def test_a_build_tag_wins_over_none(self):
+        """A file that carries a build number is preferred over one that does
+        not, whatever the digits of the filename."""
+        links = make_links(
+            {'filename': 'foo-1.0-1-cp38-cp38-win_amd64.whl'},
+            {'filename': 'foo-1.0-cp38-cp38-win_amd64.whl'},
+        )
+        assert filenames(select_wheels(links, 'foo', '1.0', 'current', PY38_WIN)) == [
+            'foo-1.0-1-cp38-cp38-win_amd64.whl',
+            'foo-1.0-cp38-cp38-win_amd64.whl',
+        ]
+
+    def test_the_tag_preference_wins_over_the_build_tag(self):
+        """A greater build tag does not lift a pure python wheel above the
+        compiled wheel of the platform: the tag preference is the first rule,
+        as it is in pip."""
+        links = make_links(
+            {'filename': 'foo-1.0-9-py3-none-any.whl'},
+            {'filename': 'foo-1.0-cp38-cp38-win_amd64.whl'},
+        )
+        assert filenames(select_wheels(links, 'foo', '1.0', 'current', PY38_WIN)) == [
+            'foo-1.0-cp38-cp38-win_amd64.whl',
+            'foo-1.0-9-py3-none-any.whl',
+        ]
+
+    def test_the_other_modes_order_by_filename(self):
+        """The build tag orders the answer of `current` only: the modes that
+        serve a pack build and an archive answer in the filename order."""
+        links = make_links(
+            {'filename': 'foo-1.0-2-py3-none-any.whl'},
+            {'filename': 'foo-1.0-1-py3-none-any.whl'},
+            {'filename': 'foo-1.0-py3-none-any.whl'},
+        )
+        expected = [
+            'foo-1.0-1-py3-none-any.whl',
+            'foo-1.0-2-py3-none-any.whl',
+            'foo-1.0-py3-none-any.whl',
+        ]
+        assert filenames(select_wheels(links, 'foo', '1.0', 'py3-any', PY38_WIN)) == expected
+        assert filenames(select_wheels(links, 'foo', '1.0', 'all', PY38_WIN)) == expected
+
+
+# One version published for many interpreters and platforms: a compiled wheel
+# of another interpreter and of another platform, three abi3 wheels (the abi
+# version of the target down to an older one with the same abi), the
+# interpreter-only fallbacks of the platform and the pure python wheels, and a
+# second build of the compiled wheel of the target. The answer of pip for the
+# same page on the target of the tests (python 3.8, win_amd64) is the order of
+# test_the_compiled_wheels_of_one_version.
+COMPLEX_PAGE = (
+    {'filename': 'foo-1.0-cp312-cp312-win_amd64.whl'},
+    {'filename': 'foo-1.0-cp38-cp38-win_amd64.whl'},
+    {'filename': 'foo-1.0-2-cp38-cp38-win_amd64.whl'},
+    {'filename': 'foo-1.0-cp38-abi3-win_amd64.whl'},
+    {'filename': 'foo-1.0-cp37-abi3-win_amd64.whl'},
+    {'filename': 'foo-1.0-cp36-abi3-win_amd64.whl'},
+    {'filename': 'foo-1.0-cp38-none-win_amd64.whl'},
+    {'filename': 'foo-1.0-cp38-cp38-manylinux_2_17_x86_64.whl'},
+    {'filename': 'foo-1.0-py3-none-any.whl'},
+    {'filename': 'foo-1.0-py2.py3-none-any.whl'},
+)
+
+
+class TestSelectComplexPage:
+    """A page that publishes one version for many interpreters and platforms."""
+
+    @pytest.fixture
+    def links(self):
+        return make_links(*COMPLEX_PAGE)
+
+    def test_the_compiled_wheels_of_one_version(self, links):
+        """The answer of `current`, most preferred first: the compiled wheel of
+        the target, the greatest build tag first; then the abi3 wheels, the abi
+        version of the target first and the older ones after it; then the pure
+        python wheels. The compiled wheels of another interpreter and of
+        another platform are not candidates at all."""
+        assert filenames(select_wheels(links, 'foo', '1.0', 'current', PY38_WIN)) == [
+            'foo-1.0-2-cp38-cp38-win_amd64.whl',
+            'foo-1.0-cp38-cp38-win_amd64.whl',
+            'foo-1.0-cp38-abi3-win_amd64.whl',
+            'foo-1.0-cp38-none-win_amd64.whl',
+            'foo-1.0-cp37-abi3-win_amd64.whl',
+            'foo-1.0-cp36-abi3-win_amd64.whl',
+            'foo-1.0-py2.py3-none-any.whl',
+            'foo-1.0-py3-none-any.whl',
+        ]
+
+    def test_the_pure_python_wheels(self, links):
+        """`py3-any` of the page: the pure python wheels only, the compiled
+        wheels of the same version are not candidates."""
+        assert filenames(select_wheels(links, 'foo', '1.0', 'py3-any', PY38_WIN)) == [
+            'foo-1.0-py2.py3-none-any.whl',
+            'foo-1.0-py3-none-any.whl',
+        ]
+
+    def test_every_wheel(self, links):
+        """`all` of the page: every wheel of the version, the ones of another
+        interpreter and of another platform included, in the filename order."""
+        assert filenames(select_wheels(links, 'foo', '1.0', 'all', PY38_WIN)) == [
+            'foo-1.0-2-cp38-cp38-win_amd64.whl',
+            'foo-1.0-cp312-cp312-win_amd64.whl',
+            'foo-1.0-cp36-abi3-win_amd64.whl',
+            'foo-1.0-cp37-abi3-win_amd64.whl',
+            'foo-1.0-cp38-abi3-win_amd64.whl',
+            'foo-1.0-cp38-cp38-manylinux_2_17_x86_64.whl',
+            'foo-1.0-cp38-cp38-win_amd64.whl',
+            'foo-1.0-cp38-none-win_amd64.whl',
+            'foo-1.0-py2.py3-none-any.whl',
+            'foo-1.0-py3-none-any.whl',
+        ]
+
+
 class TestSelectYanked:
     """The yanked files, PEP 592."""
 
