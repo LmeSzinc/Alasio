@@ -249,86 +249,116 @@
           {
             "name": "series",
             "option": [
-              {"key": {}, "option": ["S1", "S2", "S3", "S4", "S5", "S6", "S7", "S8", "S9"]}
+              {
+                "match": [],
+                "option": {
+                  "": ["S1", "S2", "S3", "S4", "S5", "S6", "S7", "S8", "S9"]
+                }
+              }
             ]
           },
           {
             "name": "family",
             "option": [
-              {"key": {}, "option": ["B", "C", "D", "E", "G", "H", "Q", "T", "DR", "PRY"]},
-              {"key": {"series": "S1"}, "option": ["B", "C", "D", "E", "G", "H", "Q", "T", "PRY", "neptune", "monarch", "ibuki", "izumo", "roon", "saintlouis"]},
-              {"key": {"series": "S2"}, "option": ["B", "C", "D", "E", "G", "H", "Q", "T", "DR", "PRY", "seattle", "georgia", "kitakaze", "azuma", "friedrich", "gascogne"]},
-              {"key": {"series": "S3"}, "option": ["B", "C", "D", "E", "G", "H", "Q", "T", "DR", "PRY", "cheshire", "drake", "mainz", "odin", "champagne"]},
-              {"key": {"series": "S4"}, "option": ["B", "C", "D", "E", "G", "H", "Q", "T", "DR", "PRY", "anchorage", "hakuryu", "agir", "august", "marcopolo"]},
-              {"key": {"series": "S5"}, "option": ["B", "C", "D", "E", "G", "H", "Q", "T", "DR", "PRY", "plymouth", "rupprecht", "harbin", "chkalov", "brest"]},
-              {"key": {"series": "S6"}, "option": ["B", "C", "D", "E", "G", "H", "Q", "T", "DR", "PRY", "hindenburg", "kearsarge", "shimanto", "schultz", "flandre"]},
-              {"key": {"series": "S7"}, "option": ["B", "C", "D", "E", "G", "H", "Q", "T", "DR", "PRY", "halford", "daisen", "napoli", "nakhimov", "bayard"]},
-              {"key": {"series": "S8"}, "option": ["B", "C", "D", "E", "G", "H", "Q", "T", "DR", "PRY", "mecklenburg", "goudenleeuw", "dmitri", "kansas", "vittorio"]},
-              {"key": {"series": "S9"}, "option": ["B", "C", "D", "E", "G", "H", "Q", "T", "DR", "PRY", "valparaiso", "maximmelmann", "duncan", "takahashi", "orage"]}
+              {
+                "match": ["series"],
+                "option": {
+                  "S1": ["B", "C", "D", "E", "G", "H", "Q", "T", "PRY", "neptune", "monarch", "ibuki", "izumo", "roon", "saintlouis"],
+                  "S2": ["B", "C", "D", "E", "G", "H", "Q", "T", "DR", "PRY", "seattle", "georgia", "kitakaze", "azuma", "friedrich", "gascogne"],
+                  "S3": ["B", "C", "D", "E", "G", "H", "Q", "T", "DR", "PRY", "cheshire", "drake", "mainz", "odin", "champagne"],
+                  "S4": ["B", "C", "D", "E", "G", "H", "Q", "T", "DR", "PRY", "anchorage", "hakuryu", "agir", "august", "marcopolo"],
+                  "S5": ["B", "C", "D", "E", "G", "H", "Q", "T", "DR", "PRY", "plymouth", "rupprecht", "harbin", "chkalov", "brest"],
+                  "S6": ["B", "C", "D", "E", "G", "H", "Q", "T", "DR", "PRY", "hindenburg", "kearsarge", "shimanto", "schultz", "flandre"],
+                  "S7": ["B", "C", "D", "E", "G", "H", "Q", "T", "DR", "PRY", "halford", "daisen", "napoli", "nakhimov", "bayard"],
+                  "S8": ["B", "C", "D", "E", "G", "H", "Q", "T", "DR", "PRY", "mecklenburg", "goudenleeuw", "dmitri", "kansas", "vittorio"],
+                  "S9": ["B", "C", "D", "E", "G", "H", "Q", "T", "DR", "PRY", "valparaiso", "maximmelmann", "duncan", "takahashi", "orage"]
+                }
+              },
+              {
+                "match": [],
+                "option": {
+                  "": ["B", "C", "D", "E", "G", "H", "Q", "T", "DR", "PRY"]
+                }
+              }
             ]
           },
           {
             "name": "detail",
             "option": [
-              {"key": {}, "option": ["0.5", "1", "1.5", "2", "2.5", "3", "4", "5", "6", "8", "12"]},
-              {"key": {"family": "B"}, "option": ["4"]},
-              {"key": {"family": "C"}, "option": ["6", "8", "12"]},
-              {"key": {"family": "D"}, "option": ["0.5", "2.5", "5", "8"]},
-              {"key": {"family": "E"}, "option": ["2", "6"]},
-              {"key": {"family": "G"}, "option": ["1.5", "2.5", "4"]},
-              {"key": {"family": "H"}, "option": ["0.5", "1", "2", "4"]},
-              {"key": {"family": "Q"}, "option": ["0.5", "1", "2", "4"]},
-              {"key": {"family": "T"}, "option": ["3", "4", "6"]},
-              {"key": {"family": "DR"}, "option": ["0.5", "2.5", "5", "8"]},
-              {"key": {"family": "PRY"}, "option": ["0.5", "2.5", "5", "8"]},
-              {"key": {"family": "neptune"}, "option": ["0.5", "2.5", "5", "8"]},
-              {"key": {"family": "monarch"}, "option": ["0.5", "2.5", "5", "8"]},
-              {"key": {"family": "ibuki"}, "option": ["0.5", "2.5", "5", "8"]},
-              {"key": {"family": "izumo"}, "option": ["0.5", "2.5", "5", "8"]},
-              {"key": {"family": "roon"}, "option": ["0.5", "2.5", "5", "8"]},
-              {"key": {"family": "saintlouis"}, "option": ["0.5", "2.5", "5", "8"]},
-              {"key": {"family": "seattle"}, "option": ["0.5", "2.5", "5", "8"]},
-              {"key": {"family": "georgia"}, "option": ["0.5", "2.5", "5", "8"]},
-              {"key": {"family": "kitakaze"}, "option": ["0.5", "2.5", "5", "8"]},
-              {"key": {"family": "azuma"}, "option": ["0.5", "2.5", "5", "8"]},
-              {"key": {"family": "friedrich"}, "option": ["0.5", "2.5", "5", "8"]},
-              {"key": {"family": "gascogne"}, "option": ["0.5", "2.5", "5", "8"]},
-              {"key": {"family": "cheshire"}, "option": ["0.5", "2.5", "5", "8"]},
-              {"key": {"family": "drake"}, "option": ["0.5", "2.5", "5", "8"]},
-              {"key": {"family": "mainz"}, "option": ["0.5", "2.5", "5", "8"]},
-              {"key": {"family": "odin"}, "option": ["0.5", "2.5", "5", "8"]},
-              {"key": {"family": "champagne"}, "option": ["0.5", "2.5", "5", "8"]},
-              {"key": {"family": "anchorage"}, "option": ["0.5", "2.5", "5", "8"]},
-              {"key": {"family": "hakuryu"}, "option": ["0.5", "2.5", "5", "8"]},
-              {"key": {"family": "agir"}, "option": ["0.5", "2.5", "5", "8"]},
-              {"key": {"family": "august"}, "option": ["0.5", "2.5", "5", "8"]},
-              {"key": {"family": "marcopolo"}, "option": ["0.5", "2.5", "5", "8"]},
-              {"key": {"family": "plymouth"}, "option": ["0.5", "2.5", "5", "8"]},
-              {"key": {"family": "rupprecht"}, "option": ["0.5", "2.5", "5", "8"]},
-              {"key": {"family": "harbin"}, "option": ["0.5", "2.5", "5", "8"]},
-              {"key": {"family": "chkalov"}, "option": ["0.5", "2.5", "5", "8"]},
-              {"key": {"family": "brest"}, "option": ["0.5", "2.5", "5", "8"]},
-              {"key": {"family": "hindenburg"}, "option": ["0.5", "2.5", "5", "8"]},
-              {"key": {"family": "kearsarge"}, "option": ["0.5", "2.5", "5", "8"]},
-              {"key": {"family": "shimanto"}, "option": ["0.5", "2.5", "5", "8"]},
-              {"key": {"family": "schultz"}, "option": ["0.5", "2.5", "5", "8"]},
-              {"key": {"family": "flandre"}, "option": ["0.5", "2.5", "5", "8"]},
-              {"key": {"family": "halford"}, "option": ["0.5", "2.5", "5", "8"]},
-              {"key": {"family": "daisen"}, "option": ["0.5", "2.5", "5", "8"]},
-              {"key": {"family": "napoli"}, "option": ["0.5", "2.5", "5", "8"]},
-              {"key": {"family": "nakhimov"}, "option": ["0.5", "2.5", "5", "8"]},
-              {"key": {"family": "bayard"}, "option": ["0.5", "2.5", "5", "8"]},
-              {"key": {"family": "mecklenburg"}, "option": ["0.5", "2.5", "5", "8"]},
-              {"key": {"family": "goudenleeuw"}, "option": ["0.5", "2.5", "5", "8"]},
-              {"key": {"family": "dmitri"}, "option": ["0.5", "2.5", "5", "8"]},
-              {"key": {"family": "kansas"}, "option": ["0.5", "2.5", "5", "8"]},
-              {"key": {"family": "vittorio"}, "option": ["0.5", "2.5", "5", "8"]},
-              {"key": {"family": "valparaiso"}, "option": ["0.5", "2.5", "5", "8"]},
-              {"key": {"family": "maximmelmann"}, "option": ["0.5", "2.5", "5", "8"]},
-              {"key": {"family": "duncan"}, "option": ["0.5", "2.5", "5", "8"]},
-              {"key": {"family": "takahashi"}, "option": ["0.5", "2.5", "5", "8"]},
-              {"key": {"family": "orage"}, "option": ["0.5", "2.5", "5", "8"]},
-              {"key": {"series": "S9", "family": "E"}, "option": ["2"]}
+              {
+                "match": ["series", "family"],
+                "option": {
+                  "S9-E": ["2", "031", "315"]
+                }
+              },
+              {
+                "match": ["family"],
+                "option": {
+                  "B": ["4"],
+                  "C": ["6", "8", "12"],
+                  "D": ["0.5", "2.5", "5", "8"],
+                  "E": ["2", "6", "031", "315", "880", "180"],
+                  "G": ["1.5", "2.5", "4"],
+                  "H": ["0.5", "1", "2", "4"],
+                  "Q": ["0.5", "1", "2", "4"],
+                  "T": ["3", "4", "6"],
+                  "DR": ["0.5", "2.5", "5", "8"],
+                  "PRY": ["0.5", "2.5", "5", "8"],
+                  "neptune": ["0.5", "2.5", "5", "8"],
+                  "monarch": ["0.5", "2.5", "5", "8"],
+                  "ibuki": ["0.5", "2.5", "5", "8"],
+                  "izumo": ["0.5", "2.5", "5", "8"],
+                  "roon": ["0.5", "2.5", "5", "8"],
+                  "saintlouis": ["0.5", "2.5", "5", "8"],
+                  "seattle": ["0.5", "2.5", "5", "8"],
+                  "georgia": ["0.5", "2.5", "5", "8"],
+                  "kitakaze": ["0.5", "2.5", "5", "8"],
+                  "azuma": ["0.5", "2.5", "5", "8"],
+                  "friedrich": ["0.5", "2.5", "5", "8"],
+                  "gascogne": ["0.5", "2.5", "5", "8"],
+                  "cheshire": ["0.5", "2.5", "5", "8"],
+                  "drake": ["0.5", "2.5", "5", "8"],
+                  "mainz": ["0.5", "2.5", "5", "8"],
+                  "odin": ["0.5", "2.5", "5", "8"],
+                  "champagne": ["0.5", "2.5", "5", "8"],
+                  "anchorage": ["0.5", "2.5", "5", "8"],
+                  "hakuryu": ["0.5", "2.5", "5", "8"],
+                  "agir": ["0.5", "2.5", "5", "8"],
+                  "august": ["0.5", "2.5", "5", "8"],
+                  "marcopolo": ["0.5", "2.5", "5", "8"],
+                  "plymouth": ["0.5", "2.5", "5", "8"],
+                  "rupprecht": ["0.5", "2.5", "5", "8"],
+                  "harbin": ["0.5", "2.5", "5", "8"],
+                  "chkalov": ["0.5", "2.5", "5", "8"],
+                  "brest": ["0.5", "2.5", "5", "8"],
+                  "hindenburg": ["0.5", "2.5", "5", "8"],
+                  "kearsarge": ["0.5", "2.5", "5", "8"],
+                  "shimanto": ["0.5", "2.5", "5", "8"],
+                  "schultz": ["0.5", "2.5", "5", "8"],
+                  "flandre": ["0.5", "2.5", "5", "8"],
+                  "halford": ["0.5", "2.5", "5", "8"],
+                  "daisen": ["0.5", "2.5", "5", "8"],
+                  "napoli": ["0.5", "2.5", "5", "8"],
+                  "nakhimov": ["0.5", "2.5", "5", "8"],
+                  "bayard": ["0.5", "2.5", "5", "8"],
+                  "mecklenburg": ["0.5", "2.5", "5", "8"],
+                  "goudenleeuw": ["0.5", "2.5", "5", "8"],
+                  "dmitri": ["0.5", "2.5", "5", "8"],
+                  "kansas": ["0.5", "2.5", "5", "8"],
+                  "vittorio": ["0.5", "2.5", "5", "8"],
+                  "valparaiso": ["0.5", "2.5", "5", "8"],
+                  "maximmelmann": ["0.5", "2.5", "5", "8"],
+                  "duncan": ["0.5", "2.5", "5", "8"],
+                  "takahashi": ["0.5", "2.5", "5", "8"],
+                  "orage": ["0.5", "2.5", "5", "8"]
+                }
+              },
+              {
+                "match": [],
+                "option": {
+                  "": ["0.5", "1", "1.5", "2", "2.5", "3", "4", "5", "6", "8", "12"]
+                }
+              }
             ]
           }
         ],

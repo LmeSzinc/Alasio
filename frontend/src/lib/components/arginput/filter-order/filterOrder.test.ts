@@ -363,22 +363,22 @@ describe("TestDefaultItem", () => {
 /** The decoder of the tests, in the javascript named group syntax */
 const RESEARCH_PATTERN = "(?<series>S[1-9])?-?(?<family>DR|PRY|agir|[BCDEGHQT])?-?(?<detail>\\d{3}|\\d\\.\\d|\\d\\d?)?";
 
-/** levels of a research filter, the keys are already decoded by the backend */
+/** levels of a research filter, normalized by the backend: most specific table first */
 const RESEARCH_LEVELS: RegexLevel[] = [
-  { name: "series", option: [{ key: {}, option: ["S8", "S9"] }] },
+  { name: "series", option: [{ match: [], option: { "": ["S8", "S9"] } }] },
   {
     name: "family",
     option: [
-      { key: {}, option: ["B", "C", "D", "Q", "DR"] },
-      { key: { series: "S9" }, option: ["B", "C", "D", "Q", "DR", "agir", "E"] },
+      { match: ["series"], option: { S9: ["B", "C", "D", "Q", "DR", "agir", "E"] } },
+      { match: [], option: { "": ["B", "C", "D", "Q", "DR"] } },
     ],
   },
   {
     name: "detail",
     option: [
-      { key: {}, option: ["0.5", "1", "2"] },
-      { key: { family: "Q" }, option: ["0.5", "1", "2", "4"] },
-      { key: { series: "S9", family: "E" }, option: ["2", "031", "315"] },
+      { match: ["series", "family"], option: { "S9-E": ["2", "031", "315"] } },
+      { match: ["family"], option: { Q: ["0.5", "1", "2", "4"] } },
+      { match: [], option: { "": ["0.5", "1", "2"] } },
     ],
   },
 ];
@@ -455,7 +455,7 @@ describe("TestRegexCandidates", () => {
   });
 
   it("offers nothing without a matching table", () => {
-    expect(regexCandidates({ name: "x", option: [{ key: { series: "S9" }, option: ["a"] }] }, {})).toEqual([]);
+    expect(regexCandidates({ name: "x", option: [{ match: ["series"], option: { S9: ["a"] } }] }, {})).toEqual([]);
   });
 });
 
@@ -490,7 +490,7 @@ describe("TestRegexOutOfTable", () => {
   });
 
   it("rejects every value of a level without a matching table", () => {
-    const levels: RegexLevel[] = [{ name: "x", option: [{ key: { series: "S9" }, option: ["a"] }] }];
+    const levels: RegexLevel[] = [{ name: "x", option: [{ match: ["series"], option: { S9: ["a"] } }] }];
 
     expect(regexOutOfTable(levels, { series: "S8", x: "a" })).toBe(true);
     expect(regexOutOfTable(levels, { series: "S9", x: "a" })).toBe(false);

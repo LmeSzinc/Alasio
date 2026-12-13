@@ -24,8 +24,8 @@ RESEARCH_LEVELS = """\
     option: [S8, S9]
   - name: family
     option:
-      '': [B, C, D, Q]
-      S9: [B, C, D, Q, agir]
+      '': [B, C, D, E, Q, DR]
+      S9: [B, C, D, E, Q, DR, agir]
   - name: detail
     match: family
     option:
@@ -127,19 +127,22 @@ class TestFilterRegex:
         assert arg.pattern == RESEARCH_PATTERN.replace('(?P<', '(?<')
 
     def test_levels_are_normalized(self):
-        """A level table is decoded once, the frontend looks it up by values."""
+        """The tables are grouped by match and ordered from the most specific
+        match to the fallback, whatever the order of the yaml: the frontend takes
+        the first table its selection is written with."""
         arg = parse_arg(research_yaml())
         assert arg.levels == [
-            {'name': 'series', 'option': [{'key': {}, 'option': ['S8', 'S9']}]},
+            {'name': 'series', 'option': [
+                {'match': [], 'option': {'': ['S8', 'S9']}},
+            ]},
             {'name': 'family', 'option': [
-                {'key': {}, 'option': ['B', 'C', 'D', 'Q']},
-                {'key': {'series': 'S9'}, 'option': ['B', 'C', 'D', 'Q', 'agir']},
+                {'match': ['series'], 'option': {'S9': ['B', 'C', 'D', 'E', 'Q', 'DR', 'agir']}},
+                {'match': [], 'option': {'': ['B', 'C', 'D', 'E', 'Q', 'DR']}},
             ]},
             {'name': 'detail', 'option': [
-                {'key': {}, 'option': ['0.5', '1', '2']},
-                {'key': {'family': 'B'}, 'option': ['4']},
-                {'key': {'family': 'Q'}, 'option': ['0.5', '1', '2', '4']},
-                {'key': {'series': 'S9', 'family': 'E'}, 'option': ['2', '031', '315']},
+                {'match': ['series', 'family'], 'option': {'S9-E': ['2', '031', '315']}},
+                {'match': ['family'], 'option': {'B': ['4'], 'Q': ['0.5', '1', '2', '4']}},
+                {'match': [], 'option': {'': ['0.5', '1', '2']}},
             ]},
         ]
 
@@ -159,7 +162,7 @@ class TestFilterRegex:
 """
         arg = parse_arg(research_yaml(value='S9-C-1', levels=levels))
         assert arg.levels[2]['option'] == [
-            {'key': {'series': 'S9', 'family': 'C'}, 'option': ['1', '2']},
+            {'match': ['series', 'family'], 'option': {'S9-C': ['1', '2']}},
         ]
 
     def test_null_match_uses_the_level_match(self):
@@ -174,7 +177,7 @@ class TestFilterRegex:
       B: {match: null, option: ['4']}
 """
         arg = parse_arg(research_yaml(value='B-4', levels=levels))
-        assert arg.levels[2]['option'] == [{'key': {'family': 'B'}, 'option': ['4']}]
+        assert arg.levels[2]['option'] == [{'match': ['family'], 'option': {'B': ['4']}}]
 
     def test_alas_style_value_is_accepted(self):
         """A value without the separators decodes to the same levels."""
@@ -192,7 +195,7 @@ class TestFilterRegex:
 
     def test_level_names_are_kept_in_the_declared_order(self):
         """The pattern group order is the order of the regex, the level order is
-        the order of "levels", the key dict follows the level order."""
+        the order of "levels", and the match of a table follows the level order."""
         levels = """\
   - name: series
     option: [S8, S9]
@@ -204,7 +207,8 @@ class TestFilterRegex:
         arg = parse_arg(research_yaml(
             value='S9-B', levels=levels, pattern=SERIES_FAMILY_PATTERN))
         assert [level['name'] for level in arg.levels] == ['series', 'family']
-        assert arg.levels[1]['option'][1]['key'] == {'series': 'S9'}
+        assert arg.levels[1]['option'][0] == {
+            'match': ['series'], 'option': {'S9': ['B', 'C']}}
 
 
 class TestFilterRegexValidate:
@@ -258,6 +262,19 @@ pattern: '{RESEARCH_PATTERN}'
 levels: []
 """)
         assert e.value.msg == '"levels" is empty'
+
+    def test_levels_must_declare_at_least_two_levels(self):
+        """A single level filter is what the other datatypes are for: the pattern
+        and its candidate tables only pay off when the levels depend on each
+        other."""
+        with pytest.raises(DefinitionError) as e:
+            parse_arg(research_yaml(value='', levels="""\
+  - name: series
+    option: [S9]
+""", pattern=SERIES_PATTERN))
+        assert e.value.msg == (
+            '"levels" must declare at least two levels, '
+            'a single level filter is a "filter-order"')
 
     def test_level_must_be_a_dict(self):
         with pytest.raises(DefinitionError) as e:
@@ -471,6 +488,24 @@ levels:
 """, pattern=SERIES_FAMILY_PATTERN))
         assert e.value.msg == 'Level "family" key "nope" is not decoded by "pattern"'
 
+    def test_two_keys_must_not_decode_alike(self):
+        """The separators of the pattern are optional, so "S9-B-" and "S9-B"
+        name the same table key: one of the two would silently lose its
+        candidates."""
+        levels = """\
+  - name: series
+    option: [S9]
+  - name: family
+    option: [B]
+  - name: detail
+    option:
+      S9-B: ['1']
+      S9-B-: ['2']
+"""
+        with pytest.raises(DefinitionError) as e:
+            parse_arg(research_yaml(value='', levels=levels))
+        assert e.value.msg == 'Level "detail" key "S9-B-" decodes like "S9-B"'
+
     def test_key_must_decode_to_its_match(self):
         """The key "D" is the family "D", so it has to declare "match: family":
         the default of the level is every previous level."""
@@ -606,6 +641,91 @@ levels:
         with pytest.raises(DefinitionError) as e:
             parse_arg(research_yaml(value='1'))
         assert e.value.msg == 'Value of "filter-regex" datatype must be a list, got "1"'
+
+    def test_value_level_must_be_declared(self):
+        """A default item has to be one of the combinations the level tables
+        build: "9" is a detail the tables never offer under "DR"."""
+        with pytest.raises(DefinitionError) as e:
+            parse_arg(research_yaml(value='S9-DR-9'))
+        assert e.value.msg == (
+            'Default value "S9-DR-9" level "detail" value "9" is not offered by "levels"')
+
+    def test_value_family_must_be_declared(self):
+        """The pattern reads "G", no family table declares it."""
+        with pytest.raises(DefinitionError) as e:
+            parse_arg(research_yaml(value='S9-G-1'))
+        assert e.value.msg == (
+            'Default value "S9-G-1" level "family" value "G" is not offered by "levels"')
+
+    def test_value_level_must_be_offered_by_the_cascade(self):
+        """The tables are read the way the editor reads them, so "315" is only a
+        detail of "S9-E": under "S8" the detail table falls back to the
+        durations and the item is not a combination at all."""
+        arg = parse_arg(research_yaml(value='S9-E-315 > S9-E-031'))
+        assert arg.value == ('S9-E-315', 'S9-E-031')
+        with pytest.raises(DefinitionError) as e:
+            parse_arg(research_yaml(value='S8-E-315'))
+        assert e.value.msg == (
+            'Default value "S8-E-315" level "detail" value "315" is not offered by \"levels\"')
+
+    def test_longer_key_takes_over_the_branch_it_holds(self):
+        """A branch shows one table, the one its prefix matches: the durations of
+        the fallback are not mixed into "S9-E", so "1" is a detail of the other
+        branches only."""
+        arg = parse_arg(research_yaml(value='S9-E-315 > S9-E-2'))
+        assert arg.value == ('S9-E-315', 'S9-E-2')
+        with pytest.raises(DefinitionError) as e:
+            parse_arg(research_yaml(value='S9-E-1'))
+        assert e.value.msg == (
+            'Default value "S9-E-1" level "detail" value "1" is not offered by "levels"')
+        # The same value stays a detail where the fallback is the table of the branch
+        assert parse_arg(research_yaml(value='S8-E-1')).value == ('S8-E-1',)
+
+    def test_value_level_may_be_unset(self):
+        """An unset level means "any", which every table offers."""
+        arg = parse_arg(research_yaml(value='0.5 > Q-1'))
+        assert arg.value == ('0.5', 'Q-1')
+
+    def test_command_is_not_checked_against_the_levels(self):
+        arg = parse_arg(
+            research_yaml(value='S9-E-315 > reset', extra='option_command: [reset]\n'))
+        assert arg.value == ('S9-E-315', 'reset')
+
+    def test_key_must_match_a_prefix_the_levels_before_build(self):
+        """A key names the branch it is written for, so a key the earlier levels
+        never build is a definition error, not a silent dead table."""
+        levels = """\
+  - name: series
+    option: [S8, S9]
+  - name: family
+    option:
+      '': [B]
+      S7: [C]
+"""
+        with pytest.raises(DefinitionError) as e:
+            parse_arg(research_yaml(
+                value='S9-B', levels=levels, pattern=SERIES_FAMILY_PATTERN))
+        assert e.value.msg == (
+            'Level "family" key "series=S7" matches no prefix the levels before it build')
+
+    def test_level_tables_must_build_items_the_pattern_reads_back(self):
+        """Each candidate of a level is read on its own, but the levels may still
+        build an item the pattern does not decode as a whole, which would be a
+        value the editor offers and the generated model rejects."""
+        with pytest.raises(DefinitionError) as e:
+            parse_arg("""\
+dt: filter-regex
+value: []
+pattern: '(?P<first>A)?(?P<second>B)?'
+levels:
+  - name: first
+    option: [A]
+  - name: second
+    option: [B]
+""")
+        assert e.value.msg == (
+            'Level tables build "A-B", which "pattern" does not decode back to '
+            "['A', 'B']")
 
     def test_command_must_not_be_read_by_the_pattern(self):
         with pytest.raises(DefinitionError) as e:

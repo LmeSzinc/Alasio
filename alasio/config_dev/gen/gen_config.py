@@ -498,7 +498,9 @@ class ConfigGenerator(ParseGroups, ParseTasks):
         # A filter-regex has no "option": its candidates live in the level
         # tables, they are translated the same way as the plain options
         for level in arg.levels or []:
-            i18n_options.extend(o for entry in level['option'] for o in entry['option'])
+            i18n_options.extend(
+                o for table in level['option']
+                for candidates in table['option'].values() for o in candidates)
         # A value is translated once, several levels may offer it
         i18n_options = list(dict.fromkeys(i18n_options))
         old = LoadAlasI18n().load_arg(

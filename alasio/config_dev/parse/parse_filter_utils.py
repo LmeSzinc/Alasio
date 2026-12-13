@@ -523,6 +523,164 @@ def _decode_filter_regex(pattern, text):
     return {name: value or '' for name, value in match.groupdict().items()}
 
 
+def _build_filter_regex_items(levels, pattern):
+    """
+    Every item the level tables let the editor build
+
+    An item is the value of every level, in the declared order, an unset level
+    ("any") being the empty string: ("S9", "E", "315") is "S9-E-315". The
+    levels are walked in order and an item the level before built stays as it
+    is, because a level may always be left unset. The returned dict records the
+    value of every level of every item, read by the item itself, and is what the
+    default value of the arg is checked against.
+
+    "prefix" groups the items built so far by the key of every table of the
+    levels after them: a key is the values of its match joined by the separator,
+    so the group of a key is one lookup, whichever levels the key names. The
+    tables of a level are normalized from the most specific match to the
+    fallback, so an item is extended by the first key its values are written
+    with, and a key no item is written with is a definition error, which is the
+    reachability check the level tables need.
+
+    A level groups the items it builds once its tables have run: no table of a
+    level reads what the level itself builds, so the grouping is one pass over
+    the items of the level, never a pass per entry.
+
+    Args:
+        levels (list[dict]): Normalized levels, at least two of them
+        pattern (re.Pattern): Compiled "pattern"
+
+    Returns:
+        dict: The value of every level of every built item, read by the item
+            itself
+
+    Raises:
+        DefinitionError:
+    """
+    names = [level['name'] for level in levels]
+    separator = FILTER_ORDER_SEPARATOR
+    # The matches of the tables of every later level, read by the name of the
+    # level they extend: the shapes an item is grouped by, so a later table is
+    # one lookup whichever levels its key names. The fallback table of a level is
+    # the empty shape and holds every item.
+    shapes = {
+        level['name']: tuple(dict.fromkeys(
+            tuple(table['match'])
+            for later in levels[index + 1:]
+            for table in later['option']
+        ))
+        for index, level in enumerate(levels)
+    }
+    # The value of every level of every item built so far, read by the item
+    # itself. Every item holds every name, an unset level holding the empty
+    # string, so the values of the dict come out in the declared order. The item
+    # of no level only starts the walk, a level may always be left unset.
+    collection = {'': dict.fromkeys(names, '')}
+    # The items built so far, read by the match of a table and the key it is
+    # written with. A level groups every item it builds here, the levels after
+    # it only look a group up; the item of no level starts the walk, the
+    # fallback of the first level reads it as the empty key.
+    prefix = {((), ''): {''}}
+
+    for level in levels:
+        name = level['name']
+        # The shapes the levels after this one read their keys with: every item
+        # of this level is grouped under each of them, so those levels look a
+        # group up without knowing which level built the item
+        later = shapes[name]
+        # The parents are extended by one key only: a level is set at most once,
+        # and the tables are walked from the most specific match to the fallback
+        taken = set()
+        # The items this level builds, grouped into prefix once its tables ran
+        built = {}
+        # The tables of the level in their normalized order: the most specific
+        # match first, the fallback of the level last, and one candidate list
+        # per key
+        entries = [
+            (tuple(table['match']), key, candidates)
+            for table in level['option']
+            for key, candidates in table['option'].items()
+        ]
+        for match, key, candidates in entries:
+            # The parents the entry holds: the group of its key, or none when no
+            # prefix is written with it. The fallback of a level reads the group
+            # of the empty key, which is seeded before the walk starts, so a
+            # missing group is a key the earlier levels never build
+            group = prefix.get((match, key), None)
+            held = group - taken if group is not None else ()
+            if match and not held:
+                written = ', '.join(
+                    f'{level_name}={value}'
+                    for level_name, value in zip(match, key.split(separator)))
+                raise DefinitionError(
+                    f'Level "{name}" key "{written}" matches no prefix '
+                    'the levels before it build')
+            taken.update(held)
+            for suboption in candidates:
+                # The item of every parent the entry holds, with this level set
+                # to the candidate, and the value of every level of it
+                built.update({
+                    f'{parent}{separator}{suboption}' if parent else suboption:
+                    {**collection[parent], name: suboption}
+                    for parent in held
+                })
+        collection.update(built)
+        # The level groups every item it built under the shape of every table of
+        # the levels after it, one group per shape: those tables are then one
+        # lookup per key
+        if later:
+            for child, values in built.items():
+                for shape in later:
+                    pair = (shape, separator.join(values[level_name] for level_name in shape))
+                    if pair in prefix:
+                        prefix[pair].add(child)
+                    else:
+                        prefix[pair] = {child}
+
+    # The tables may still build an item "pattern" does not decode back to the
+    # combination it was built from: the editor would offer a value the generated
+    # model rejects
+    for item in sorted(collection):
+        values = tuple(collection[item].values())
+        match = pattern.fullmatch(item)
+        if match is not None and tuple(value or '' for value in match.group(*names)) == values:
+            continue
+        raise DefinitionError(
+            f'Level tables build "{item}", which "pattern" does not decode back to '
+            f'{list(values)}')
+    return collection
+
+
+def _filter_regex_misfit(collection, names, values):
+    """
+    The first level of a decoded item the level tables do not offer
+
+    The item is read as the editor reads it: the levels are walked in order and
+    the item of the level values set so far has to be one the level tables build.
+    The first level that is not names the level to report, and an item that leaves
+    a level unset is read with the levels it does set.
+
+    Args:
+        collection (dict): The value of every level of every item the level
+            tables build, read by the item itself
+        names (list[str]): Names of every level, in the declared order
+        values (dict[str, str]): Value of every level
+
+    Returns:
+        tuple[str, str] | None: (level name, value) of the first level no built
+            combination offers, None when the levels of the item are all built
+    """
+    item = ''
+    for name in names:
+        value = values[name]
+        if not value:
+            continue
+        item = f'{item}{FILTER_ORDER_SEPARATOR}{value}' if item else value
+        if item not in collection:
+            return name, value
+    return None
+
+
 def _resolve_filter_regex_match(level_name, match, ancestors):
     """
     Resolve the "match" of a level, or of one entry of its table
@@ -601,13 +759,18 @@ def _validate_filter_regex_candidates(level_name, candidates, pattern):
 
 def _validate_filter_regex_entries(level_name, match, option, pattern, names):
     """
-    Validate the candidate table of one level
+    Validate the candidate tables of one level
 
     The table is written as a list when the candidates do not depend on the
     levels before this one, and as a dict when they do: the key is the prefix
     written as a value of this arg, and the entry may declare its own "match"
-    (a key of a different level count, e.g. "S9-E" next to "E"). The shape of
-    the table is checked by msgspec, this checks the semantics.
+    (a key of a different level count, e.g. "S9-E" next to "E"). The entries
+    are grouped by their match into one table per match, and the tables are
+    returned from the match naming the most levels to the fallback, so the
+    caller walks them in priority order. A key is stored as the values of its
+    match joined by the separator, the frontend joins the selected values the
+    same way and looks the table up. The shape of the input is checked by
+    msgspec, this checks the semantics.
 
     Args:
         level_name (str): Name of the level, for the error message
@@ -617,24 +780,30 @@ def _validate_filter_regex_entries(level_name, match, option, pattern, names):
         names (list[str]): Names of every level, in the declared order
 
     Returns:
-        list[dict]: Entries, each {"match": tuple, "key": dict, "option": list}
+        list[dict]: Tables, each {"match": tuple, "option": {key: candidates}},
+            the table of the most specific match first, the fallback last
 
     Raises:
         DefinitionError:
     """
     if isinstance(option, list):
         # The candidates of every prefix: the level is edited without looking at
-        # the levels before it, so the table is the empty key
+        # the levels before it, so the table is the fallback of the level
         return [{
             'match': (),
-            'key': {},
-            'option': _validate_filter_regex_candidates(level_name, option, pattern),
+            'option': {'': _validate_filter_regex_candidates(level_name, option, pattern)},
         }]
     if not option:
         raise DefinitionError(f'Level "{level_name}" option is empty')
 
     ancestors = names[:names.index(level_name)]
-    entries = []
+    # The tables, read by the levels they are keyed by: {match: {key: candidates}}
+    tables = {}
+    # The written key of every key of a table, read by the match and the values
+    # the key decodes to: two written keys that decode alike would replace each
+    # other's candidates
+    written_keys = {}
+    by_size = {}
     for key, value in option.items():
         if isinstance(value, FilterRegexEntry):
             candidates = value.option
@@ -657,7 +826,7 @@ def _validate_filter_regex_entries(level_name, match, option, pattern, names):
                 raise DefinitionError(
                     f'Level "{level_name}" key "" is the table of every prefix, it has no match')
             entry_match = ()
-            decoded_key = {}
+            fragment = ''
         else:
             decoded = _decode_filter_regex(pattern, key)
             if decoded is None:
@@ -668,23 +837,35 @@ def _validate_filter_regex_entries(level_name, match, option, pattern, names):
                 raise DefinitionError(
                     f'Level "{level_name}" key "{key}" decodes to {sorted(decoded_key)}, '
                     f'but its match is {sorted(entry_match)}')
-        entries.append({
-            'match': entry_match,
-            'key': decoded_key,
-            'option': _validate_filter_regex_candidates(level_name, candidates, pattern),
-        })
+            # The key of the table is the values it decodes to, in the order of
+            # the levels, so the lookup needs no parsing of the written key
+            fragment = FILTER_ORDER_SEPARATOR.join(decoded_key.values())
+            previous = written_keys.get((entry_match, fragment), None)
+            if previous is not None:
+                raise DefinitionError(
+                    f'Level "{level_name}" key "{key}" decodes like "{previous}"')
+            written_keys[(entry_match, fragment)] = key
 
-    # Two entries of the same key length must be keyed by the same levels,
-    # otherwise the more specific one of them can not be chosen
-    by_size = {}
-    for entry in entries:
-        size = len(entry['match'])
-        previous = by_size.setdefault(size, entry['match'])
-        if set(previous) != set(entry['match']):
+        # Two tables of the same key length must be keyed by the same levels,
+        # otherwise the more specific one of them can not be chosen
+        size = len(entry_match)
+        previous = by_size.setdefault(size, entry_match)
+        if previous != entry_match:
             raise DefinitionError(
                 f'Level "{level_name}" has two matches of {size} levels: '
-                f'{", ".join(previous) or "empty"} and {", ".join(entry["match"]) or "empty"}')
-    return entries
+                f'{previous and ", ".join(previous) or "empty"} and '
+                f'{entry_match and ", ".join(entry_match) or "empty"}')
+
+        table = tables.get(entry_match, None)
+        if table is None:
+            tables[entry_match] = table = {}
+        table[fragment] = _validate_filter_regex_candidates(
+            level_name, candidates, pattern)
+
+    return [
+        {'match': entry_match, 'option': tables[entry_match]}
+        for entry_match in sorted(tables, key=len, reverse=True)
+    ]
 
 
 def _convert_filter_regex_levels(levels):
@@ -722,13 +903,17 @@ def _normalize_filter_regex_levels(levels, pattern):
     Validate "levels" of a dt="filter-regex" and normalize it for the frontend
 
     Args:
-        levels (Any): "levels" as written in the yaml
+        levels (Any): "levels" as written in the yaml, at least two levels: a
+            single level filter is a dt="filter-order"
         pattern (re.Pattern): Compiled "pattern"
 
     Returns:
-        list[dict]: Levels, each {"name": str, "option": [entry, ...]}, the
-            entry keys are decoded to level values so that the frontend looks a
-            table up by comparing values, never by parsing a prefix
+        list[dict]: Levels, each {"name": str, "option": [table, ...]}, a table
+            being {"match": [level name, ...], "option": {key: [candidate, ...]}}
+            and a key the values of its match joined by the separator; the
+            tables are ordered from the most specific match to the fallback of
+            the level, so the frontend takes the first table its selection is
+            written with and never compares key lengths
 
     Raises:
         DefinitionError:
@@ -752,11 +937,23 @@ def _normalize_filter_regex_levels(levels, pattern):
         name = level.name
         ancestors = names[:names.index(name)]
         match = _resolve_filter_regex_match(name, level.match, ancestors)
-        entries = _validate_filter_regex_entries(name, match, level.option, pattern, names)
+        tables = _validate_filter_regex_entries(name, match, level.option, pattern, names)
         normalized.append({
             'name': name,
-            'option': [{'key': entry['key'], 'option': entry['option']} for entry in entries],
+            'option': [
+                {'match': list(table['match']), 'option': table['option']}
+                for table in tables
+            ],
         })
+
+    # A single level filter is what the other datatypes are for; the pattern and
+    # its candidate tables only pay off when the levels depend on each other. The
+    # check stays after the per-level validation, so a broken level still names
+    # the error of the level itself
+    if len(normalized) < 2:
+        raise DefinitionError(
+            '"levels" must declare at least two levels, '
+            'a single level filter is a "filter-order"')
     return normalized
 
 
@@ -808,11 +1005,13 @@ def validate_filter_regex(levels: Any, pattern: Any, option_command: Any, value:
     Validate dt="filter-regex" and its default value
 
     The value is an ordered list of predicates: every item is decoded by
-    "pattern" into one value per level, and two items may not decode to the same
-    combination. A command of "option_command" carries no level and takes part in
-    the uniqueness check as itself. A candidate table only has to keep the user
-    from writing nonsense, a decoded value that is not a candidate is not an
-    error: the predicate simply never matches.
+    "pattern" into one value per level, and has to be one the level tables build,
+    and the pattern has to read every built item back as its values (see
+    _build_filter_regex_items()). Two items may not decode to the same
+    combination. A command of "option_command" carries no level and takes part
+    in the uniqueness check as itself. The level tables only bind the default
+    value here, a stored value may still name a combination outside them: such a
+    predicate is legal and simply never matches, the editor marks it.
 
     Args:
         levels (Any): "levels" as written in the yaml
@@ -838,6 +1037,7 @@ def validate_filter_regex(levels: Any, pattern: Any, option_command: Any, value:
     value = _normalize_filter_order_value(value, dt='filter-regex')
 
     names = [level['name'] for level in normalized]
+    collection = _build_filter_regex_items(normalized, compiled)
     command_items = set(commands)
     used = {}
     for item in value:
@@ -852,6 +1052,15 @@ def validate_filter_regex(levels: Any, pattern: Any, option_command: Any, value:
             decoded = _decode_filter_regex(compiled, item)
             if decoded is None:
                 raise DefinitionError(f'Default value "{item}" is not decoded by "pattern"')
+            # The item is read as the editor reads it: walking the levels in
+            # order, the first value no table offers is the one to report. The
+            # item is a built one exactly when every value is offered
+            misfit = _filter_regex_misfit(collection, names, decoded)
+            if misfit is not None:
+                name, level_value = misfit
+                raise DefinitionError(
+                    f'Default value "{item}" level "{name}" value "{level_value}" '
+                    'is not offered by "levels"')
             key = tuple(decoded[name] for name in names)
         if key in used:
             raise DefinitionError(f'Default value has duplicate value "{item}"')

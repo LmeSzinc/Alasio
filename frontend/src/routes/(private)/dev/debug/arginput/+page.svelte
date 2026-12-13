@@ -453,29 +453,29 @@
         FilterRegex: {
           // The levels of a research filter: the series, the family (a genre, a
           // rarity or a ship) and the detail (a duration or a project number).
-          // The keys of a level table are decoded by the backend, the frontend
-          // looks them up by level values
+          // The backend groups the tables by the levels they are keyed by and
+          // orders them from the most specific to the fallback, the keys are the
+          // level values joined by the separator
           Filter: arg("FilterRegex", "Filter", "filter-regex", ["S9-DR-0.5", "S9-E-315", "Q-1", "0.5", "reset"], {
             name: "filter-regex",
             help: "Research priority, three levels decoded by pattern; reset is a command",
             levels: [
-              { name: "series", option: [{ key: {}, option: ["S8", "S9"] }] },
+              { name: "series", option: [{ match: [], option: { "": ["S8", "S9"] } }] },
               {
                 name: "family",
                 option: [
-                  { key: {}, option: ["B", "C", "D", "Q", "DR"] },
                   // "agir" is decoded by "pattern" but no table offers it: the
                   // edge card uses it to demo an item outside the level tables
-                  { key: { series: "S9" }, option: ["B", "C", "D", "Q", "DR", "E"] },
+                  { match: ["series"], option: { S9: ["B", "C", "D", "Q", "DR", "E"] } },
+                  { match: [], option: { "": ["B", "C", "D", "Q", "DR"] } },
                 ],
               },
               {
                 name: "detail",
                 option: [
-                  { key: {}, option: ["0.5", "1", "2"] },
-                  { key: { family: "B" }, option: ["4"] },
-                  { key: { family: "Q" }, option: ["0.5", "1", "2", "4", "002", "010"] },
-                  { key: { series: "S9", family: "E" }, option: ["2", "031", "315"] },
+                  { match: ["series", "family"], option: { "S9-E": ["2", "031", "315"] } },
+                  { match: ["family"], option: { B: ["4"], Q: ["0.5", "1", "2", "4", "002", "010"] } },
+                  { match: [], option: { "": ["0.5", "1", "2"] } },
                 ],
               },
             ],
@@ -520,20 +520,20 @@
               name: "filter-regex (edge)",
               help: "S9-DR-0.5 repeats, S9-X-1 is not decoded by pattern, S8-agir-0.5 names a family the level tables never offer, shortest is not a declared command",
               levels: [
-                { name: "series", option: [{ key: {}, option: ["S8", "S9"] }] },
+                { name: "series", option: [{ match: [], option: { "": ["S8", "S9"] } }] },
                 {
                   name: "family",
                   option: [
-                    { key: {}, option: ["B", "C", "D", "Q", "DR"] },
-                    { key: { series: "S9" }, option: ["B", "C", "D", "Q", "DR", "E"] },
+                    { match: ["series"], option: { S9: ["B", "C", "D", "Q", "DR", "E"] } },
+                    { match: [], option: { "": ["B", "C", "D", "Q", "DR"] } },
                   ],
                 },
                 {
                   name: "detail",
                   option: [
-                    { key: {}, option: ["0.5", "1", "2"] },
-                    { key: { family: "B" }, option: ["4"] },
-                    { key: { series: "S9", family: "E" }, option: ["2", "031", "315"] },
+                    { match: ["series", "family"], option: { "S9-E": ["2", "031", "315"] } },
+                    { match: ["family"], option: { B: ["4"] } },
+                    { match: [], option: { "": ["0.5", "1", "2"] } },
                   ],
                 },
               ],

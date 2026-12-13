@@ -105,10 +105,12 @@ export type ArgData = {
   /**
    * Candidate tables of a `dt=filter-regex`, one entry per level: `pattern`
    * decodes a stored item into one value per level, and each level offers the
-   * candidates of the table entry that matches the selection. The keys are
-   * already decoded by the backend, the frontend never parses a prefix.
+   * candidates of the first table the selection is written with. The tables are
+   * ordered from the most specific match to the fallback, and a key is the
+   * values of its match joined by the separator: the frontend never parses a
+   * prefix.
    */
-  levels?: { name: string; option: { key: Record<string, string>; option: string[] }[] }[];
+  levels?: { name: string; option: { match: string[]; option: Record<string, string[]> }[] }[];
   option_i18n?: Record<any, string>;
   // Msgspec constraints
   // https://jcristharif.com/msgspec/constraints.html

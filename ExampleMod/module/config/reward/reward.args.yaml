@@ -137,15 +137,17 @@ Research:
         series_2_457_only,
       ]
     # Every level is one dropdown of the editor: the series, the family (a genre,
-    # a rarity, or one of the ships the series offers) and the detail (a
-    # duration). "pattern" decodes a stored item back into one value per level,
-    # so the editor always knows what an item says. The detail tables list the
-    # durations only: a project number can still be written by hand, a value
-    # outside the tables stays a legal predicate that simply never matches.
+    # a rarity, or one of the ships the series offers) and the detail (a duration
+    # or a project number). "pattern" decodes a stored item back into one value
+    # per level, so the editor always knows what an item says.
     #
     # The durations of a genre are the same in every series but the two hour E
     # project of S9 (the game has no six hour one there), so E is the one genre
-    # that needs a table of its own.
+    # that needs a table of its own. The E table also lists the numbered projects
+    # the preset uses: "E-2" is the two hour project and "E-031" a numbered one,
+    # so the two kinds are told apart inside the same dropdown. A number of any
+    # other genre is still written by hand, a value outside the tables stays a
+    # legal predicate that simply never matches.
     CustomFilter:
       dt: filter-regex
       fold_help: true
@@ -218,7 +220,7 @@ Research:
             B: [ '4' ]
             C: [ '6', '8', '12' ]
             D: [ '0.5', '2.5', '5', '8' ]
-            E: [ '2', '6' ]
+            E: [ '2', '6', '031', '315', '880', '180' ]
             G: [ '1.5', '2.5', '4' ]
             H: [ '0.5', '1', '2', '4' ]
             Q: [ '0.5', '1', '2', '4' ]
@@ -274,4 +276,4 @@ Research:
             orage: [ '0.5', '2.5', '5', '8' ]
             S9-E:
               match: [ series, family ]
-              option: [ '2' ]
+              option: [ '2', '031', '315' ]

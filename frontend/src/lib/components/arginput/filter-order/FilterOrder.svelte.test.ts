@@ -1200,20 +1200,20 @@ function makeRegexArg(overrides: Partial<ArgData> = {}): ArgData {
     option: undefined,
     option_i18n: { S9: "Series 9" },
     levels: [
-      { name: "series", option: [{ key: {}, option: ["S8", "S9"] }] },
+      { name: "series", option: [{ match: [], option: { "": ["S8", "S9"] } }] },
       {
         name: "family",
         option: [
-          { key: {}, option: ["B", "C", "D", "Q", "DR"] },
-          { key: { series: "S9" }, option: ["B", "C", "D", "Q", "DR", "E"] },
+          { match: ["series"], option: { S9: ["B", "C", "D", "Q", "DR", "E"] } },
+          { match: [], option: { "": ["B", "C", "D", "Q", "DR"] } },
         ],
       },
       {
         name: "detail",
         option: [
-          { key: {}, option: ["0.5", "1", "2"] },
-          { key: { family: "Q" }, option: ["0.5", "1", "2", "4"] },
-          { key: { series: "S9", family: "E" }, option: ["2", "031", "315"] },
+          { match: ["series", "family"], option: { "S9-E": ["2", "031", "315"] } },
+          { match: ["family"], option: { Q: ["0.5", "1", "2", "4"] } },
+          { match: [], option: { "": ["0.5", "1", "2"] } },
         ],
       },
     ],

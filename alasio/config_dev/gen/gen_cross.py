@@ -734,14 +734,25 @@ class CrossNavGenerator:
                             row['option_dict'] = {k: NoIndent(v) for k, v in option_dict.items()}
                         levels = row.get('levels')
                         if levels:
-                            # A level table holds a table entry per line (NoIndent,
-                            # its key and its candidates stay together): the table
-                            # of a research filter has a hundred of them, one
-                            # object per entry on four lines is unreadable
+                            # A level holds its tables from the most specific
+                            # match to the fallback, the keys of a table one line
+                            # each (NoIndent, a key and its candidates stay
+                            # together): the detail table of a research filter
+                            # has sixty keys, one object per key on four lines is
+                            # unreadable
                             row['levels'] = [
                                 {
                                     'name': level['name'],
-                                    'option': [NoIndent(entry) for entry in level['option']],
+                                    'option': [
+                                        {
+                                            'match': NoIndent(table['match']),
+                                            'option': {
+                                                key: NoIndent(candidates)
+                                                for key, candidates in table['option'].items()
+                                            },
+                                        }
+                                        for table in level['option']
+                                    ],
                                 }
                                 for level in levels
                             ]

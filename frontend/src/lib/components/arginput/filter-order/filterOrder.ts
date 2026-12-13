@@ -373,10 +373,16 @@ export const ANY_ITEM = "\u0000any";
 /** The level values of one item, an unset level is the empty string */
 export type RegexValues = Record<string, string>;
 
-/** One candidate table entry of a level: the level values it is keyed by */
-export type RegexLevelEntry = { key: RegexValues; option: string[] };
+/** One candidate table of a level: the match it is keyed by and its keys */
+export type RegexLevelEntry = { match: string[]; option: Record<string, string[]> };
 
-/** One level of a dt="filter-regex", already normalized by the backend */
+/**
+ * One level of a dt="filter-regex", already normalized by the backend
+ *
+ * The tables are ordered from the most specific match to the fallback of the
+ * level, and a key is the values of its match joined by the separator, the same
+ * way `encodeRegex` joins the selection.
+ */
 export type RegexLevel = { name: string; option: RegexLevelEntry[] };
 
 /**
@@ -450,27 +456,22 @@ export function encodeRegex(levels: readonly RegexLevel[], values: RegexValues):
 /**
  * The candidates of one level for the current selection.
  *
- * Every table entry whose key is covered by the selection applies; the one
- * keyed by the most levels wins, and the entry keyed by nothing is the fallback
- * of the level. The value already selected is always offered, so a stored item
- * that is not a candidate anymore stays selectable.
+ * The tables arrive ordered from the most specific match to the fallback of the
+ * level, so the first table the selection is written with is the one to show.
+ * A key is the values of its match joined the way the backend wrote it, all of
+ * them non-empty, so a table whose match names an unset level can never hit.
  *
  * @param level The level
  * @param values The value of every level
  * @returns The candidates of this level
  */
 export function regexCandidates(level: RegexLevel, values: RegexValues): string[] {
-  let best: RegexLevelEntry | null = null;
-  let bestSize = -1;
-  for (const entry of level.option ?? []) {
-    const names = Object.keys(entry.key);
-    if (names.some((name) => (values[name] ?? "") !== entry.key[name])) continue;
-    if (names.length > bestSize) {
-      best = entry;
-      bestSize = names.length;
-    }
+  for (const table of level.option ?? []) {
+    const key = (table.match ?? []).map((name) => values[name] ?? "").join(SECONDARY_SEPARATOR);
+    const candidates = table.option[key];
+    if (candidates) return [...candidates];
   }
-  return best ? [...best.option] : [];
+  return [];
 }
 
 /**

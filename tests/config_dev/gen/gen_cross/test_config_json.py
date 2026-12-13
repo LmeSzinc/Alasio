@@ -234,21 +234,46 @@ Task:
           {
             "name": "series",
             "option": [
-              {"key": {}, "option": ["S8", "S9"]}
+              {
+                "match": [],
+                "option": {
+                  "": ["S8", "S9"]
+                }
+              }
             ]
           },
           {
             "name": "family",
             "option": [
-              {"key": {}, "option": ["DR"]},
-              {"key": {"series": "S9"}, "option": ["DR"]}
+              {
+                "match": ["series"],
+                "option": {
+                  "S9": ["DR"]
+                }
+              },
+              {
+                "match": [],
+                "option": {
+                  "": ["DR"]
+                }
+              }
             ]
           },
           {
             "name": "detail",
             "option": [
-              {"key": {}, "option": ["0.5"]},
-              {"key": {"series": "S9", "family": "DR"}, "option": ["0.5", "2.5"]}
+              {
+                "match": ["series", "family"],
+                "option": {
+                  "S9-DR": ["0.5", "2.5"]
+                }
+              },
+              {
+                "match": [],
+                "option": {
+                  "": ["0.5"]
+                }
+              }
             ]
           }
         ],
