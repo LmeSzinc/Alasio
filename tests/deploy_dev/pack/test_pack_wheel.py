@@ -26,7 +26,7 @@ from alasio.ext.path.atomic import file_read_bytes
 from alasio.logger import logger
 from alasio.testing.filesystem import fs  # noqa: F401
 from tests.deploy.simple_pip.conftest import (  # noqa: F401
-    build_wheel, list_files, pyc_compile, sha256_record, site_packages
+    build_wheel, fake_compile, list_files, pyc_compile, sha256_record, site_packages
 )
 
 # the member built with the executable permission
