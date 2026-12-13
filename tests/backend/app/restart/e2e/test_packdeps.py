@@ -24,12 +24,15 @@ which a test must not touch: ``local_site_packages`` of the step layer is
 patched to a folder of the in-memory filesystem, everything else is the real
 code (the real channels, the real deploy job of the install).
 """
+from types import SimpleNamespace
+
 import pytest
 import trio
 
 from alasio.backend.app.restart import restart_step as step_module
 from alasio.config.entry.mod_entry import MOD_ENTRY_PATH
 from alasio.deploy.pack.job_unpack import UnpackJob
+from alasio.deploy.simple_pip import pip_pypi
 from alasio.deploy_dev.pack_server.model import LookbackConfig, PackRepoModel, RepoConfig
 from alasio.deploy_dev.pack_server.repo import Repo
 from alasio.ext import env
@@ -42,7 +45,7 @@ from tests.deploy.simple_pip.conftest import build_wheel, list_folders, site_pac
 from tests.deploy_dev.pack_server.conftest import join_path
 from tests.deploy_dev.pack_server.test_fetch_wheel import MockMirror
 from tests.deploy_dev.pack_server.test_repo import (
-    DEPLOY_TEMPLATE, DEPLOY_TEMPLATE_TEXT, LIBRARY_REQUIREMENT, register_library
+    ALASIO_VERSION, DEPLOY_TEMPLATE, DEPLOY_TEMPLATE_TEXT, LIBRARY_REQUIREMENT, register_library
 )
 
 from .conftest import GENERATED_HOST, assert_logs, at
@@ -116,6 +119,10 @@ MIRROR = f'http://{GENERATED_HOST}/{WORKSPACE}/packrepo'
 # The dist-keys of the dependency channels (the PEP 503 normalized names)
 DEP = 'demo'
 STABLE = 'stable'
+# The library: a pin of the requirements file the mod entry does not declare
+# for pack updates, so the client installs it from the pip channel. The
+# previous process of the scenario has it installed already.
+LIBRARY = 'alasio'
 
 # The content of the builtin .gitattributes, read before the fake filesystem
 # is active: the packs are built inside the tests, where the pack encoder reads
@@ -209,6 +216,37 @@ def publish(server, project):
         server.register_folder(f'/{WORKSPACE}/{folder}', join_path(root, folder))
 
 
+def patch_environment(monkeypatch, site):
+    """
+    Point the dependency install at the in-memory environment.
+
+    Two reads name the environment of an install: the step layer asks
+    ``local_site_packages`` for the pack channel, and ``PipPypi`` probes the
+    interpreter of the process for the pip channel. The test must not touch
+    the real site-packages, so both are patched to the same folder: the probe
+    is the stand-in of the environment, the rest of the pip install (the
+    fetcher, the installer) is the real code.
+
+    Args:
+        monkeypatch (MonkeyPatch): The active monkeypatch
+        site (PathStr): Folder of the in-memory environment
+
+    Returns:
+        PathStr: The folder, the path the test asserts on
+    """
+    monkeypatch.setattr(step_module, 'local_site_packages', lambda: site)
+    probe = SimpleNamespace(
+        python_executable='python.exe',
+        site_packages=site,
+        cache_tag='cpython-38',
+        platform='win-amd64',
+        pointer_size=8,
+        version_info=(3, 8),
+    )
+    monkeypatch.setattr(pip_pypi, 'probe_current', lambda: probe)
+    return site
+
+
 async def install_previous(project, site, commit, pins):
     """
     Install the state a previous process left: the tree and its dependencies.
@@ -243,8 +281,7 @@ async def test_a_tree_update_brings_the_dependencies_of_its_new_requirements(
     """
     backend = make_backend(
         mods={MOD: MIRROR}, configs={}, pack_deps={MOD: [DEP, STABLE]})
-    site = PathStr.new(site_packages(fs))
-    monkeypatch.setattr(step_module, 'local_site_packages', lambda: site)
+    site = patch_environment(monkeypatch, PathStr.new(site_packages(fs)))
     mod_root = project.mod_root(MOD)
     # the fake filesystem starts without the builtin attributes, the pack
     # encoder reads them from env.ALASIO_ROOT like a real run
@@ -254,7 +291,9 @@ async def test_a_tree_update_brings_the_dependencies_of_its_new_requirements(
     # the run that published the version the previous process runs: its tree
     # and its dependencies are installed from the packs of that run
     await trio.to_thread.run_sync(generate, build_repo('t1'), mirror)
-    await install_previous(project, site, 't1', {DEP: '1.0', STABLE: '1.0'})
+    await install_previous(
+        project, site, 't1',
+        {DEP: '1.0', STABLE: '1.0', LIBRARY: ALASIO_VERSION})
     # the next run of the pack server publishes t2: the tree update pack, the
     # update pack of the dependency that moved, and the snapshot the tree
     # carries for the client
@@ -306,6 +345,7 @@ INFO | Already up to date: 1.0
 INFO | Resetting files to "{site}", name="stable"
 INFO | Reset done
 INFO | Installed "stable==1.0"
+INFO | The dependency "alasio==2.0.3" is already installed
 INFO | [Update] The dependencies of "DepsMod" are at their pinned versions
 INFO | [Update] Full update finished, changed mods: ['DepsMod'], failed mods: []
 INFO | [Restart] Resume credential announced to the supervisor
@@ -335,8 +375,7 @@ async def test_the_startup_check_verifies_a_dependency_without_an_update(
     """
     backend = make_backend(
         mods={MOD: MIRROR}, configs={}, pack_deps={MOD: [DEP, STABLE]})
-    site = PathStr.new(site_packages(fs))
-    monkeypatch.setattr(step_module, 'local_site_packages', lambda: site)
+    site = patch_environment(monkeypatch, PathStr.new(site_packages(fs)))
     mod_root = project.mod_root(MOD)
     fs.create_file(env.ALASIO_ROOT.joinpath('.gitattributes'), contents=GITATTRIBUTES)
     mirror = MockMirror()
@@ -344,7 +383,9 @@ async def test_the_startup_check_verifies_a_dependency_without_an_update(
     # the channel of the version the process runs, generated by the pack
     # server like the one of an update
     await trio.to_thread.run_sync(generate, build_repo('t1'), mirror)
-    await install_previous(project, site, 't1', {DEP: '1.0', STABLE: '1.0'})
+    await install_previous(
+        project, site, 't1',
+        {DEP: '1.0', STABLE: '1.0', LIBRARY: ALASIO_VERSION})
     # the file of the dependency is damaged after the install of the previous
     # process (nothing announces it: only the validation finds it)
     file_write(site.joinpath(f'{DEP}/core.py'), b'damaged\n')
@@ -377,6 +418,7 @@ INFO | Already up to date: 1.0
 INFO | Resetting files to "{site}", name="stable"
 INFO | Reset done
 INFO | Installed "stable==1.0"
+INFO | The dependency "alasio==2.0.3" is already installed
 INFO | [Update] The dependencies of "DepsMod" are at their pinned versions
 INFO | [Update] Full update finished, changed mods: [], failed mods: []
 INFO | [ConfigMigration] No config to migrate

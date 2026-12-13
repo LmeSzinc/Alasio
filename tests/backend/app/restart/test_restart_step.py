@@ -307,6 +307,7 @@ def clean_state():
     FakeScan.data = {}
     FakeScan.forces = []
     FakeInstallBase.results = {}
+    FakeInstallBase.pip_results = {}
     FakeInstallBase.instances = []
     yield
     RestartSource.singleton_clear()
@@ -700,11 +701,14 @@ class FakePerMod:
         # the update source: None makes the mod unmanaged (the step skips it)
         self.mirrors = object() if job is not None else None
         # the mounted mod: the dependency step reads the declared names of
-        # its entry
+        # its entry and the requirements file it names
         self.mod = SimpleNamespace(
             name=name,
             root=f'/mod-{name}',
-            entry=SimpleNamespace(pack_deps=list(pack_deps)),
+            entry=SimpleNamespace(
+                pack_deps=list(pack_deps),
+                requirements_file='requirements.txt',
+            ),
         )
 
     async def job(self):
@@ -723,6 +727,8 @@ class FakeInstallBase:
 
     # {mod name: result of install_pack}, an Exception to raise
     results = {}
+    # {mod name: result of install_pip}, an Exception to raise
+    pip_results = {}
     # every install the step built, in call order
     instances = []
 
@@ -743,10 +749,18 @@ class FakeInstallBase:
         self.site_packages = site_packages
         self.client = client
         self.cleaned = False
+        self.pip_installed = False
         FakeInstallBase.instances.append(self)
 
     async def install_pack(self):
         result = FakeInstallBase.results.get(self.mod.name, {})
+        if isinstance(result, Exception):
+            raise result
+        return dict(result)
+
+    async def install_pip(self):
+        result = FakeInstallBase.pip_results.get(self.mod.name, {})
+        self.pip_installed = True
         if isinstance(result, Exception):
             raise result
         return dict(result)
@@ -758,6 +772,18 @@ class FakeInstallBase:
 
 class TestUpdateMods:
     """The mod step: repo first, then dependencies, failure isolation"""
+
+    @pytest.fixture(autouse=True)
+    def fake_install(self, monkeypatch):
+        """
+        Replace the real dependency install of the step.
+
+        The dependency step runs for every mod whose tree was validated, the
+        mods that declare no pack updated pin included (their pins install
+        from pip), so a test of the mod step needs the stand-in even when it
+        asserts nothing about the dependencies.
+        """
+        monkeypatch.setattr(step_module, 'InstallBase', FakeInstallBase)
 
     @staticmethod
     def _make(jobs, daily=None):
@@ -993,13 +1019,57 @@ class TestUpdateModDep:
         assert install.site_packages == local_site_packages()
 
     @pytest.mark.trio
-    async def test_a_mod_without_declared_deps_is_skipped(self, monkeypatch):
-        """A mod that declares no pack updated dependency is skipped without a
-        read of its dependencies."""
+    async def test_a_mod_without_declared_deps_still_installs_its_pins(self, monkeypatch):
+        """A mod that declares no pack updated dependency still has the pins of
+        its requirements file installed: install_pack() is empty and
+        install_pip() owns the whole file."""
         monkeypatch.setattr(step_module, 'InstallBase', FakeInstallBase)
+        # the mod carries a requirements file, so its pins are installed
+        monkeypatch.setattr(step_module, '_has_requirements_file', lambda mod: True)
+        FakeInstallBase.pip_results['m'] = {'plain': True}
         manager = self._make({'m': FakePerMod('m', FakeDeployJob(), [])})
         assert await manager.update_mod_dep('m') is True
+        install = FakeInstallBase.instances[-1]
+        assert install.pip_installed is True
+        assert install.cleaned is True
+
+    @pytest.mark.trio
+    async def test_a_mod_without_dependencies_is_skipped_silently(self, monkeypatch):
+        """A mod that declares no pack updated dependency and carries no
+        requirements file pins nothing: the step neither installs nor logs."""
+        monkeypatch.setattr(step_module, 'InstallBase', FakeInstallBase)
+        manager = self._make({'m': FakePerMod('m', FakeDeployJob(), [])})
+        with logger.mock_capture_writer() as capture:
+            assert await manager.update_mod_dep('m') is True
         assert FakeInstallBase.instances == []
+        assert not capture.fd.any_contains('Updating the dependencies of "m"')
+
+    @pytest.mark.trio
+    async def test_the_pip_pins_are_reconciled_after_the_pack_ones(self, monkeypatch):
+        """The two channels are one reconciliation: the pip pins are installed
+        after the pack pins, and the metadata cleanup runs once at the end."""
+        monkeypatch.setattr(step_module, 'InstallBase', FakeInstallBase)
+        FakeInstallBase.set_result('m', {'demo': True})
+        FakeInstallBase.pip_results['m'] = {'plain': True}
+        manager = self._make({
+            'm': FakePerMod('m', FakeDeployJob(), [], pack_deps=['demo'])})
+        assert await manager.update_mod_dep('m') is True
+        install = FakeInstallBase.instances[-1]
+        assert install.pip_installed is True
+        assert install.cleaned is True
+
+    @pytest.mark.trio
+    async def test_a_failed_pip_install_fails_the_mod(self, monkeypatch):
+        """A pip pin that could not be installed is a failure of the mod, like
+        a pack pin."""
+        monkeypatch.setattr(step_module, 'InstallBase', FakeInstallBase)
+        FakeInstallBase.set_result('m', {'demo': True})
+        FakeInstallBase.pip_results['m'] = {'plain': False}
+        manager = self._make({
+            'm': FakePerMod('m', FakeDeployJob(), [], pack_deps=['demo'])})
+        with logger.mock_capture_writer() as capture:
+            assert await manager.update_mod_dep('m') is False
+        assert capture.fd.any_contains("The dependencies of \"m\" are not all in place: ['plain']")
 
     @pytest.mark.trio
     async def test_an_unmanaged_or_unknown_mod_is_skipped(self, monkeypatch):

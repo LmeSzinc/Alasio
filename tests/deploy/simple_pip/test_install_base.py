@@ -3,9 +3,11 @@ Tests for InstallBase: the dependency install of one mod.
 
 InstallBase reads the requirements file of the mod (the requirements_file
 of its entry): _dict_update is the intersection of its pins and the names
-the entry declares for pack updates (pack_deps). install_pack hands
+the entry declares for pack updates (pack_deps), _dict_pip is the rest of the
+file. install_pack hands
 every declared pin to the pack channel of the mod, one PipPack install per
-distribution, and leaves the other pins to the pip install of the caller.
+distribution, install_pip hands the other pins to the PyPI simple index, one
+PipPypi install per distribution.
 The deploy job decides whether the pin is an update or a validation of the
 local files, so a dependency without an update is checked and repaired all
 the same. cleanup_dist_info removes the metadata directories a version
@@ -18,6 +20,7 @@ test_pip_pack does, so the requests of a flow run on the urls a real
 deployment serves.
 """
 import os
+from types import SimpleNamespace
 
 import httpx2
 import pytest
@@ -25,8 +28,9 @@ import pytest
 from alasio.config.entry.mod_entry import ModEntry, ModEntryModel
 from alasio.deploy.pack.decode_base import PackDecodeBase
 from alasio.deploy.pack.job_unpack import UnpackJob
+from alasio.deploy.pack.packdep import PackDep
 from alasio.deploy.pack.server_file import LatestInfo
-from alasio.deploy.simple_pip import install_base, pip_pack
+from alasio.deploy.simple_pip import install_base, pip_pack, pip_pypi
 from alasio.deploy.simple_pip.install_base import InstallBase
 from alasio.deploy_dev.pack.pack_wheel import PackWheel
 from alasio.ext.path import PathStr
@@ -34,7 +38,10 @@ from alasio.ext.path.atomic import file_read_bytes, file_write
 from alasio.ext.path.iter import iter_files
 from alasio.logger import logger
 from alasio.testing.filesystem import fs  # noqa: F401
-from tests.deploy.simple_pip.conftest import abs_path, build_wheel, create_dist, list_files, list_folders, site_packages
+from tests.deploy.pip_download.test_pypi_file import MockIndex, make_client
+from tests.deploy.simple_pip.conftest import (
+    abs_path, build_wheel, create_dist, list_dist_infos, list_files, list_folders, site_packages
+)
 from tests.deploy_dev.pack.conftest import MockServerFile, app_folder  # noqa: F401
 
 pytestmark = [
@@ -127,7 +134,8 @@ class FakeMod:
     """Mod stand-in: a name, a root and an entry carrying the dependency settings."""
 
     def __init__(self, name='alas', mirrors=MIRROR, root='/mod',
-                 requirements_file='requirements.txt', pack_deps=()):
+                 requirements_file='requirements.txt', pack_deps=(),
+                 pypi_mirrors=None):
         self.name = name
         self.root = PathStr.new(root)
         self.entry = ModEntry(
@@ -137,6 +145,7 @@ class FakeMod:
                 mirrors=mirrors,
                 requirements_file=requirements_file,
                 pack_deps=tuple(pack_deps),
+                **({} if pypi_mirrors is None else {'pypi_mirrors': pypi_mirrors}),
             ),
         )
 
@@ -189,8 +198,10 @@ def patch_packdep(monkeypatch, **entries):
             can add an entry when the requirements of the mod change
     """
     snapshots = dict(entries)
+    # install_base reads the snapshot with a local import, so the patch goes to
+    # the module that defines the class
     monkeypatch.setattr(
-        install_base.PackDep, 'read',
+        PackDep, 'read',
         staticmethod(lambda root: dict(snapshots)))
     return snapshots
 
@@ -232,13 +243,13 @@ def patch_servers(monkeypatch, expected_name, *dists):
     return servers
 
 
-class TestDictUpdate:
-    """The declared pins: the intersection of requirements and pack_deps."""
+class TestDictUpdateAndPip:
+    """The pins of the file: the two views of the two channels."""
 
     @pytest.mark.trio
     async def test_the_declared_pins(self, fs):
-        """Only the pins the entry declares for pack updates are returned:
-        the local environment does not filter them."""
+        """The declared pins are one view and the rest of the file is the
+        other: nothing is missing and nothing is in both."""
         site = site_packages(fs)
         create_dist(fs, {}, name='httpx', version='0.28.1')
         create_dist(fs, {}, name='demo', version='1.0')
@@ -252,8 +263,10 @@ nopin>=1.0
 """, pack_deps=['Demo', 'missing', 'nopin'])
         install = InstallBase(mod, site)
         # the names compare normalized, a declaration without a pin is not a
-        # dependency, and undeclared pins are left to pip
+        # dependency, and undeclared pins go to the pip channel
         assert await install._dict_update == {'demo': '2.0', 'missing': '3.1'}
+        assert await install._dict_pip == {
+            'httpx': '0.28.1', 'ruamel-yaml': '0.18.6'}
 
     @pytest.mark.trio
     async def test_the_file_of_the_entry(self, fs):
@@ -267,6 +280,7 @@ nopin>=1.0
         install = InstallBase(mod, site)
         assert install.path_requirements == f'{root}/deploy/requirements-lock.txt'
         assert await install._dict_update == {'demo': '2.0'}
+        assert await install._dict_pip == {}
 
     @pytest.mark.trio
     async def test_missing_file(self, fs):
@@ -274,30 +288,35 @@ nopin>=1.0
         with logger.mock_capture_writer() as capture:
             install = InstallBase(make_mod(fs, pack_deps=['demo']), site_packages(fs))
             assert await install._dict_update == {}
+            assert await install._dict_pip == {}
         assert capture.fd.any_contains('no requirements file')
 
     @pytest.mark.trio
     async def test_cached(self, fs):
-        """The declared pins are read once and cached on the instance."""
+        """The pins are read once and cached on the instance."""
         site = site_packages(fs)
         install = InstallBase(make_mod(fs, content='demo==1.0\n', pack_deps=['demo']), site)
         assert await install._dict_update == {'demo': '1.0'}
+        assert await install._dict_pip == {}
         # the folder reaching the version does not change the declared pins,
         # and a new instance reads the same file
         create_dist(fs, {}, name='demo', version='1.0')
         assert await install._dict_update == {'demo': '1.0'}
+        assert await install._dict_pip == {}
         assert await InstallBase(install.mod, site)._dict_update == {'demo': '1.0'}
 
     @pytest.mark.trio
     async def test_undeclared_pins_are_ignored(self, fs):
-        """A pin of a distribution the mod does not declare is not returned,
-        whatever is installed in the folder."""
+        """A pin of a distribution the mod does not declare is not on the pack
+        side, whatever is installed in the folder."""
         site = site_packages(fs)
         create_dist(fs, {}, name='demo', version='2.0')
         _, index = build_dist('demo', '1.0')
         fs.create_file(f'{site}/.pack/demo/index.pack', contents=index)
 
-        assert await InstallBase(make_mod(fs, content='demo==2.0\n'), site)._dict_update == {}
+        install = InstallBase(make_mod(fs, content='demo==2.0\n'), site)
+        assert await install._dict_update == {}
+        assert await install._dict_pip == {'demo': '2.0'}
 
 
 class TestInstallPack:
@@ -326,6 +345,7 @@ plain==1.0
 
         install = InstallBase(mod, site)
         assert await install._dict_update == {'demo': '2.0', 'other': '1.0'}
+        assert await install._dict_pip == {'plain': '1.0'}
         assert await install.install_pack() == {'demo': True, 'other': True}
 
         # the files and the metadata of both dependencies landed, at their
@@ -544,7 +564,7 @@ class TestInstallPackAllDeclared:
         mod = make_mod(fs, content='demo==1.0\n', pack_deps=['demo'])
         reads = []
         monkeypatch.setattr(
-            install_base.PackDep, 'read',
+            PackDep, 'read',
             staticmethod(lambda root: reads.append(root) or {}))
         install = InstallBase(mod, site)
         assert await install._packdep == {}
@@ -686,6 +706,142 @@ class TestInstallPackAllDeclared:
         with logger.mock_capture_writer() as capture:
             assert await install.cleanup_dist_info() == []
         assert not capture.fd.any_contains('Removed the metadata directory of "demo"')
+
+
+class TestInstallPip:
+    """The pip install of the pins, served from a mock index."""
+
+    @pytest.fixture(autouse=True)
+    def fake_env(self, fs, monkeypatch):
+        """
+        Give PipPypi the environment of the fake filesystem.
+
+        PipPypi reads the environment of this process with
+        PythonProbe.from_current(), which the fake filesystem cannot answer:
+        the tests substitute the probe with the folder of the fake
+        environment, so the installs land where the test asserts.
+        """
+        site = site_packages(fs)
+        fake = SimpleNamespace(
+            python_executable='python.exe',
+            site_packages=PathStr.new(site),
+            cache_tag='cpython-38',
+            platform='win-amd64',
+            pointer_size=8,
+            version_info=(3, 8),
+        )
+        monkeypatch.setattr(pip_pypi, 'probe_current', lambda: fake)
+        return fake
+
+    @pytest.mark.trio
+    async def test_every_pip_pin_is_installed(self, fs, fake_compile):
+        """A pin outside pack_deps is downloaded and installed: the pack pins
+        are left to install_pack()."""
+        site = site_packages(fs)
+        fs.create_dir(site)
+        index = MockIndex('https://a.example/simple')
+        wheel = build_wheel('/w/httpx-0.28.1-py3-none-any.whl', name='httpx', version='0.28.1')
+        index.register('httpx', '0.28.1', content=file_read_bytes(wheel))
+        mod = make_mod(
+            fs, content='demo==1.0\nhttpx==0.28.1\n',
+            pypi_mirrors=index.base, pack_deps=['demo'])
+
+        install = InstallBase(mod, site, client=make_client(index))
+        assert await install.install_pip() == {'httpx': True}
+        # only the pip pin is downloaded, and only once, into the wheel area
+        # of the folder
+        assert os.path.exists(f'{site}/.pip/wheels/httpx-0.28.1-py3-none-any.whl')
+        assert list_dist_infos(site) == ['httpx-0.28.1.dist-info']
+        assert len(index.file_requests()) == 1
+
+    @pytest.mark.trio
+    async def test_a_satisfied_pin_is_not_downloaded(self, fs):
+        """A pin the folder already satisfies at its version costs no
+        request and no install."""
+        site = site_packages(fs)
+        create_dist(fs, {}, name='httpx', version='0.28.1')
+        index = MockIndex('https://a.example/simple')
+        mod = make_mod(fs, content='httpx==0.28.1\n', pypi_mirrors=index.base)
+
+        install = InstallBase(mod, site, client=make_client(index))
+        assert await install.install_pip() == {'httpx': True}
+        assert list_folders(site) == ['httpx-0.28.1.dist-info']
+        assert not os.path.exists(f'{site}/.pip')
+        assert index.requests == []
+
+    @pytest.mark.trio
+    async def test_the_pep_440_equivalence_satisfies_a_pin(self, fs):
+        """'1.0.0' installed satisfies the pin '1.0': PEP 440 names one
+        version with both texts."""
+        site = site_packages(fs)
+        create_dist(fs, {}, name='httpx', version='1.0.0')
+        index = MockIndex('https://a.example/simple')
+        mod = make_mod(fs, content='httpx==1.0\n', pypi_mirrors=index.base)
+
+        assert await InstallBase(mod, site, client=make_client(index)).install_pip() == {
+            'httpx': True}
+        assert list_folders(site) == ['httpx-1.0.0.dist-info']
+        assert index.requests == []
+
+    @pytest.mark.trio
+    async def test_another_version_is_replaced(self, fs, fake_compile):
+        """A pin of another version than the installed one is installed over
+        it: the new files land and the metadata of the old version goes."""
+        site = site_packages(fs)
+        create_dist(fs, {'httpx/old.py': b'OLD = True\n'}, name='httpx', version='0.27.0')
+        index = MockIndex('https://a.example/simple')
+        wheel = build_wheel(
+            '/w/httpx-0.28.1-py3-none-any.whl',
+            {'httpx/__init__.py': b'VERSION = "0.28.1"\n'},
+            name='httpx', version='0.28.1')
+        index.register('httpx', '0.28.1', content=file_read_bytes(wheel))
+        mod = make_mod(fs, content='httpx==0.28.1\n', pypi_mirrors=index.base)
+
+        install = InstallBase(mod, site, client=make_client(index))
+        assert await install.install_pip() == {'httpx': True}
+        assert file_read_bytes(f'{site}/httpx/__init__.py') == b'VERSION = "0.28.1"\n'
+        assert not os.path.exists(f'{site}/httpx/old.py')
+        # the installation of the new version replaced the old one
+        assert 'httpx-0.28.1.dist-info' in list_folders(site)
+        assert 'httpx-0.27.0.dist-info' not in list_folders(site)
+
+    @pytest.mark.trio
+    async def test_a_failed_dep_does_not_stop_the_others(self, fs, fake_compile):
+        """A pin no mirror publishes is reported False, the others install."""
+        site = site_packages(fs)
+        fs.create_dir(site)
+        index = MockIndex('https://a.example/simple')
+        wheel = build_wheel('/w/other-1.0-py3-none-any.whl', name='other', version='1.0')
+        index.register('other', '1.0', content=file_read_bytes(wheel))
+        mod = make_mod(
+            fs, content='missing==3.1\nother==1.0\n', pypi_mirrors=index.base)
+
+        with logger.mock_capture_writer() as capture:
+            result = await InstallBase(mod, site, client=make_client(index)).install_pip()
+        assert result == {'missing': False, 'other': True}
+        assert list_dist_infos(site) == ['other-1.0.dist-info']
+        assert capture.fd.any_contains('Failed to install "missing==3.1"')
+
+    @pytest.mark.trio
+    async def test_nothing_to_install_is_a_noop(self, fs):
+        """Every pin is a pack pin: no index is requested and nothing lands."""
+        site = site_packages(fs)
+        index = MockIndex('https://a.example/simple')
+        mod = make_mod(fs, content='demo==1.0\n', pypi_mirrors=index.base, pack_deps=['demo'])
+
+        assert await InstallBase(mod, site, client=make_client(index)).install_pip() == {}
+        assert index.requests == []
+        assert not os.path.exists(f'{site}/.pip')
+
+    @pytest.mark.trio
+    async def test_without_pypi_mirrors(self, fs):
+        """A mod whose pypi mirror declaration is unusable cannot install its
+        pip pins: the refusal names the mod."""
+        site = site_packages(fs)
+        mod = make_mod(fs, content='plain==1.0\n', pypi_mirrors='')
+        assert mod.entry.pypi_mirrors is None
+        with pytest.raises(ValueError, match='declares no usable pypi mirrors'):
+            await InstallBase(mod, site).install_pip()
 
 
 class TestCleanupDistInfo:

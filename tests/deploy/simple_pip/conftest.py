@@ -261,6 +261,27 @@ def list_folders(root):
     return sorted(path[len(root) + 1:] for path in iter_folders(root, recursive=True))
 
 
+def list_dist_infos(root):
+    """
+    List the installations of a site-packages folder.
+
+    Only the metadata entries are listed: the wheel area of the pip channel
+    ({site_packages}/.pip/wheels) is an area of the deployment, not an
+    installation, so a test counts the distributions with this.
+
+    Args:
+        root (str): Path of the site-packages folder
+
+    Returns:
+        list[str]: Sorted names of the .dist-info directories, relative to it
+    """
+    root = root.rstrip('/')
+    return sorted(
+        path[len(root) + 1:] for path in iter_folders(root)
+        if path.endswith('.dist-info')
+    )
+
+
 @pytest.fixture(autouse=True)
 def mute_log_file():
     """
@@ -282,7 +303,35 @@ def mute_log_file():
 
 
 @pytest.fixture
-def pyc_compile(monkeypatch):
+def fake_compile(monkeypatch):
+    """
+    Fake the compile step of an installation.
+
+    An installer compiles the .py files of a wheel by one subprocess of the
+    interpreter of its environment, a process the fake filesystem can not
+    answer: the batch runner is replaced with a stub writing a dummy .pyc file
+    per job, so the path computation of the installation stays under test.
+    The installer itself is the real one of the fake environment.
+    """
+    def run_compile_batch(python_executable, jobs, **kwargs):
+        compiled = []
+        for source, cfile, dfile, pyc in jobs:
+            # py_compile creates the directory of the .pyc file, e.g. the
+            # __pycache__ of the source, the stub does the same
+            directory = os.path.dirname(cfile)
+            if directory:
+                os.makedirs(directory, exist_ok=True)
+            with open(cfile, 'wb') as f:
+                f.write(b'\x00' * 16)
+            compiled.append(pyc)
+        return {'compiled': compiled, 'failures': []}
+
+    monkeypatch.setattr(
+        'alasio.deploy.simple_pip.pip_install.run_compile_batch', run_compile_batch)
+
+
+@pytest.fixture
+def pyc_compile(monkeypatch, fake_compile):
     """
     Give the installer a target interpreter and fake its compile.
 
@@ -301,19 +350,3 @@ def pyc_compile(monkeypatch):
             cache_tag=cache_tag or TARGET_CACHE_TAG, **kwargs)
 
     monkeypatch.setattr(SimplePip, '__init__', init)
-
-    def run_compile_batch(python_executable, jobs, **kwargs):
-        compiled = []
-        for source, cfile, dfile, pyc in jobs:
-            # py_compile creates the directory of the .pyc file, e.g. the
-            # __pycache__ of the source, the stub does the same
-            directory = os.path.dirname(cfile)
-            if directory:
-                os.makedirs(directory, exist_ok=True)
-            with open(cfile, 'wb') as f:
-                f.write(b'\x00' * 16)
-            compiled.append(pyc)
-        return {'compiled': compiled, 'failures': []}
-
-    monkeypatch.setattr(
-        'alasio.deploy.simple_pip.pip_install.run_compile_batch', run_compile_batch)

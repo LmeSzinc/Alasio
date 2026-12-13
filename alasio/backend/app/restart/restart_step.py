@@ -35,6 +35,8 @@ queue must never overwrite a phase of a flow that took the backend over in
 between, so both go through one lock here (PHASE_LOCK) rather than reading the
 gate and pushing in two steps.
 """
+import os
+import stat
 from typing import Callable, Dict, List, Optional
 
 import trio
@@ -157,6 +159,29 @@ def local_site_packages():
     import sysconfig
 
     return PathStr.new(sysconfig.get_paths()['purelib'])
+
+
+def _has_requirements_file(mod):
+    """
+    Whether the mod carries a requirements file.
+
+    A mod that pins nothing has nothing to install and nothing to verify: its
+    entry declares no pack updated dependency and its tree holds no
+    requirements file, the file both dependency channels read. Its step stays
+    silent instead of reporting an install that never happened.
+
+    Args:
+        mod (Mod): The mounted mod, its entry names the file
+
+    Returns:
+        bool: True when {mod.root}/{entry.requirements_file} is a regular file
+    """
+    path = PathStr.new(mod.root).joinpath(mod.entry.requirements_file)
+    try:
+        st = os.stat(path)
+    except OSError:
+        return False
+    return stat.S_ISREG(st.st_mode)
 
 
 class UpdateResult(Struct):
@@ -435,33 +460,46 @@ class RestartStep(RestartBase):
 
     async def update_mod_dep(self, name) -> bool:
         """
-        Reconcile the pack dependencies of one mod.
+        Reconcile the dependencies of one mod: the pack pins and the pip pins.
 
         Call this only after update_mod_repo(name) succeeded: the packdep
         snapshot of the tree is then anchored by the repo index this run
-        validated.
+        validated, and the requirements file read here is the one of the tree
+        this run applied.
+
+        The pins the entry declares for pack updates are reconciled by
+        install_pack(), the other pins by install_pip(): the two calls cover
+        the whole requirements file, so a mod without a single pack_deps
+        declaration still has its dependencies installed. The metadata
+        directories are cleaned once after both, so a pin of either channel
+        keeps its installation and the other versions go.
 
         Args:
             name (str): Mod name
 
         Returns:
-            bool: True when every declared pin is in place (or the mod has
-                nothing to reconcile), False when the dependency update failed
+            bool: True when every pin is in place (or the mod has nothing to
+                reconcile), False when the dependency update failed
         """
         check = self.update_check.mods.get(name, None)
         if check is None or check.mirrors is None:
             return True
         mod = check.mod
-        if not mod.entry.pack_deps:
+        if not mod.entry.pack_deps and not _has_requirements_file(mod):
+            # The mod pins nothing: no distribution for the pack channel and
+            # no requirements file for the pip channel. The step of a mod
+            # without dependencies stays silent, it neither reads nor logs.
             return True
         logger.info(f'[Update] Updating the dependencies of "{name}"')
         try:
             install = InstallBase(
                 mod, local_site_packages(), client=self.update_check.client())
             result = await install.install_pack()
+            # the ordinary pip dependencies of the mod follow the pack ones:
+            # both are pins of the same requirements file, and the cleanup
+            # below belongs after the whole reconciliation
+            result.update(await install.install_pip())
             try:
-                # the ordinary pip dependencies of the mod may still follow,
-                # so install_pack() does not clean the metadata directories
                 await install.cleanup_dist_info()
             except Exception as e:
                 logger.warning(
@@ -485,9 +523,10 @@ class RestartStep(RestartBase):
         tree stops there: update_mod_dep is not called, so the packdep snapshot
         of a tree that this run did not validate is never used. A successful
         tree, including one that was already up to date, then reconciles its
-        dependencies. A dependency failure marks the mod 'error' as well: the
-        mod update is incomplete even when its tree changed. A failure of one
-        mod is isolated; the other mods are still processed.
+        dependencies: the pack pins and the pip pins of its new requirements
+        file. A dependency failure marks the mod 'error' as well: the mod
+        update is incomplete even when its tree changed. A failure of one mod
+        is isolated; the other mods are still processed.
 
         Args:
             names (Iterable[str]): Mod names to update
@@ -529,7 +568,8 @@ class RestartStep(RestartBase):
         that this run validated then reconciles its pack dependencies, the ones
         without an update included: the full update validates and repairs the
         whole environment of the mods, not only what moved (the startup check
-        runs one). A failed dependency step marks its mod 'error', like a
+        runs one). The pip pins of every mod are reconciled by the same step.
+        A failed dependency step marks its mod 'error', like a
         failed tree. The completion is recorded even when a mod failed: the
         timestamp only throttles the next startup check, and a retry right away
         would most likely fail again.
