@@ -67,6 +67,7 @@ Usage:
         await fetcher.aclose()
 """
 
+import httpx2
 import trio
 
 from alasio.deploy.httpclient.client_async import AsyncHttpClient
@@ -141,7 +142,6 @@ def create_client(proxy=''):
     if not proxy:
         # the factory of the domain: the same trust_env=False without a proxy
         return AsyncHttpClient.create_client()
-    import httpx2
     return httpx2.AsyncClient(trust_env=False, proxy=proxy)
 
 
@@ -292,10 +292,6 @@ class WheelFetcher:
                 404), or the served page does not parse
             httpx2.HTTPError: If the request fails
         """
-        # httpx2 is imported lazily in the places that catch its errors: the
-        # package resolves its own version with importlib.metadata at import
-        # time, which the in-memory filesystem of the tests cannot answer
-        import httpx2
         try:
             index = await self.pypi.get_package_index(self.name)
         except httpx2.HTTPStatusError as e:

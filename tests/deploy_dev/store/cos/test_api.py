@@ -1,0 +1,627 @@
+"""
+The COS API layer against the fake COS service.
+
+These tests pin CosApi: the construction and urls, ListObjectsV2 pagination,
+HEAD, GET, a single PUT, DELETE, the error mapping and the shared retry policy
+of AsyncHttpClient. The binding to a workspace prefix and the ObjectStore
+semantics are tested in test_store.py.
+"""
+
+import hashlib
+import time
+
+# httpx2 resolves the version of its transport with importlib.metadata at import
+# time, and the in-memory filesystem of these tests cannot answer that call:
+# the transport is imported here, while the disk of the process is still real
+import httpcore2  # noqa: F401
+import httpx2
+import pytest
+import trio
+
+from alasio.deploy.httpclient.client_async import AsyncHttpClient
+from alasio.deploy_dev.store import read_chunks
+from alasio.deploy_dev.store.cos import CosApi, CosError, CosStore
+from alasio.testing.filesystem import fs  # noqa: F401
+
+pytestmark = [
+    pytest.mark.parallel,
+]
+
+BUCKET = 'alasio-test-1250000000'
+REGION = 'ap-shanghai'
+PREFIX = 'pack/Author_Repo_master/'
+ENDPOINT = 'http://fake-cos.local:9000'
+
+
+@pytest.fixture
+async def api(fake_cos):
+    """
+    An API client of the fake service.
+
+    Yields:
+        CosApi: The API, closed when the test ends
+    """
+    client = make_api(fake_cos)
+    try:
+        yield client
+    finally:
+        await client.aclose()
+
+
+def make_api(fake_cos, **kwargs):
+    """
+    Build an API client of the fake service.
+
+    Args:
+        fake_cos (FakeCos): The service the API talks to
+        **kwargs: Overrides of the constructor arguments (client, secret_key, ...)
+
+    Returns:
+        CosApi: The API
+    """
+    arguments = dict(
+        bucket=BUCKET,
+        region=REGION,
+        secret_id=fake_cos.secret_id,
+        secret_key=fake_cos.secret_key,
+        endpoint=ENDPOINT,
+        client=AsyncHttpClient(fake_cos.client()),
+    )
+    arguments.update(kwargs)
+    return CosApi(**arguments)
+
+
+class Uploader:
+    """
+    Writes local files into the fake filesystem and uploads them through the API.
+
+    Attributes:
+        count (int): Number of files written so far
+    """
+
+    def __init__(self):
+        self.count = 0
+
+    def file(self, fs, data):
+        """
+        Create a local file of the fake filesystem.
+
+        Args:
+            fs: The in-memory filesystem of the test
+            data (bytes): Content of the file
+
+        Returns:
+            str: Path of the file
+        """
+        self.count += 1
+        path = '/upload-%d.bin' % self.count
+        fs.create_file(path, contents=data)
+        return path
+
+    async def put(self, fs, api, key, data, **kwargs):
+        """
+        Upload a content under a bucket key of the API.
+
+        Args:
+            fs: The in-memory filesystem of the test
+            api (CosApi): The API to upload to
+            key (str): Full key of the object in the bucket
+            data (bytes): Content of the object
+            **kwargs: Extra arguments of CosApi.put()
+
+        Returns:
+            ObjectInfo: What the server reports about the object
+        """
+        path = self.file(fs, data)
+        return await api.put(key, path, len(data), hashlib.md5(data).hexdigest(), **kwargs)
+
+
+@pytest.fixture
+def uploader():
+    """
+    Returns:
+        Uploader: The helper that writes and uploads a content
+    """
+    return Uploader()
+
+
+class TestConstruction:
+    """The constructor, its validation and the URL builders."""
+
+    @pytest.mark.trio
+    async def test_attributes_and_url_escaping(self):
+        """The URL escapes every segment and keeps the root path."""
+        api = CosApi(BUCKET, REGION, 'AKID', 'SECRET', endpoint=ENDPOINT)
+        try:
+            assert api.bucket == BUCKET
+            assert api.region == REGION
+            assert api.scheme == 'http'
+            assert api.host == 'fake-cos.local'
+            assert api.port == 9000
+            assert api.authority == 'fake-cos.local:9000'
+            assert str(api._url(PREFIX + 'v1/中文 目录/a+b.txt')) == (
+                'http://fake-cos.local:9000/'
+                'pack/Author_Repo_master/v1/%E4%B8%AD%E6%96%87%20%E7%9B%AE%E5%BD%95/a%2Bb.txt'
+            )
+            assert str(api._url('')) == 'http://fake-cos.local:9000/'
+            assert api._describe('') == BUCKET
+        finally:
+            await api.aclose()
+
+    @pytest.mark.trio
+    @pytest.mark.parametrize('override, message', [
+        ({'bucket': ''}, 'bucket is empty'),
+        ({'region': ''}, 'region is empty'),
+        ({'endpoint': 'ftp://host'}, 'http or https'),
+        ({'endpoint': 'https://host/path'}, 'must not carry a path'),
+    ])
+    async def test_init_validation(self, override, message):
+        """An unusable argument is a ValueError before any request."""
+        arguments = dict(
+            bucket=BUCKET, region=REGION, secret_id='AKID', secret_key='SECRET', endpoint=ENDPOINT)
+        arguments.update(override)
+        with pytest.raises(ValueError, match=message):
+            CosApi(**arguments)
+
+    @pytest.mark.trio
+    async def test_prepare_signs_the_host_and_the_token(self):
+        """The prepared headers carry the Host, the token and the Authorization."""
+        api = CosApi(
+            BUCKET, REGION, 'AKID', 'SECRET', token='SESSION', endpoint=ENDPOINT,
+            clock=lambda: 1761470000)
+        try:
+            url, headers = api._prepare('GET', PREFIX + 'v1/data.bin')
+            assert url == 'http://fake-cos.local:9000/pack/Author_Repo_master/v1/data.bin'
+            assert headers['Host'] == 'fake-cos.local:9000'
+            assert headers['X-Cos-Security-Token'] == 'SESSION'
+            assert 'x-cos-security-token' in headers['Authorization']
+            assert 'AKID' in headers['Authorization']
+            assert 'SECRET' not in headers['Authorization']
+            root_url, root_headers = api._prepare('GET', '')
+            assert root_url == 'http://fake-cos.local:9000/'
+            assert root_headers['Host'] == 'fake-cos.local:9000'
+        finally:
+            await api.aclose()
+
+    @pytest.mark.trio
+    async def test_the_standard_port_is_dropped(self):
+        """yarl drops the default port of the scheme from the url and the Host."""
+        for scheme, port in (('https', 443), ('http', 80)):
+            api = CosApi(
+                BUCKET, REGION, 'AKID', 'SECRET', endpoint=f'{scheme}://h.example:{port}')
+            try:
+                assert api.authority == 'h.example'
+                url, headers = api._prepare('GET', 'v1/data.bin')
+                assert url == f'{scheme}://h.example/v1/data.bin'
+                assert headers['Host'] == 'h.example'
+            finally:
+                await api.aclose()
+
+    @pytest.mark.trio
+    async def test_ipv6_host(self):
+        """An ipv6 endpoint keeps its brackets in the authority."""
+        api = CosApi(
+            BUCKET, REGION, 'AKID', 'SECRET', endpoint='http://[::1]:9000')
+        try:
+            assert api.authority == '[::1]:9000'
+            url, _headers = api._prepare('GET', 'v1/data.bin')
+            assert url == 'http://[::1]:9000/v1/data.bin'
+        finally:
+            await api.aclose()
+
+
+class TestList:
+    """ListObjectsV2 and its pagination."""
+
+    @pytest.mark.trio
+    async def test_list_pagination(self, fs, api, uploader, fake_cos):
+        """A listing larger than a page is followed with the continuation token."""
+        expected = []
+        for index in range(5):
+            key = PREFIX + 'v1/f%d.bin' % index
+            await uploader.put(fs, api, key, b'x' * (index + 1))
+            expected.append(key)
+        listing = await api.list(PREFIX, page_size=2)
+        assert sorted(entry.key for entry in listing.entries) == expected
+        assert listing.server_date == 0.0
+        # five objects, two per page: three requests
+        assert len([request for request in fake_cos.requests if request[0] == 'GET']) == 3
+
+    @pytest.mark.trio
+    async def test_a_token_that_does_not_advance_is_refused(self, fs, api, uploader, fake_cos):
+        """A page that names the token it was asked with ends the walk."""
+        await uploader.put(fs, api, PREFIX + 'v1/a.bin', b'a')
+        fake_cos.repeat_token = 'the-same-page'
+        with pytest.raises(CosError) as caught:
+            await api.list(PREFIX, page_size=2)
+        assert 'continuation token' in str(caught.value)
+        # the first page and the refused second one, not a loop
+        assert len([request for request in fake_cos.requests if request[0] == 'GET']) == 2
+
+    @pytest.mark.trio
+    async def test_a_truncated_page_without_a_token_is_a_broken_answer(self, api):
+        """A truncated listing without NextContinuationToken cannot be followed."""
+        response = httpx2.Response(
+            200, content=b'<ListBucketResult><IsTruncated>true</IsTruncated></ListBucketResult>')
+        with pytest.raises(CosError, match='NextContinuationToken'):
+            api._parse_listing(response)
+
+    @pytest.mark.trio
+    async def test_malformed_xml_is_a_store_error(self, api):
+        """A listing body that is not XML is a CosError, not a parse exception."""
+        response = httpx2.Response(200, content=b'<not-xml')
+        with pytest.raises(CosError, match='malformed xml'):
+            api._parse_listing(response)
+
+    @pytest.mark.trio
+    async def test_a_missing_bucket_is_a_cos_error_with_the_code(self, api, fake_cos):
+        """The API reports the 404 of a missing bucket as a status and a code."""
+        fake_cos.bucket_missing = True
+        with pytest.raises(CosError) as caught:
+            await api.list(PREFIX)
+        assert caught.value.status == 404
+        assert caught.value.code == 'NoSuchBucket'
+
+
+class TestObjects:
+    """HEAD, GET, PUT and DELETE of one object."""
+
+    @pytest.mark.trio
+    async def test_put_get_head_delete(self, fs, api, uploader, fake_cos):
+        """The bytes, ETag, checksum and metadata of one object round-trip."""
+        data = b'\x00\x01hello world' * 100
+        key = PREFIX + 'v1/data.bin'
+        info = await uploader.put(
+            fs, api, key, data,
+            content_type='application/json', cache_control='no-cache')
+        assert info.size == len(data)
+        assert info.etag == hashlib.md5(data).hexdigest()
+        assert info.checksum
+        assert await api.get(key) == data
+        head = await api.head(key)
+        assert head.size == len(data)
+        assert head.etag == info.etag
+        assert head.checksum == info.checksum
+        assert abs(head.last_modified - time.time()) < 60
+        written = fake_cos.get(key)
+        assert written.data == data
+        assert written.content_type == 'application/json'
+        assert written.cache_control == 'no-cache'
+        assert await api.delete(key) == 204
+        assert fake_cos.get(key) is None
+
+    @pytest.mark.trio
+    async def test_empty_object(self, fs, api, uploader):
+        """A zero byte object is a valid object."""
+        key = PREFIX + 'v1/empty.bin'
+        info = await uploader.put(fs, api, key, b'')
+        assert info.size == 0
+        assert await api.get(key) == b''
+
+    @pytest.mark.trio
+    async def test_default_content_type(self, fs, api, uploader, fake_cos):
+        """An object without a declared type is an octet stream."""
+        key = PREFIX + 'v1/data.pack'
+        await uploader.put(fs, api, key, b'pack')
+        assert fake_cos.get(key).content_type == 'application/octet-stream'
+
+    @pytest.mark.trio
+    async def test_get_missing_is_a_cos_error_with_the_code(self, api):
+        """The API raises the 404 of a missing key as CosError, not ObjectNotFound."""
+        with pytest.raises(CosError) as caught:
+            await api.get(PREFIX + 'v1/missing.bin')
+        assert caught.value.status == 404
+        assert caught.value.code == 'NoSuchKey'
+
+    @pytest.mark.trio
+    async def test_head_missing_is_a_cos_error_with_the_status(self, api):
+        """A HEAD of a missing key carries the status; its body is empty."""
+        with pytest.raises(CosError) as caught:
+            await api.head(PREFIX + 'v1/missing.bin')
+        assert caught.value.status == 404
+        assert caught.value.code is None
+
+    @pytest.mark.trio
+    async def test_delete_missing_is_a_cos_error(self, api):
+        """The API does not decide that a missing delete is a success."""
+        with pytest.raises(CosError) as caught:
+            await api.delete(PREFIX + 'v1/missing.bin')
+        assert caught.value.status == 404
+        assert caught.value.code == 'NoSuchKey'
+
+    @pytest.mark.trio
+    async def test_a_broken_content_length_is_a_store_error(self, fs, api, uploader, fake_cos):
+        """A HEAD that answers a length that is not a number is a failed read."""
+        key = PREFIX + 'v1/data.bin'
+        await uploader.put(fs, api, key, b'data')
+        fake_cos.bad_length_keys = {key}
+        with pytest.raises(CosError) as caught:
+            await api.head(key)
+        assert 'unusable Content-Length' in str(caught.value)
+        assert 'not-a-number' in str(caught.value)
+
+    @pytest.mark.trio
+    async def test_an_etag_missing_from_put_costs_one_head(self, fs, uploader):
+        """A PUT answer without an ETag is completed by a HEAD of the object."""
+        data = b'no etag in the put answer'
+        path = '/no-etag.bin'
+        fs.create_file(path, contents=data)
+        seen = []
+
+        def handler(request):
+            seen.append((request.method, request.url.path))
+            if request.method == 'PUT':
+                return httpx2.Response(200, headers={'Date': 'Thu, 06 Nov 2026 19:39:59 GMT'})
+            return httpx2.Response(
+                200, headers={
+                    'Content-Length': str(len(data)),
+                    'ETag': '"%s"' % hashlib.md5(data).hexdigest(),
+                    'Date': 'Thu, 06 Nov 2026 19:39:59 GMT',
+                    'x-cos-hash-crc64ecma': '42',
+                })
+
+        raw = httpx2.AsyncClient(transport=httpx2.MockTransport(handler))
+        api = CosApi(
+            BUCKET, REGION, 'AKID', 'SECRET', endpoint=ENDPOINT, client=raw)
+        try:
+            info = await api.put(
+                PREFIX + 'v1/data.bin', path, len(data), hashlib.md5(data).hexdigest())
+        finally:
+            await api.aclose()
+            await raw.aclose()
+        assert [method for method, _path in seen] == ['PUT', 'HEAD']
+        assert info.size == len(data)
+        assert info.etag == hashlib.md5(data).hexdigest()
+        assert info.checksum == '42'
+
+
+class TestPutValidation:
+    """The caller errors and the server refusal of a PUT."""
+
+    @pytest.mark.trio
+    async def test_md5_must_be_hex(self, fs, api, fake_cos):
+        """A MD5 that is not a hex string is refused before any request."""
+        fs.create_file('/data.bin', contents=b'data')
+        with pytest.raises(CosError) as caught:
+            await api.put(PREFIX + 'v1/data.bin', '/data.bin', 4, 'not-a-md5')
+        assert 'not a hex string' in str(caught.value)
+        assert fake_cos.requests == []
+
+    @pytest.mark.trio
+    async def test_size_mismatch_is_refused_before_the_request(self, fs, api, fake_cos):
+        """A declared size that is not the size of the file is refused up front."""
+        data = b'x' * 100
+        fs.create_file('/short.bin', contents=data)
+        with pytest.raises(CosError) as caught:
+            await api.put(
+                PREFIX + 'v1/short.bin', '/short.bin', 10, hashlib.md5(data).hexdigest())
+        assert 'declared 10 bytes' in str(caught.value)
+        assert fake_cos.requests == []
+
+    @pytest.mark.trio
+    async def test_negative_size_is_refused(self, fs, api):
+        """A negative declared size is refused before opening the file."""
+        with pytest.raises(CosError, match='negative'):
+            await api.put(PREFIX + 'v1/data.bin', '/missing.bin', -1, '0' * 32)
+
+    @pytest.mark.trio
+    async def test_put_beyond_the_limit(self, fs, api):
+        """An object larger than a single PUT is refused before the request."""
+        api.MAX_PUT_SIZE = 10
+        fs.create_file('/big.bin', contents=b'x' * 100)
+        with pytest.raises(CosError, match='single PUT'):
+            await api.put(PREFIX + 'v1/big.bin', '/big.bin', 100, '0' * 32)
+
+    @pytest.mark.trio
+    async def test_mismatch_is_refused_and_nothing_is_written(self, fs, api, fake_cos):
+        """A wrong MD5 answers 400 BadDigest and the object does not exist."""
+        data = b'the bytes that are sent'
+        path = '/wrong-md5.bin'
+        fs.create_file(path, contents=data)
+        key = PREFIX + 'v1/wrong.bin'
+        with pytest.raises(CosError) as caught:
+            await api.put(key, path, len(data), '0' * 32)
+        assert caught.value.status == 400
+        assert caught.value.code == 'BadDigest'
+        assert 'local file changed' in str(caught.value)
+        assert fake_cos.get(key) is None
+
+
+class TestRetry:
+    """The shared retry policy of AsyncHttpClient, with a fresh body per attempt."""
+
+    @pytest.mark.trio
+    async def test_the_retry_policy_is_the_shared_one_of_async_http_client(self, api):
+        """The API inherits the retry loop, policy and log of AsyncHttpClient."""
+        assert api._client.REQUEST_ATTEMPTS == AsyncHttpClient.REQUEST_ATTEMPTS
+        assert api._client.RETRY_BACKOFF == AsyncHttpClient.RETRY_BACKOFF
+        assert type(api._client).retry is AsyncHttpClient.retry
+        assert type(api._client)._log_attempt_failure is AsyncHttpClient._log_attempt_failure
+        assert not hasattr(CosApi, 'retry_wait')
+        assert not hasattr(CosStore, 'retry_wait')
+        assert not hasattr(CosStore, 'ATTEMPTS')
+
+    @pytest.mark.trio
+    async def test_put_retries_after_a_dropped_connection(self, fs, api, uploader, fake_cos):
+        """The server drops the first PUT, the second one writes the full body."""
+        fake_cos.fail_next_puts = 1
+        data = b'retried body' * 1000
+        key = PREFIX + 'v1/data.bin'
+        info = await uploader.put(fs, api, key, data)
+        assert info.size == len(data)
+        assert await api.get(key) == data
+        puts = [request for request in fake_cos.requests if request[0] == 'PUT']
+        assert len(puts) == 2
+        assert [len(request[3]) for request in puts] == [len(data), len(data)]
+
+    @pytest.mark.trio
+    async def test_the_retry_sends_the_whole_file(self, fs, autojump_clock):
+        """The body of every attempt is the whole file."""
+        data = b'x' * 5000
+        fs.create_file('/retry.bin', contents=data)
+        bodies = []
+
+        def handler(request):
+            bodies.append(len(request.read()))
+            if len(bodies) == 1:
+                raise httpx2.ReadTimeout('read timed out')
+            return httpx2.Response(
+                200, headers={'ETag': '"%s"' % hashlib.md5(data).hexdigest()})
+
+        raw = httpx2.AsyncClient(transport=httpx2.MockTransport(handler))
+        api = CosApi(
+            BUCKET, REGION, 'AKID', 'SECRET', endpoint=ENDPOINT, client=raw)
+        try:
+            info = await api.put(
+                PREFIX + 'v1/data.bin', '/retry.bin', len(data), hashlib.md5(data).hexdigest())
+        finally:
+            await api.aclose()
+            await raw.aclose()
+        assert bodies == [len(data), len(data)]
+        assert info.size == len(data)
+
+    @pytest.mark.trio
+    async def test_the_client_retry_would_send_an_empty_body(self, fs, autojump_clock):
+        """AsyncHttpClient.request() reuses the body, and the second attempt is empty.
+
+        This is the hazard the API avoids for PUT by passing attempts=1 inside
+        the attempt callback of AsyncHttpClient.retry().
+        """
+        data = b'x' * 5000
+        fs.create_file('/client-retry.bin', contents=data)
+        bodies = []
+
+        def handler(request):
+            bodies.append(len(request.read()))
+            if len(bodies) == 1:
+                raise httpx2.ReadTimeout('read timed out')
+            return httpx2.Response(200)
+
+        client = AsyncHttpClient(httpx2.AsyncClient(transport=httpx2.MockTransport(handler)))
+        try:
+            with open('/client-retry.bin', 'rb') as f:
+                await client.request(
+                    'PUT', 'http://h.example/k',
+                    content=read_chunks(f),
+                    headers={'Content-Length': str(len(data))}, attempts=2)
+        finally:
+            await client.aclose()
+        assert bodies == [len(data), 0]
+
+    @pytest.mark.trio
+    async def test_a_status_error_is_not_retried(self, fake_cos):
+        """A refused response is the answer of the server, not a blip to retry."""
+        api = make_api(fake_cos)
+        try:
+            fake_cos.fail_next_requests = 2
+            with pytest.raises(CosError) as caught:
+                await api.list(PREFIX)
+        finally:
+            await api.aclose()
+        assert caught.value.status == 500
+        assert caught.value.code == 'InternalError'
+        assert len(fake_cos.requests) == 1
+
+    @pytest.mark.trio
+    async def test_backoff_schedule(self, autojump_clock, fake_cos):
+        """The wait before every retry is RETRY_BACKOFF of AsyncHttpClient."""
+        sent = []
+
+        def handler(request):
+            sent.append(request.method)
+            raise httpx2.ConnectError('refused', request=request)
+
+        client = AsyncHttpClient(httpx2.AsyncClient(transport=httpx2.MockTransport(handler)))
+        api = make_api(fake_cos, client=client)
+        try:
+            api._client.REQUEST_ATTEMPTS = 6
+            start = trio.current_time()
+            with pytest.raises(CosError) as caught:
+                await api.list(PREFIX)
+            elapsed = trio.current_time() - start
+        finally:
+            await api.aclose()
+        # 5 retries of RETRY_BACKOFF (0.5 s) for six attempts
+        assert elapsed == pytest.approx(5 * AsyncHttpClient.RETRY_BACKOFF, abs=0.01)
+        assert len(sent) == 6
+        assert 'failed after 6 attempts' in str(caught.value)
+
+    @pytest.mark.trio
+    async def test_attempts_are_bounded(self, autojump_clock, fake_cos):
+        """No more than REQUEST_ATTEMPTS requests of one call are sent."""
+        sent = []
+
+        def handler(request):
+            sent.append(request.method)
+            raise httpx2.ConnectError('refused', request=request)
+
+        client = AsyncHttpClient(httpx2.AsyncClient(transport=httpx2.MockTransport(handler)))
+        api = make_api(fake_cos, client=client)
+        try:
+            api._client.REQUEST_ATTEMPTS = 4
+            with pytest.raises(CosError):
+                await api.list(PREFIX)
+        finally:
+            await api.aclose()
+        assert len(sent) == 4
+
+
+class TestErrors:
+    """A refused answer carries the status and the code of the service."""
+
+    @pytest.mark.trio
+    async def test_bad_secret_is_a_signature_error(self, fake_cos):
+        """A wrong SecretKey answers 403 SignatureDoesNotMatch."""
+        api = make_api(fake_cos, secret_key='WRONG-SECRET')
+        try:
+            with pytest.raises(CosError) as caught:
+                await api.list(PREFIX)
+        finally:
+            await api.aclose()
+        assert caught.value.status == 403
+        assert caught.value.code == 'SignatureDoesNotMatch'
+        assert 'WRONG-SECRET' not in str(caught.value)
+
+    @pytest.mark.trio
+    async def test_bad_secret_id_is_a_signature_error(self, fake_cos):
+        """A SecretId the service does not know is refused with InvalidAccessKeyId."""
+        api = make_api(fake_cos, secret_id='AKIDOTHER')
+        try:
+            with pytest.raises(CosError) as caught:
+                await api.list(PREFIX)
+        finally:
+            await api.aclose()
+        assert caught.value.status == 403
+        assert caught.value.code == 'InvalidAccessKeyId'
+
+
+class TestUrl:
+    """The url of a request, as the server receives it."""
+
+    @pytest.mark.trio
+    async def test_path_is_escaped(self, fs, api, uploader, fake_cos):
+        """Every segment of a key is escaped down to the unreserved set."""
+        await uploader.put(fs, api, PREFIX + 'v1/a+b c/中文.txt', b'x')
+        method, path, _headers, _body = fake_cos.requests[0]
+        assert method == 'PUT'
+        assert path == '/pack/Author_Repo_master/v1/a%2Bb%20c/%E4%B8%AD%E6%96%87.txt'
+
+    @pytest.mark.trio
+    async def test_query_is_sorted(self, api, fake_cos):
+        """The parameters of a request are sent in name order."""
+        await api.list(PREFIX)
+        method, path, _headers, _body = fake_cos.requests[0]
+        assert method == 'GET'
+        assert path == '/?list-type=2&max-keys=1000&prefix=pack/Author_Repo_master/'
+
+    @pytest.mark.trio
+    async def test_root_path_is_a_slash(self, api, fake_cos):
+        """A request of the bucket itself carries '/', not an empty path."""
+        await api.list()
+        assert fake_cos.requests[0][1].startswith('/?')
+
+    @pytest.mark.trio
+    async def test_the_host_header_reaches_the_service(self, api, fake_cos):
+        """The Host of the request is the authority the API signed."""
+        await api.list(PREFIX)
+        assert fake_cos.requests[0][2]['host'] == 'fake-cos.local:9000'

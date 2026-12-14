@@ -23,8 +23,7 @@ nothing else in the flow knows the difference.
 
 from alasio.deploy_dev.pack_server.model import ConfigError, CosRemote
 from alasio.deploy_dev.pack_server.publish.env import env_value
-from alasio.deploy_dev.store.cos import CosStore
-from alasio.deploy_dev.store.cos.store import normalize_prefix, parse_endpoint
+from alasio.deploy_dev.store.cos import CosStore, normalize_prefix, parse_endpoint
 from alasio.ext.path.validate import validate_filename
 
 

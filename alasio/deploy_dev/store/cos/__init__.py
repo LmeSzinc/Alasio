@@ -1,5 +1,5 @@
 """
-The COS store and its signature.
+The COS store.
 
     from alasio.deploy_dev.store.cos import CosStore
 
@@ -8,19 +8,45 @@ The COS store and its signature.
         secret_id=..., secret_key=...,
         prefix='pack/Author_Repo_master',
     )
-    listing = store.list()
+    listing = await store.list()
 
-The signature is a separate module because it is the part every request
-depends on and the part a test can pin down without a socket: see sign.py.
+The package has these modules:
+
+- sign.py: the q-sign-algorithm=sha1 signature of a request;
+- utils.py: pure helpers (dates, paths, key encoding and validation, endpoint
+  parsing);
+- api.py: CosApi, one method per COS bucket operation (list, head, get, put,
+  delete), and CosError carrying the status and code of a refused answer;
+- store.py: CosStore, which binds the API to a workspace prefix and maps its
+  answers to the ObjectStore interface.
 """
 
+from alasio.deploy_dev.store.cos.api import CosApi, CosEntry, CosError, CosListing
 from alasio.deploy_dev.store.cos.sign import CosSigner, canonical_string
-from alasio.deploy_dev.store.cos.store import CosError, CosStore, normalize_etag
+from alasio.deploy_dev.store.cos.store import CosStore
+from alasio.deploy_dev.store.cos.utils import (
+    CRC64_HEADER, DEFAULT_CONTENT_TYPE, MAX_PUT_SIZE, PAGE_SIZE, encode_key, normalize_etag, normalize_prefix,
+    parse_endpoint, parse_http_date, parse_iso8601, strip_namespaces, validate_relative
+)
 
 __all__ = [
+    'CRC64_HEADER',
+    'CosApi',
+    'CosEntry',
     'CosError',
+    'CosListing',
     'CosSigner',
     'CosStore',
+    'DEFAULT_CONTENT_TYPE',
+    'MAX_PUT_SIZE',
+    'PAGE_SIZE',
     'canonical_string',
+    'encode_key',
     'normalize_etag',
+    'normalize_prefix',
+    'parse_endpoint',
+    'parse_http_date',
+    'parse_iso8601',
+    'strip_namespaces',
+    'validate_relative',
 ]

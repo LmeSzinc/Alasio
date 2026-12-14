@@ -595,8 +595,8 @@ class TestCosCapabilitiesReal:
         """
         for relative in ('manifest.json', 'packrepo/aaaaaaaa/full.pack'):
             await put(probe, make_file, relative, relative.encode())
-        response = await probe._call(
-            'GET', None,
+        response = await probe.api._request(
+            'GET', '',
             params={'list-type': '2', 'prefix': probe.prefix, 'delimiter': '/'},
         )
         text = response.content.decode('utf-8')
@@ -619,7 +619,7 @@ class TestCosCapabilitiesReal:
             content_type='application/json; charset=utf-8', cache_control='no-cache')
         # the metadata of the object is on the HEAD answer, ObjectInfo does not
         # carry it: the core flow never reads a Content-Type back
-        response = await probe._call('HEAD', 'manifest.json')
+        response = await probe.api._request('HEAD', probe._object_key('manifest.json'))
         assert response.headers['Content-Type'] == 'application/json; charset=utf-8'
         assert response.headers['Cache-Control'] == 'no-cache'
 
@@ -634,13 +634,13 @@ class TestCosCapabilitiesReal:
         is added.
         """
         calls = []
-        original = probe._client.request
+        original = probe.api._client.request
 
         async def record(method, url, **kwargs):
             calls.append((method, url))
             return await original(method, url, **kwargs)
 
-        probe._client.request = record
+        probe.api._client.request = record
         data = b'no read back ' * (1 << 17)
         assert len(data) > (1 << 20)
         await put(probe, make_file, 'v1/large.pack', data)

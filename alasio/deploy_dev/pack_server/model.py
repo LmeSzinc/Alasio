@@ -1,5 +1,6 @@
 from typing import Dict, List, Literal, Union
 
+import httpx2
 import yaml
 from msgspec import Meta, Struct, field
 from typing_extensions import Annotated
@@ -656,9 +657,6 @@ class PackRepoConfig(YamlConfig):
         proxy = self.data.Env.Proxy
         if not proxy:
             return
-        # httpx2 is imported lazily: the package resolves its own version with
-        # importlib.metadata at import time
-        import httpx2
         try:
             url = httpx2.Proxy(proxy).url
         except ValueError as e:

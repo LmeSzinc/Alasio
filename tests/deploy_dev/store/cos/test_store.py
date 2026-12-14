@@ -18,10 +18,8 @@ autojump clock where a test asserts it, so no test waits the seconds of the
 real schedule.
 """
 
-import calendar
 import hashlib
 import time
-from datetime import datetime
 
 # httpx2 resolves the version of its transport with importlib.metadata at import
 # time, and the in-memory filesystem of these tests cannot answer that call:
@@ -34,9 +32,6 @@ import trio
 from alasio.deploy.httpclient.client_async import AsyncHttpClient
 from alasio.deploy_dev.store import BucketNotFound, ObjectNotFound, read_chunks
 from alasio.deploy_dev.store.cos import CosError, CosStore
-from alasio.deploy_dev.store.cos.store import (
-    normalize_etag, normalize_prefix, parse_endpoint, parse_http_date, parse_iso8601, validate_relative
-)
 from alasio.testing.filesystem import fs  # noqa: F401
 
 # the file drives an in-process starlette app over ASGITransport and keeps its
@@ -668,7 +663,6 @@ class TestRetry:
         """
         store = make_store(fake_cos)
         try:
-            store.ATTEMPTS = 3
             fake_cos.fail_next_requests = 2
             with pytest.raises(CosError) as caught:
                 await store.list()
@@ -679,23 +673,24 @@ class TestRetry:
 
     @pytest.mark.trio
     async def test_backoff_schedule(self, autojump_clock, fake_cos):
-        """The waits are 0.5, 1, 2, then 4 s for every later attempt."""
+        """The wait before every retry is RETRY_BACKOFF of AsyncHttpClient."""
         client = AsyncHttpClient(httpx2.AsyncClient(transport=httpx2.MockTransport(_refuse)))
         store = make_store(fake_cos, client=client)
         try:
-            store.ATTEMPTS = 6
+            store.api._client.REQUEST_ATTEMPTS = 6
             start = trio.current_time()
-            with pytest.raises(CosError):
+            with pytest.raises(CosError) as caught:
                 await store.list()
             elapsed = trio.current_time() - start
         finally:
             await store.aclose()
-        # 0.5 + 1 + 2 + 4 + 4 = 11.5 s of waiting for six attempts
-        assert elapsed == pytest.approx(11.5, abs=0.01)
+        # 5 retries of RETRY_BACKOFF (0.5 s) for six attempts
+        assert elapsed == pytest.approx(5 * store.api._client.RETRY_BACKOFF, abs=0.01)
+        assert 'failed after 6 attempts' in str(caught.value)
 
     @pytest.mark.trio
     async def test_attempts_are_bounded(self, autojump_clock, fake_cos):
-        """No more than ATTEMPTS requests of one call are sent."""
+        """No more than REQUEST_ATTEMPTS requests of one call are sent."""
         sent = []
 
         def handler(request):
@@ -705,7 +700,7 @@ class TestRetry:
         client = AsyncHttpClient(httpx2.AsyncClient(transport=httpx2.MockTransport(handler)))
         store = make_store(fake_cos, client=client)
         try:
-            store.ATTEMPTS = 4
+            store.api._client.REQUEST_ATTEMPTS = 4
             with pytest.raises(CosError):
                 await store.list()
         finally:
@@ -716,159 +711,3 @@ class TestRetry:
 def _refuse(request):
     """A transport handler that refuses every request."""
     raise httpx2.ConnectError('refused', request=request)
-
-
-class TestUrl:
-    """The url of a request, as the server receives it."""
-
-    @pytest.mark.trio
-    async def test_path_is_escaped(self, fs, store, uploader, fake_cos):
-        """Every segment of a key is escaped down to the unreserved set.
-
-        yarl keeps '+' (and the other sub-delimiters) in a path, and COS reads a
-        literal '+' of a path as a space, so the escape cannot be left to the
-        urler builder: the object would be stored under another key.
-        """
-        await uploader.put(fs, store, 'v1/a+b c/中文.txt', b'x')
-        method, path, headers, _body = fake_cos.requests[0]
-        assert method == 'PUT'
-        assert path == '/pack/Author_Repo_master/v1/a%2Bb%20c/%E4%B8%AD%E6%96%87.txt'
-
-    @pytest.mark.trio
-    async def test_query_is_sorted(self, store, fake_cos):
-        """The parameters of a request are sent in name order.
-
-        The canonical string of the signature covers them sorted, so the url has
-        to carry the same order.
-        """
-        await store.list()
-        method, path, _headers, _body = fake_cos.requests[0]
-        assert method == 'GET'
-        assert path == '/?list-type=2&max-keys=1000&prefix=pack/Author_Repo_master/'
-
-    @pytest.mark.trio
-    async def test_root_path_is_a_slash(self, store, fake_cos):
-        """A request of the bucket itself carries '/', not an empty path."""
-        await store.list()
-        assert fake_cos.requests[0][1].startswith('/?')
-
-    @pytest.mark.trio
-    async def test_host_header_carries_a_nonstandard_port(self, store):
-        """The port of the endpoint is part of the Host header and the url."""
-        assert store.authority == 'fake-cos.local:9000'
-        url, headers = store._prepare('GET', 'v1/data.bin')
-        assert url == 'http://fake-cos.local:9000/pack/Author_Repo_master/v1/data.bin'
-        assert headers['Host'] == 'fake-cos.local:9000'
-
-    @pytest.mark.trio
-    async def test_the_host_header_reaches_the_service(self, store, fake_cos):
-        """The Host of the request is the authority the store signed."""
-        await store.list()
-        assert fake_cos.requests[0][2]['host'] == 'fake-cos.local:9000'
-
-    @pytest.mark.trio
-    async def test_the_standard_port_is_dropped(self):
-        """yarl drops the default port of the scheme from the url and the Host."""
-        for scheme, port in (('https', 443), ('http', 80)):
-            store = CosStore(
-                bucket=BUCKET, region=REGION, secret_id='AKID', secret_key='SECRET',
-                endpoint=f'{scheme}://h.example:{port}', prefix=PREFIX)
-            try:
-                assert store.authority == 'h.example'
-                url, headers = store._prepare('GET', 'v1/data.bin')
-                assert url == f'{scheme}://h.example/pack/Author_Repo_master/v1/data.bin'
-                assert headers['Host'] == 'h.example'
-            finally:
-                await store.aclose()
-
-    @pytest.mark.trio
-    async def test_ipv6_host(self):
-        """An ipv6 endpoint keeps its brackets in the authority."""
-        store = CosStore(
-            bucket=BUCKET, region=REGION, secret_id='AKID', secret_key='SECRET',
-            endpoint='http://[::1]:9000', prefix=PREFIX)
-        try:
-            assert store.authority == '[::1]:9000'
-            url, _headers = store._prepare('GET', 'v1/data.bin')
-            assert url == 'http://[::1]:9000/pack/Author_Repo_master/v1/data.bin'
-        finally:
-            await store.aclose()
-
-
-class TestHelpers:
-    """The small pure functions of the module."""
-
-    @pytest.mark.parametrize('prefix, expected', [
-        ('', ''),
-        ('pack', 'pack/'),
-        ('pack/', 'pack/'),
-        ('/pack/ch/', 'pack/ch/'),
-    ])
-    def test_normalize_prefix(self, prefix, expected):
-        """A non-empty prefix always ends with '/', the empty one stays empty."""
-        assert normalize_prefix(prefix) == expected
-
-    @pytest.mark.parametrize('prefix', ['a//b', './a', 'a/../b'])
-    def test_normalize_bad_prefix(self, prefix):
-        """An empty, '.' or '..' segment is refused."""
-        with pytest.raises(ValueError):
-            normalize_prefix(prefix)
-
-    @pytest.mark.parametrize('relative', ['', '/a', 'a//b', 'a/./b', 'a/../b'])
-    def test_validate_relative_rejects(self, relative):
-        """An empty, absolute or dot-segment key is refused."""
-        with pytest.raises(ValueError):
-            validate_relative(relative)
-
-    @pytest.mark.parametrize('relative', ['a', 'a/b', 'a/中文.pack', 'a.b/c-d_e'])
-    def test_validate_relative_accepts(self, relative):
-        """A plain relative key is accepted."""
-        validate_relative(relative)
-
-    def test_parse_endpoint_default(self):
-        """Without an endpoint the myqcloud host of the bucket is used."""
-        assert parse_endpoint(None, 'alasio-1250000000', 'ap-shanghai') == (
-            'https', 'alasio-1250000000.cos.ap-shanghai.myqcloud.com', None)
-
-    @pytest.mark.parametrize('endpoint, expected', [
-        ('http://127.0.0.1:53124', ('http', '127.0.0.1', 53124)),
-        ('https://bucket.cos.example.com', ('https', 'bucket.cos.example.com', None)),
-        ('127.0.0.1:9', ('https', '127.0.0.1', 9)),
-    ])
-    def test_parse_endpoint(self, endpoint, expected):
-        """An endpoint may carry a scheme and a port."""
-        assert parse_endpoint(endpoint, 'bucket', 'region') == expected
-
-    @pytest.mark.parametrize('endpoint', [
-        'ftp://host', 'https://host/path', 'https://', 'https://host:notaport'])
-    def test_parse_endpoint_rejects(self, endpoint):
-        """A scheme, a path, a missing host or a broken port is a configuration error."""
-        with pytest.raises(ValueError):
-            parse_endpoint(endpoint, 'bucket', 'region')
-
-    def test_normalize_etag(self):
-        """The quotes are dropped and the hex is lowercased."""
-        assert normalize_etag('"ABCDEF0123"') == 'abcdef0123'
-        assert normalize_etag('abcdef0123') == 'abcdef0123'
-        assert normalize_etag(None) is None
-
-    def test_parse_iso8601(self):
-        """The LastModified of a listing is read as utc."""
-        assert parse_iso8601('2026-11-06T19:39:59.000Z') == calendar.timegm(
-            datetime(2026, 11, 6, 19, 39, 59).timetuple())
-        assert parse_iso8601('2026-11-07T03:39:59.123+08:00') == parse_iso8601(
-            '2026-11-06T19:39:59.000Z')
-        assert parse_iso8601('2026-11-07T03:39:59.123Z') == calendar.timegm(
-            datetime(2026, 11, 7, 3, 39, 59).timetuple())
-
-    def test_parse_iso8601_rejects(self):
-        """A value of another shape is an error, not a guess."""
-        with pytest.raises(ValueError):
-            parse_iso8601('yesterday')
-
-    def test_parse_http_date(self):
-        """The Date header of an answer is read as unix seconds."""
-        assert parse_http_date('Thu, 06 Nov 2026 19:39:59 GMT') == calendar.timegm(
-            datetime(2026, 11, 6, 19, 39, 59).timetuple())
-        assert parse_http_date(None) is None
-        assert parse_http_date('not a date') is None
