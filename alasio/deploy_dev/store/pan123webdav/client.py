@@ -12,7 +12,10 @@ every failed attempt. WebDavHttpClient only declares what a WebDAV answer of
 - a status another attempt may fix (408 timeout, 423 locked, 429 throttle and
   5xx) raises RetryableStatusError, which retry_errors() declares, so the
   retry loop of AsyncHttpClient retries it; any other non-2xx answer raises
-  HTTPStatusError as in the base class and is never retried.
+  HTTPStatusError as in the base class and is never retried;
+- the sustained-rate throttle of 123pan is not an answer: over the limit the
+  server delays the request without a 429 or a Retry-After, so the retry loop
+  never sees it (see the rate limit notes of the API methods in api.py).
 """
 
 import httpx2
@@ -22,7 +25,9 @@ from alasio.deploy.httpclient.client_async import AsyncHttpClient
 # statuses another attempt may fix: timeout, locked, quota/throttle and the
 # server side failures. A 4xx other than these is the answer of the server and
 # is raised at once. The attempts and the wait between them are the shared
-# policy of AsyncHttpClient (REQUEST_ATTEMPTS, RETRY_BACKOFF)
+# policy of AsyncHttpClient (REQUEST_ATTEMPTS, RETRY_BACKOFF). 123pan does not
+# signal its own sustained-rate throttle with 429 or Retry-After (it only
+# delays the answer), so 429 stays here for a server that answers it directly.
 RETRY_STATUSES = frozenset((408, 423, 429, 500, 502, 503, 504))
 
 

@@ -65,7 +65,9 @@ class Pan123WebDavStore(ObjectStore):
     # cycle, and a failed proof repeats the cycle until this bound
     VERIFY_ATTEMPTS = 3
 
-    def __init__(self, base_url, username, password, prefix='', client=None, timeout=DEFAULT_TIMEOUT):
+    def __init__(
+            self, base_url, username, password, prefix='', client=None, timeout=DEFAULT_TIMEOUT,
+            concurrency=None):
         """
         Args:
             base_url (str): Base URL of the WebDAV collection, e.g.
@@ -79,13 +81,17 @@ class Pan123WebDavStore(ObjectStore):
                 None: the client is created on the first request
             timeout (float): Read/write timeout of one request in seconds.
                 Defaults to DEFAULT_TIMEOUT
+            concurrency (dict): Overrides of the per-operation in-flight limits,
+                operation name -> int at least 1; see Pan123WebDavApi. Defaults
+                to None: DEFAULT_CONCURRENCY
 
         Raises:
-            ValueError: If the base URL, the prefix, the username or the timeout
-                is not usable
+            ValueError: If the base URL, the prefix, the username, the timeout
+                or the concurrency is not usable
         """
         self.api = Pan123WebDavApi(
-            base_url, username, password, client=client, timeout=timeout)
+            base_url, username, password, client=client, timeout=timeout,
+            concurrency=concurrency)
         self.prefix = normalize_prefix(prefix)
         # collections already known to exist, as full keys relative to the base
         # URL (e.g. 'pack/Author_Repo/v1'). MKCOL is idempotent on 123pan, but a
@@ -116,6 +122,14 @@ class Pan123WebDavStore(ObjectStore):
             float: Read/write timeout of one request in seconds
         """
         return self.api.timeout
+
+    @property
+    def concurrency(self):
+        """
+        Returns:
+            dict: Operation name -> requests in flight at once
+        """
+        return self.api.concurrency
 
     # ------------------------------------------------------------------
     # the verbs of ObjectStore

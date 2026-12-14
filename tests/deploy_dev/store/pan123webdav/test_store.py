@@ -24,6 +24,7 @@ import trio
 
 from alasio.deploy_dev.store import BucketNotFound, Capabilities, ObjectNotFound
 from alasio.deploy_dev.store.pan123webdav import Pan123WebDavError, Pan123WebDavStore
+from alasio.deploy_dev.store.pan123webdav.api import DEFAULT_CONCURRENCY
 from alasio.logger import logger
 from alasio.testing.filesystem import fs  # noqa: F401
 
@@ -140,6 +141,7 @@ class TestStoreBasics:
             assert store.origin == 'https://host'
             assert store.prefix == ''
             assert store.timeout == 120.0
+            assert store.concurrency == DEFAULT_CONCURRENCY
             assert store.api.base_url == 'https://host/dav'
         finally:
             await store.aclose()
@@ -148,6 +150,17 @@ class TestStoreBasics:
             assert prefixed.prefix == 'pack/'
         finally:
             await prefixed.aclose()
+        limited = Pan123WebDavStore(
+            'https://host/dav', 'u', 'p', concurrency={'upload': 1, 'propfind': 3})
+        try:
+            assert limited.concurrency == {
+                **DEFAULT_CONCURRENCY, 'upload': 1, 'propfind': 3}
+            assert limited.api.concurrency == limited.concurrency
+            assert limited.api._limiter.get('upload').total_tokens == 1
+            assert limited.api._limiter.get('propfind').total_tokens == 3
+            assert limited.api._limiter.get('delete').total_tokens == DEFAULT_CONCURRENCY['delete']
+        finally:
+            await limited.aclose()
 
     @pytest.mark.trio
     async def test_init_validation(self):
@@ -158,6 +171,12 @@ class TestStoreBasics:
             Pan123WebDavStore('https://host/dav', 'a:b', 'p')
         with pytest.raises(ValueError, match='timeout'):
             Pan123WebDavStore('https://host/dav', 'u', 'p', timeout=0)
+        with pytest.raises(ValueError, match='concurrency'):
+            Pan123WebDavStore('https://host/dav', 'u', 'p', concurrency=0)
+        with pytest.raises(ValueError, match='concurrency'):
+            Pan123WebDavStore('https://host/dav', 'u', 'p', concurrency={'upload': 0})
+        with pytest.raises(ValueError, match='unknown operations'):
+            Pan123WebDavStore('https://host/dav', 'u', 'p', concurrency={'head': 2})
         with pytest.raises(ValueError):
             Pan123WebDavStore('https://host/dav', 'u', 'p', prefix='a#b')
 

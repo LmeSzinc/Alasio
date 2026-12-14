@@ -21,6 +21,7 @@ import trio
 
 from alasio.deploy.httpclient.client_async import AsyncHttpClient
 from alasio.deploy_dev.store.pan123webdav import DigestUnavailable, Pan123WebDavApi, Pan123WebDavError
+from alasio.deploy_dev.store.pan123webdav.api import DEFAULT_CONCURRENCY
 from alasio.deploy_dev.store.pan123webdav.client import RetryableStatusError, WebDavHttpClient
 from alasio.logger import logger
 from alasio.testing.filesystem import fs  # noqa: F401
@@ -127,6 +128,11 @@ class TestConstruction:
             assert api.base_url == 'http://fake-pan123.local/webdav'
             assert api.origin == 'http://fake-pan123.local'
             assert api.timeout == 120.0
+            assert api.concurrency == DEFAULT_CONCURRENCY
+            assert sorted(api.concurrency) == ['delete', 'get', 'mkcol', 'propfind', 'upload']
+            for operation, limit in DEFAULT_CONCURRENCY.items():
+                assert api._limiter.get(operation).total_tokens == limit
+            assert api._limiter.get('upload') is not api._limiter.get('propfind')
             assert api.url_for_key('Author_Repo_master/v1/中文 目录/a+b.txt') == (
                 'http://fake-pan123.local/webdav/'
                 'Author_Repo_master/v1/%E4%B8%AD%E6%96%87%20%E7%9B%AE%E5%BD%95/a%2Bb.txt'
@@ -156,6 +162,33 @@ class TestConstruction:
             Pan123WebDavApi('https://host/dav', 'u', 'p', timeout='soon')
         with pytest.raises(ValueError):
             Pan123WebDavApi('ftp://host/dav', 'u', 'p')
+        with pytest.raises(ValueError, match='concurrency'):
+            Pan123WebDavApi('https://host/dav', 'u', 'p', concurrency=0)
+        with pytest.raises(ValueError, match='concurrency'):
+            Pan123WebDavApi('https://host/dav', 'u', 'p', concurrency='many')
+        with pytest.raises(ValueError, match='concurrency'):
+            Pan123WebDavApi('https://host/dav', 'u', 'p', concurrency={'upload': 0})
+        with pytest.raises(ValueError, match='concurrency'):
+            Pan123WebDavApi('https://host/dav', 'u', 'p', concurrency={'upload': 'many'})
+        with pytest.raises(ValueError, match='unknown operations'):
+            Pan123WebDavApi('https://host/dav', 'u', 'p', concurrency={'head': 2})
+
+    @pytest.mark.trio
+    async def test_concurrency_sets_the_limiter(self):
+        """The concurrency mapping overrides the limit of its operation only."""
+        api = Pan123WebDavApi(
+            'https://host/dav', 'u', 'p', concurrency={'upload': 1, 'propfind': 3})
+        try:
+            assert api.concurrency == {
+                **DEFAULT_CONCURRENCY, 'upload': 1, 'propfind': 3}
+            assert api._limiter.get('upload').total_tokens == 1
+            assert api._limiter.get('propfind').total_tokens == 3
+            assert api._limiter.get('get').total_tokens == DEFAULT_CONCURRENCY['get']
+            assert sorted(DEFAULT_CONCURRENCY) == ['delete', 'get', 'mkcol', 'propfind', 'upload']
+            with pytest.raises(KeyError):
+                api._limiter.get('digest')
+        finally:
+            await api.aclose()
 
     @pytest.mark.trio
     async def test_the_password_is_not_kept_or_rendered(self):
@@ -1060,6 +1093,294 @@ WARNING | Request to "http://fake-pan123.local/webdav/v1/" failed (attempt 1/3):
         assert capture.concat() == """\
 WARNING | Request to "http://fake-pan123.local/webdav/a.bin" failed (attempt 1/1): HTTPStatusError: Client error '404 Not Found' for url 'http://fake-pan123.local/webdav/a.bin'
 """
+
+
+class TestRequestConcurrency:
+    """Each WebDAV operation has its own trio.CapacityLimiter."""
+
+    @pytest.mark.trio
+    async def test_origin_requests_in_flight_are_bounded(self, autojump_clock):
+        """No more than the delete limit of origin requests are in flight at once."""
+        active = 0
+        peak = 0
+
+        async def handler(request):
+            nonlocal active, peak
+            active += 1
+            peak = max(peak, active)
+            try:
+                await trio.sleep(0.1)
+            finally:
+                active -= 1
+            return httpx2.Response(204)
+
+        raw = httpx2.AsyncClient(transport=httpx2.MockTransport(handler))
+        api = Pan123WebDavApi(
+            base_url='http://fake-pan123.local/webdav', username='u', password='p',
+            client=raw, concurrency={'delete': 2})
+        try:
+            start = trio.current_time()
+            async with trio.open_nursery() as nursery:
+                for index in range(5):
+                    nursery.start_soon(api.delete, 'v1/%d.bin' % index)
+            elapsed = trio.current_time() - start
+            statistics = api._limiter.get('delete').statistics()
+        finally:
+            await api.aclose()
+            await raw.aclose()
+        assert peak == 2
+        assert elapsed == pytest.approx(0.3, abs=0.01)
+        assert statistics.total_tokens == 2
+        assert statistics.borrowed_tokens == 0
+
+    @pytest.mark.trio
+    async def test_upload_requests_in_flight_are_bounded(self, fs, uploader):
+        """The PUT path takes a place of the upload limiter."""
+        active = 0
+        peak = 0
+
+        async def handler(request):
+            nonlocal active, peak
+            active += 1
+            peak = max(peak, active)
+            try:
+                await trio.sleep(0.1)
+            finally:
+                active -= 1
+            return httpx2.Response(201)
+
+        raw = httpx2.AsyncClient(transport=httpx2.MockTransport(handler))
+        api = Pan123WebDavApi(
+            base_url='http://fake-pan123.local/webdav', username='u', password='p',
+            client=raw, concurrency={'upload': 2})
+        try:
+            async with trio.open_nursery() as nursery:
+                for index in range(4):
+                    nursery.start_soon(
+                        uploader.upload, fs, api, 'v1/%d.bin' % index, b'data')
+        finally:
+            await api.aclose()
+            await raw.aclose()
+        assert peak == 2
+
+    @pytest.mark.trio
+    async def test_digest_requests_in_flight_are_bounded(self, autojump_clock):
+        """The streamed digest GET takes a place of the get budget."""
+        active = 0
+        peak = 0
+        digest = 'a' * 32
+        location = f'https://cdn.fake-pan123.local/123-443/abcd/1-0/{digest}/c-m1'
+
+        async def handler(request):
+            nonlocal active, peak
+            active += 1
+            peak = max(peak, active)
+            try:
+                await trio.sleep(0.1)
+            finally:
+                active -= 1
+            return httpx2.Response(302, headers={'Location': location})
+
+        raw = httpx2.AsyncClient(transport=httpx2.MockTransport(handler))
+        api = Pan123WebDavApi(
+            base_url='http://fake-pan123.local/webdav', username='u', password='p',
+            client=raw, concurrency={'get': 2})
+        results = []
+
+        async def fetch(index):
+            results.append(await api.digest('v1/%d.bin' % index))
+
+        try:
+            async with trio.open_nursery() as nursery:
+                for index in range(4):
+                    nursery.start_soon(fetch, index)
+        finally:
+            await api.aclose()
+            await raw.aclose()
+        assert results == [digest] * 4
+        assert peak == 2
+
+    @pytest.mark.trio
+    async def test_digest_shares_the_get_limiter_with_get(self):
+        """digest() is a GET: a slow get holds the get limiter and digest waits."""
+        in_cdn = trio.Event()
+        release_cdn = trio.Event()
+        digest_done = trio.Event()
+        md5 = 'a' * 32
+        location = f'https://cdn.fake-pan123.local/123-443/abcd/1-0/{md5}/c-m1'
+
+        async def handler(request):
+            if request.url.host == 'cdn.fake-pan123.local':
+                in_cdn.set()
+                await release_cdn.wait()
+                return httpx2.Response(200, content=b'body')
+            if request.method == 'GET':
+                return httpx2.Response(302, headers={'Location': location})
+            raise AssertionError(f'unexpected request: {request.method} {request.url}')
+
+        raw = httpx2.AsyncClient(transport=httpx2.MockTransport(handler))
+        api = Pan123WebDavApi(
+            base_url='http://fake-pan123.local/webdav', username='u', password='p',
+            client=raw, concurrency={'get': 1})
+
+        async def fetch_get():
+            await api.get('a.bin')
+
+        async def fetch_digest():
+            assert await api.digest('a.bin') == md5
+            digest_done.set()
+
+        try:
+            async with trio.open_nursery() as nursery:
+                nursery.start_soon(fetch_get)
+                await in_cdn.wait()
+                # the get limiter is full: digest() shares it and waits
+                nursery.start_soon(fetch_digest)
+                await trio.sleep(0)
+                assert not digest_done.is_set()
+                release_cdn.set()
+                with trio.fail_after(1):
+                    await digest_done.wait()
+        finally:
+            await api.aclose()
+            await raw.aclose()
+        assert api._limiter.get('get').borrowed_tokens == 0
+
+    @pytest.mark.trio
+    async def test_each_redirect_hop_takes_the_get_limiter(self):
+        """Every request of a get() redirect chain acquires the get limiter."""
+        acquires = []
+        md5 = 'a' * 32
+        location = f'https://cdn.fake-pan123.local/123-443/abcd/1-0/{md5}/c-m1'
+
+        def handler(request):
+            if request.url.host == 'cdn.fake-pan123.local':
+                return httpx2.Response(200, content=b'body')
+            return httpx2.Response(302, headers={'Location': location})
+
+        raw = httpx2.AsyncClient(transport=httpx2.MockTransport(handler))
+        api = Pan123WebDavApi(
+            base_url='http://fake-pan123.local/webdav', username='u', password='p',
+            client=raw, concurrency={'get': 1})
+        original_get = api._limiter.get
+
+        class Recording:
+            def __init__(self, name):
+                self._name = name
+                self._inner = original_get(name)
+
+            async def __aenter__(self):
+                acquires.append(self._name)
+                return await self._inner.__aenter__()
+
+            async def __aexit__(self, *exc_info):
+                return await self._inner.__aexit__(*exc_info)
+
+        api._limiter.get = Recording
+        try:
+            with trio.fail_after(1):
+                assert await api.get('a.bin') == b'body'
+            # the origin GET and the CDN GET are two hops, two acquisitions,
+            # without re-entering the limiter while it is already held
+            assert acquires == ['get', 'get']
+            acquires.clear()
+            with trio.fail_after(1):
+                assert await api.digest('a.bin') == md5
+            assert acquires == ['get']
+        finally:
+            api._limiter.get = original_get
+            await api.aclose()
+            await raw.aclose()
+        assert api._limiter.get('get').borrowed_tokens == 0
+
+    @pytest.mark.trio
+    async def test_cdn_download_holds_the_get_limit(self):
+        """A slow CDN body read holds the get limiter; other operations proceed."""
+        in_cdn = trio.Event()
+        release_cdn = trio.Event()
+        digest = 'a' * 32
+        get_requests = []
+
+        async def handler(request):
+            if request.url.host == 'cdn.fake-pan123.local':
+                get_requests.append(request.url.path)
+                if len(get_requests) == 1:
+                    in_cdn.set()
+                    await release_cdn.wait()
+                return httpx2.Response(200, content=b'body')
+            if request.method == 'GET':
+                return httpx2.Response(
+                    302, headers={
+                        'Location': f'https://cdn.fake-pan123.local/123-443/abcd/1-0/{digest}/c-m1',
+                    })
+            if request.method == 'DELETE':
+                return httpx2.Response(204)
+            raise AssertionError(f'unexpected request: {request.method} {request.url}')
+
+        raw = httpx2.AsyncClient(transport=httpx2.MockTransport(handler))
+        api = Pan123WebDavApi(
+            base_url='http://fake-pan123.local/webdav', username='u', password='p',
+            client=raw, concurrency={'get': 1, 'delete': 1})
+        bodies = []
+        second_finished = trio.Event()
+
+        async def fetch(name):
+            bodies.append(await api.get(name))
+            if len(bodies) == 2:
+                second_finished.set()
+
+        try:
+            async with trio.open_nursery() as nursery:
+                nursery.start_soon(fetch, 'a.bin')
+                await in_cdn.wait()
+                # the get limiter is full: a second get waits for the CDN read
+                nursery.start_soon(fetch, 'b.bin')
+                await trio.sleep(0)
+                assert not second_finished.is_set()
+                # delete has a limiter of its own and is not blocked
+                with trio.fail_after(1):
+                    assert await api.delete('other.bin') == 204
+                release_cdn.set()
+                with trio.fail_after(1):
+                    await second_finished.wait()
+        finally:
+            await api.aclose()
+            await raw.aclose()
+        assert bodies == [b'body', b'body']
+        assert api._limiter.get('get').borrowed_tokens == 0
+
+    @pytest.mark.trio
+    async def test_operations_do_not_block_each_other(self, fs, uploader):
+        """A slow operation holds only its own limiter."""
+        in_upload = trio.Event()
+        release_upload = trio.Event()
+
+        async def handler(request):
+            if request.method == 'PUT':
+                in_upload.set()
+                await release_upload.wait()
+                return httpx2.Response(201)
+            if request.method == 'PROPFIND':
+                return httpx2.Response(207, content=b'<D:multistatus xmlns:D="DAV:"></D:multistatus>')
+            raise AssertionError(f'unexpected request: {request.method} {request.url}')
+
+        raw = httpx2.AsyncClient(transport=httpx2.MockTransport(handler))
+        api = Pan123WebDavApi(
+            base_url='http://fake-pan123.local/webdav', username='u', password='p',
+            client=raw, concurrency={'upload': 1, 'propfind': 1})
+        result = None
+        try:
+            async with trio.open_nursery() as nursery:
+                nursery.start_soon(uploader.upload, fs, api, 'data.bin', b'data')
+                await in_upload.wait()
+                # the upload limiter is full: propfind has a limiter of its own
+                with trio.fail_after(1):
+                    result = await api.propfind('', 0, collection=True)
+                release_upload.set()
+        finally:
+            await api.aclose()
+            await raw.aclose()
+        assert result.entries == []
 
 
 class TestErrorsAndRetries:
