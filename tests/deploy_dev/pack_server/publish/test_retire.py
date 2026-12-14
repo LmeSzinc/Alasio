@@ -31,7 +31,7 @@ def info(size, time):
     Returns:
         ObjectInfo: The state of the object
     """
-    return ObjectInfo(size=size, etag='', last_modified=time)
+    return ObjectInfo(size=size, last_modified=time)
 
 
 def files_of(version):

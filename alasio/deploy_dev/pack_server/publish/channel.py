@@ -24,10 +24,11 @@ A client that reads the manifest therefore finds a complete generation, and the
 retire step runs only once the whole generation landed: a mirror that fails
 before step 3 keeps serving the previous generation, which is complete.
 
-What proves a file is what the mirror reports about the stored object: the MD5
-of the content as its ETag, or a checksum a HEAD reports. Nothing is ever
-downloaded to find out whether it is the right file, and a store that can prove
-neither is refused rather than published to.
+What proves a file is the MD5 of the content the mirror reports about the
+stored object: an ObjectInfo that carries it is compared directly, and a store
+whose answer carries none is asked to verify() the stored object. Nothing is
+ever downloaded to find out whether it is the right file, and a store that
+cannot prove it is refused rather than published to.
 
 Every request carries a numbered line, `PUT 3/12 wheel/x.whl 1.18MB`, so a long
 run reads as a progress report instead of a silence that ends in a summary.
@@ -49,11 +50,10 @@ from alasio.deploy_dev.pack_server import progress
 from alasio.deploy_dev.pack_server.manifest import Manifest
 from alasio.deploy_dev.pack_server.model import ConfigError
 from alasio.deploy_dev.pack_server.publish.common import (
-    MANIFEST_KEY, MAX_CONCURRENCY, MD5_HEX, IncompleteStore, PublishError, SkipChannel, content_type, find_skip,
-    first_failure, require_capabilities
+    MANIFEST_KEY, MAX_CONCURRENCY, PublishError, SkipChannel, content_type, find_skip, first_failure
 )
 from alasio.deploy_dev.pack_server.publish.retire import DeletePlan, SkipRetire, build_delete_plan
-from alasio.deploy_dev.store import BucketNotFound, ObjectNotFound, StoreError
+from alasio.deploy_dev.store import BucketNotFound, ObjectInfo, ObjectNotFound, StoreError
 from alasio.ext.cache import cached_property_async_trio_lock
 from alasio.logger import logger
 from alasio.logger.utils import stringify_event
@@ -68,11 +68,6 @@ STATUS_FAILED = 'failed'
 KIND_CONTENT = 'content'
 KIND_BARRIER = 'barrier'
 KIND_MANIFEST = 'manifest'
-
-# which answer of the mirror a RemoteState came from
-SOURCE_LIST = 'list'
-SOURCE_HEAD = 'head'
-SOURCE_ABSENT = 'absent'
 
 # the outcome of comparing one local file with what the mirror reports
 COMPARE_UPLOAD = 'upload'
@@ -118,7 +113,7 @@ class _Entry:
     """
     The number of one file in the progress report.
 
-    A file may print twice, a HEAD and then the line of the decision, and the
+    A file may print twice, a VERIFY and then the line of the decision, and the
     two lines are one entry of the report: the number is allocated at the first
     of them and reused by the second.
 
@@ -163,23 +158,7 @@ class _Entry:
         return entry
 
 
-class RemoteState(msgspec.Struct):
-    """
-    What the mirror reports about one key, and what that proves.
-
-    Attributes:
-        info (ObjectInfo): The state of the object, None when the key is absent
-        md5 (str): Content MD5 the answer proves, '' when it proves none
-        source (str): SOURCE_LIST / SOURCE_HEAD / SOURCE_ABSENT, which answer
-            it was
-    """
-
-    info: "ObjectInfo" = None
-    md5: str = ''
-    source: str = SOURCE_LIST
-
-
-def compare(item, state):
+def compare(item, info):
     """
     Whether the local file has to be written again.
 
@@ -189,14 +168,15 @@ def compare(item, state):
 
     Args:
         item (UploadItem): The local file
-        state (RemoteState): What the mirror reports about its key
+        info (ObjectInfo): What the mirror reports about its key, None when the
+            key is absent
 
     Returns:
         str: COMPARE_SAME / COMPARE_UPLOAD
     """
-    if state.info is None or state.info.size != item.size:
+    if info is None or info.size != item.size:
         return COMPARE_UPLOAD
-    if state.md5 and state.md5 == item.md5:
+    if info.md5 and info.md5 == item.md5:
         return COMPARE_SAME
     return COMPARE_UPLOAD
 
@@ -270,35 +250,17 @@ class ChannelUpload:
         run announced, so the last entry of a run reads `n/n`.
 
         Args:
-            action (str): 'SAME', 'PUT', 'HEAD' or 'DELETE'
+            action (str): 'SAME', 'PUT', 'VERIFY', 'GET' or 'DELETE'
             relative (str): Key of the object
             size (int): Size of the object in bytes, None for a line whose key
                 is not the object the report measures. Defaults to None
             note (str): What the line says after the key, e.g. 'manifest'.
                 Defaults to ''
             number (int): The entry this line belongs to, None for a request
-                outside the count, e.g. a HEAD of the barrier before the total
+                outside the count, e.g. a VERIFY of the barrier before the total
                 is known. Defaults to None
         """
         progress.step(action, relative, size, note=note, number=number, total=self.total)
-
-    def _etag_md5(self, info):
-        """
-        The content MD5 an ETag proves, '' when it proves none.
-
-        A store declares that the ETag of a single PUT is the MD5 of the
-        content; a bucket switched to a KMS key keeps answering with an ETag
-        that is not one, so the shape is checked as well.
-
-        Args:
-            info (ObjectInfo): What the mirror reports, None for an absent key
-
-        Returns:
-            str: The ETag when it is a usable MD5, '' otherwise
-        """
-        if info is None or not self.store.CAPABILITIES.etag_md5:
-            return ''
-        return info.etag if MD5_HEX.match(info.etag) else ''
 
     @cached_property_async_trio_lock
     async def snapshot(self):
@@ -332,114 +294,97 @@ class ChannelUpload:
 
     async def _resolve(self, item, entry=None):
         """
-        What the mirror reports about one key, with the cheapest answer first.
+        What the mirror reports about one key and whether it proves the file.
 
         The ladder, and each step is only taken when the one above cannot
         decide:
 
         1. the listing of the run: one request for the whole workspace, taken
-           once, and enough for every key whose ETag is an MD5. It is also how a
-           key that is not on the mirror is known to be absent, so a first
-           publication costs one listing and one PUT per file, no lookup;
-        2. a HEAD of the key: the same values for one object, when the listing
-           holds the key but cannot prove it;
-        3. nothing: a mirror that reports no comparable digest cannot prove the
-           file, and the run fails instead of guessing.
+           once, and enough for every key whose entry carries the MD5 of its
+           content. It is also how a key that is not on the mirror is known to
+           be absent, so a first publication costs one listing and one PUT per
+           file, no lookup;
+        2. store.verify(): when the listing holds the key with the size of the
+           local file but carries no MD5, one call proves the stored object (a
+           302 digest of 123pan, a HEAD of COS) without downloading it;
+        3. nothing: a store that cannot prove the object fails instead of
+           guessing.
 
         Args:
             item (UploadItem): The local file
-            entry (_Entry): The entry of the file in the report, so a HEAD and
-                the line after it share the number. None for a lookup outside
-                the report, e.g. the barrier before the plan is known
+            entry (_Entry): The entry of the file in the report, so a VERIFY
+                and the line after it share the number. None for a lookup
+                outside the report, e.g. the barrier before the plan is known
 
         Returns:
-            RemoteState: What the mirror reports and what it proves
+            ObjectInfo: What the mirror reports about the key, with md5 filled
+                when the store proved the stored bytes are the local file; None
+                when the key is absent
 
         Raises:
             IncompleteStore: If the object has the size of the file and the
-                mirror reports no digest that can be compared
+                store cannot prove which of the two is the current one
         """
         info = (await self.snapshot).objects.get(item.relative)
         if info is None:
             # the listing is the whole workspace at the start of the run, and
             # the lock of the channel keeps another writer out of it: a key it
             # does not hold is not on the mirror
-            return RemoteState(info=None, md5='', source=SOURCE_ABSENT)
-        md5 = self._etag_md5(info)
-        # a different size is a decision of its own: the file has to be
-        # written, and a HEAD would answer nothing new
-        if md5 or info.size != item.size:
-            return RemoteState(info=info, md5=md5, source=SOURCE_LIST)
+            return None
+        if info.size != item.size or info.md5:
+            # a different size has to be written anyway, and an entry that
+            # carries the MD5 of the content decides the key on its own
+            return info
         try:
             async with self.remote_limit:
                 # claimed right before the line: the number of a line is its
                 # position in the report, not the position of its key in the
                 # queue, so the report of a concurrent run stays in order
                 number = None if entry is None else entry.claim()
-                self._step('HEAD', item.relative, note='the stored object', number=number)
-                head = await self.store.head(item.relative)
+                self._step('VERIFY', item.relative, note='the stored object', number=number)
+                same = await self.store.verify(item.relative, item.md5, info)
         except ObjectNotFound:
             # the key went away between the listing and the lookup, or the
             # listing named an object the store no longer holds
-            return RemoteState(info=None, md5='', source=SOURCE_ABSENT)
-        md5 = self._etag_md5(head)
-        if md5 or head.size != item.size:
-            return RemoteState(info=head, md5=md5, source=SOURCE_HEAD)
-        raise IncompleteStore(
-            f'{self._where()}: {item.relative} is on the mirror with the size of the local '
-            f'file but no digest that can be compared (etag="{head.etag}"), so the store '
-            f'cannot prove which of the two is the current one'
+            return None
+        if not same:
+            return info
+        return ObjectInfo(
+            size=info.size,
+            last_modified=info.last_modified,
+            md5=item.md5,
+            checksum=info.checksum,
         )
 
     async def _verify(self, info, item, number):
         """
         Check that the object the mirror holds is the local file.
 
-        The evidence, cheapest first, and each kind is a statement about the
-        stored object rather than about the request that wrote it:
-
-        1. the ETag of a single PUT is the MD5 of the content, when the store
-           declares it (etag_md5). Comparing it costs nothing;
-        2. the store reports a digest of the stored object on a HEAD
-           (head_checksum), in the same form its PUT reported it. The value of
-           the PUT and the value of the HEAD are compared, so a key overwritten
-           after the write is caught without downloading the object and without
-           computing the digest here;
-        3. neither: the store cannot show that the write landed.
-
-        The size alone is never accepted: an object of the right length can
-        hold other bytes.
+        An answer that carries the MD5 of the content (the ETag of a single PUT
+        of COS, or the server digest a put() of 123pan reports) is compared
+        directly and costs no request. An answer that carries none is proven by
+        the store: one HEAD of COS compares the CRC64 the PUT reported with the
+        stored object, and one 302 digest of 123pan compares the server MD5
+        with the local one. The size alone is never accepted: an object of the
+        right length can hold other bytes.
 
         Args:
             info (ObjectInfo): What the mirror reports about the written object
             item (UploadItem): The local file
-            number (int): The entry of the progress report, for the HEAD line
+            number (int): The entry of the progress report, for the VERIFY line
 
         Returns:
             bool: True when the object is the local file
 
         Raises:
-            IncompleteStore: If the mirror reports no digest of either kind
-            StoreError: If the HEAD fails
+            IncompleteStore: If the mirror reports nothing the store can prove
+            StoreError: If the verification fails
         """
-        capabilities = self.store.CAPABILITIES
-        if self._etag_md5(info):
-            return info.etag == item.md5
-        if capabilities.head_checksum and info.checksum:
-            async with self.remote_limit:
-                self._step('HEAD', item.relative, note='the checksum of the stored object', number=number)
-                head = await self.store.head(item.relative)
-            if not head.checksum:
-                raise IncompleteStore(
-                    f'{self._where()}: {item.relative} was written but the HEAD of it '
-                    f'reports no checksum, although the store promises one'
-                )
-            return head.checksum == info.checksum
-        raise IncompleteStore(
-            f'{self._where()}: {item.relative} was written but neither its ETag '
-            f'("{info.etag}") nor a HEAD checksum proves it, so the store cannot show '
-            f'that the write landed'
-        )
+        if info.md5:
+            return info.md5 == item.md5
+        async with self.remote_limit:
+            self._step('VERIFY', item.relative, note='the checksum of the stored object', number=number)
+            return await self.store.verify(item.relative, item.md5, info)
 
     async def _put(self, item, kind, entry):
         """
@@ -467,7 +412,7 @@ class ChannelUpload:
         if not await self._verify(info, item, number):
             raise PublishError(
                 f'{self._where()}: {item.relative} was written but the mirror reports '
-                f'size={info.size} etag={info.etag}, expected size={item.size} md5={item.md5}'
+                f'size={info.size} md5={info.md5}, expected size={item.size} md5={item.md5}'
             )
 
     async def _sync(self, relatives, dry_run=False):
@@ -609,7 +554,6 @@ class ChannelUpload:
             IncompleteStore: If the store cannot prove the objects it holds
             PublishError: If a request fails
         """
-        require_capabilities(self.store.CAPABILITIES, self._where())
         # a run takes its own view of the mirror: a second run of the same
         # instance decides on a fresh listing, not on the one before its writes
         cached_property_async_trio_lock.pop(self, 'snapshot')
@@ -743,7 +687,8 @@ class ChannelUpload:
 
         Args:
             listing (ObjectListing): The mirror as it was before the writes
-            state (RemoteState): What the mirror reports about the contract
+            state (ObjectInfo): What the mirror reports about the contract, None
+                when the key is absent
             item (UploadItem): The local contract
             manifest (Manifest): The generation this run publishes
 
@@ -754,8 +699,8 @@ class ChannelUpload:
         Raises:
             StoreError: If the read fails
         """
-        if state.md5 and state.md5 == item.md5:
-            # the ETag of the listing proves the mirror holds this very file, so
+        if state is not None and state.md5 and state.md5 == item.md5:
+            # the MD5 of the listing proves the mirror holds this very file, so
             # its files are the files of this run
             return manifest.files
         if MANIFEST_KEY not in listing.objects:
@@ -770,7 +715,7 @@ class ChannelUpload:
         except ObjectNotFound:
             # the contract went away between the listing and the read
             return None
-        if state.md5 and hashlib.md5(data).hexdigest() != state.md5:
+        if state is not None and state.md5 and hashlib.md5(data).hexdigest() != state.md5:
             # the contract was rewritten after the listing: the two name
             # different generations, and neither is one this run can keep
             logger.debug(

@@ -275,12 +275,12 @@ class TestObjects:
             fs, api, key, data,
             content_type='application/json', cache_control='no-cache')
         assert info.size == len(data)
-        assert info.etag == hashlib.md5(data).hexdigest()
+        assert info.md5 == hashlib.md5(data).hexdigest()
         assert info.checksum
         assert await api.get(key) == data
         head = await api.head(key)
         assert head.size == len(data)
-        assert head.etag == info.etag
+        assert head.md5 == info.md5
         assert head.checksum == info.checksum
         assert abs(head.last_modified - time.time()) < 60
         written = fake_cos.get(key)
@@ -371,7 +371,7 @@ class TestObjects:
             await raw.aclose()
         assert [method for method, _path in seen] == ['PUT', 'HEAD']
         assert info.size == len(data)
-        assert info.etag == hashlib.md5(data).hexdigest()
+        assert info.md5 == hashlib.md5(data).hexdigest()
         assert info.checksum == '42'
 
 

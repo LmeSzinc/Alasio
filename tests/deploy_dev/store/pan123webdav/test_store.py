@@ -22,7 +22,7 @@ import httpcore2  # noqa: F401
 import pytest
 import trio
 
-from alasio.deploy_dev.store import BucketNotFound, Capabilities, ObjectNotFound
+from alasio.deploy_dev.store import BucketNotFound, Capabilities, ObjectInfo, ObjectNotFound
 from alasio.deploy_dev.store.pan123webdav import Pan123WebDavError, Pan123WebDavStore
 from alasio.deploy_dev.store.pan123webdav.api import DEFAULT_CONCURRENCY
 from alasio.logger import logger
@@ -128,8 +128,7 @@ class TestStoreBasics:
     @pytest.mark.trio
     async def test_capabilities(self):
         """The store declares no MD5 ETag, a content checksum and collections."""
-        assert Pan123WebDavStore.CAPABILITIES == Capabilities(
-            etag_md5=False, head_checksum=True, dirs=True)
+        assert Pan123WebDavStore.CAPABILITIES == Capabilities(dirs=True)
         assert Pan123WebDavStore.VERIFY_ATTEMPTS == 3
 
     @pytest.mark.trio
@@ -190,9 +189,11 @@ class TestPutGet:
         data = b'\x00\x01hello world' * 100
         info = await uploader.put(fs, store, 'v1/data.bin', data)
         assert info.size == len(data)
-        assert info.checksum == hashlib.md5(data).hexdigest()
+        assert info.md5 == hashlib.md5(data).hexdigest()
+        assert info.checksum == ''
         # the ETag of 123pan is mtime + size, never the MD5 of the content
-        assert info.etag != info.checksum
+        entry = (await store.api.propfind(full('v1/data.bin'), 0)).entries[0]
+        assert entry.etag != info.md5
         assert abs(info.last_modified - time.time()) < 60
         assert await store.get('v1/data.bin') == data
         assert fake_webdav.file(full('v1/data.bin')).data == data
@@ -253,7 +254,7 @@ class TestPutGet:
         """A zero byte object is a valid object."""
         info = await uploader.put(fs, store, 'v1/empty.bin', b'')
         assert info.size == 0
-        assert info.checksum == hashlib.md5(b'').hexdigest()
+        assert info.md5 == hashlib.md5(b'').hexdigest()
         assert await store.get('v1/empty.bin') == b''
         assert fake_webdav.file(full('v1/empty.bin')).data == b''
 
@@ -264,30 +265,37 @@ class TestPutGet:
         assert len(data) > (1 << 20)
         info = await uploader.put(fs, store, 'v1/large.pack', data)
         assert info.size == len(data)
-        assert info.checksum == hashlib.md5(data).hexdigest()
+        assert info.md5 == hashlib.md5(data).hexdigest()
         assert fake_webdav.file(full('v1/large.pack')).data == data
 
     @pytest.mark.trio
-    async def test_overwrite_same_second_keeps_etag_but_changes_checksum(
+    async def test_overwrite_same_second_keeps_etag_but_changes_md5(
             self, fs, store, uploader, fake_webdav):
-        """The ETag is mtime + size; the digest is what proves the content.
+        """The ETag is mtime + size; the server MD5 is what proves the content.
 
         Two different contents of the same size written in the same second of
         the server keep the same ETag, measured on the real service. The server
         digest of the stored bytes changes, and the store returns that value.
         """
+        async def etag_of(relative):
+            result = await store.api.propfind(full(relative), 0)
+            return result.entries[0].etag
+
         fake_webdav.now = lambda: 1700000000.0
         first = await uploader.put(fs, store, 'v1/data.bin', b'AAAA')
+        first_etag = await etag_of('v1/data.bin')
         second = await uploader.put(fs, store, 'v1/data.bin', b'BBBB')
-        assert first.etag == second.etag
-        assert first.checksum != second.checksum
-        assert second.checksum == hashlib.md5(b'BBBB').hexdigest()
+        second_etag = await etag_of('v1/data.bin')
+        assert first_etag == second_etag
+        assert first.md5 != second.md5
+        assert second.md5 == hashlib.md5(b'BBBB').hexdigest()
         assert await store.get('v1/data.bin') == b'BBBB'
         # another second moves the ETag
         fake_webdav.now = lambda: 1700000001.0
         third = await uploader.put(fs, store, 'v1/data.bin', b'CCCC')
-        assert third.etag != second.etag
-        assert third.checksum == hashlib.md5(b'CCCC').hexdigest()
+        third_etag = await etag_of('v1/data.bin')
+        assert third_etag != second_etag
+        assert third.md5 == hashlib.md5(b'CCCC').hexdigest()
 
     @pytest.mark.trio
     async def test_content_type_and_headers_reach_the_service(
@@ -322,10 +330,10 @@ class TestPutGet:
         """A key without a folder is the layout of the published contract."""
         data = b'{"schema": 1}'
         info = await uploader.put(fs, store, 'manifest.json', data)
-        assert info.checksum == hashlib.md5(data).hexdigest()
+        assert info.md5 == hashlib.md5(data).hexdigest()
         assert await store.get('manifest.json') == data
         assert sorted((await store.list()).objects) == ['manifest.json']
-        assert (await store.head('manifest.json')).size == len(data)
+        assert (await store.list()).objects['manifest.json'].size == len(data)
 
     @pytest.mark.trio
     @pytest.mark.parametrize('relative', [
@@ -368,21 +376,24 @@ class TestVerification:
     """The store composes upload and digest into one verified write."""
 
     @pytest.mark.trio
-    async def test_put_returns_the_server_digest(self, fs, store, uploader, fake_webdav):
-        """The checksum of put() is the digest of the stored bytes, not the local value."""
+    async def test_put_returns_the_server_md5(self, fs, store, uploader, fake_webdav):
+        """The md5 of put() is the digest of the stored bytes, not the local value."""
         data = b'the server digest of this object'
         info = await uploader.put(fs, store, 'v1/data.bin', data)
         expected = hashlib.md5(data).hexdigest()
-        assert info.checksum == expected
+        assert info.md5 == expected
+        assert info.checksum == ''
         assert fake_webdav.file(full('v1/data.bin')).md5 == expected
-        head = await store.head('v1/data.bin')
-        assert head.checksum == expected
+        listed = (await store.list()).objects['v1/data.bin']
+        assert listed.md5 == ''
+        assert await store.verify('v1/data.bin', expected, listed) is True
 
     @pytest.mark.trio
-    async def test_listing_never_carries_a_checksum(self, fs, store, uploader):
-        """PROPFIND has no digest; only head() and put() report one."""
+    async def test_listing_never_carries_a_digest(self, fs, store, uploader):
+        """PROPFIND has no digest; only put() and verify() report one."""
         await uploader.put(fs, store, 'v1/data.bin', b'data')
         listed = (await store.list()).objects['v1/data.bin']
+        assert listed.md5 == ''
         assert listed.checksum == ''
 
     @pytest.mark.trio
@@ -417,7 +428,7 @@ class TestVerification:
         fake_webdav.wrong_digest_checks = 1
         data = b'the bytes that were sent'
         info = await uploader.put(fs, store, 'v1/data.bin', data)
-        assert info.checksum == hashlib.md5(data).hexdigest()
+        assert info.md5 == hashlib.md5(data).hexdigest()
         assert fake_webdav.file(full('v1/data.bin')).data == data
         puts = [request for request in fake_webdav.requests if request[0] == 'PUT']
         assert len(puts) == 2
@@ -457,17 +468,17 @@ class TestVerification:
         assert len(puts) == store.VERIFY_ATTEMPTS
 
     @pytest.mark.trio
-    async def test_digest_request_is_a_range_get_without_following(self, fs, store, uploader, fake_webdav):
-        """The proof is one GET with Range and no redirect followed."""
+    async def test_verify_is_a_range_get_without_following(self, fs, store, uploader, fake_webdav):
+        """The proof is one GET with Range and no redirect followed, without a PROPFIND."""
         await uploader.put(fs, store, 'v1/data.bin', b'data')
+        info = (await store.list()).objects['v1/data.bin']
         start = len(fake_webdav.requests)
-        head = await store.head('v1/data.bin')
-        assert head.checksum == hashlib.md5(b'data').hexdigest()
+        assert await store.verify(
+            'v1/data.bin', hashlib.md5(b'data').hexdigest(), info) is True
         requests = fake_webdav.requests[start:]
-        assert [request[0] for request in requests] == ['PROPFIND', 'GET']
-        assert requests[0][2]['depth'] == '0'
-        assert requests[1][2]['range'] == 'bytes=0-0'
-        assert requests[1][2]['authorization'].startswith('Basic ')
+        assert [request[0] for request in requests] == ['GET']
+        assert requests[0][2]['range'] == 'bytes=0-0'
+        assert requests[0][2]['authorization'].startswith('Basic ')
         # the CDN address is never requested by the proof itself
         assert not any('/123-443/' in request[1] for request in requests)
 
@@ -478,9 +489,10 @@ class TestVerification:
         fake_webdav.direct_get = 'digest_header'
         data = b'direct digest'
         info = await uploader.put(fs, store, 'v1/data.bin', data)
-        assert info.checksum == hashlib.md5(data).hexdigest()
-        head = await store.head('v1/data.bin')
-        assert head.checksum == info.checksum
+        assert info.md5 == hashlib.md5(data).hexdigest()
+        listed = (await store.list()).objects['v1/data.bin']
+        assert await store.verify(
+            'v1/data.bin', hashlib.md5(data).hexdigest(), listed) is True
         # no request went to the CDN
         assert not any('/123-443/' in request[1] for request in fake_webdav.requests)
 
@@ -495,8 +507,9 @@ class TestVerification:
             await uploader.put(fs, store, 'v1/data.bin', data)
         # the PUT landed before the proof failed
         assert fake_webdav.file(full('v1/data.bin')).data == data
+        listed = ObjectInfo(size=len(data), last_modified=0.0)
         with pytest.raises(IncompleteStore, match='no content digest header'):
-            await store.head('v1/data.bin')
+            await store.verify('v1/data.bin', hashlib.md5(data).hexdigest(), listed)
 
     @pytest.mark.trio
     async def test_a_redirect_without_a_md5_in_location_is_an_error(
@@ -528,7 +541,7 @@ class TestList:
         for relative, data in contents.items():
             info = listing.objects[relative]
             assert info.size == len(data)
-            assert info.etag
+            assert info.md5 == ''
             assert info.checksum == ''
             assert info.last_modified == 1700000000.0
         # the clock of the cleaner comes from the Date header of the server
@@ -604,33 +617,60 @@ class TestList:
         assert [request[1] for request in fake_webdav.requests] == [f'{BASE_PATH}/{PREFIX}/']
 
 
-class TestHead:
-    """The state of one key."""
+class TestVerify:
+    """Proving the stored bytes of one key against a local MD5."""
 
     @pytest.mark.trio
-    async def test_head_reports_size_etag_time_and_checksum(self, fs, store, uploader, fake_webdav):
-        """Size, ETag, mtime and the server MD5 of one object."""
-        data = b'head me'
+    async def test_put_reports_size_time_and_server_md5(self, fs, store, uploader, fake_webdav):
+        """The answer of put() carries the server MD5, and the listing carries none."""
+        data = b'verify me'
         written = await uploader.put(fs, store, 'v1/data.bin', data)
-        head = await store.head('v1/data.bin')
-        assert head.size == len(data)
-        assert head.etag == written.etag
-        assert head.last_modified == written.last_modified
-        assert head.checksum == hashlib.md5(data).hexdigest()
+        assert written.size == len(data)
+        assert written.md5 == hashlib.md5(data).hexdigest()
+        assert written.checksum == ''
+        assert abs(written.last_modified - time.time()) < 60
+        listed = (await store.list()).objects['v1/data.bin']
+        assert listed.size == len(data)
+        assert listed.last_modified == written.last_modified
+        assert listed.md5 == ''
         assert fake_webdav.file(full('v1/data.bin')).content_type == 'application/octet-stream'
+        assert await store.verify('v1/data.bin', written.md5, listed) is True
 
     @pytest.mark.trio
-    async def test_head_missing(self, store):
+    async def test_verify_reports_another_content(self, fs, store, uploader):
+        """A server MD5 that differs from the local one is a proven difference."""
+        await uploader.put(fs, store, 'v1/data.bin', b'first')
+        listed = (await store.list()).objects['v1/data.bin']
+        assert await store.verify(
+            'v1/data.bin', hashlib.md5(b'second').hexdigest(), listed) is False
+
+    @pytest.mark.trio
+    async def test_verify_uses_a_reported_md5_without_a_request(self, store, fake_webdav):
+        """An answer that already carries the md5 is compared without a request."""
+        data = b'known bytes'
+        md5 = hashlib.md5(data).hexdigest()
+        info = ObjectInfo(size=len(data), last_modified=0.0, md5=md5)
+        assert await store.verify('v1/data.bin', md5, info) is True
+        assert await store.verify('v1/data.bin', hashlib.md5(b'other').hexdigest(), info) is False
+        assert fake_webdav.requests == []
+
+    @pytest.mark.trio
+    async def test_verify_missing(self, store):
         """A missing object raises ObjectNotFound."""
         with pytest.raises(ObjectNotFound):
-            await store.head('v1/missing.bin')
+            await store.verify(
+                'v1/missing.bin', hashlib.md5(b'').hexdigest(),
+                ObjectInfo(size=0, last_modified=0.0))
 
     @pytest.mark.trio
-    async def test_head_of_a_collection_is_an_error(self, fake_webdav, store):
-        """PROPFIND Depth 0 tells a collection from a file and refuses the collection."""
+    async def test_verify_of_a_collection_is_an_error(self, fake_webdav, store):
+        """A collection is not an object: the GET used for the digest answers 405."""
         fake_webdav.ensure_dirs(full('v1'))
-        with pytest.raises(Pan123WebDavError, match='is a collection'):
-            await store.head('v1')
+        with pytest.raises(Pan123WebDavError) as caught:
+            await store.verify(
+                'v1', hashlib.md5(b'').hexdigest(),
+                ObjectInfo(size=0, last_modified=0.0))
+        assert caught.value.status == 405
 
 
 class TestGet:

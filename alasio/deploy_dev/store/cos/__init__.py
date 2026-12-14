@@ -25,8 +25,8 @@ from alasio.deploy_dev.store.cos.api import CosApi, CosEntry, CosError, CosListi
 from alasio.deploy_dev.store.cos.sign import CosSigner, canonical_string
 from alasio.deploy_dev.store.cos.store import CosStore
 from alasio.deploy_dev.store.cos.utils import (
-    CRC64_HEADER, DEFAULT_CONTENT_TYPE, MAX_PUT_SIZE, PAGE_SIZE, encode_key, normalize_etag, normalize_prefix,
-    parse_endpoint, parse_http_date, parse_iso8601, strip_namespaces, validate_relative
+    CRC64_HEADER, DEFAULT_CONTENT_TYPE, MAX_PUT_SIZE, PAGE_SIZE, encode_key, md5_from_etag, normalize_etag,
+    normalize_prefix, parse_endpoint, parse_http_date, parse_iso8601, strip_namespaces, validate_relative
 )
 
 __all__ = [
@@ -42,6 +42,7 @@ __all__ = [
     'PAGE_SIZE',
     'canonical_string',
     'encode_key',
+    'md5_from_etag',
     'normalize_etag',
     'normalize_prefix',
     'parse_endpoint',

@@ -44,7 +44,7 @@ from alasio.deploy_dev.store._base import ObjectInfo, StoreError
 from alasio.deploy_dev.store.cos.sign import CosSigner
 from alasio.deploy_dev.store.cos.utils import (
     CONNECT_TIMEOUT, CRC64_HEADER, DEFAULT_CONTENT_TYPE, MAX_PUT_SIZE, PAGE_SIZE, PUT_TIMEOUT, READ_TIMEOUT, encode_key,
-    normalize_etag, parse_endpoint, parse_http_date, parse_iso8601, strip_namespaces, validate_relative
+    md5_from_etag, normalize_etag, parse_endpoint, parse_http_date, parse_iso8601, strip_namespaces, validate_relative
 )
 from alasio.ext.path.atomic_trio import AtomicFile
 from alasio.logger.utils import stringify_event
@@ -251,17 +251,17 @@ class CosApi:
         """
         Read the metadata of one object with a single HEAD.
 
-        The verification of a write reads it: the CRC64 of the stored object is
-        compared with the one the PUT answered, so the flow proves the object a
-        reader sees is the one that was written without downloading it (see
-        ChannelUpload._verify). The state of a whole workspace is one listing
-        (see list()), this is the one object request.
+        The store reads it to prove a written object whose ETag is not an MD5:
+        the CRC64 of the stored object is compared with the one the PUT
+        answered, so a reader sees the object that was written without
+        downloading it. The state of a whole workspace is one listing (see
+        list()), this is the one object request.
 
         Args:
             key (str): Key of the object relative to the bucket root
 
         Returns:
-            ObjectInfo: Size, ETag, Last-Modified and the CRC64 of the object
+            ObjectInfo: Size, MD5, Last-Modified and the CRC64 of the object
 
         Raises:
             ValueError: If the key is not a plain relative path
@@ -709,7 +709,7 @@ class CosApi:
             key (str): Key of the object, for the message of a broken answer
 
         Returns:
-            ObjectInfo: Size, ETag, LastModified and checksum of the object
+            ObjectInfo: Size, MD5, LastModified and checksum of the object
 
         Raises:
             CosError: If the answer carries no size or no ETag
@@ -737,8 +737,8 @@ class CosApi:
             last_modified = parse_http_date(response.headers.get('Date'))
         return ObjectInfo(
             size=size_value,
-            etag=etag,
             last_modified=last_modified if last_modified is not None else time.time(),
+            md5=md5_from_etag(etag),
             checksum=response.headers.get(CRC64_HEADER, ''),
         )
 
@@ -763,7 +763,7 @@ class CosApi:
             size (int): Size of the file that was sent
 
         Returns:
-            ObjectInfo: Size, ETag, LastModified and the CRC64 of the object
+            ObjectInfo: Size, MD5, LastModified and the CRC64 of the object
 
         Raises:
             CosError: If the answer carries no ETag and the HEAD fails
@@ -774,7 +774,7 @@ class CosApi:
         last_modified = parse_http_date(response.headers.get('Date'))
         return ObjectInfo(
             size=size,
-            etag=etag,
             last_modified=last_modified if last_modified is not None else time.time(),
+            md5=md5_from_etag(etag),
             checksum=response.headers.get(CRC64_HEADER, ''),
         )

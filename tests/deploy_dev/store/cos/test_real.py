@@ -237,7 +237,7 @@ class TestCosClientReal:
         data = b'hello real cos ' * 128
         info = await put(probe, make_file, 'v1/data.bin', data)
         assert info.size == len(data)
-        assert info.etag == hashlib.md5(data).hexdigest()
+        assert info.md5 == hashlib.md5(data).hexdigest()
         assert await probe.get('v1/data.bin') == data
 
     @pytest.mark.trio
@@ -266,7 +266,7 @@ class TestCosClientReal:
         """A key written twice holds the second content."""
         first = await put(probe, make_file, 'v1/data.bin', b'first')
         second = await put(probe, make_file, 'v1/data.bin', b'second')
-        assert first.etag != second.etag
+        assert first.md5 != second.md5
         assert await probe.get('v1/data.bin') == b'second'
 
     @pytest.mark.trio
@@ -274,11 +274,11 @@ class TestCosClientReal:
         """HEAD and a listing agree on the size and the ETag."""
         data = b'head and listing'
         written = await put(probe, make_file, 'v1/data.bin', data)
-        head = await probe.head('v1/data.bin')
+        head = await probe.api.head('v1/data.bin')
         listing = await probe.list()
         listed = listing.objects['v1/data.bin']
         assert head.size == listed.size == len(data)
-        assert head.etag == listed.etag == written.etag
+        assert head.md5 == listed.md5 == written.md5
         assert sorted(listing.objects) == ['v1/data.bin']
 
     @pytest.mark.trio
@@ -305,10 +305,10 @@ class TestCosClientReal:
         assert len(data) > (1 << 20)
         info = await put(probe, make_file, 'v1/large.pack', data)
         assert info.size == len(data)
-        assert info.etag == hashlib.md5(data).hexdigest()
-        head = await probe.head('v1/large.pack')
+        assert info.md5 == hashlib.md5(data).hexdigest()
+        head = await probe.api.head('v1/large.pack')
         assert head.size == len(data)
-        assert head.etag == info.etag
+        assert head.md5 == info.md5
 
     @pytest.mark.trio
     async def test_key_at_the_workspace_root(self, probe, make_file):
@@ -322,10 +322,10 @@ class TestCosClientReal:
         """
         data = b'{"schema": 1}'
         info = await put(probe, make_file, 'manifest.json', data)
-        assert info.etag == hashlib.md5(data).hexdigest()
+        assert info.md5 == hashlib.md5(data).hexdigest()
         assert await probe.get('manifest.json') == data
         assert sorted((await probe.list()).objects) == ['manifest.json']
-        assert (await probe.head('manifest.json')).size == len(data)
+        assert (await probe.api.head('manifest.json')).size == len(data)
 
     @pytest.mark.trio
     @pytest.mark.parametrize('segment', [
@@ -484,8 +484,8 @@ class TestCosCapabilitiesReal:
         data = b'the etag of this object is its md5'
         info = await put(probe, make_file, 'v1/data.bin', data)
         expected = hashlib.md5(data).hexdigest()
-        assert info.etag == expected
-        assert (await probe.list()).objects['v1/data.bin'].etag == expected
+        assert info.md5 == expected
+        assert (await probe.list()).objects['v1/data.bin'].md5 == expected
 
     @pytest.mark.trio
     async def test_the_checksum_of_the_stored_object_is_reported(self, probe, make_file):
@@ -504,8 +504,8 @@ class TestCosCapabilitiesReal:
         data = b'the checksum of this object is what a head repeats'
         info = await put(probe, make_file, 'v1/data.bin', data)
         assert info.checksum.isdigit()
-        assert info.checksum != str(int(info.etag, 16))
-        head = await probe.head('v1/data.bin')
+        assert info.checksum != str(int(info.md5, 16))
+        head = await probe.api.head('v1/data.bin')
         assert head.checksum == info.checksum
         # another content is another checksum
         other = await put(probe, make_file, 'v1/other.bin', data + b'!')
@@ -546,7 +546,7 @@ class TestCosCapabilitiesReal:
         listing = await probe.list()
         info = listing.objects['v1/data.bin']
         assert info.size == len(data)
-        assert info.etag == hashlib.md5(data).hexdigest()
+        assert info.md5 == hashlib.md5(data).hexdigest()
         assert before - 60 <= info.last_modified <= time.time() + 60
         # the clock of the cleaner comes from the server, not from this machine
         assert abs(listing.server_date - time.time()) < 300
@@ -663,9 +663,9 @@ class TestCosCapabilitiesReal:
         first = await put(probe, make_file, 'v1/data.bin', data)
         await trio.sleep(1.2)
         second = await put(probe, make_file, 'v1/data.bin', data)
-        assert second.etag == first.etag
+        assert second.md5 == first.md5
         assert second.last_modified > first.last_modified
-        head = await probe.head('v1/data.bin')
+        head = await probe.api.head('v1/data.bin')
         listed = (await probe.list()).objects['v1/data.bin']
         # HEAD and the listing report the moment of the write, and they agree
         assert head.last_modified == listed.last_modified

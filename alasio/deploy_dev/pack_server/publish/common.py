@@ -7,8 +7,6 @@ the stores' users, and it depends on the layout of a workspace and the standard
 library, not on a protocol.
 """
 
-import re
-
 try:
     BaseExceptionGroup
 except NameError:  # python 3.8 / 3.9
@@ -26,10 +24,6 @@ MANIFEST_KEY = MANIFEST_FILE
 # rather than of the config: past it the queue only moves into the connection
 # pool, and the uplink of the publishing machine is the real limit
 MAX_CONCURRENCY = 8
-
-# the shape of an MD5 in a hex string: the ETag of a single PUT is one, and a
-# store that declares etag_md5 can be trusted only while its ETag has the shape
-MD5_HEX = re.compile(r'^[0-9a-f]{32}$')
 
 # the content types of the files a workspace holds, by suffix. A pack, a wheel
 # and an archive are served to a program; the html is a page a browser renders
@@ -129,33 +123,6 @@ def ancestor_folders(relative):
     """
     parts = relative.split('/')
     return ['/'.join(parts[:index]) for index in range(len(parts) - 1, 0, -1)]
-
-
-def require_capabilities(capabilities, where=''):
-    """
-    Refuse a store that cannot prove what it holds or what it was sent.
-
-    The flow compares the MD5 of a local file with the digest the mirror reports
-    for the same key: that is how a file is skipped and how a write is checked.
-    A store whose ETag is not the MD5 of the content reports no digest the flow
-    can compare, so every file would be written on every run and no run could
-    tell a stored object from the local one. Such a store is refused before the
-    first request instead of being published half way.
-
-    Args:
-        capabilities (Capabilities): What the store promises
-        where (str): The pair the refusal is about, for the message. Defaults
-            to ''
-
-    Raises:
-        IncompleteStore: If the store promises no MD5 shaped ETag
-    """
-    if capabilities.etag_md5:
-        return
-    raise IncompleteStore(
-        f'{where}: the store promises no MD5 ETag, so neither a stored object nor a '
-        f'written one can be proven without reading it back'
-    )
 
 
 def first_failure(group):

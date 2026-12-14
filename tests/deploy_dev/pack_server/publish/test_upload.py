@@ -18,13 +18,12 @@ from alasio.base.pretty import pretty_size
 from alasio.deploy_dev.pack_server.model import ConfigError, PackRepoConfig
 from alasio.deploy_dev.pack_server.progress import SIZE_COLUMN
 from alasio.deploy_dev.pack_server.publish.channel import (
-    COMPARE_SAME, COMPARE_UPLOAD, SOURCE_ABSENT, SOURCE_HEAD, SOURCE_LIST, STATUS_DRY_RUN, STATUS_FAILED, STATUS_OK,
-    STATUS_SKIPPED, ChannelUpload, RemoteState, compare
+    COMPARE_SAME, COMPARE_UPLOAD, STATUS_DRY_RUN, STATUS_FAILED, STATUS_OK, STATUS_SKIPPED, ChannelUpload, compare
 )
 from alasio.deploy_dev.pack_server.publish.common import MANIFEST_KEY, IncompleteStore, PublishError, PublishRunError
 from alasio.deploy_dev.pack_server.publish.local import LocalGeneration, UploadItem
 from alasio.deploy_dev.pack_server.publish.upload import UploadRun
-from alasio.deploy_dev.store import Capabilities, ObjectInfo, ObjectListing
+from alasio.deploy_dev.store import ObjectInfo, ObjectListing, ObjectNotFound
 from alasio.ext.path import PathStr
 from alasio.logger import logger
 from alasio.testing.filesystem import fs  # noqa: F401
@@ -38,13 +37,6 @@ from tests.deploy_dev.pack_server.publish.conftest import (
 pytestmark = [
     pytest.mark.parallel,
 ]
-
-# the capabilities of the store of the tests: a single PUT writes an object
-# whose ETag is the MD5 of its content
-ETAG_MD5 = Capabilities(etag_md5=True)
-# the capabilities of a mirror whose ETag says nothing about the content, e.g. a
-# COS bucket with a KMS key, or a WebDAV server
-OPAQUE = Capabilities(etag_md5=False)
 
 PREFIX = f'{REMOTE_PREFIX}/{CHANNEL}/'
 
@@ -64,51 +56,18 @@ def item(relative, data, md5=None):
     )
 
 
-def info(data, etag=None):
+def info(data, md5=None):
     """
     What a mirror reports about an object.
 
     Returns:
-        ObjectInfo: The info, its etag the md5 of the data by default
+        ObjectInfo: The info, its md5 the md5 of the data by default
     """
     return ObjectInfo(
         size=len(data),
-        etag=etag if etag is not None else hashlib.md5(data).hexdigest(),
         last_modified=0.0,
+        md5=md5 if md5 is not None else hashlib.md5(data).hexdigest(),
     )
-
-
-class OpaqueStore:
-    """
-    A store that reports a capability the test chooses.
-
-    A COS bucket configured with a KMS key, or any WebDAV server: the ETag of an
-    object says nothing about its content, and the flow has to refuse the store
-    or ask for another kind of proof instead of comparing sizes.
-    """
-
-    CAPABILITIES = OPAQUE
-
-    def __init__(self, inner, capabilities=None):
-        """
-        Args:
-            inner (ObjectStore): The store that actually talks to the service
-            capabilities (Capabilities): What the store promises, OPAQUE by
-                default
-        """
-        self.inner = inner
-        if capabilities is not None:
-            self.CAPABILITIES = capabilities
-
-    def __getattr__(self, name):
-        """
-        Args:
-            name (str): Attribute of the wrapped store
-
-        Returns:
-            The attribute of the wrapped store
-        """
-        return getattr(self.inner, name)
 
 
 def make_upload(generation, store, remote_name='cos-main', concurrency=1, local=None,
@@ -171,37 +130,37 @@ def requests_of(service):
 
 class TestCompare:
     """The one rule that decides whether a file is uploaded."""
+
     def test_a_key_that_is_not_on_the_mirror_is_written(self):
         """An absent key has nothing to compare, so the file is written."""
-        assert compare(item('a.pack', b'x'), RemoteState()) == COMPARE_UPLOAD
+        assert compare(item('a.pack', b'x'), None) == COMPARE_UPLOAD
 
     def test_a_different_size_is_written(self):
         """A different size is a different content, whatever the digest says."""
         data = b'xx'
-        state = RemoteState(info=ObjectInfo(size=3, etag='e', last_modified=0.0), md5='e')
-        assert compare(item('a.pack', data), state) == COMPARE_UPLOAD
+        remote = ObjectInfo(size=3, last_modified=0.0, md5=hashlib.md5(data).hexdigest())
+        assert compare(item('a.pack', data), remote) == COMPARE_UPLOAD
 
     def test_the_same_digest_is_skipped(self):
         """A digest that equals the MD5 of the file proves it."""
         data = b'content'
-        state = RemoteState(info=info(data), md5=hashlib.md5(data).hexdigest())
-        assert compare(item('a.pack', data), state) == COMPARE_SAME
+        assert compare(item('a.pack', data), info(data)) == COMPARE_SAME
 
     def test_another_digest_is_written(self):
         """A digest that differs means the file has to be written again."""
         data = b'content'
-        state = RemoteState(info=info(data), md5=hashlib.md5(b'other').hexdigest())
-        assert compare(item('a.pack', data), state) == COMPARE_UPLOAD
+        remote = info(data, md5=hashlib.md5(b'other').hexdigest())
+        assert compare(item('a.pack', data), remote) == COMPARE_UPLOAD
 
     def test_a_size_without_a_digest_decides_nothing(self):
         """A same size with no digest is not a match: the file is written."""
         data = b'content'
-        state = RemoteState(info=info(data), md5='')
-        assert compare(item('a.pack', data), state) == COMPARE_UPLOAD
+        remote = info(data, md5='')
+        assert compare(item('a.pack', data), remote) == COMPARE_UPLOAD
 
 
 class TestResolve:
-    """The evidence ladder: the listing, then a HEAD, then a refusal."""
+    """The evidence ladder: the listing, then store.verify(), then a refusal."""
 
     def listing(self, monkeypatch, store, objects):
         """Fix the listing of the run, and count the requests it costs."""
@@ -213,7 +172,7 @@ class TestResolve:
     @pytest.mark.trio
     async def test_a_key_of_the_listing_costs_no_request(self, workspace, credentials_env,
                                                           monkeypatch):
-        """An MD5 shaped ETag of the listing decides the file on its own."""
+        """An MD5 of the listing decides the file on its own."""
         relative = 'wheel/msgspec/0.22.0/msgspec-0.22.0-py3-none-any.whl'
         data = workspace.files[relative]
         store = make_store(make_remote(), CHANNEL, credentials_env)
@@ -223,17 +182,12 @@ class TestResolve:
             state = await upload._resolve(item(relative, data))
         finally:
             await store.aclose()
-        assert (state.source, state.md5) == (SOURCE_LIST, hashlib.md5(data).hexdigest())
+        assert state.md5 == hashlib.md5(data).hexdigest()
         assert requests_of(credentials_env) == []
 
     @pytest.mark.trio
     async def test_a_missing_key_costs_no_request(self, workspace, credentials_env, monkeypatch):
-        """The listing is the workspace, so a key it does not hold is written.
-
-        A first publication costs one listing and one PUT per file: a HEAD for
-        every file that is not on the mirror yet would double the requests of
-        the run that needs them least.
-        """
+        """The listing is the workspace, so a key it does not hold is written."""
         data = b'wheel bytes'
         store = make_store(make_remote(), CHANNEL, credentials_env)
         upload = make_upload(workspace, store)
@@ -242,7 +196,7 @@ class TestResolve:
             state = await upload._resolve(item('wheel/a.whl', data))
         finally:
             await store.aclose()
-        assert (state.source, state.info, state.md5) == (SOURCE_ABSENT, None, '')
+        assert state is None
         assert compare(item('wheel/a.whl', data), state) == COMPARE_UPLOAD
         assert requests_of(credentials_env) == []
 
@@ -255,68 +209,100 @@ class TestResolve:
         store = make_store(make_remote(), CHANNEL, credentials_env)
         upload = make_upload(workspace, store)
         self.listing(monkeypatch, store, {
-            relative: ObjectInfo(size=1, etag='opaque', last_modified=0.0)})
+            relative: ObjectInfo(size=1, last_modified=0.0)})
         try:
             state = await upload._resolve(item(relative, data))
         finally:
             await store.aclose()
-        assert (state.source, state.md5) == (SOURCE_LIST, '')
+        assert state.md5 == ''
         assert compare(item(relative, data), state) == COMPARE_UPLOAD
         assert requests_of(credentials_env) == []
 
     @pytest.mark.trio
-    async def test_a_key_the_listing_cannot_prove_is_asked_for(self, workspace,
-                                                               credentials_env, monkeypatch):
-        """A listing without a digest is followed by a HEAD of that one key."""
+    async def test_a_key_the_listing_cannot_prove_is_verified_by_the_store(
+            self, workspace, credentials_env, monkeypatch):
+        """A listing without an MD5 is proven by the store, with no HEAD of its own."""
         relative = 'wheel/msgspec/0.22.0/msgspec-0.22.0-py3-none-any.whl'
         data = workspace.files[relative]
+        expected = hashlib.md5(data).hexdigest()
         store = make_store(make_remote(), CHANNEL, credentials_env)
-        await make_upload(workspace, store).run()
         upload = make_upload(workspace, store)
-        self.listing(monkeypatch, store, {
-            relative: ObjectInfo(size=len(data), etag='opaque', last_modified=0.0)})
-        before = len(credentials_env.requests)
+        listed = ObjectInfo(size=len(data), last_modified=0.0)
+        self.listing(monkeypatch, store, {relative: listed})
+        calls = []
+
+        async def verify(key, md5, info):
+            calls.append((key, md5, info))
+            return True
+
+        monkeypatch.setattr(store, 'verify', verify)
         try:
             state = await upload._resolve(item(relative, data))
         finally:
             await store.aclose()
-        assert (state.source, state.md5) == (SOURCE_HEAD, hashlib.md5(data).hexdigest())
-        assert [method for method, _key in requests_of(credentials_env)[before:]] == ['HEAD']
+        assert calls == [(relative, expected, listed)]
+        assert state.md5 == expected
+        assert compare(item(relative, data), state) == COMPARE_SAME
+
+    @pytest.mark.trio
+    async def test_a_key_the_store_proves_different_is_written(
+            self, workspace, credentials_env, monkeypatch):
+        """A false answer of verify() is a stored object that differs."""
+        relative = 'wheel/msgspec/0.22.0/msgspec-0.22.0-py3-none-any.whl'
+        data = workspace.files[relative]
+        store = make_store(make_remote(), CHANNEL, credentials_env)
+        upload = make_upload(workspace, store)
+        self.listing(monkeypatch, store, {
+            relative: ObjectInfo(size=len(data), last_modified=0.0)})
+
+        async def verify(key, md5, info):
+            return False
+
+        monkeypatch.setattr(store, 'verify', verify)
+        try:
+            state = await upload._resolve(item(relative, data))
+        finally:
+            await store.aclose()
+        assert state.md5 == ''
+        assert compare(item(relative, data), state) == COMPARE_UPLOAD
 
     @pytest.mark.trio
     async def test_a_key_that_vanished_after_the_listing_is_written(
             self, workspace, credentials_env, monkeypatch):
-        """A HEAD that answers 404 is an absent key, not a failure."""
+        """A verify() that answers 404 is an absent key, not a failure."""
         data = b'wheel bytes'
         relative = 'wheel/a.whl'
         store = make_store(make_remote(), CHANNEL, credentials_env)
         upload = make_upload(workspace, store)
         self.listing(monkeypatch, store, {
-            relative: ObjectInfo(size=len(data), etag='opaque', last_modified=0.0)})
+            relative: ObjectInfo(size=len(data), last_modified=0.0)})
+
+        async def verify(key, md5, info):
+            raise ObjectNotFound('gone')
+
+        monkeypatch.setattr(store, 'verify', verify)
         try:
             state = await upload._resolve(item(relative, data))
         finally:
             await store.aclose()
-        assert state.source == SOURCE_ABSENT
+        assert state is None
         assert compare(item(relative, data), state) == COMPARE_UPLOAD
 
     @pytest.mark.trio
-    async def test_a_mirror_that_cannot_prove_the_key_is_refused(self, workspace,
-                                                                 credentials_env, monkeypatch):
-        """Same size and no digest, twice: the store cannot prove the object."""
+    async def test_a_mirror_that_cannot_prove_the_key_is_refused(
+            self, workspace, credentials_env, monkeypatch):
+        """Same size and no digest at all: the store cannot prove the object."""
         relative = 'wheel/msgspec/0.22.0/msgspec-0.22.0-py3-none-any.whl'
         data = workspace.files[relative]
-        inner = make_store(make_remote(), CHANNEL, credentials_env)
-        await make_upload(workspace, inner).run()
-        store = OpaqueStore(inner)
+        store = make_store(make_remote(), CHANNEL, credentials_env)
         upload = make_upload(workspace, store)
-        self.listing(monkeypatch, inner, {
-            relative: ObjectInfo(size=len(data), etag='opaque', last_modified=0.0)})
+        self.listing(monkeypatch, store, {
+            relative: ObjectInfo(size=len(data), last_modified=0.0)})
         try:
             with pytest.raises(IncompleteStore) as caught:
                 await upload._resolve(item(relative, data))
         finally:
-            await inner.aclose()
+            await store.aclose()
         assert relative in str(caught.value)
 
 
@@ -342,51 +328,30 @@ class TestGrace:
 
 
 class TestCapabilities:
-    """A store that cannot prove an object is refused, not published to."""
-
-    @pytest.mark.trio
-    async def test_a_store_without_an_md5_etag_is_refused_before_any_request(
-            self, workspace, credentials_env):
-        """No comparable digest at all: the pair fails and nothing is sent."""
-        inner = make_store(make_remote(), CHANNEL, credentials_env)
-        store = OpaqueStore(inner, Capabilities(etag_md5=False))
-        try:
-            with pytest.raises(IncompleteStore, match='no MD5 ETag'):
-                await make_upload(workspace, store).run()
-        finally:
-            await inner.aclose()
-        assert credentials_env.requests == []
-        assert keys_of(credentials_env) == []
+    """A store that cannot prove an object is refused at the object, not guessed."""
 
     @pytest.mark.trio
     async def test_an_object_of_an_unknown_digest_is_refused(self, workspace, credentials_env,
                                                              monkeypatch):
-        """A mirror that reports an opaque ETag cannot prove a stored object.
+        """A mirror that cannot prove a stored object fails the run.
 
-        The store declares an MD5 ETag, so the run starts; the listing and the
-        HEAD of an existing key both answer an ETag that is no MD5, and the run
-        fails at the first file instead of sending it again on every run.
+        The listing reports the size of the local file and no MD5, and the
+        store cannot prove the object: the run fails at the first file instead
+        of sending it again on every run.
         """
         inner = make_store(make_remote(), CHANNEL, credentials_env)
         await make_upload(workspace, inner).run()
         original_list = inner.list
-        original_head = inner.head
 
         async def list_objects():
             listing = await original_list()
             objects = {
-                key: ObjectInfo(size=info.size, etag='opaque', last_modified=info.last_modified)
+                key: ObjectInfo(size=info.size, last_modified=info.last_modified)
                 for key, info in listing.objects.items()
             }
             return ObjectListing(objects=objects, server_date=listing.server_date)
 
-        async def head(relative):
-            found = await original_head(relative)
-            return ObjectInfo(
-                size=found.size, etag='opaque', last_modified=found.last_modified)
-
         monkeypatch.setattr(inner, 'list', list_objects)
-        monkeypatch.setattr(inner, 'head', head)
         try:
             with pytest.raises(IncompleteStore):
                 await make_upload(workspace, inner).run()
@@ -394,15 +359,13 @@ class TestCapabilities:
             await inner.aclose()
 
     @pytest.mark.trio
-    async def test_a_write_is_proven_by_the_head_checksum_when_the_etag_is_not_a_digest(
+    async def test_a_write_is_proven_by_a_head_checksum_when_the_etag_is_not_a_digest(
             self, workspace, credentials_env, monkeypatch):
         """A store whose ETag stops being an MD5 has a second kind of proof.
 
-        The store declares that the ETag of a single PUT is the MD5 of the
-        content and that a HEAD reports the checksum of the stored object. The
-        answer of the PUT carries an ETag that is no MD5 (a bucket switched to
-        a KMS key), so the run reads one HEAD per written object and compares
-        the value with the one the PUT reported — no object is downloaded.
+        The answer of the PUT carries no MD5 and the CRC64 of the stored
+        object; the store reads one HEAD per written object and compares the
+        value with the one the PUT reported — no object is downloaded.
         """
         inner = make_store(make_remote(), CHANNEL, credentials_env)
         original = inner.put
@@ -410,29 +373,18 @@ class TestCapabilities:
         async def put(relative, file, size, md5, **kwargs):
             found = await original(relative, file, size, md5, **kwargs)
             return ObjectInfo(
-                size=found.size, etag='a1b2c3-1', last_modified=found.last_modified,
+                size=found.size, last_modified=found.last_modified,
                 checksum=found.checksum)
 
         monkeypatch.setattr(inner, 'put', put)
-        store = OpaqueStore(inner, Capabilities(etag_md5=True, head_checksum=True))
-        heads = []
-        gets = []
-        original_head = inner.head
-
-        async def head(relative):
-            heads.append(relative)
-            return await original_head(relative)
-
-        monkeypatch.setattr(inner, 'head', head)
-        monkeypatch.setattr(store, 'get', lambda relative: gets.append(relative))
         try:
-            result = await make_upload(workspace, store).run()
+            result = await make_upload(workspace, inner).run()
         finally:
             await inner.aclose()
         assert result.status == STATUS_OK
+        requests = requests_of(credentials_env)
         # one HEAD per written object, the barrier and the contract included
-        assert len(heads) == result.uploaded
-        assert gets == []
+        assert len([key for method, key in requests if method == 'HEAD']) == result.uploaded
         assert data_of(credentials_env, 'wheel/msgspec/0.22.0/msgspec-0.22.0-py3-none-any.whl') == (
             b'wheel bytes')
 
@@ -446,19 +398,17 @@ class TestCapabilities:
         async def put(relative, file, size, md5, **kwargs):
             found = await original(relative, file, size, md5, **kwargs)
             return ObjectInfo(
-                size=found.size, etag='a1b2c3-1', last_modified=found.last_modified,
+                size=found.size, last_modified=found.last_modified,
                 checksum=found.checksum)
 
+        async def head(key):
+            return ObjectInfo(size=1, last_modified=0.0, checksum='0000')
+
         monkeypatch.setattr(inner, 'put', put)
-        store = OpaqueStore(inner, Capabilities(etag_md5=True, head_checksum=True))
-
-        async def head(relative):
-            return ObjectInfo(size=1, etag='a1b2c3-1', last_modified=0.0, checksum='0000')
-
-        monkeypatch.setattr(inner, 'head', head)
+        monkeypatch.setattr(inner.api, 'head', head)
         try:
             with pytest.raises(PublishError, match='was written but the mirror reports'):
-                await make_upload(workspace, store).run()
+                await make_upload(workspace, inner).run()
         finally:
             await inner.aclose()
 
@@ -1402,7 +1352,7 @@ class TestVerify:
     """A write that does not land as it was sent is a failure, not a warning."""
 
     @pytest.mark.trio
-    async def test_a_wrong_etag_fails_the_run(self, workspace, credentials_env, monkeypatch):
+    async def test_a_wrong_md5_fails_the_run(self, workspace, credentials_env, monkeypatch):
         """The mirror reports an object that is not the bytes that were sent."""
         remote = make_remote()
         store = make_store(remote, CHANNEL, credentials_env)
@@ -1410,7 +1360,7 @@ class TestVerify:
 
         async def lying_put(relative, file, size, md5, **kwargs):
             await original(relative, file, size, md5, **kwargs)
-            return ObjectInfo(size=size, etag='0' * 32, last_modified=0.0)
+            return ObjectInfo(size=size, last_modified=0.0, md5='0' * 32)
 
         monkeypatch.setattr(store, 'put', lying_put)
         try:

@@ -8,8 +8,9 @@ and composes the API operations into the verbs of ObjectStore:
 - list() walks the collections with PROPFIND Depth 1 and filters the entries
   to the workspace; a workspace that does not exist yet is an empty listing
   (the base collection is checked to tell it from an unreachable BaseUrl);
-- head() reads one object with PROPFIND Depth 0 and adds the content digest
-  read from the API;
+- verify() proves the stored bytes of one object against a local MD5 with the
+  server digest read from the API; a listing carries no digest, so this is
+  the request that proves an existing object;
 - put() is the composition of upload and verification: the API uploads the
   file, the API digest reads the MD5 of the stored bytes, and a digest that
   differs from the local MD5 uploads the file again, up to VERIFY_ATTEMPTS;
@@ -55,8 +56,6 @@ class Pan123WebDavStore(ObjectStore):
     """
 
     CAPABILITIES = Capabilities(
-        etag_md5=False,
-        head_checksum=True,
         dirs=True,
     )
 
@@ -190,7 +189,6 @@ class Pan123WebDavStore(ObjectStore):
                     continue
                 objects[item_key] = ObjectInfo(
                     size=entry.size,
-                    etag=entry.etag,
                     last_modified=entry.last_modified,
                 )
         return ObjectListing(
@@ -225,33 +223,35 @@ class Pan123WebDavStore(ObjectStore):
                 raise ObjectNotFound(f'Object "{describe}" does not exist') from None
             raise
 
-    async def head(self, relative):
+    async def verify(self, relative, md5, info):
         """
-        Read the metadata of one object and the digest of its stored bytes.
+        Prove that the stored bytes of one object are the content with this MD5.
 
-        PROPFIND Depth: 0 answers the size, the ETag and the modification time;
-        the API digest read answers the MD5 of the stored content from the 302
-        Location. No body is read, so the cost of the digest does not depend on
-        the size of the object.
+        An answer that already carries a content MD5 is compared directly and
+        costs no request. Otherwise the server MD5 of the stored bytes is read
+        from the 302 Location of a single GET, without a PROPFIND and without
+        reading one byte of the body, so the cost does not depend on the size
+        of the object.
 
         Args:
             relative (str): Relative key of the object
+            md5 (str): Lowercase hex MD5 of the local file
+            info (ObjectInfo): What the mirror reported about the key, e.g. the
+                entry of a listing
 
         Returns:
-            ObjectInfo: Size, ETag, Last-Modified and the server MD5
+            bool: True when the stored bytes have this MD5, False when the
+                server reports another content
 
         Raises:
             ObjectNotFound: If the object does not exist
             Pan123WebDavError: If a request fails or the digest is unavailable
         """
-        info = await self._propfind_info(relative)
+        expected = md5.lower()
+        if info is not None and info.md5:
+            return info.md5 == expected
         checksum = await self._digest(relative)
-        return ObjectInfo(
-            size=info.size,
-            etag=info.etag,
-            last_modified=info.last_modified,
-            checksum=checksum,
-        )
+        return checksum == expected
 
     async def put(self, relative, file, size, md5, content_type=None, cache_control=None):
         """
@@ -322,9 +322,8 @@ class Pan123WebDavStore(ObjectStore):
                         if info.size == size:
                             return ObjectInfo(
                                 size=info.size,
-                                etag=info.etag,
                                 last_modified=info.last_modified,
-                                checksum=server_md5,
+                                md5=server_md5,
                             )
                         last_reason = (
                             f'Size of "{describe}" after PUT is {info.size}, expected {size}')
@@ -504,7 +503,7 @@ class Pan123WebDavStore(ObjectStore):
             relative (str): Relative key of the object
 
         Returns:
-            ObjectInfo: Size, ETag and Last-Modified, checksum empty
+            ObjectInfo: Size and Last-Modified, md5 empty
 
         Raises:
             ObjectNotFound: If the key does not exist
@@ -527,7 +526,6 @@ class Pan123WebDavStore(ObjectStore):
                 raise Pan123WebDavError(f'"{describe}" is a collection, not an object')
             return ObjectInfo(
                 size=entry.size,
-                etag=entry.etag,
                 last_modified=entry.last_modified,
             )
         raise Pan123WebDavError(

@@ -30,7 +30,7 @@ import pytest
 import trio
 
 from alasio.deploy.httpclient.client_async import AsyncHttpClient
-from alasio.deploy_dev.store import BucketNotFound, ObjectNotFound
+from alasio.deploy_dev.store import BucketNotFound, ObjectInfo, ObjectNotFound
 from alasio.deploy_dev.store.cos import CosError, CosStore
 from alasio.ext.path.atomic_trio import AtomicFile
 from alasio.testing.filesystem import fs  # noqa: F401
@@ -156,7 +156,7 @@ class TestPutGet:
         data = b'\x00\x01hello world' * 100
         info = await uploader.put(fs, store, 'v1/data.bin', data)
         assert info.size == len(data)
-        assert info.etag == hashlib.md5(data).hexdigest()
+        assert info.md5 == hashlib.md5(data).hexdigest()
         assert await store.get('v1/data.bin') == data
         assert fake_cos.get(PREFIX + 'v1/data.bin').data == data
 
@@ -282,17 +282,17 @@ class TestOverwrite:
     """A key written twice holds the second content."""
 
     @pytest.mark.trio
-    async def test_content_and_etag_change(self, fs, store, uploader):
-        """The second content and the ETag of the second content win."""
+    async def test_content_and_md5_change(self, fs, store, uploader):
+        """The second content and the MD5 of the second content win."""
         first = await uploader.put(fs, store, 'v1/data.bin', b'first')
         second = await uploader.put(fs, store, 'v1/data.bin', b'second')
-        assert first.etag != second.etag
+        assert first.md5 != second.md5
         assert await store.get('v1/data.bin') == b'second'
-        assert second.etag == hashlib.md5(b'second').hexdigest()
+        assert second.md5 == hashlib.md5(b'second').hexdigest()
 
     @pytest.mark.trio
     async def test_last_modified_advances(self, fs, store):
-        """A rewrite moves LastModified forward, the ETag of a same content does not."""
+        """A rewrite moves LastModified forward, the MD5 of the same content does not."""
         uploader = Uploader()
         path = uploader.file(fs, b'same bytes')
         md5 = hashlib.md5(b'same bytes').hexdigest()
@@ -300,7 +300,7 @@ class TestOverwrite:
         # the server stamps whole seconds: the rewrite has to land in another one
         await trio.sleep(1.1)
         second = await store.put('v1/data.bin', path, 10, md5)
-        assert second.etag == first.etag
+        assert second.md5 == first.md5
         assert second.last_modified >= first.last_modified + 1
 
 
@@ -309,13 +309,13 @@ class TestList:
 
     @pytest.mark.trio
     async def test_objects_of_the_prefix(self, fs, store, uploader):
-        """Every key of the prefix is listed with its size and ETag."""
+        """Every key of the prefix is listed with its size and MD5."""
         await uploader.put(fs, store, 'v1/a.bin', b'aaa')
         await uploader.put(fs, store, 'v1/b.bin', b'bb')
         listing = await store.list()
         assert sorted(listing.objects) == ['v1/a.bin', 'v1/b.bin']
         assert listing.objects['v1/a.bin'].size == 3
-        assert listing.objects['v1/a.bin'].etag == hashlib.md5(b'aaa').hexdigest()
+        assert listing.objects['v1/a.bin'].md5 == hashlib.md5(b'aaa').hexdigest()
         assert abs(listing.server_date - time.time()) < 60
 
     @pytest.mark.trio
@@ -381,55 +381,83 @@ class TestList:
         assert (await store.list()).objects == {}
 
 
-class TestHead:
-    """A single object without listing the prefix."""
+class TestVerify:
+    """Proving one stored object against a local MD5."""
 
     @pytest.mark.trio
-    async def test_head(self, fs, store, uploader, fake_cos):
-        """Size, ETag and LastModified of one object."""
-        data = b'head me'
+    async def test_a_reported_md5_is_compared_without_a_request(
+            self, fs, store, uploader, fake_cos):
+        """An ObjectInfo that carries the md5 decides the key without a request."""
+        data = b'verify me'
         info = await uploader.put(fs, store, 'v1/data.bin', data)
-        head = await store.head('v1/data.bin')
-        assert head.size == len(data)
-        assert head.etag == info.etag
-        assert abs(head.last_modified - time.time()) < 60
-        assert fake_cos.get(PREFIX + 'v1/data.bin').content_type == 'application/octet-stream'
+        before = len(fake_cos.requests)
+        assert info.md5 == hashlib.md5(data).hexdigest()
+        assert await store.verify('v1/data.bin', info.md5, info) is True
+        assert await store.verify(
+            'v1/data.bin', hashlib.md5(b'other').hexdigest(), info) is False
+        assert len(fake_cos.requests) == before
 
     @pytest.mark.trio
-    async def test_head_missing(self, store):
-        """A missing object raises ObjectNotFound."""
-        with pytest.raises(ObjectNotFound):
-            await store.head('v1/missing.bin')
-
-    @pytest.mark.trio
-    async def test_head_reports_the_checksum_of_the_object(self, fs, store, uploader):
-        """A PUT and a HEAD of the same key report one checksum, a LIST none.
-
-        The uploader compares the two answers to prove the stored object, so
-        the value has to be on both, and the listing has to leave it empty: a
-        listing is not why the flow reads one object at a time.
-        """
+    async def test_a_put_answer_without_md5_is_proven_by_one_head(
+            self, fs, store, uploader, fake_cos):
+        """A PUT whose ETag is not an MD5 carries the CRC64 a HEAD repeats."""
         data = b'checksum me'
         info = await uploader.put(fs, store, 'v1/data.bin', data)
         assert info.checksum
-        head = await store.head('v1/data.bin')
-        assert head.checksum == info.checksum
-        assert (await store.list()).objects['v1/data.bin'].checksum == ''
+        heads = len([request for request in fake_cos.requests if request[0] == 'HEAD'])
+        fallback = ObjectInfo(
+            size=info.size, last_modified=info.last_modified, checksum=info.checksum)
+        assert await store.verify('v1/data.bin', info.md5, fallback) is True
+        assert len([request for request in fake_cos.requests if request[0] == 'HEAD']) == heads + 1
+        changed = ObjectInfo(
+            size=info.size, last_modified=info.last_modified, checksum='0000')
+        assert await store.verify('v1/data.bin', info.md5, changed) is False
 
     @pytest.mark.trio
-    async def test_a_broken_content_length_is_a_store_error(self, fs, store, uploader, fake_cos):
-        """A HEAD that answers a length that is not a number is a failed read.
+    async def test_a_listing_without_md5_cannot_prove_an_object(self, fs, store, uploader):
+        """A listing carries no checksum: an answer without an md5 is incomplete."""
+        from alasio.deploy_dev.pack_server.publish.common import IncompleteStore
+        data = b'no digest at all'
+        await uploader.put(fs, store, 'v1/data.bin', data)
+        listed = ObjectInfo(size=len(data), last_modified=0.0)
+        with pytest.raises(IncompleteStore, match='no MD5 or checksum'):
+            await store.verify('v1/data.bin', hashlib.md5(data).hexdigest(), listed)
 
-        A proxy that answers a page instead of the origin, or a truncated
-        header, must not raise a ValueError out of the store: the flow treats a
-        StoreError as a failed pair and a ValueError as its own bug.
-        """
+    @pytest.mark.trio
+    async def test_verify_missing(self, store):
+        """A missing object raises ObjectNotFound."""
+        info = ObjectInfo(size=0, last_modified=0.0, checksum='42')
+        with pytest.raises(ObjectNotFound):
+            await store.verify('v1/missing.bin', hashlib.md5(b'').hexdigest(), info)
+
+    @pytest.mark.trio
+    async def test_a_broken_content_length_is_a_store_error(
+            self, fs, store, uploader, fake_cos):
+        """A HEAD that answers a length that is not a number is a failed read."""
         await uploader.put(fs, store, 'v1/data.bin', b'data')
         fake_cos.bad_length_keys = {PREFIX + 'v1/data.bin'}
+        info = ObjectInfo(size=4, last_modified=0.0, checksum='42')
         with pytest.raises(CosError) as caught:
-            await store.head('v1/data.bin')
+            await store.verify('v1/data.bin', hashlib.md5(b'data').hexdigest(), info)
         assert 'unusable Content-Length' in str(caught.value)
         assert 'not-a-number' in str(caught.value)
+
+    @pytest.mark.trio
+    async def test_a_head_without_a_checksum_is_incomplete(
+            self, fs, store, uploader, monkeypatch):
+        """A PUT that reported a checksum cannot be proven when HEAD reports none."""
+        from alasio.deploy_dev.pack_server.publish.common import IncompleteStore
+        data = b'vanished checksum'
+        info = await uploader.put(fs, store, 'v1/data.bin', data)
+
+        async def head(key):
+            return ObjectInfo(size=len(data), last_modified=0.0)
+
+        monkeypatch.setattr(store.api, 'head', head)
+        fallback = ObjectInfo(
+            size=info.size, last_modified=info.last_modified, checksum=info.checksum)
+        with pytest.raises(IncompleteStore, match='reports no checksum'):
+            await store.verify('v1/data.bin', info.md5, fallback)
 
 
 class TestDelete:

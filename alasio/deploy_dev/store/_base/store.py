@@ -8,9 +8,9 @@ host implements them. The differences between the hosts that do matter to the
 core flow are values of ObjectInfo / Capabilities, not branches of the core
 flow:
 
-- whether the ETag of an object is the MD5 of its content (etag_md5), which
-  decides whether a written object is verified from the answer of its PUT or
-  from the checksum of a HEAD;
+- the MD5 of the content an answer about an object carries (ObjectInfo.md5):
+  a store that receives an answer without one proves the stored bytes with
+  verify();
 - whether the store has collections that are removed when they are empty
   (dirs).
 
@@ -25,7 +25,8 @@ into the workspace next to it.
 
 The core flow reads the mirror with two calls: list() for every object of the
 workspace (the snapshot the uploader compares against and the cleaner deletes
-from) and head() for the state of one written object, without downloading it.
+from) and verify() to prove one stored object whose answer carries no MD5 of
+its content, without downloading it.
 
 Every method is async: a mirror run has dozens of objects in flight, and the
 uploader lets trio schedule them instead of holding a thread per transfer. A
@@ -76,22 +77,22 @@ class ObjectInfo(msgspec.Struct):
 
     Attributes:
         size (int): Size of the object in bytes, as the server reports it
-        etag (str): Version token of the object, as the server reports it and
-            normalized by the store: the quotes of an HTTP ETag are dropped and
-            the value is lowercased when the server uses uppercase hex. The
-            core flow compares it, it never parses it
         last_modified (float): Unix time the object was last written, from the
             clock of the server
+        md5 (str): Lowercase hex MD5 of the content when the answer carries
+            one (the ETag of a single PUT of COS, or the server digest of a
+            check); '' when the answer proves no content digest, e.g. a
+            listing of 123pan or a COS object whose ETag is not an MD5
         checksum (str): Digest of the content the server reports besides the
-            ETag, in the form the store chose (COS: the decimal CRC64 of
+            MD5, in the form the store chose (COS: the decimal CRC64 of
             x-cos-hash-crc64ecma). '' when the server reports none, and for a
             value a listing carries: only an answer about one object (a PUT or
-            a HEAD) reports it, see Capabilities.head_checksum
+            a HEAD) reports it, and the store reads it in verify()
     """
 
     size: int
-    etag: str
     last_modified: float
+    md5: str = ''
     checksum: str = ''
 
 
@@ -126,20 +127,10 @@ class Capabilities(msgspec.Struct):
     driver that builds it, not by a flag nobody checks.
 
     Attributes:
-        etag_md5 (bool): The ETag of an object written by a single PUT is the
-            MD5 of its content. False for a store whose ETag is opaque or is
-            computed over something else, and then a write is verified by the
-            checksum of a HEAD or by reading the object back
-        head_checksum (bool): A HEAD of an object reports ObjectInfo.checksum,
-            a digest of the content of the stored object, in the same form a
-            PUT reports it. The two answers prove the object a reader sees is
-            the one that was written, without downloading it
         dirs (bool): The store has collections that outlive their objects, and
             remove_dirs() removes the empty ones
     """
 
-    etag_md5: bool = False
-    head_checksum: bool = False
     dirs: bool = False
 
 
@@ -199,24 +190,31 @@ class ObjectStore:
         """
         raise NotImplementedError
 
-    async def head(self, relative):
+    async def verify(self, relative, md5, info):
         """
-        The state of one object, without its content.
+        Prove that the stored bytes of one object are the content with this MD5.
 
-        The verification of a write reads it when the store declares
-        head_checksum: the checksum of the stored object is compared with the
-        one the PUT answered, so the flow proves the object a reader sees is
-        the one that was written without downloading it.
+        The core flow calls it when an answer about the object carries no MD5
+        of its content: the listing of 123pan never does, and a COS object
+        whose ETag is not an MD5 carries only the CRC64 of a HEAD. The store
+        uses whatever the service answers to prove the stored object, which
+        may cost one request (a 302 digest of 123pan, a HEAD of COS), never a
+        download.
 
         Args:
             relative (str): Relative key of the object
+            md5 (str): Lowercase hex MD5 of the local file
+            info (ObjectInfo): What the mirror reported about the key, e.g. the
+                entry of a listing or the answer of a PUT
 
         Returns:
-            ObjectInfo: What the store reports about the object
+            bool: True when the stored object is proven to be this content,
+                False when the store proves it is another content
 
         Raises:
             ObjectNotFound: If the object does not exist
-            StoreError: If the lookup fails
+            IncompleteStore: If the store cannot prove the content
+            StoreError: If the proof fails
         """
         raise NotImplementedError
 

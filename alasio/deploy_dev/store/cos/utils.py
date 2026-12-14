@@ -47,6 +47,11 @@ ISO8601 = re.compile(
     r'(Z|[+-]\d{2}:?\d{2})?$'
 )
 
+# the shape of an MD5 in a hex string: the ETag of a single PUT of COS is one,
+# and a store trusts the ETag as a content digest only while it has this shape
+MD5_HEX = re.compile(r'^[0-9a-f]{32}$')
+
+
 # characters yarl leaves unescaped in a path but a key segment must escape to
 # stay a single unreserved token: '+' is escaped so a server that decodes a
 # bare '+' to a space does not read a different key
@@ -77,6 +82,27 @@ def normalize_etag(etag):
     if len(etag) >= 2 and etag.startswith('"') and etag.endswith('"'):
         etag = etag[1:-1]
     return etag.lower()
+
+
+def md5_from_etag(etag):
+    """
+    The content MD5 an ETag proves, '' when it proves none.
+
+    The ETag of a single PUT of an unencrypted object is the MD5 of the
+    content; a bucket with a KMS key or a multipart upload answers an ETag of
+    another shape, which proves no content digest. The shape is checked here,
+    so a caller compares ObjectInfo.md5 without guessing.
+
+    Args:
+        etag (str): ETag of a header or of a listing, None when missing
+
+    Returns:
+        str: The MD5 without quotes and lowercased, '' when the ETag is not one
+    """
+    value = normalize_etag(etag)
+    if not value or not MD5_HEX.match(value):
+        return ''
+    return value
 
 
 def parse_http_date(value):

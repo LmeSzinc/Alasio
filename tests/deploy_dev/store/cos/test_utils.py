@@ -109,6 +109,23 @@ class TestNormalizeEtag:
         assert utils.normalize_etag(None) is None
 
 
+class TestMd5FromEtag:
+    """Only an ETag shaped like an MD5 proves the content of an object."""
+
+    @pytest.mark.parametrize('etag, expected', [
+        ('"ABCDEF0123456789ABCDEF0123456789"', 'abcdef0123456789abcdef0123456789'),
+        ('abcdef0123456789abcdef0123456789', 'abcdef0123456789abcdef0123456789'),
+        ('""', ''),
+        (None, ''),
+        ('"a1b2c3-1"', ''),
+        ('"ABCDEF0123456789ABCDEF01234567890"', ''),
+        ('"abcdef0123456789abcdef012345678g"', ''),
+    ])
+    def test_md5_from_etag(self, etag, expected):
+        """A 32 hex ETag is the MD5; any other shape proves none."""
+        assert utils.md5_from_etag(etag) == expected
+
+
 class TestParseIso8601:
     """The LastModified of a listing is read as UTC."""
 

@@ -8,7 +8,7 @@ the answers of the bucket API to the verbs of ObjectStore:
 - list() follows the pages of ListObjectsV2 through the API and turns the keys
   under the workspace prefix into relative keys; folder placeholders and keys
   of a sibling prefix are skipped;
-- get() and head() map a missing key (404 NoSuchKey, or a 404 without a code
+- get() and verify() map a missing key (404 NoSuchKey, or a 404 without a code
   from the empty body of a HEAD) to ObjectNotFound and a missing bucket
   (404 NoSuchBucket) to BucketNotFound;
 - put() validates the size against the single PUT limit and delegates the
@@ -28,8 +28,8 @@ from alasio.deploy_dev.store._base import (
 )
 from alasio.deploy_dev.store.cos.api import CosApi, CosError
 from alasio.deploy_dev.store.cos.utils import (
-    MAX_PUT_SIZE, PAGE_SIZE, normalize_etag, normalize_prefix, parse_endpoint, parse_http_date, parse_iso8601,
-    validate_relative
+    MAX_PUT_SIZE, PAGE_SIZE, md5_from_etag, normalize_etag, normalize_prefix, parse_endpoint, parse_http_date,
+    parse_iso8601, validate_relative
 )
 
 __all__ = [
@@ -37,6 +37,7 @@ __all__ = [
     'CosStore',
     'MAX_PUT_SIZE',
     'PAGE_SIZE',
+    'md5_from_etag',
     'normalize_etag',
     'normalize_prefix',
     'parse_endpoint',
@@ -63,8 +64,6 @@ class CosStore(ObjectStore):
     """
 
     CAPABILITIES = Capabilities(
-        etag_md5=True,
-        head_checksum=True,
         dirs=False,
     )
 
@@ -181,8 +180,8 @@ class CosStore(ObjectStore):
                 continue
             objects[relative] = ObjectInfo(
                 size=entry.size,
-                etag=entry.etag,
                 last_modified=entry.last_modified,
+                md5=md5_from_etag(entry.etag),
             )
         return ObjectListing(
             objects=objects,
@@ -294,35 +293,59 @@ class CosStore(ObjectStore):
         await self.api.aclose()
 
     # ------------------------------------------------------------------
-    # a single object, for a caller that wants one request
+    # proving one object
     # ------------------------------------------------------------------
 
-    async def head(self, relative):
+    async def verify(self, relative, md5, info):
         """
-        Read the metadata of one object with a single HEAD.
+        Prove that the stored object is the content with this MD5.
 
-        The verification of a write reads it: the CRC64 of the stored object is
-        compared with the one the PUT answered, so the flow proves the object
-        a reader sees is the one that was written without downloading it (see
-        ChannelUpload._verify). The state of a whole workspace is one listing
-        (see list()), this is the one object request.
+        An answer that already carries the MD5 of the content (the ETag of a
+        single PUT and of a listing) is compared directly and costs no request.
+        A COS object whose ETag is not an MD5 (a bucket with a KMS key) carries
+        the CRC64 of the stored bytes on the answers of PUT and HEAD only: one
+        HEAD compares that value with the one the PUT reported, so a reader
+        sees the object that was written without downloading it. A listing
+        carries no CRC64, so such an object cannot be proven from a listing
+        alone and raises IncompleteStore.
 
         Args:
             relative (str): Relative key of the object
+            md5 (str): Lowercase hex MD5 of the local file
+            info (ObjectInfo): What the mirror reported about the key, e.g. the
+                entry of a listing or the answer of a PUT
 
         Returns:
-            ObjectInfo: Size, ETag, Last-Modified and the CRC64 of the object
+            bool: True when the stored object is proven to be this content,
+                False when the server proves it is another content
 
         Raises:
             ObjectNotFound: If the object does not exist
-            BucketNotFound: If the bucket does not exist
-            CosError: If the request fails
+            IncompleteStore: If neither the MD5 nor the checksum of the object
+                proves its content
+            CosError: If the HEAD fails
         """
+        if info.md5:
+            return info.md5 == md5.lower()
+        if not info.checksum:
+            # imported lazily: the store package does not depend on the publish
+            # flow at import time
+            from alasio.deploy_dev.pack_server.publish.common import IncompleteStore
+            raise IncompleteStore(
+                f'{self._describe(relative)} is on the mirror with the size of the '
+                f'local file but no MD5 or checksum that can be compared, so the '
+                f'store cannot prove which of the two is the current one')
         key = self._object_key(relative)
         try:
-            return await self.api.head(key)
+            head = await self.api.head(key)
         except CosError as e:
             raise self._translate(relative, e) from None
+        if not head.checksum:
+            from alasio.deploy_dev.pack_server.publish.common import IncompleteStore
+            raise IncompleteStore(
+                f'HEAD of "{self._describe(relative)}" reports no checksum, although '
+                f'the PUT reported one, so the store cannot show that the write landed')
+        return head.checksum == info.checksum
 
     # ------------------------------------------------------------------
     # keys and errors of the workspace
