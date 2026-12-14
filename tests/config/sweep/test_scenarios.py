@@ -437,11 +437,18 @@ WARNING | Config data validated at ":memory:" Main.Group: {message}
         assert (result.validated, result.compacted) == (1, 0)
         assert self.get('Main', 'Group') == msgpack_encode({'Name': '\ufffd\ufffd'})
         event, = result.events
-        assert [error.type.name for error in event.errors] == ['UNICODE_DECODE_ERROR']
+        error, = event.errors
+        assert error.type.name == 'UNICODE_DECODE_ERROR'
+        # msgspec 0.23 reports invalid UTF-8 as a fixed DecodeError text, earlier
+        # versions surface the codec's UnicodeDecodeError message
+        assert error.msg in (
+            'Invalid UTF-8 encoded string',
+            "'utf-8' codec can't decode byte 0xff in position 0: invalid start byte",
+        )
         assert [(edit.arg, edit.value) for edit in event.set_events] == [
             ('Name', '\ufffd\ufffd')]
-        assert self.lines(passed) == """\
-WARNING | Config data validated at ":memory:" Main.Group: 'utf-8' codec can't decode byte 0xff in position 0: invalid start byte
+        assert self.lines(passed) == f"""\
+WARNING | Config data validated at ":memory:" Main.Group: {error.msg}
 """
 
 
