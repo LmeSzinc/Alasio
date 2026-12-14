@@ -385,6 +385,18 @@ class TestCreateStore:
         store = create_store(REMOTE, make_remote(), CHANNEL)
         try:
             assert store.prefix.rstrip('/') == f'{REMOTE_PREFIX}/{CHANNEL}'
+            assert store.concurrency == 4
+        finally:
+            await store.aclose()
+
+    @pytest.mark.trio
+    @pytest.mark.parametrize('value, expected', [(1, 1), (4, 4), (64, 8), (0, 1)])
+    async def test_the_remote_concurrency_configures_the_store_limiter(self, value, expected):
+        """The Concurrency of a remote bounds the requests of its store API."""
+        store = create_store(REMOTE, make_remote(Concurrency=value), CHANNEL)
+        try:
+            assert store.concurrency == expected
+            assert store.api._limiter.get_default().total_tokens == expected
         finally:
             await store.aclose()
 

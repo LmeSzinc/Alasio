@@ -174,6 +174,38 @@ class AsyncHttpClient(HttpClientBase):
                 if not isinstance(e, retry_errors) or index + 1 >= attempts:
                     raise
 
+    async def request_once(self, method, url, headers=None, timeout=None, **kwargs):
+        """
+        Send one request attempt, without retry.
+
+        A caller that owns the retry loop (for example a store API wrapping
+        each attempt in its concurrency limiter) calls this per attempt and
+        passes the attempt to retry(). The timeout is resolved and status
+        classified exactly as request().
+
+        Args:
+            method (str): Http method, e.g. 'GET'
+            url (str): URL to request
+            headers (dict, optional): Request headers
+            timeout (float | httpx2.Timeout, optional): Request
+                timeout, the default timeout of the class when not
+                given, see request()
+            **kwargs: Any other argument of httpx2.AsyncClient.request()
+
+        Returns:
+            httpx2.Response: The response
+
+        Raises:
+            httpx2.HTTPError: If the request fails or the server answers a
+                status error
+        """
+        timeout = self._get_timeout(timeout)
+        client = self._get_aclient()
+        response = await client.request(
+            method, url, headers=headers, timeout=timeout, **kwargs)
+        self._raise_for_status(response)
+        return response
+
     async def request(self, method, url, headers=None, timeout=None, attempts=HttpClientBase.REQUEST_ATTEMPTS,
                       **kwargs):
         """
@@ -228,13 +260,10 @@ class AsyncHttpClient(HttpClientBase):
                 server
         """
         timeout = self._get_timeout(timeout)
-        client = self._get_aclient()
 
         async def attempt():
-            response = await client.request(
+            return await self.request_once(
                 method, url, headers=headers, timeout=timeout, **kwargs)
-            self._raise_for_status(response)
-            return response
 
         return await self.retry(url, attempt, attempts)
 
@@ -294,6 +323,34 @@ class AsyncHttpClient(HttpClientBase):
         return await self.request(
             'HEAD', url, headers=headers, timeout=timeout, attempts=attempts, **kwargs)
 
+    async def stream_once(self, url, consume, headers=None, timeout=None, *, method='GET', **kwargs):
+        """
+        Send one streamed request attempt, without retry.
+
+        A caller that owns the retry loop (for example a store API wrapping
+        each attempt in its concurrency limiter) calls this per attempt and
+        passes the attempt to retry(). The status is classified exactly as
+        stream().
+
+        Args:
+            url (str): URL to request
+            consume (Callable[[httpx2.Response], Awaitable]): Async
+                consumer of one attempt, awaited with the open response
+            headers (dict, optional): Request headers
+            timeout (float | httpx2.Timeout, optional): Request
+                timeout, the default timeout of the class when not
+                given, see request()
+            method (str): Http method of the request, keyword only.
+                Defaults to 'GET'
+            **kwargs: Any other argument of httpx2.AsyncClient.stream()
+        """
+        timeout = self._get_timeout(timeout)
+        client = self._get_aclient()
+        async with client.stream(
+                method, url, headers=headers, timeout=timeout, **kwargs) as response:
+            self._raise_for_status(response)
+            await consume(response)
+
     async def stream(self, url, consume, headers=None, timeout=None, attempts=HttpClientBase.REQUEST_ATTEMPTS,
                      *, method='GET', **kwargs):
         """
@@ -343,12 +400,9 @@ class AsyncHttpClient(HttpClientBase):
             Exception: The failure of the consumer, raised as-is
         """
         timeout = self._get_timeout(timeout)
-        client = self._get_aclient()
 
         async def attempt():
-            async with client.stream(
-                    method, url, headers=headers, timeout=timeout, **kwargs) as response:
-                self._raise_for_status(response)
-                await consume(response)
+            await self.stream_once(
+                url, consume, headers=headers, timeout=timeout, method=method, **kwargs)
 
         await self.retry(url, attempt, attempts)

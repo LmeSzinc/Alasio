@@ -92,6 +92,30 @@ class TestSyncRequest:
         assert response.status_code == 200
         assert [request.method for request in requests] == ['HEAD']
 
+    def test_request_once_sends_one_attempt_without_retry(self, fake_sleep):
+        """request_once() sends one attempt and never retries it."""
+        attempts = []
+
+        def handler(request):
+            attempts.append((request.method, str(request.url)))
+            raise httpx2.ReadTimeout('read timed out')
+
+        client = HttpClient(make_sclient(handler))
+        with pytest.raises(httpx2.ReadTimeout):
+            client.request_once('GET', 'http://test/a')
+        assert attempts == [('GET', 'http://test/a')]
+        assert fake_sleep.seconds == []
+
+    def test_request_once_maps_the_status_error(self):
+        """request_once() classifies a non-2xx answer like request()."""
+        def handler(request):
+            return httpx2.Response(404, content=b'missing')
+
+        client = HttpClient(make_sclient(handler))
+        with pytest.raises(httpx2.HTTPStatusError) as caught:
+            client.request_once('GET', 'http://test/a')
+        assert caught.value.response.status_code == 404
+
     def test_timeout_of_the_call(self, fake_sleep):
         """The timeout of the call replaces the default timeout of the
         client and is applied to every attempt, the retried ones
@@ -509,6 +533,30 @@ WARNING | Request to "http://test/a" failed (attempt 1/3): ReadError: connection
         assert capture.concat() == """\
 WARNING | Request to "http://test/a" failed (attempt 1/3): ValueError: digest mismatch
 """
+
+    def test_stream_once_sends_one_attempt_without_retry(self, fake_sleep):
+        """stream_once() runs the consumer once and never retries it."""
+        attempts = []
+
+        def handler(request):
+            attempts.append(str(request.url))
+            raise httpx2.ReadTimeout('read timed out')
+
+        client = HttpClient(make_sclient(handler))
+        with pytest.raises(httpx2.ReadTimeout):
+            client.stream_once('http://test/a', lambda response: None)
+        assert attempts == ['http://test/a']
+        assert fake_sleep.seconds == []
+
+    def test_stream_once_maps_the_status_error(self):
+        """stream_once() classifies a non-2xx answer like stream()."""
+        def handler(request):
+            return httpx2.Response(500, content=b'broken')
+
+        client = HttpClient(make_sclient(handler))
+        with pytest.raises(httpx2.HTTPStatusError) as caught:
+            client.stream_once('http://test/a', lambda response: None)
+        assert caught.value.response.status_code == 500
 
     def test_attempts_one_is_single_shot(self, fake_sleep):
         """attempts=1 makes the transfer single-shot without a wait."""

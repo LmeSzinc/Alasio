@@ -495,6 +495,17 @@ class TestConcurrency:
     """The store is shared by the tasks of an upload."""
 
     @pytest.mark.trio
+    async def test_concurrency_configures_the_channel_limiter(self, fake_cos):
+        """The store delegates its single concurrency limit to the API."""
+        store = make_store(fake_cos, concurrency=3)
+        try:
+            assert store.concurrency == 3
+            assert store.api._limiter.get_default().total_tokens == 3
+            assert store.api._limiter.get('default') is store.api._limiter.get_default()
+        finally:
+            await store.aclose()
+
+    @pytest.mark.trio
     async def test_concurrent_puts(self, fs, store):
         """Eight tasks write eight keys at once, all of them arrive.
 

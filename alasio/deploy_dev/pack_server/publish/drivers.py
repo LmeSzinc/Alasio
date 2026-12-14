@@ -22,6 +22,7 @@ nothing else in the flow knows the difference.
 """
 
 from alasio.deploy_dev.pack_server.model import ConfigError, CosRemote
+from alasio.deploy_dev.pack_server.publish.common import MAX_CONCURRENCY
 from alasio.deploy_dev.pack_server.publish.env import env_value
 from alasio.deploy_dev.store.cos import CosStore, normalize_prefix, parse_endpoint
 from alasio.ext.path.validate import validate_filename
@@ -85,7 +86,7 @@ class Driver:
     # the environment prefix of the credentials, overridden by EnvPrefix
     env_prefix = ''
 
-    def create(self, name, remote, workspace, client=None):
+    def create(self, name, remote, workspace, client=None, concurrency=None):
         """
         Build the store of one workspace on one remote, refusing a remote that
         cannot be served.
@@ -98,6 +99,8 @@ class Driver:
             client (httpx2.AsyncClient): Injected client, for a test that runs
                 the store against an in-process service. Defaults to None: the
                 store creates its own client
+            concurrency (int): Requests in flight override. Defaults to None:
+                the Concurrency of the remote
 
         Returns:
             ObjectStore: The store bound to the workspace
@@ -172,7 +175,7 @@ class CosDriver(Driver):
             raise ConfigError(
                 f'Publish.{name}.Endpoint is not usable: {e}') from None
 
-    def create(self, name, remote, workspace, client=None):
+    def create(self, name, remote, workspace, client=None, concurrency=None):
         """
         Check the remote, then build the store of one workspace of the bucket.
 
@@ -184,6 +187,8 @@ class CosDriver(Driver):
             remote (CosRemote): The configured remote
             workspace (str): Name of the workspace, the last part of the prefix
             client (httpx2.AsyncClient): Injected client. Defaults to None
+            concurrency (int): Requests in flight override. Defaults to None:
+                the Concurrency of the remote
 
         Returns:
             CosStore: The store bound to the workspace
@@ -193,6 +198,9 @@ class CosDriver(Driver):
         """
         self.check(name, remote)
         prefix = remote.EnvPrefix or self.env_prefix
+        if concurrency is None:
+            concurrency = remote.Concurrency
+        concurrency = max(1, min(int(concurrency), MAX_CONCURRENCY))
         try:
             key_prefix = workspace_prefix(remote, workspace)
         except ValueError as e:
@@ -211,6 +219,7 @@ class CosDriver(Driver):
             endpoint=remote.Endpoint or None,
             prefix=key_prefix,
             client=client,
+            concurrency=concurrency,
         )
 
 
@@ -218,7 +227,7 @@ class CosDriver(Driver):
 DRIVERS = {CosRemote: CosDriver()}
 
 
-def create_store(name, remote, workspace, client=None):
+def create_store(name, remote, workspace, client=None, concurrency=None):
     """
     Build the store of one workspace on one remote.
 
@@ -233,6 +242,8 @@ def create_store(name, remote, workspace, client=None):
         client (httpx2.AsyncClient): Injected client, for a test that runs the
             store against an in-process service. Defaults to None: the store
             creates its own client
+        concurrency (int): Requests in flight override. Defaults to None: the
+            Concurrency of the remote
 
     Returns:
         ObjectStore: The store bound to the workspace
@@ -245,4 +256,5 @@ def create_store(name, remote, workspace, client=None):
     if driver is None:
         raise ConfigError(
             f'Publish.{name}: the {driver_name(remote)} driver is not implemented yet')
-    return driver.create(name, remote, workspace, client=client)
+    return driver.create(
+        name, remote, workspace, client=client, concurrency=concurrency)

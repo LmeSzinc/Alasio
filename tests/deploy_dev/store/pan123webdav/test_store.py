@@ -141,6 +141,7 @@ class TestStoreBasics:
             assert store.prefix == ''
             assert store.timeout == 120.0
             assert store.concurrency == DEFAULT_CONCURRENCY
+            assert store.default_concurrency == DEFAULT_CONCURRENCY['default']
             assert store.api.base_url == 'https://host/dav'
         finally:
             await store.aclose()
@@ -158,8 +159,16 @@ class TestStoreBasics:
             assert limited.api._limiter.get('upload').total_tokens == 1
             assert limited.api._limiter.get('propfind').total_tokens == 3
             assert limited.api._limiter.get('delete').total_tokens == DEFAULT_CONCURRENCY['delete']
+            assert limited.api._limiter.get_default().total_tokens == DEFAULT_CONCURRENCY['default']
         finally:
             await limited.aclose()
+        channel_limited = Pan123WebDavStore(
+            'https://host/dav', 'u', 'p', concurrency={'default': 2, 'upload': 1})
+        try:
+            assert channel_limited.default_concurrency == 2
+            assert channel_limited.api._limiter.get_default().total_tokens == 2
+        finally:
+            await channel_limited.aclose()
 
     @pytest.mark.trio
     async def test_init_validation(self):

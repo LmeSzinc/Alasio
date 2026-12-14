@@ -80,9 +80,10 @@ class Pan123WebDavStore(ObjectStore):
                 None: the client is created on the first request
             timeout (float): Read/write timeout of one request in seconds.
                 Defaults to DEFAULT_TIMEOUT
-            concurrency (dict): Overrides of the per-operation in-flight limits,
-                operation name -> int at least 1; see Pan123WebDavApi. Defaults
-                to None: DEFAULT_CONCURRENCY
+            concurrency (dict | int): Overrides of the default concurrency
+                dictionary of the channel, operation name -> int at least 1 or
+                an integer limit of the whole channel; see Pan123WebDavApi.
+                Defaults to None: DEFAULT_CONCURRENCY
 
         Raises:
             ValueError: If the base URL, the prefix, the username, the timeout
@@ -129,6 +130,14 @@ class Pan123WebDavStore(ObjectStore):
             dict: Operation name -> requests in flight at once
         """
         return self.api.concurrency
+
+    @property
+    def default_concurrency(self):
+        """
+        Returns:
+            int: Requests in flight at once across every operation of the channel
+        """
+        return self.api.default_concurrency
 
     # ------------------------------------------------------------------
     # the verbs of ObjectStore

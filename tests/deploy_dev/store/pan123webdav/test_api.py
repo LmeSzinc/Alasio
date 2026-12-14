@@ -129,7 +129,9 @@ class TestConstruction:
             assert api.origin == 'http://fake-pan123.local'
             assert api.timeout == 120.0
             assert api.concurrency == DEFAULT_CONCURRENCY
-            assert sorted(api.concurrency) == ['delete', 'get', 'mkcol', 'propfind', 'upload']
+            assert api.default_concurrency == DEFAULT_CONCURRENCY['default']
+            assert api._limiter.get_default().total_tokens == DEFAULT_CONCURRENCY['default']
+            assert sorted(api.concurrency) == ['default', 'delete', 'get', 'mkcol', 'propfind', 'upload']
             for operation, limit in DEFAULT_CONCURRENCY.items():
                 assert api._limiter.get(operation).total_tokens == limit
             assert api._limiter.get('upload') is not api._limiter.get('propfind')
@@ -181,14 +183,38 @@ class TestConstruction:
         try:
             assert api.concurrency == {
                 **DEFAULT_CONCURRENCY, 'upload': 1, 'propfind': 3}
+            assert api.default_concurrency == DEFAULT_CONCURRENCY['default']
             assert api._limiter.get('upload').total_tokens == 1
             assert api._limiter.get('propfind').total_tokens == 3
             assert api._limiter.get('get').total_tokens == DEFAULT_CONCURRENCY['get']
-            assert sorted(DEFAULT_CONCURRENCY) == ['delete', 'get', 'mkcol', 'propfind', 'upload']
+            assert sorted(DEFAULT_CONCURRENCY) == [
+                'default', 'delete', 'get', 'mkcol', 'propfind', 'upload']
             with pytest.raises(KeyError):
                 api._limiter.get('digest')
         finally:
             await api.aclose()
+
+    @pytest.mark.trio
+    async def test_the_channel_limit_can_be_overridden(self):
+        """The default entry of the mapping and an integer set the global lock."""
+        mapped = Pan123WebDavApi(
+            'https://host/dav', 'u', 'p', concurrency={'default': 2, 'upload': 3})
+        try:
+            assert mapped.concurrency['upload'] == 3
+            assert mapped.default_concurrency == 2
+            assert mapped._limiter.get_default().total_tokens == 2
+        finally:
+            await mapped.aclose()
+        integer = Pan123WebDavApi('https://host/dav', 'u', 'p', concurrency=4)
+        try:
+            assert integer.concurrency == {**DEFAULT_CONCURRENCY, 'default': 4}
+            assert integer.default_concurrency == 4
+            assert integer._limiter.get_default().total_tokens == 4
+        finally:
+            await integer.aclose()
+        for bad in (0, -1, True, 'many', {'default': 0}, {'default': 'many'}):
+            with pytest.raises(ValueError, match='concurrency'):
+                Pan123WebDavApi('https://host/dav', 'u', 'p', concurrency=bad)
 
     @pytest.mark.trio
     async def test_the_password_is_not_kept_or_rendered(self):
@@ -896,22 +922,22 @@ class TestHttpClient:
 
     @pytest.mark.trio
     async def test_requests_and_streams_go_through_the_wrapper(self, fs, api, uploader):
-        """The API calls AsyncHttpClient.request() and stream(), never a raw client."""
+        """The API sends every request and stream through the AsyncHttpClient wrapper."""
         requests = []
         streams = []
-        original_request = api._client.request
-        original_stream = api._client.stream
+        original_request_once = api._client.request_once
+        original_stream_once = api._client.stream_once
 
-        async def record_request(method, url, **kwargs):
+        async def record_request_once(method, url, **kwargs):
             requests.append(method)
-            return await original_request(method, url, **kwargs)
+            return await original_request_once(method, url, **kwargs)
 
         async def record_stream(url, consume, **kwargs):
             streams.append(url)
-            return await original_stream(url, consume, **kwargs)
+            return await original_stream_once(url, consume, **kwargs)
 
-        api._client.request = record_request
-        api._client.stream = record_stream
+        api._client.request_once = record_request_once
+        api._client.stream_once = record_stream
         await uploader.upload(fs, api, 'data.bin', b'data')
         assert requests == ['PUT']
         assert streams == []
@@ -1381,6 +1407,157 @@ class TestRequestConcurrency:
             await api.aclose()
             await raw.aclose()
         assert result.entries == []
+
+    @pytest.mark.trio
+    async def test_the_channel_limit_blocks_another_operation(self, fs, uploader):
+        """The global lock of the channel is held across operations."""
+        in_upload = trio.Event()
+        release_upload = trio.Event()
+        propfind_done = trio.Event()
+
+        async def handler(request):
+            if request.method == 'PUT':
+                in_upload.set()
+                await release_upload.wait()
+                return httpx2.Response(201)
+            if request.method == 'PROPFIND':
+                return httpx2.Response(207, content=b'<D:multistatus xmlns:D="DAV:"></D:multistatus>')
+            raise AssertionError(f'unexpected request: {request.method} {request.url}')
+
+        async def fetch_propfind():
+            await api.propfind('', 0, collection=True)
+            propfind_done.set()
+
+        raw = httpx2.AsyncClient(transport=httpx2.MockTransport(handler))
+        api = Pan123WebDavApi(
+            base_url='http://fake-pan123.local/webdav', username='u', password='p',
+            client=raw, concurrency={'default': 1, 'upload': 2, 'propfind': 2})
+        try:
+            async with trio.open_nursery() as nursery:
+                nursery.start_soon(uploader.upload, fs, api, 'data.bin', b'data')
+                await in_upload.wait()
+                nursery.start_soon(fetch_propfind)
+                await trio.sleep(0)
+                # the operation budget has a place, the channel lock has none
+                assert not propfind_done.is_set()
+                release_upload.set()
+                with trio.fail_after(1):
+                    await propfind_done.wait()
+        finally:
+            await api.aclose()
+            await raw.aclose()
+
+    @pytest.mark.trio
+    async def test_every_operation_takes_the_channel_lock(self, fs, uploader):
+        """Every API operation acquires the channel limiter for its request."""
+        acquires = []
+        method = None
+        md5 = 'a' * 32
+        location = f'https://cdn.fake-pan123.local/123-443/abcd/1-0/{md5}/c-m1'
+
+        async def handler(request):
+            if request.url.host == 'cdn.fake-pan123.local':
+                return httpx2.Response(200, content=b'body')
+            if request.method == 'PROPFIND':
+                return httpx2.Response(207, content=b'<D:multistatus xmlns:D="DAV:"></D:multistatus>')
+            if request.method == 'MKCOL':
+                return httpx2.Response(201)
+            if request.method == 'GET':
+                return httpx2.Response(302, headers={'Location': location})
+            if request.method == 'PUT':
+                return httpx2.Response(201)
+            return httpx2.Response(204)
+
+        raw = httpx2.AsyncClient(transport=httpx2.MockTransport(handler))
+        api = Pan123WebDavApi(
+            base_url='http://fake-pan123.local/webdav', username='u', password='p', client=raw)
+        original = api._limiter.get_default
+
+        class Recording:
+            def __init__(self):
+                self._inner = original()
+
+            async def __aenter__(self):
+                acquires.append(method)
+                return await self._inner.__aenter__()
+
+            async def __aexit__(self, *exc_info):
+                return await self._inner.__aexit__(*exc_info)
+
+        api._limiter.get_default = Recording
+        try:
+            method = 'propfind'
+            with trio.fail_after(1):
+                await api.propfind('', 0, collection=True)
+            method = 'mkcol'
+            with trio.fail_after(1):
+                await api.mkcol('v1')
+            method = 'upload'
+            with trio.fail_after(1):
+                await uploader.upload(fs, api, 'upload.bin', b'data')
+            method = 'digest'
+            with trio.fail_after(1):
+                assert await api.digest('v1/data.bin') == md5
+            method = 'get'
+            with trio.fail_after(1):
+                assert await api.get('v1/data.bin') == b'body'
+            method = 'delete'
+            with trio.fail_after(1):
+                await api.delete('v1/data.bin')
+        finally:
+            api._limiter.get_default = original
+            await api.aclose()
+            await raw.aclose()
+        assert acquires == ['propfind', 'mkcol', 'upload', 'digest', 'get', 'get', 'delete']
+
+    @pytest.mark.trio
+    async def test_the_limiter_is_released_between_retries(self, autojump_clock):
+        """A retry waits outside the limiter, so another request can use the slot."""
+        failed_once = trio.Event()
+        acquired = trio.Event()
+        release = trio.Event()
+        done = trio.Event()
+        calls = []
+
+        async def handler(request):
+            calls.append(request.method)
+            if len(calls) == 1:
+                failed_once.set()
+                raise httpx2.ConnectError('refused', request=request)
+            return httpx2.Response(
+                207, content=b'<D:multistatus xmlns:D="DAV:"></D:multistatus>')
+
+        raw = httpx2.AsyncClient(transport=httpx2.MockTransport(handler))
+        api = Pan123WebDavApi(
+            base_url='http://fake-pan123.local/webdav', username='u', password='p',
+            client=raw, concurrency={'propfind': 1})
+        api._client.RETRY_BACKOFF = 10
+
+        async def fetch():
+            await api.propfind('', 0, collection=True)
+            done.set()
+
+        async def holder():
+            await failed_once.wait()
+            async with api._limiter.get('propfind'):
+                acquired.set()
+                await release.wait()
+
+        try:
+            async with trio.open_nursery() as nursery:
+                nursery.start_soon(fetch)
+                nursery.start_soon(holder)
+                with trio.fail_after(1):
+                    await acquired.wait()
+                release.set()
+                with trio.fail_after(20):
+                    await done.wait()
+        finally:
+            await api.aclose()
+            await raw.aclose()
+        assert calls == ['PROPFIND', 'PROPFIND']
+        assert api._limiter.get('propfind').borrowed_tokens == 0
+        assert api._limiter.get_default().borrowed_tokens == 0
 
 
 class TestErrorsAndRetries:

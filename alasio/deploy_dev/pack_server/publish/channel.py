@@ -205,7 +205,9 @@ class ChannelUpload:
             remote_name (str): Name of the remote, for the log and the result
             grace (int): Seconds a generation must have stopped being the
                 current one before its keys are removed. Defaults to 3600
-            concurrency (int): Requests in flight at once, 1 to MAX_CONCURRENCY
+            concurrency (int): Files handled at once, 1 to MAX_CONCURRENCY;
+                1 publishes them one at a time in manifest order, the requests
+                in flight are limited by the store API
         """
         self.local = local
         self.store = store
@@ -218,12 +220,10 @@ class ChannelUpload:
             # as well; this is the same refusal for a caller that builds the
             # channel by hand
             raise ValueError(f'grace must be > 0 seconds, got {self.grace}')
-        # the cap is a property of the tool, not of the config: more requests in
-        # flight than this only move the queue into the connection pool
+        # the number of files handled at once decides whether the run walks
+        # the manifest in order or lets trio schedule the files; the requests
+        # in flight are limited by the store API
         self.concurrency = max(1, min(int(concurrency), MAX_CONCURRENCY))
-        # every remote operation of the run, the transfers and the lookups
-        # alike, comes out of this one budget
-        self.remote_limit = trio.Semaphore(self.concurrency)
         # the progress report: entries announced, the denominator of every line
         self.total = 0
 
@@ -336,13 +336,12 @@ class ChannelUpload:
             # carries the MD5 of the content decides the key on its own
             return info
         try:
-            async with self.remote_limit:
-                # claimed right before the line: the number of a line is its
-                # position in the report, not the position of its key in the
-                # queue, so the report of a concurrent run stays in order
-                number = None if entry is None else entry.claim()
-                self._step('VERIFY', item.relative, note='the stored object', number=number)
-                same = await self.store.verify(item.relative, item.md5, info)
+            # claimed right before the line: the number of a line is its
+            # position in the report, not the position of its key in the
+            # queue, so the report of a concurrent run stays in order
+            number = None if entry is None else entry.claim()
+            self._step('VERIFY', item.relative, note='the stored object', number=number)
+            same = await self.store.verify(item.relative, item.md5, info)
         except ObjectNotFound:
             # the key went away between the listing and the lookup, or the
             # listing named an object the store no longer holds
@@ -382,9 +381,8 @@ class ChannelUpload:
         """
         if info.md5:
             return info.md5 == item.md5
-        async with self.remote_limit:
-            self._step('VERIFY', item.relative, note='the checksum of the stored object', number=number)
-            return await self.store.verify(item.relative, item.md5, info)
+        self._step('VERIFY', item.relative, note='the checksum of the stored object', number=number)
+        return await self.store.verify(item.relative, item.md5, info)
 
     async def _put(self, item, kind, entry):
         """
@@ -393,22 +391,19 @@ class ChannelUpload:
         Args:
             item (UploadItem): The file to write
             kind (str): KIND_CONTENT / KIND_BARRIER / KIND_MANIFEST
-            entry (_Entry): The entry of the file in the report, claimed inside
-                the limit: the line is written once the transfer is allowed to
-                start, so a task that is still queued holds no entry and the
-                report stays in order
+            entry (_Entry): The entry of the file in the report, claimed just
+                before its line is written
 
         Raises:
             PublishError: If the write fails or the object does not verify
         """
         note = kind if kind != KIND_CONTENT else ''
-        async with self.remote_limit:
-            number = entry.claim()
-            self._step('PUT', item.relative, item.size, note=note, number=number)
-            info = await self.store.put(
-                item.relative, item.file, item.size, item.md5,
-                content_type=content_type(item.relative),
-            )
+        number = entry.claim()
+        self._step('PUT', item.relative, item.size, note=note, number=number)
+        info = await self.store.put(
+            item.relative, item.file, item.size, item.md5,
+            content_type=content_type(item.relative),
+        )
         if not await self._verify(info, item, number):
             raise PublishError(
                 f'{self._where()}: {item.relative} was written but the mirror reports '
@@ -707,11 +702,10 @@ class ChannelUpload:
             # a first publication: no generation is being replaced
             return None
         try:
-            async with self.remote_limit:
-                # a line of its own, unnumbered: the plan it feeds is what the
-                # report counts, and the entries start once that is known
-                self._step('GET', MANIFEST_KEY, note='the contract of the mirror')
-                data = await self.store.get(MANIFEST_KEY)
+            # a line of its own, unnumbered: the plan it feeds is what the
+            # report counts, and the entries start once that is known
+            self._step('GET', MANIFEST_KEY, note='the contract of the mirror')
+            data = await self.store.get(MANIFEST_KEY)
         except ObjectNotFound:
             # the contract went away between the listing and the read
             return None
@@ -819,11 +813,10 @@ class ChannelUpload:
                 self._step('WOULD DELETE', relative, size, number=next(counter))
                 return relative
             try:
-                async with self.remote_limit:
-                    # taken inside the limit: a task that is still queued has
-                    # no line yet, so it must not take an entry
-                    self._step('DELETE', relative, size, number=next(counter))
-                    await self.store.delete(relative)
+                # taken right before the line, so the entries follow the
+                # order the lines are written in
+                self._step('DELETE', relative, size, number=next(counter))
+                await self.store.delete(relative)
             except Exception as e:  # noqa: BLE001 - one key must not stop the rest
                 logger.warning(f'{self._where()}: cannot delete "{relative}": {e}')
                 return None

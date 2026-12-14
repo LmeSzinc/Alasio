@@ -21,7 +21,7 @@ The package has these modules:
   answers to the ObjectStore interface.
 """
 
-from alasio.deploy_dev.store.cos.api import CosApi, CosEntry, CosError, CosListing
+from alasio.deploy_dev.store.cos.api import DEFAULT_CONCURRENCY, CosApi, CosEntry, CosError, CosListing
 from alasio.deploy_dev.store.cos.sign import CosSigner, canonical_string
 from alasio.deploy_dev.store.cos.store import CosStore
 from alasio.deploy_dev.store.cos.utils import (
@@ -37,6 +37,7 @@ __all__ = [
     'CosListing',
     'CosSigner',
     'CosStore',
+    'DEFAULT_CONCURRENCY',
     'DEFAULT_CONTENT_TYPE',
     'MAX_PUT_SIZE',
     'PAGE_SIZE',

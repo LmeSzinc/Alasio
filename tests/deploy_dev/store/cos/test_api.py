@@ -19,7 +19,7 @@ import pytest
 import trio
 
 from alasio.deploy.httpclient.client_async import AsyncHttpClient
-from alasio.deploy_dev.store.cos import CosApi, CosError, CosStore
+from alasio.deploy_dev.store.cos import DEFAULT_CONCURRENCY, CosApi, CosError, CosStore
 from alasio.ext.path.atomic_trio import AtomicFile
 from alasio.testing.filesystem import fs  # noqa: F401
 
@@ -154,6 +154,9 @@ class TestConstruction:
         ({'region': ''}, 'region is empty'),
         ({'endpoint': 'ftp://host'}, 'http or https'),
         ({'endpoint': 'https://host/path'}, 'must not carry a path'),
+        ({'concurrency': 0}, 'concurrency'),
+        ({'concurrency': -1}, 'concurrency'),
+        ({'concurrency': 'many'}, 'concurrency'),
     ])
     async def test_init_validation(self, override, message):
         """An unusable argument is a ValueError before any request."""
@@ -162,6 +165,25 @@ class TestConstruction:
         arguments.update(override)
         with pytest.raises(ValueError, match=message):
             CosApi(**arguments)
+
+    @pytest.mark.trio
+    async def test_concurrency_sets_the_channel_limiter(self):
+        """The concurrency bounds every operation by the same limiter."""
+        api = CosApi(
+            BUCKET, REGION, 'AKID', 'SECRET', endpoint=ENDPOINT, concurrency=3)
+        try:
+            assert api.concurrency == 3
+            default = api._limiter.get_default()
+            assert default.total_tokens == 3
+            assert api._limiter.get('default') is default
+        finally:
+            await api.aclose()
+        default_api = CosApi(BUCKET, REGION, 'AKID', 'SECRET', endpoint=ENDPOINT)
+        try:
+            assert default_api.concurrency == DEFAULT_CONCURRENCY['default']
+            assert default_api._limiter.get_default().total_tokens == DEFAULT_CONCURRENCY['default']
+        finally:
+            await default_api.aclose()
 
     @pytest.mark.trio
     async def test_prepare_signs_the_host_and_the_token(self):
@@ -425,6 +447,119 @@ class TestPutValidation:
         assert caught.value.code == 'BadDigest'
         assert 'local file changed' in str(caught.value)
         assert fake_cos.get(key) is None
+
+
+class TestRequestConcurrency:
+    """Every request of the API shares one channel-wide limiter."""
+
+    @pytest.mark.trio
+    async def test_every_operation_shares_the_channel_limiter(self):
+        """GET and DELETE running together never exceed the concurrency."""
+        active = 0
+        peak = 0
+
+        async def handler(request):
+            nonlocal active, peak
+            active += 1
+            peak = max(peak, active)
+            try:
+                await trio.sleep(0.1)
+            finally:
+                active -= 1
+            if request.method == 'DELETE':
+                return httpx2.Response(204)
+            return httpx2.Response(200, content=b'body')
+
+        raw = httpx2.AsyncClient(transport=httpx2.MockTransport(handler))
+        api = CosApi(
+            BUCKET, REGION, 'AKID', 'SECRET', endpoint=ENDPOINT, client=raw, concurrency=2)
+        try:
+            async with trio.open_nursery() as nursery:
+                for index in range(4):
+                    nursery.start_soon(api.get, 'v1/%d.bin' % index)
+                    nursery.start_soon(api.delete, 'v1/%d.bin' % index)
+        finally:
+            await api.aclose()
+            await raw.aclose()
+        assert peak == 2
+        assert api._limiter.get_default().borrowed_tokens == 0
+
+    @pytest.mark.trio
+    async def test_put_attempts_share_the_channel_limiter(self, fs, uploader):
+        """Concurrent PUTs are bounded by the same limiter as the other verbs."""
+        data = b'payload'
+        md5 = hashlib.md5(data).hexdigest()
+        active = 0
+        peak = 0
+
+        async def handler(request):
+            nonlocal active, peak
+            active += 1
+            peak = max(peak, active)
+            try:
+                await trio.sleep(0.1)
+            finally:
+                active -= 1
+            return httpx2.Response(200, headers={'ETag': '"%s"' % md5})
+
+        raw = httpx2.AsyncClient(transport=httpx2.MockTransport(handler))
+        api = CosApi(
+            BUCKET, REGION, 'AKID', 'SECRET', endpoint=ENDPOINT, client=raw, concurrency=2)
+        try:
+            async with trio.open_nursery() as nursery:
+                for index in range(4):
+                    nursery.start_soon(uploader.put, fs, api, 'v1/%d.bin' % index, data)
+        finally:
+            await api.aclose()
+            await raw.aclose()
+        assert peak == 2
+        assert api._limiter.get_default().borrowed_tokens == 0
+
+    @pytest.mark.trio
+    async def test_the_limiter_is_released_between_retries(self, autojump_clock):
+        """A retry waits outside the limiter, so another request can use the slot."""
+        failed_once = trio.Event()
+        acquired = trio.Event()
+        release = trio.Event()
+        calls = []
+
+        async def handler(request):
+            calls.append(request.method)
+            if len(calls) == 1:
+                failed_once.set()
+                raise httpx2.ConnectError('refused', request=request)
+            return httpx2.Response(200, content=b'body')
+
+        raw = httpx2.AsyncClient(transport=httpx2.MockTransport(handler))
+        api = CosApi(
+            BUCKET, REGION, 'AKID', 'SECRET', endpoint=ENDPOINT, client=raw, concurrency=1)
+        api._client.RETRY_BACKOFF = 10
+        done = trio.Event()
+
+        async def fetch():
+            await api.get('v1/data.bin')
+            done.set()
+
+        async def holder():
+            await failed_once.wait()
+            async with api._limiter.get_default():
+                acquired.set()
+                await release.wait()
+
+        try:
+            async with trio.open_nursery() as nursery:
+                nursery.start_soon(fetch)
+                nursery.start_soon(holder)
+                with trio.fail_after(1):
+                    await acquired.wait()
+                release.set()
+                with trio.fail_after(20):
+                    await done.wait()
+        finally:
+            await api.aclose()
+            await raw.aclose()
+        assert calls == ['GET', 'GET']
+        assert api._limiter.get_default().borrowed_tokens == 0
 
 
 class TestRetry:

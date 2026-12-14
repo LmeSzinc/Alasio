@@ -47,12 +47,14 @@ to 123pan runs under a trio.CapacityLimiter of its own operation (see
 DEFAULT_CONCURRENCY and _base/limiter.py): the limit differs by operation (PUT and
 MKCOL about 2 req/s, the GET producing the 302 digest, GET 404 and DELETE
 about 5 req/s, PROPFIND is not held to those rates). The whole 123pan service
-is one budget per operation: routing to another host (the signed CDN address)
-does not exempt a request, and each operation has a limiter of its own so a
-slow write path does not block a listing. digest() is a GET and shares the
-`get` budget with get(), and every redirect hop of get() is one request that
-takes a place of the `get` budget for its own duration. Callers that fan out
-tasks wait on this side for a slot instead of piling requests on the service.
+is one budget per operation and one channel-wide budget: routing to another host
+(the signed CDN address) does not exempt a request, every request holds both its
+operation limiter and the global limiter of the channel, and each operation has
+a limiter of its own so a slow write path does not block a listing. digest() is
+a GET and shares the `get` budget with get(), and every redirect hop of get() is
+one request that takes a place of the `get` budget for its own duration.
+Callers that fan out tasks wait on this side for a slot instead of piling
+requests on the service.
 """
 
 import base64
@@ -80,19 +82,21 @@ DEFAULT_CONTENT_TYPE = 'application/octet-stream'
 CONNECT_TIMEOUT = 5.0
 DEFAULT_TIMEOUT = 120.0
 
-# how many requests of one WebDAV operation may be in flight at once, keyed by
-# operation name. 123pan throttles by request rate, not by concurrency, and the
-# rate differs by operation: PUT and MKCOL sustain about 2 req/s, the GET that
-# produces the 302 digest, GET 404 and DELETE about 5 req/s, while PROPFIND is
-# not held to those rates (measured 116 req/s at concurrency 8). The whole
-# 123pan service is one budget per operation: routing a request to another host
-# (the signed CDN address) does not exempt it. digest() is a GET and shares the
-# `get` limiter with get(); every redirect hop of get() is one request and
-# takes a place of the `get` limiter for its own duration. Each operation has
-# its own limiter, so a slow write path does not block a listing or a delete,
-# and fan-out tasks wait on the caller side instead of piling requests on the
-# service.
+# the default concurrency dictionary of the 123pan channel, keyed by operation
+# name plus the required 'default' entry holding the channel-wide limit.
+# 123pan throttles by request rate, not by concurrency, and the rate differs by
+# operation: PUT and MKCOL sustain about 2 req/s, the GET that produces the 302
+# digest, GET 404 and DELETE about 5 req/s, while PROPFIND is not held to those
+# rates (measured 116 req/s at concurrency 8). The whole 123pan service is one
+# budget per operation: routing a request to another host (the signed CDN
+# address) does not exempt it. digest() is a GET and shares the `get` limiter
+# with get(); every redirect hop of get() is one request and takes a place of
+# the `get` limiter for its own duration. Each operation has its own limiter,
+# so a slow write path does not block a listing or a delete, while the
+# 'default' entry keeps the total fan-out of one account bounded, and fan-out
+# tasks wait on the caller side instead of piling requests on the service.
 DEFAULT_CONCURRENCY = {
+    'default': 8,
     'propfind': 8,
     'mkcol': 2,
     'upload': 2,
@@ -199,6 +203,8 @@ class Pan123WebDavApi:
         origin (str): Scheme and authority of the base URL
         timeout (float): Read/write timeout of one request in seconds
         concurrency (dict): Operation name -> requests in flight at once
+        default_concurrency (int): Requests in flight at once across every
+            operation of the channel
     """
 
     def __init__(
@@ -215,10 +221,11 @@ class Pan123WebDavApi:
                 None: the client is created on the first request
             timeout (float): Read/write timeout of one request in seconds.
                 Defaults to DEFAULT_TIMEOUT
-            concurrency (dict): Overrides of the per-operation in-flight limits,
-                operation name -> int at least 1; the operations are propfind,
-                mkcol, upload, get and delete (digest shares get). Defaults to
-                None: DEFAULT_CONCURRENCY
+            concurrency (dict | int): Overrides of the default concurrency
+                dictionary, operation name -> int at least 1 (the operations
+                are propfind, mkcol, upload, get and delete; digest shares
+                get) and the 'default' channel-wide limit, or an integer limit
+                of the whole channel. Defaults to None: DEFAULT_CONCURRENCY
 
         Raises:
             ValueError: If the base URL, the username, the timeout or the
@@ -240,17 +247,9 @@ class Pan123WebDavApi:
         if timeout <= 0:
             raise ValueError(f'WebDAV timeout must be positive: {timeout}')
         self.timeout = timeout
-        limits = dict(DEFAULT_CONCURRENCY)
-        if concurrency is not None:
-            if not isinstance(concurrency, dict):
-                raise ValueError(
-                    f'WebDAV concurrency must be a mapping of operation to a limit: {concurrency!r}')
-            unknown = sorted(set(concurrency) - set(limits))
-            if unknown:
-                raise ValueError(f'WebDAV concurrency has unknown operations: {unknown}')
-            limits.update(concurrency)
-        self._limiter = Limiter(limits)
+        self._limiter = Limiter(DEFAULT_CONCURRENCY, overrides=concurrency)
         self.concurrency = self._limiter.limits
+        self.default_concurrency = self._limiter.default_limit
         # the Basic credential is encoded once; the password itself is not kept
         # on the instance, so it cannot leak through a repr or a log of it
         token = base64.b64encode(f'{username}:{password}'.encode('utf-8')).decode('ascii')
@@ -298,10 +297,15 @@ class Pan123WebDavApi:
             'Depth': str(depth),
             'Content-Type': 'application/xml; charset=utf-8',
         })
-        async with self._limiter.get('propfind'):
-            response = await self._request(
-                'PROPFIND', self.url_for_key(key, collection=collection),
-                f'PROPFIND "{describe}"', headers=headers, content=PROPFIND_BODY)
+        url = self.url_for_key(key, collection=collection)
+        describe_request = f'PROPFIND "{describe}"'
+
+        async def attempt():
+            async with self._limiter.get('propfind'):
+                return await self._request(
+                    'PROPFIND', url, headers=headers, content=PROPFIND_BODY)
+
+        response = await self._retry_request(url, describe_request, attempt)
         if response.status_code != 207:
             raise self._status_error('PROPFIND', describe, response)
         entries = self._parse_multistatus(response.content, describe)
@@ -338,10 +342,14 @@ class Pan123WebDavApi:
         if key:
             validate_relative(key)
         describe = self._describe(key)
-        async with self._limiter.get('mkcol'):
-            response = await self._request(
-                'MKCOL', self.url_for_key(key, collection=True),
-                f'MKCOL "{describe}"', headers=self._headers())
+        url = self.url_for_key(key, collection=True)
+        describe_request = f'MKCOL "{describe}"'
+
+        async def attempt():
+            async with self._limiter.get('mkcol'):
+                return await self._request('MKCOL', url, headers=self._headers())
+
+        response = await self._retry_request(url, describe_request, attempt)
         status = response.status_code
         if status in (200, 201, 204, 405):
             return status
@@ -433,9 +441,11 @@ class Pan123WebDavApi:
         names the MD5; without one DigestUnavailable is raised instead of
         downloading the object to prove it.
 
-        The request runs under the shared retry loop of AsyncHttpClient
-        (stream() with attempts): a transport error or a retryable status is
-        tried again, a 404 is raised at once.
+        The request runs under the shared retry loop of AsyncHttpClient:
+        each attempt takes the get limiter around a single-shot stream_once(),
+        and AsyncHttpClient.retry() repeats the attempt outside the limiter.
+        A transport error or a retryable status is tried again, a 404 is raised
+        at once.
 
         Rate limit: the GET that produces the 302 sustains about 5 req/s
         (5.1-5.4 /s from 1 to 24 concurrent requests), one request per 200 ms,
@@ -478,15 +488,19 @@ class Pan123WebDavApi:
 
         attempts = self._client.REQUEST_ATTEMPTS
         url = self.url_for_key(key)
+
+        async def attempt():
+            async with self._limiter.get('get'):
+                await self._client.stream_once(
+                    url, consume, headers=headers,
+                    timeout=self._request_timeout(), follow_redirects=False)
+
         try:
-            # AsyncHttpClient.stream(): the wrapper opens the stream through
+            # AsyncHttpClient.stream_once(): the wrapper opens the stream through
             # the raw client with its timeout, and the consumer returns before
             # reading one byte of the body; a retryable failure repeats the
             # whole streamed attempt under the shared retry loop
-            async with self._limiter.get('get'):
-                await self._client.stream(
-                    url, consume, headers=headers,
-                    timeout=self._request_timeout(), attempts=attempts, follow_redirects=False)
+            await self._client.retry(url, attempt, attempts)
         except httpx2.HTTPStatusError as e:
             raise self._status_error('GET', describe, e.response) from None
         except httpx2.TransportError as e:
@@ -577,10 +591,14 @@ class Pan123WebDavApi:
         """
         validate_relative(key)
         describe = self._describe(key)
-        async with self._limiter.get('delete'):
-            response = await self._request(
-                'DELETE', self.url_for_key(key, collection=collection),
-                f'DELETE "{describe}"', headers=self._headers())
+        url = self.url_for_key(key, collection=collection)
+        describe_request = f'DELETE "{describe}"'
+
+        async def attempt():
+            async with self._limiter.get('delete'):
+                return await self._request('DELETE', url, headers=self._headers())
+
+        response = await self._retry_request(url, describe_request, attempt)
         if response.status_code in (200, 204):
             return response.status_code
         raise self._status_error('DELETE', describe, response)
@@ -686,29 +704,49 @@ class Pan123WebDavApi:
     # HTTP plumbing
     # ------------------------------------------------------------------
 
-    async def _request(self, method, url, describe, headers=None, **kwargs):
+    async def _request(self, method, url, headers=None, **kwargs):
         """
-        Send one request through AsyncHttpClient and return the final response.
+        Send one request attempt through AsyncHttpClient and return the response.
 
-        The request goes through AsyncHttpClient.request() with the shared retry
-        loop: the attempts, the RETRY_BACKOFF wait and the warning of every
-        failed attempt are the policy of the client (see retry_errors() of
-        WebDavHttpClient), not a loop of this module. A status error of the
-        server is returned as its response, so the caller raises the error of
-        the operation; an exhausted transport error becomes a Pan123WebDavError.
-        Redirects are followed by default; a caller that needs the redirect
-        answer itself (digest) passes follow_redirects=False.
-
-        The concurrency limiter is entered by the API method that owns the
-        operation (`async with self._limiter.get('propfind'):`), not here.
+        The retry loop and the concurrency limiters belong to the API method
+        that owns the operation: each attempt enters limiter.get(operation)
+        around this call, and AsyncHttpClient.retry() repeats the attempt with
+        the backoff outside the limiter. A status error is raised as the HTTP
+        status error and turned into the response by _retry_request(); an
+        exhausted transport error is mapped to Pan123WebDavError there. A
+        caller that needs the redirect answer itself (digest) calls the client
+        directly with follow_redirects=False.
 
         Args:
             method (str): Http method
             url (str): URL of the request
-            describe (str): Description of the request for messages, without a
-                credential or a signed URL
             headers (dict): Request headers. Defaults to None
-            **kwargs: Any other argument of AsyncHttpClient.request()
+            **kwargs: Any other argument of AsyncHttpClient.request_once()
+
+        Returns:
+            httpx2.Response: The response of the attempt
+
+        Raises:
+            httpx2.HTTPError: If the request fails or the server refuses it
+        """
+        timeout = kwargs.pop('timeout', None) or self._request_timeout()
+        kwargs.setdefault('follow_redirects', True)
+        return await self._client.request_once(
+            method, url, headers=headers, timeout=timeout, **kwargs)
+
+    async def _retry_request(self, url, describe, attempt):
+        """
+        Run one request attempt under the shared retry loop and map failures.
+
+        The attempt is called once per try and owns the limiter; the wait
+        between tries happens outside the limiter. A status error is returned
+        as its response so the caller raises the error of the operation, and
+        an exhausted transport error becomes a Pan123WebDavError.
+
+        Args:
+            url (str): URL of the request, for the log
+            describe (str): Description of the request for messages
+            attempt (Callable[[], Awaitable[httpx2.Response]]): One attempt
 
         Returns:
             httpx2.Response: The response of the last attempt
@@ -716,12 +754,9 @@ class Pan123WebDavApi:
         Raises:
             Pan123WebDavError: If every attempt failed with a transport error
         """
-        timeout = kwargs.pop('timeout', None) or self._request_timeout()
-        kwargs.setdefault('follow_redirects', True)
         attempts = self._client.REQUEST_ATTEMPTS
         try:
-            return await self._client.request(
-                method, url, headers=headers, timeout=timeout, attempts=attempts, **kwargs)
+            return await self._client.retry(url, attempt, attempts)
         except httpx2.HTTPStatusError as e:
             return e.response
         except httpx2.TransportError as e:
@@ -788,10 +823,16 @@ class Pan123WebDavApi:
         redirects = 0
         origin = self._origin_url
         while True:
-            async with self._limiter.get('get'):
-                response = await self._request(
-                    'GET', current, f'GET "{describe}"',
-                    headers=self._headers(auth=auth), follow_redirects=False)
+            request_url = current
+            use_auth = auth
+            describe_request = f'GET "{describe}"'
+
+            async def attempt(url=request_url, with_auth=use_auth):
+                async with self._limiter.get('get'):
+                    return await self._request(
+                        'GET', url, headers=self._headers(auth=with_auth), follow_redirects=False)
+
+            response = await self._retry_request(request_url, describe_request, attempt)
             if response.status_code not in REDIRECT_STATUSES:
                 return response
             location = response.headers.get('location')

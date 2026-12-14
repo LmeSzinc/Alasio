@@ -130,7 +130,9 @@ class GenerationRun:
         logger.hr(f'Publish {self.workspace.name} -> {name}', level=2)
         store = None
         try:
-            store = create_store(name, remote, self.workspace.name, client=self.client)
+            store = create_store(
+                name, remote, self.workspace.name, client=self.client,
+                concurrency=concurrency)
             upload = ChannelUpload(
                 self.local, store, remote_name=name, grace=remote.GraceSeconds,
                 concurrency=concurrency)

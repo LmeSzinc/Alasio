@@ -21,14 +21,23 @@ What is specific to COS and handled here:
 - XML error documents parsed into CosError carrying the status and the code of
   the server answer.
 
+Every request of the API shares one channel-wide concurrency limiter (see
+DEFAULT_CONCURRENCY and _base/limiter.py): the service has one budget for all
+operations, so a request waits on the caller side for a place instead of
+piling requests on the service. The limit of a retry is held by the attempt
+that sends it, and a request that needs the status of another object (the
+HEAD a PUT without an ETag costs) takes a new place of its own.
+
 The retry policy is the shared one of AsyncHttpClient: an attempt that fails
 with a transport error is repeated REQUEST_ATTEMPTS times with a
 RETRY_BACKOFF wait between attempts and a warning log per failed attempt. A
 status answer (4xx / 5xx) is the answer of the server and is never retried.
-Normal requests and LIST pages go through AsyncHttpClient.request(attempts=...);
-PUT goes through AsyncHttpClient.retry() around a single-shot attempt that
-opens the file and signs the request again, because the body of an upload
-cannot be reused by the retry loop of request().
+The API methods own the retry loop and the limiter of each request: every
+request attempt enters the channel limiter around a single-shot
+AsyncHttpClient.request_once() call, while the wait between attempts happens
+outside the limiter. PUT goes through AsyncHttpClient.retry()
+around _put_attempt(), which opens the file and signs the request again on
+every attempt because the body of an upload cannot be reused.
 """
 
 import base64
@@ -40,7 +49,7 @@ import msgspec
 from yarl import URL
 
 from alasio.deploy.httpclient.client_async import AsyncHttpClient
-from alasio.deploy_dev.store._base import ObjectInfo, StoreError
+from alasio.deploy_dev.store._base import Limiter, ObjectInfo, StoreError
 from alasio.deploy_dev.store.cos.sign import CosSigner
 from alasio.deploy_dev.store.cos.utils import (
     CONNECT_TIMEOUT, CRC64_HEADER, DEFAULT_CONTENT_TYPE, MAX_PUT_SIZE, PAGE_SIZE, PUT_TIMEOUT, READ_TIMEOUT, encode_key,
@@ -48,6 +57,13 @@ from alasio.deploy_dev.store.cos.utils import (
 )
 from alasio.ext.path.atomic_trio import AtomicFile
 from alasio.logger.utils import stringify_event
+
+# the default concurrency dictionary of the COS channel: COS has one budget
+# for every operation, so list, head, get, put and delete share the single
+# 'default' limit and a slow operation leaves its places to no one else
+DEFAULT_CONCURRENCY = {
+    'default': 8,
+}
 
 
 class CosError(StoreError):
@@ -122,6 +138,7 @@ class CosApi:
         scheme (str): 'https', or 'http' for a local endpoint of a test
         host (str): Host of the requests, without the port
         port (int): Port of the requests, None when the url names none
+        concurrency (int): Requests in flight at once across every operation
     """
 
     MAX_PUT_SIZE = MAX_PUT_SIZE
@@ -129,7 +146,7 @@ class CosApi:
 
     def __init__(
             self, bucket, region, secret_id, secret_key, token=None, endpoint=None,
-            client=None, clock=time.time):
+            client=None, clock=time.time, concurrency=None):
         """
         Args:
             bucket (str): Name of the bucket, e.g. 'alas2026-1254325529'
@@ -146,15 +163,21 @@ class CosApi:
                 None: the API creates its client on the first request
             clock (Callable[[], float]): Source of the request time of the
                 signature, frozen in tests. Defaults to time.time
+            concurrency (int | dict): Overrides of the default concurrency
+                dictionary of the channel, at least 1; see DEFAULT_CONCURRENCY
+                and Limiter. Defaults to None: DEFAULT_CONCURRENCY
 
         Raises:
-            ValueError: If a required argument is empty or an endpoint is not
-                usable
+            ValueError: If a required argument is empty, an endpoint is not
+                usable or the concurrency is not usable
         """
         if not bucket:
             raise ValueError('COS bucket is empty')
         if not region:
             raise ValueError('COS region is empty')
+        # one limiter for every operation of the channel, see DEFAULT_CONCURRENCY
+        self._limiter = Limiter(DEFAULT_CONCURRENCY, overrides=concurrency)
+        self.concurrency = self._limiter.default_limit
         self.bucket = bucket
         self.region = region
         self.scheme, self.host, self.port = parse_endpoint(endpoint, bucket, region)
@@ -226,7 +249,12 @@ class CosApi:
             sent = token
             if sent:
                 params['continuation-token'] = sent
-            response = await self._request('GET', '', params=params)
+
+            async def attempt(query=params):
+                async with self._limiter.get_default():
+                    return await self._request('GET', '', params=query)
+
+            response = await self._retry_request('GET', '', attempt, params=params)
             page, truncated, token, date = self._parse_listing(response)
             if truncated and token == sent:
                 # the page names the token it was asked with: the next request
@@ -268,7 +296,12 @@ class CosApi:
             CosError: If the request fails or the answer is unusable
         """
         validate_relative(key)
-        response = await self._request('HEAD', key)
+
+        async def attempt():
+            async with self._limiter.get_default():
+                return await self._request('HEAD', key)
+
+        response = await self._retry_request('HEAD', key, attempt)
         return self._info_from_headers(response, key)
 
     async def get(self, key):
@@ -286,7 +319,13 @@ class CosApi:
             CosError: If the read fails
         """
         validate_relative(key)
-        return (await self._request('GET', key)).content
+
+        async def attempt():
+            async with self._limiter.get_default():
+                return await self._request('GET', key)
+
+        response = await self._retry_request('GET', key, attempt)
+        return response.content
 
     async def put(self, key, file, size, md5, content_type=None, cache_control=None):
         """
@@ -347,7 +386,8 @@ class CosApi:
         url = str(self._url(key))
 
         async def attempt():
-            return await self._put_attempt(key, file, size, headers)
+            async with self._limiter.get_default():
+                return await self._put_attempt(key, file, size, headers)
 
         try:
             response = await self._client.retry(url, attempt, attempts)
@@ -378,7 +418,12 @@ class CosApi:
             CosError: If the delete fails
         """
         validate_relative(key)
-        response = await self._request('DELETE', key)
+
+        async def attempt():
+            async with self._limiter.get_default():
+                return await self._request('DELETE', key)
+
+        response = await self._retry_request('DELETE', key, attempt)
         return response.status_code
 
     # ------------------------------------------------------------------
@@ -478,13 +523,14 @@ class CosApi:
 
     async def _request(self, method, key, params=None, headers=None, **kwargs):
         """
-        Send one request and map its failure to CosError.
+        Send one request attempt and return its response.
 
-        The retry of a transport error is the shared loop of AsyncHttpClient
-        (request() with attempts=REQUEST_ATTEMPTS): the attempts, the
-        RETRY_BACKOFF wait and the warning of every failed attempt are the
-        policy of the client, not a loop of this module. A status error is the
-        answer of the server and is mapped to CosError at once.
+        The retry loop and the channel limiter belong to the API method that
+        owns the operation: each attempt enters the limiter around this call
+        and AsyncHttpClient.retry() repeats the attempt with a backoff outside
+        the limiter. A status error is raised as the HTTP status error and
+        mapped to CosError by _retry_request(); a transport error is raised
+        for the retry loop to retry.
 
         Args:
             method (str): Http method
@@ -492,20 +538,44 @@ class CosApi:
                 itself
             params (dict): Query parameters. Defaults to None
             headers (dict): Request headers. Defaults to None
-            **kwargs: Any other argument of AsyncHttpClient.request()
+            **kwargs: Any other argument of AsyncHttpClient.request_once()
 
         Returns:
-            httpx2.Response: The response of a successful request
+            httpx2.Response: The response of the attempt
 
         Raises:
-            CosError: If the server refuses the request or cannot be reached
+            httpx2.HTTPError: If the request fails or the server refuses it
         """
         url, signed = self._prepare(method, key, params, headers)
         timeout = kwargs.pop('timeout', None) or self._request_timeout()
+        return await self._client.request_once(
+            method, url, headers=signed, timeout=timeout, **kwargs)
+
+    async def _retry_request(self, method, key, attempt, params=None):
+        """
+        Run one request attempt under the shared retry loop and map failures.
+
+        The attempt is called once per try and owns the channel limiter; the
+        wait between tries happens outside the limiter.
+
+        Args:
+            method (str): Http method, for the failure message
+            key (str): Full key of the object, '' for the bucket itself
+            attempt (Callable[[], Awaitable[httpx2.Response]]): One attempt
+            params (dict): Query parameters of the request, for the log url.
+                Defaults to None
+
+        Returns:
+            httpx2.Response: The response of the attempt that succeeded
+
+        Raises:
+            CosError: If the server refuses the request or the retries are
+                exhausted
+        """
+        url = str(self._url(key, params))
         attempts = self._client.REQUEST_ATTEMPTS
         try:
-            return await self._client.request(
-                method, url, headers=signed, timeout=timeout, attempts=attempts, **kwargs)
+            return await self._client.retry(url, attempt, attempts)
         except httpx2.HTTPStatusError as e:
             raise self._cos_error(key, e.response) from None
         except httpx2.TransportError as e:

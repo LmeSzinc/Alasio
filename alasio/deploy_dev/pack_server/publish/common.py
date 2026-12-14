@@ -20,9 +20,10 @@ from alasio.deploy_dev.pack_server.manifest import MANIFEST_FILE
 # latest.LocalGeneration.barrier_key)
 MANIFEST_KEY = MANIFEST_FILE
 
-# the transfers (and local reads) one channel runs at once. A cap of the tool
-# rather than of the config: past it the queue only moves into the connection
-# pool, and the uplink of the publishing machine is the real limit
+# the local reads one channel runs at once, and the cap of the concurrency a
+# remote configures. A cap of the tool rather than of the config: past it the
+# queue only moves into the connection pool, and the uplink of the publishing
+# machine is the real limit
 MAX_CONCURRENCY = 8
 
 # the content types of the files a workspace holds, by suffix. A pack, a wheel

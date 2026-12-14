@@ -4,8 +4,9 @@ The shared foundation of the object stores.
 Every store implements the contract of store.py over its own service: the
 ObjectStore interface, the ObjectInfo / Capabilities values the core flow
 reads, and the local file helpers the async transfer code awaits. limiter.py
-holds the per-operation concurrency limiter a store driver uses when its
-service throttles each operation separately.
+holds the concurrency limiters of a store: the per-operation limiter a
+driver uses when its service throttles each operation separately, and the
+channel-wide limiter every request of the store shares.
 """
 
 from alasio.deploy_dev.store._base.limiter import Limiter

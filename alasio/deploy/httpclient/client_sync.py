@@ -168,6 +168,37 @@ class HttpClient(HttpClientBase):
                 if not isinstance(e, retry_errors) or index + 1 >= attempts:
                     raise
 
+    def request_once(self, method, url, headers=None, timeout=None, **kwargs):
+        """
+        Send one request attempt, without retry.
+
+        A caller that owns the retry loop (for example a caller wrapping each
+        attempt in its own concurrency limiter) calls this per attempt and
+        passes the attempt to retry(). The timeout is resolved and status
+        classified exactly as request().
+
+        Args:
+            method (str): Http method, e.g. 'GET'
+            url (str): URL to request
+            headers (dict, optional): Request headers
+            timeout (float | httpx2.Timeout, optional): Request
+                timeout, the default timeout of the class when not
+                given, see request()
+            **kwargs: Any other argument of httpx2.Client.request()
+
+        Returns:
+            httpx2.Response: The response
+
+        Raises:
+            httpx2.HTTPError: If the request fails or the server answers a
+                status error
+        """
+        timeout = self._get_timeout(timeout)
+        client = self._get_client()
+        response = client.request(method, url, headers=headers, timeout=timeout, **kwargs)
+        self._raise_for_status(response)
+        return response
+
     def request(self, method, url, headers=None, timeout=None, attempts=HttpClientBase.REQUEST_ATTEMPTS, **kwargs):
         """
         Send one http request and return its response, retrying a
@@ -211,12 +242,9 @@ class HttpClient(HttpClientBase):
                 of the last attempt, or the status error of the server
         """
         timeout = self._get_timeout(timeout)
-        client = self._get_client()
 
         def attempt():
-            response = client.request(method, url, headers=headers, timeout=timeout, **kwargs)
-            self._raise_for_status(response)
-            return response
+            return self.request_once(method, url, headers=headers, timeout=timeout, **kwargs)
 
         return self.retry(url, attempt, attempts)
 
@@ -274,6 +302,31 @@ class HttpClient(HttpClientBase):
         return self.request(
             'HEAD', url, headers=headers, timeout=timeout, attempts=attempts, **kwargs)
 
+    def stream_once(self, url, consume, headers=None, timeout=None, **kwargs):
+        """
+        Send one streamed request attempt, without retry.
+
+        A caller that owns the retry loop (for example a caller wrapping each
+        attempt in its own concurrency limiter) calls this per attempt and
+        passes the attempt to retry(). The status is classified exactly as
+        stream().
+
+        Args:
+            url (str): URL to request
+            consume (Callable[[httpx2.Response], Any]): Consumer of one
+                attempt, called with the open response
+            headers (dict, optional): Request headers
+            timeout (float | httpx2.Timeout, optional): Request
+                timeout, the default timeout of the class when not
+                given, see request()
+            **kwargs: Any other argument of httpx2.Client.stream()
+        """
+        timeout = self._get_timeout(timeout)
+        client = self._get_client()
+        with client.stream('GET', url, headers=headers, timeout=timeout, **kwargs) as response:
+            self._raise_for_status(response)
+            consume(response)
+
     def stream(self, url, consume, headers=None, timeout=None, attempts=HttpClientBase.REQUEST_ATTEMPTS,
                **kwargs):
         """
@@ -314,11 +367,8 @@ class HttpClient(HttpClientBase):
             Exception: The failure of the consumer, raised as-is
         """
         timeout = self._get_timeout(timeout)
-        client = self._get_client()
 
         def attempt():
-            with client.stream('GET', url, headers=headers, timeout=timeout, **kwargs) as response:
-                self._raise_for_status(response)
-                consume(response)
+            self.stream_once(url, consume, headers=headers, timeout=timeout, **kwargs)
 
         self.retry(url, attempt, attempts)

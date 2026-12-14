@@ -98,9 +98,9 @@ class TestUploadConcurrency:
     async def test_uploads_run_in_parallel_up_to_the_cap(self, workspace, credentials_env):
         """Twenty files reach the mirror, never more than eight at once."""
         workspace.write('aaaaaaaa', many_files())
-        remote = make_remote()
+        remote = make_remote(Concurrency=MAX_CONCURRENCY)
         store = make_store(remote, CHANNEL, credentials_env)
-        stats = count_in_flight(store, 'put')
+        stats = count_in_flight(store.api, '_put_attempt')
         upload = ChannelUpload(
             LocalGeneration(workspace.workspace, workspace.latest, MAX_CONCURRENCY), store,
             remote_name='cos-main', concurrency=MAX_CONCURRENCY)
@@ -207,8 +207,11 @@ class TestRetireConcurrency:
             credentials_env.store(
                 f'{PREFIX}old/w%02d.pack' % index, b'old', 'application/octet-stream', None)
         age_objects(credentials_env, GRACE + 1)
-        store = make_store(make_remote(), CHANNEL, credentials_env)
-        stats = count_in_flight(store, 'delete')
+        remote = make_remote(Concurrency=MAX_CONCURRENCY)
+        store = make_store(remote, CHANNEL, credentials_env)
+        # the single-shot client request runs inside the API limiter, so the
+        # wrapper sees the requests that were actually allowed to start
+        stats = count_in_flight(store.api._client, 'request_once')
         upload = ChannelUpload(
             LocalGeneration(workspace.workspace, workspace.latest, MAX_CONCURRENCY), store,
             remote_name='cos-main', concurrency=MAX_CONCURRENCY)

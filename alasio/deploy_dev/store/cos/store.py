@@ -72,7 +72,7 @@ class CosStore(ObjectStore):
 
     def __init__(
         self, bucket, region, secret_id, secret_key, token=None, endpoint=None,
-        prefix='', client=None, clock=time.time,
+        prefix='', client=None, clock=time.time, concurrency=None,
     ):
         """
         Args:
@@ -92,14 +92,17 @@ class CosStore(ObjectStore):
                 None: the store creates its client on the first request
             clock (Callable[[], float]): Source of the request time of the
                 signature, frozen in tests. Defaults to time.time
+            concurrency (int | dict): Overrides of the default concurrency
+                dictionary of the channel, at least 1; see CosApi and
+                DEFAULT_CONCURRENCY. Defaults to None: DEFAULT_CONCURRENCY
 
         Raises:
-            ValueError: If a required argument is empty or an endpoint or a
-                prefix is not usable
+            ValueError: If a required argument is empty, an endpoint or a
+                prefix is not usable, or the concurrency is not usable
         """
         self.api = CosApi(
             bucket, region, secret_id, secret_key, token=token, endpoint=endpoint,
-            client=client, clock=clock)
+            client=client, clock=clock, concurrency=concurrency)
         self.prefix = normalize_prefix(prefix)
 
     @property
@@ -149,6 +152,14 @@ class CosStore(ObjectStore):
             str: The value of the Host header of every request
         """
         return self.api.authority
+
+    @property
+    def concurrency(self):
+        """
+        Returns:
+            int: Requests in flight at once across the operations of the store
+        """
+        return self.api.concurrency
 
     # ------------------------------------------------------------------
     # the verbs of ObjectStore
