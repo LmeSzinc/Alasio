@@ -1,0 +1,812 @@
+"""
+The 123pan WebDAV API layer: one method for each WebDAV operation of the service.
+
+This module wraps the HTTP API of 123pan and nothing above it: it builds the
+URLs and headers, sends the requests through AsyncHttpClient with the retry
+policy of the service, and parses the answers. Every key it takes is relative to
+the base URL of the account ('' is the base collection itself); the binding to a
+workspace, the ObjectStore semantics and the composition of several calls into
+one store operation live in store.py.
+
+What is specific to 123pan and handled here:
+
+- Basic authentication;
+- PROPFIND Depth 0 / 1 / infinity, parsed into DavEntry values of a multistatus
+  document; no content digest is carried by any PROPFIND property;
+- MKCOL where an existing collection answers 201 and a missing parent 409;
+- a single PUT that re-opens the file on every attempt, validates its size and
+  returns 201 without checking Content-MD5;
+- GET of a file answers 302 to a signed CDN address whose path carries the MD5
+  of the stored bytes. digest() reads that MD5 from the response headers without
+  following the redirect and without reading one byte of the body;
+- DELETE of a file answers 204 (404 for a missing key) and DELETE of a
+  collection is recursive;
+- requests follow redirects by default (httpx); digest() turns following off to
+  read the 302 Location, while get() follows manually to keep the Basic
+  credential on the origin and bound the chain.
+
+The retry policy is the shared one of AsyncHttpClient: a transport error and
+a status that another attempt may fix (408, 423, 429 and 5xx) are declared in
+retry_errors() of WebDavHttpClient (client.py) and retried by the loop of
+AsyncHttpClient (REQUEST_ATTEMPTS attempts, RETRY_BACKOFF between them, one
+warning per failed attempt), while a refused credential or a missing key is
+reported at once. The methods raise Pan123WebDavError carrying the HTTP status
+of the refused answer; the store layer turns a 404 into ObjectNotFound and a
+missing digest into IncompleteStore.
+"""
+
+import base64
+import os
+from typing import List
+
+import httpx2
+import msgspec
+import trio
+from yarl import URL
+
+from alasio.deploy_dev.store import StoreError, close_local, open_local, read_chunks
+from alasio.deploy_dev.store.pan123webdav.client import WebDavHttpClient
+from alasio.deploy_dev.store.pan123webdav.utils import (
+    DIGEST_HEADERS, MD5_VALUE, decode_href, digest_from_headers, encode_key, normalize_decoded_path, normalize_etag,
+    parse_base_url, parse_http_date, parse_location_md5, status_is_200, strip_namespaces, validate_relative
+)
+from alasio.logger.utils import stringify_event
+
+# the Content-Type of an object whose caller gives none: a pack, an index or a
+# manifest is served to a program, never rendered by a browser
+DEFAULT_CONTENT_TYPE = 'application/octet-stream'
+
+# the connect budget stays short (a peer that cannot be reached is dropped
+# quickly), the read/write budget covers the largest object over a slow uplink
+CONNECT_TIMEOUT = 5.0
+DEFAULT_TIMEOUT = 120.0
+
+# the statuses of a redirect followed by get(), and the limit of a chain
+REDIRECT_STATUSES = frozenset((301, 302, 303, 307, 308))
+MAX_REDIRECTS = 5
+
+# the properties read from PROPFIND. The response body of a listing stays
+# small, and none of these is a content digest: 123pan has no such property,
+# getcontentmd5 and checksums fall into the 404 propstat
+PROPFIND_BODY = (
+    b'<?xml version="1.0" encoding="utf-8"?>'
+    b'<D:propfind xmlns:D="DAV:"><D:prop>'
+    b'<D:resourcetype/>'
+    b'<D:getcontentlength/>'
+    b'<D:getlastmodified/>'
+    b'<D:getetag/>'
+    b'<D:getcontenttype/>'
+    b'</D:prop></D:propfind>'
+)
+
+
+class Pan123WebDavError(StoreError):
+    """
+    Raised when the WebDAV server refuses a request or cannot be reached.
+
+    The message names the object and what the server answered, never a
+    credential. The attributes are the status of the answer, so a caller that
+    needs to tell a credential refusal from a missing key reads it instead of
+    parsing a sentence.
+
+    Attributes:
+        status (int): Http status of the answer, None when no answer arrived
+    """
+
+    def __init__(self, message, status=None):
+        """
+        Args:
+            message (str): Description of the failure, without a credential
+            status (int): Http status of the answer. Defaults to None
+        """
+        super().__init__(message)
+        self.status = status
+
+
+class DigestUnavailable(Pan123WebDavError):
+    """
+    Raised when a GET answers the object directly without a digest header.
+
+    The server stopped redirecting to the signed CDN address, so the digest
+    cannot be read from a Location; without a digest header the store refuses
+    the object instead of downloading it to compute a digest.
+    """
+
+
+class DavEntry(msgspec.Struct):
+    """
+    One DAV:response of a PROPFIND multistatus answer.
+
+    Attributes:
+        href (str): Decoded path of the entry, without a trailing slash
+        collection (bool): True for a DAV:collection
+        size (int): Size of a file, 0 for a collection
+        etag (str): Normalized ETag of a file, '' for a collection
+        last_modified (float): Unix time of the file, 0.0 for a collection
+    """
+
+    href: str
+    collection: bool = False
+    size: int = 0
+    etag: str = ''
+    last_modified: float = 0.0
+
+
+class DavPropfind(msgspec.Struct):
+    """
+    The parsed answer of one PROPFIND request.
+
+    Attributes:
+        entries (List[DavEntry]): The entries of the multistatus document
+        server_date (float): Unix time of the Date header of the answer, 0.0
+            when the answer carried no usable Date
+    """
+
+    entries: List[DavEntry]
+    server_date: float = 0.0
+
+
+class Pan123WebDavApi:
+    """
+    The WebDAV API of one 123pan account, over AsyncHttpClient.
+
+    An instance is bound to the base URL of the account; every key it takes is
+    relative to that base URL and '' is the base collection. The client is
+    created on the first request and shared by every task; an injected client
+    belongs to the caller and is never closed by aclose().
+
+    Attributes:
+        base_url (str): Normalized base URL, no trailing slash
+        origin (str): Scheme and authority of the base URL
+        timeout (float): Read/write timeout of one request in seconds
+    """
+
+    def __init__(self, base_url, username, password, client=None, timeout=DEFAULT_TIMEOUT):
+        """
+        Args:
+            base_url (str): Base URL of the WebDAV collection, e.g.
+                'https://webdav.123pan.cn/webdav'
+            username (str): Basic auth username, never rendered
+            password (str): Basic auth password, never rendered
+            client (AsyncHttpClient | httpx2.AsyncClient): Injected client, the
+                API sends its requests with it and never closes it. Defaults to
+                None: the client is created on the first request
+            timeout (float): Read/write timeout of one request in seconds.
+                Defaults to DEFAULT_TIMEOUT
+
+        Raises:
+            ValueError: If the base URL, the username or the timeout is not
+                usable
+        """
+        if not username:
+            raise ValueError('WebDAV username is empty')
+        if ':' in username:
+            raise ValueError('WebDAV username must not contain ":"')
+        origin, base_path = parse_base_url(base_url)
+        self.origin = origin
+        self.base_url = origin + base_path
+        self._base_path = base_path
+        try:
+            timeout = float(timeout)
+        except (TypeError, ValueError):
+            raise ValueError(f'WebDAV timeout is not a number: "{timeout}"') from None
+        if timeout <= 0:
+            raise ValueError(f'WebDAV timeout must be positive: {timeout}')
+        self.timeout = timeout
+        # the Basic credential is encoded once; the password itself is not kept
+        # on the instance, so it cannot leak through a repr or a log of it
+        token = base64.b64encode(f'{username}:{password}'.encode('utf-8')).decode('ascii')
+        self._authorization = f'Basic {token}'
+        # the shared async client keeps the retry/logging wrapper of the
+        # project; an injected client belongs to the caller and is not closed
+        self._client = WebDavHttpClient(client)
+
+    async def aclose(self):
+        """
+        Close the client of this API when the API created it.
+        """
+        await self._client.aclose()
+
+    # ------------------------------------------------------------------
+    # the WebDAV operations
+    # ------------------------------------------------------------------
+
+    async def propfind(self, key, depth=0, collection=False):
+        """
+        Send PROPFIND for a key and parse the multistatus answer.
+
+        Args:
+            key (str): Key relative to the base URL, '' for the base collection
+            depth (int): Value of the Depth header, 0 / 1 / infinity. Defaults
+                to 0
+            collection (bool): Send the trailing slash of a collection path.
+                Defaults to False
+
+        Returns:
+            DavPropfind: The entries and the Date header of the answer
+
+        Raises:
+            Pan123WebDavError: If the answer is not 207 or the multistatus
+                document does not parse
+        """
+        if key:
+            validate_relative(key)
+        describe = self._describe(key)
+        headers = self._headers({
+            'Depth': str(depth),
+            'Content-Type': 'application/xml; charset=utf-8',
+        })
+        response = await self._request(
+            'PROPFIND', self.url_for_key(key, collection=collection),
+            f'PROPFIND "{describe}"', headers=headers, content=PROPFIND_BODY)
+        if response.status_code != 207:
+            raise self._status_error('PROPFIND', describe, response)
+        entries = self._parse_multistatus(response.content, describe)
+        server_date = parse_http_date(response.headers.get('Date'))
+        return DavPropfind(
+            entries=entries,
+            server_date=server_date if server_date is not None else 0.0,
+        )
+
+    async def mkcol(self, key):
+        """
+        Create a collection with MKCOL.
+
+        123pan answers 201 for a collection that already exists and 405 on
+        servers that follow the standard; both mean the collection exists after
+        the call, and the status is returned as it arrived. A missing parent
+        answers 409.
+
+        Args:
+            key (str): Key of the collection relative to the base URL
+
+        Returns:
+            int: The success status of the answer (200, 201, 204 or 405)
+
+        Raises:
+            Pan123WebDavError: If MKCOL fails; the status of the answer is on
+                the error
+        """
+        if key:
+            validate_relative(key)
+        describe = self._describe(key)
+        response = await self._request(
+            'MKCOL', self.url_for_key(key, collection=True),
+            f'MKCOL "{describe}"', headers=self._headers())
+        status = response.status_code
+        if status in (200, 201, 204, 405):
+            return status
+        raise self._status_error('MKCOL', describe, response)
+
+    async def upload(self, key, file, size, md5, content_type=None, cache_control=None):
+        """
+        Upload one object with a single PUT, re-opening the file on every try.
+
+        Each attempt opens the local file again, checks its size against the
+        declared one and streams it with a declared Content-Length. Content-MD5
+        is sent as well, but 123pan accepts it without checking it: this method
+        returns as soon as the server answers a success status and does not
+        prove the stored bytes. The proof is digest(), called by the store layer.
+
+        The retry loop is the shared one of AsyncHttpClient: the attempt runs
+        under AsyncHttpClient.retry(), so a transport error or a retryable
+        status (408, 423, 429, 5xx) repeats the whole attempt with a fresh open
+        of the file while attempts are left. A PUT cannot go through
+        AsyncHttpClient.request() with its body: a retry of that method reuses
+        the body it was given, and an async stream over an open file is drained
+        after the first attempt.
+
+        Args:
+            key (str): Key of the object relative to the base URL
+            file (str): Path of the local file to send
+            size (int): Size of the file in bytes
+            md5 (str): Lowercase hex MD5 of the content
+            content_type (str): Content-Type of the object, DEFAULT_CONTENT_TYPE
+                when None. Defaults to None
+            cache_control (str): Cache-Control of the object, unset when None.
+                Defaults to None
+
+        Returns:
+            int: The success status of the PUT (200, 201 or 204)
+
+        Raises:
+            Pan123WebDavError: If the write fails, the local file does not have
+                the declared size, or the MD5 is not a hex string
+        """
+        validate_relative(key)
+        describe = self._describe(key)
+        if size < 0:
+            raise Pan123WebDavError(f'Size of "{describe}" is negative: {size}')
+        if not isinstance(md5, str) or not MD5_VALUE.match(md5):
+            raise Pan123WebDavError(f'MD5 of "{describe}" is not a hex string: "{md5}"')
+        content_md5 = base64.b64encode(bytes.fromhex(md5.lower())).decode('ascii')
+        headers = self._headers({
+            'Content-Length': str(size),
+            'Content-MD5': content_md5,
+            'Content-Type': content_type or DEFAULT_CONTENT_TYPE,
+        })
+        if cache_control:
+            headers['Cache-Control'] = cache_control
+
+        attempts = self._client.REQUEST_ATTEMPTS
+
+        async def attempt():
+            return await self._put_attempt(key, file, size, headers)
+
+        try:
+            response = await self._client.retry(self.url_for_key(key), attempt, attempts)
+        except httpx2.HTTPStatusError as e:
+            raise self._status_error('PUT', describe, e.response) from None
+        except httpx2.TransportError as e:
+            raise Pan123WebDavError(
+                f'PUT of "{describe}" failed after {attempts} attempts: '
+                f'{stringify_event(e)}') from None
+        if response.status_code in (200, 201, 204):
+            return response.status_code
+        raise self._status_error('PUT', describe, response)
+
+    async def digest(self, key):
+        """
+        Read the server MD5 of a stored object without downloading it.
+
+        The GET does not follow the redirect and does not read the response
+        body: the stream is closed as soon as the headers arrive. A 302 or
+        another redirect carries the MD5 in a path segment of its Location. A
+        directly answered 200 or 206 is accepted only when a digest header
+        names the MD5; without one DigestUnavailable is raised instead of
+        downloading the object to prove it.
+
+        The request runs under the shared retry loop of AsyncHttpClient
+        (stream() with attempts): a transport error or a retryable status is
+        tried again, a 404 is raised at once.
+
+        Args:
+            key (str): Key of the object relative to the base URL
+
+        Returns:
+            str: Lowercase hex MD5 reported by the server
+
+        Raises:
+            DigestUnavailable: If the server answers directly without a digest
+                header
+            Pan123WebDavError: If the request fails or the answer carries no
+                usable digest in an unexpected shape
+        """
+        validate_relative(key)
+        describe = self._describe(key)
+        headers = self._headers({'Range': 'bytes=0-0'})
+        captured = {}
+
+        async def consume(response):
+            """
+            Capture the headers of the streamed answer and never read its body.
+
+            Args:
+                response (httpx2.Response): The open streamed response
+            """
+            captured['status'] = response.status_code
+            captured['location'] = response.headers.get('location', '')
+            captured['digest_headers'] = {
+                name: response.headers.get(name)
+                for name in DIGEST_HEADERS
+                if response.headers.get(name)
+            }
+
+        attempts = self._client.REQUEST_ATTEMPTS
+        try:
+            # AsyncHttpClient.stream(): the wrapper opens the stream through
+            # the raw client with its timeout, and the consumer returns before
+            # reading one byte of the body; a retryable failure repeats the
+            # whole streamed attempt under the shared retry loop
+            await self._client.stream(
+                self.url_for_key(key), consume, headers=headers,
+                timeout=self._request_timeout(), attempts=attempts, follow_redirects=False)
+        except httpx2.HTTPStatusError as e:
+            raise self._status_error('GET', describe, e.response) from None
+        except httpx2.TransportError as e:
+            raise Pan123WebDavError(
+                f'GET of "{describe}" failed after {attempts} attempts: '
+                f'{stringify_event(e)}') from None
+        status = captured.get('status')
+        location = captured.get('location', '')
+        digest_headers = captured.get('digest_headers') or {}
+        if status in REDIRECT_STATUSES:
+            digest = parse_location_md5(location)
+            if not digest:
+                raise Pan123WebDavError(
+                    f'GET of "{describe}" answered {status} without a content MD5 in its '
+                    f'Location header', status=status)
+            return digest
+        if status in (200, 206):
+            digest = digest_from_headers(digest_headers)
+            if digest:
+                return digest
+            raise DigestUnavailable(
+                f'GET of "{describe}" answered {status} instead of a redirect and carries '
+                f'no content digest header, so the server no longer reports a digest '
+                f'without downloading the object', status=status)
+        raise Pan123WebDavError(
+            f'GET of "{describe}" answered an unexpected status {status}',
+            status=status)
+
+    async def get(self, key):
+        """
+        Read one object, following the redirect to the signed CDN address.
+
+        The WebDAV origin answers 302 with a Location; the content is fetched
+        from that location without sending the WebDAV credential to another
+        host. An empty object is a 200 with zero bytes, which is returned as
+        b'' rather than raised.
+
+        Args:
+            key (str): Key of the object relative to the base URL
+
+        Returns:
+            bytes: Content of the object
+
+        Raises:
+            Pan123WebDavError: If the read fails; the status of the answer is on
+                the error (404 for a missing key)
+        """
+        validate_relative(key)
+        describe = self._describe(key)
+        response = await self._get_with_redirects(self.url_for_key(key), describe)
+        if 200 <= response.status_code < 300:
+            return response.content
+        raise self._status_error('GET', describe, response)
+
+    async def delete(self, key, collection=False):
+        """
+        Delete one object or collection.
+
+        123pan deletes a collection recursively; a missing key answers 404. The
+        status of a successful delete is returned as it arrived (200 or 204);
+        every other status raises, including the 404 of a missing key, so the
+        store layer decides whether a missing key is a success.
+
+        Args:
+            key (str): Key relative to the base URL
+            collection (bool): Send the trailing slash of a collection path.
+                Defaults to False
+
+        Returns:
+            int: The success status of the DELETE (200 or 204)
+
+        Raises:
+            Pan123WebDavError: If the delete fails; the status is on the error
+        """
+        validate_relative(key)
+        describe = self._describe(key)
+        response = await self._request(
+            'DELETE', self.url_for_key(key, collection=collection),
+            f'DELETE "{describe}"', headers=self._headers())
+        if response.status_code in (200, 204):
+            return response.status_code
+        raise self._status_error('DELETE', describe, response)
+
+    # ------------------------------------------------------------------
+    # URLs and headers
+    # ------------------------------------------------------------------
+
+    def _describe(self, key):
+        """
+        Name a key of the API in a message.
+
+        Args:
+            key (str): Key relative to the base URL, '' for the base collection
+
+        Returns:
+            str: The key, or the base URL for the base collection
+        """
+        return key if key else self.base_url
+
+    def _path_for_key(self, key, collection=False):
+        """
+        The path of a request for a key.
+
+        Args:
+            key (str): Key without a leading slash
+            collection (bool): Add the trailing slash of a collection. Defaults
+                to False
+
+        Returns:
+            str: Path of the URL, e.g. '/webdav/Author_Repo/v1/data.bin'
+        """
+        encoded = encode_key(key)
+        path = self._base_path
+        if encoded:
+            path = f'{path}/{encoded}' if path else '/' + encoded
+        if collection and not path.endswith('/'):
+            path += '/'
+        if not path:
+            path = '/'
+        return path
+
+    def url_for_key(self, key, collection=False):
+        """
+        Build the absolute URL of a key.
+
+        Args:
+            key (str): Key without a leading slash
+            collection (bool): Add the trailing slash of a collection. Defaults
+                to False
+
+        Returns:
+            str: Absolute URL
+        """
+        return self.origin + self._path_for_key(key, collection=collection)
+
+    def decoded_path(self, key, collection=False):
+        """
+        The decoded path of a key, for matching PROPFIND hrefs.
+
+        Args:
+            key (str): Key without a leading slash
+            collection (bool): Add the trailing slash of a collection. Defaults
+                to False
+
+        Returns:
+            str: Decoded path, e.g. '/webdav/Author_Repo/v1/'
+        """
+        return URL(self._path_for_key(key, collection=collection)).path
+
+    def _headers(self, extra=None, auth=True):
+        """
+        Build the headers of a request.
+
+        Args:
+            extra (dict): Additional headers. Defaults to None
+            auth (bool): Add the Basic Authorization header. Defaults to True
+
+        Returns:
+            dict: Request headers
+        """
+        headers = dict(extra or {})
+        if auth:
+            headers['Authorization'] = self._authorization
+        return headers
+
+    def _request_timeout(self):
+        """
+        The httpx timeout of one request.
+
+        Returns:
+            httpx2.Timeout: Short connect/pool budget and the API timeout for
+                read and write
+        """
+        return httpx2.Timeout(
+            connect=CONNECT_TIMEOUT,
+            read=self.timeout,
+            write=self.timeout,
+            pool=CONNECT_TIMEOUT,
+        )
+
+    # ------------------------------------------------------------------
+    # HTTP plumbing
+    # ------------------------------------------------------------------
+
+    async def _request(self, method, url, describe, headers=None, **kwargs):
+        """
+        Send one request through AsyncHttpClient and return the final response.
+
+        The request goes through AsyncHttpClient.request() with the shared retry
+        loop: the attempts, the RETRY_BACKOFF wait and the warning of every
+        failed attempt are the policy of the client (see retry_errors() of
+        WebDavHttpClient), not a loop of this module. A status error of the
+        server is returned as its response, so the caller raises the error of
+        the operation; an exhausted transport error becomes a Pan123WebDavError.
+        Redirects are followed by default; a caller that needs the redirect
+        answer itself (digest) passes follow_redirects=False.
+
+        Args:
+            method (str): Http method
+            url (str): URL of the request
+            describe (str): Description of the request for messages, without a
+                credential or a signed URL
+            headers (dict): Request headers. Defaults to None
+            **kwargs: Any other argument of AsyncHttpClient.request()
+
+        Returns:
+            httpx2.Response: The response of the last attempt
+
+        Raises:
+            Pan123WebDavError: If every attempt failed with a transport error
+        """
+        timeout = kwargs.pop('timeout', None) or self._request_timeout()
+        kwargs.setdefault('follow_redirects', True)
+        attempts = self._client.REQUEST_ATTEMPTS
+        try:
+            return await self._client.request(
+                method, url, headers=headers, timeout=timeout, attempts=attempts, **kwargs)
+        except httpx2.HTTPStatusError as e:
+            return e.response
+        except httpx2.TransportError as e:
+            raise Pan123WebDavError(
+                f'{describe} failed after {attempts} attempts: {stringify_event(e)}'
+            ) from None
+
+    async def _put_attempt(self, key, file, size, headers):
+        """
+        Run one PUT attempt with a fresh open of the local file.
+
+        The request is single-shot (attempts=1): upload() runs this method under
+        the shared retry loop of AsyncHttpClient, which calls it again with a
+        fresh open on the next attempt. The status of the answer is classified
+        by the client: a retryable status raises RetryableStatusError and
+        another non-2xx status raises HTTPStatusError.
+
+        Args:
+            key (str): Key of the object relative to the base URL
+            file (str): Path of the local file
+            size (int): Declared size in bytes
+            headers (dict): Request headers of the PUT
+
+        Returns:
+            httpx2.Response: The answer of the server
+
+        Raises:
+            httpx2.HTTPError: If the request fails or the server refuses it
+            Pan123WebDavError: If the open file does not have the declared size
+        """
+        describe = self._describe(key)
+        f = await open_local(file)
+        try:
+            actual = await trio.to_thread.run_sync(lambda: os.fstat(f.fileno()).st_size)
+            if actual != size:
+                raise Pan123WebDavError(
+                    f'Size of "{describe}" is declared {size} bytes, the file has {actual}')
+            # AsyncHttpClient.request() with attempts=1: the shared status
+            # handling raises a retryable status as RetryableStatusError, and
+            # the outer retry() of upload() opens the file again for the next
+            # attempt
+            return await self._client.request(
+                'PUT', self.url_for_key(key), headers=headers,
+                content=read_chunks(f), timeout=self._request_timeout(), attempts=1,
+                follow_redirects=True)
+        finally:
+            await close_local(f)
+
+    async def _get_with_redirects(self, url, describe):
+        """
+        GET a URL, following redirects without sending the credential away.
+
+        Args:
+            url (str): URL of the object on the WebDAV origin
+            describe (str): Key of the object, for messages
+
+        Returns:
+            httpx2.Response: Final response with its body read
+
+        Raises:
+            Pan123WebDavError: If a redirect has no Location or exceeds the
+                limit, or a request fails
+        """
+        current = url
+        auth = True
+        redirects = 0
+        origin = URL(self.origin).origin()
+        while True:
+            response = await self._request(
+                'GET', current, f'GET "{describe}"',
+                headers=self._headers(auth=auth), follow_redirects=False)
+            if response.status_code not in REDIRECT_STATUSES:
+                return response
+            location = response.headers.get('location')
+            if not location:
+                raise Pan123WebDavError(
+                    f'GET of "{describe}" answered {response.status_code} without a Location '
+                    f'header', status=response.status_code)
+            redirects += 1
+            if redirects > MAX_REDIRECTS:
+                raise Pan123WebDavError(
+                    f'GET of "{describe}" exceeded {MAX_REDIRECTS} redirects')
+            current_url = URL(current).join(URL(location))
+            if current_url.origin() != origin:
+                # the signed CDN URL is self-contained; the Basic credential
+                # belongs to the origin and is never sent to another host
+                auth = False
+            current = str(current_url)
+
+    def _status_error(self, method, describe, response):
+        """
+        Build the store error of a refused answer.
+
+        Args:
+            method (str): Http method of the request
+            describe (str): Key or collection the request was about
+            response (httpx2.Response): The refused answer
+
+        Returns:
+            Pan123WebDavError: The error carrying the status of the answer
+        """
+        status = response.status_code
+        detail = str(status)
+        reason = getattr(response, 'reason_phrase', '') or ''
+        if reason:
+            detail += f' {reason}'
+        if status in (401, 403):
+            detail += (
+                ' (check the username and password of the WebDAV remote and its '
+                'permission on the collection)')
+        return Pan123WebDavError(f'{method} of "{describe}" failed: {detail}', status=status)
+
+    # ------------------------------------------------------------------
+    # multistatus parsing
+    # ------------------------------------------------------------------
+
+    def _parse_multistatus(self, content, describe):
+        """
+        Parse a 207 Multi-Status answer into DavEntry values.
+
+        Only the properties of the 200 propstat are read; the 404 propstat of a
+        property a collection does not have (a collection has no size or ETag)
+        is ignored. A file entry without a usable size or modification time is
+        a broken answer of the server, not a value to guess.
+
+        Args:
+            content (bytes): Body of the 207 answer
+            describe (str): Key or collection of the request, for messages
+
+        Returns:
+            list[DavEntry]: The entries of the multistatus document
+
+        Raises:
+            Pan123WebDavError: If the xml does not parse or a file entry is
+                missing its size or modification time
+        """
+        import xml.etree.ElementTree as ElementTree
+
+        try:
+            root = ElementTree.fromstring(content)
+        except ElementTree.ParseError as e:
+            raise Pan123WebDavError(
+                f'PROPFIND of "{describe}" returned malformed xml: {e}') from None
+        strip_namespaces(root)
+        entries = []
+        for response in root.findall('response'):
+            href = response.findtext('href')
+            if not href:
+                continue
+            props = {}
+            collection = False
+            for propstat in response.findall('propstat'):
+                if not status_is_200(propstat.findtext('status')):
+                    continue
+                prop = propstat.find('prop')
+                if prop is None:
+                    continue
+                for child in prop:
+                    tag = child.tag
+                    if not isinstance(tag, str):
+                        continue
+                    if tag == 'resourcetype':
+                        if child.find('collection') is not None:
+                            collection = True
+                    else:
+                        props[tag] = (child.text or '').strip()
+            path = normalize_decoded_path(decode_href(href))
+            if collection:
+                entries.append(DavEntry(href=path, collection=True))
+                continue
+            size_text = props.get('getcontentlength')
+            try:
+                size = int(size_text)
+            except (TypeError, ValueError):
+                raise Pan123WebDavError(
+                    f'PROPFIND of "{describe}" reports no usable size for "{path}"') from None
+            if size < 0:
+                raise Pan123WebDavError(
+                    f'PROPFIND of "{describe}" reports a negative size for "{path}": {size}')
+            last_modified = parse_http_date(props.get('getlastmodified'))
+            if last_modified is None:
+                raise Pan123WebDavError(
+                    f'PROPFIND of "{describe}" reports an unusable modification time for '
+                    f'"{path}": "{props.get("getlastmodified", "")}"')
+            entries.append(DavEntry(
+                href=path,
+                collection=False,
+                size=size,
+                etag=normalize_etag(props.get('getetag')),
+                last_modified=last_modified,
+            ))
+        return entries

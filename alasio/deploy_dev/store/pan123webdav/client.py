@@ -1,0 +1,73 @@
+"""
+The WebDAV HTTP client of 123pan: the shared AsyncHttpClient with the
+protocol answers of the service.
+
+AsyncHttpClient owns the retry loop, the retry policy (retry_errors(),
+REQUEST_ATTEMPTS, RETRY_BACKOFF), the shared client options and the log of
+every failed attempt. WebDavHttpClient only declares what a WebDAV answer of
+123pan means to the retry loop:
+
+- a redirect is a normal answer of the WebDAV origin (GET of a file answers
+  302 to the signed CDN address) and is returned as a response;
+- a status another attempt may fix (408 timeout, 423 locked, 429 throttle and
+  5xx) raises RetryableStatusError, which retry_errors() declares, so the
+  retry loop of AsyncHttpClient retries it; any other non-2xx answer raises
+  HTTPStatusError as in the base class and is never retried.
+"""
+
+import httpx2
+
+from alasio.deploy.httpclient.client_async import AsyncHttpClient
+
+# statuses another attempt may fix: timeout, locked, quota/throttle and the
+# server side failures. A 4xx other than these is the answer of the server and
+# is raised at once. The attempts and the wait between them are the shared
+# policy of AsyncHttpClient (REQUEST_ATTEMPTS, RETRY_BACKOFF)
+RETRY_STATUSES = frozenset((408, 423, 429, 500, 502, 503, 504))
+
+
+class RetryableStatusError(httpx2.HTTPStatusError):
+    """
+    A status answer another attempt may fix (408, 423, 429 or 5xx).
+    """
+
+
+class WebDavHttpClient(AsyncHttpClient):
+    """
+    The client of the API: the shared async client with the WebDAV handling of
+    123pan.
+    """
+
+    @classmethod
+    def retry_errors(cls):
+        """
+        The failures of one attempt that another attempt may fix: the transport
+        errors of AsyncHttpClient, and the retryable statuses of 123pan
+        (RETRY_STATUSES) raised as RetryableStatusError by _raise_for_status().
+
+        Returns:
+            tuple[type[BaseException], ...]: The types retried
+        """
+        return AsyncHttpClient.retry_errors() + (RetryableStatusError,)
+
+    def _raise_for_status(self, response):
+        """
+        Classify one answer: a redirect passes, a retryable status raises the
+        retryable subclass, any other non-2xx answer raises the status error of
+        the base class.
+
+        Args:
+            response (httpx2.Response): Response of one attempt
+
+        Raises:
+            httpx2.HTTPStatusError: If the response is 4xx or 5xx
+        """
+        status = response.status_code
+        if 300 <= status < 400:
+            return
+        try:
+            super()._raise_for_status(response)
+        except httpx2.HTTPStatusError as e:
+            if status not in RETRY_STATUSES:
+                raise
+            raise RetryableStatusError(str(e), request=e.request, response=e.response) from None
