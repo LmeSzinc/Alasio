@@ -15,7 +15,6 @@ The package has these modules:
 - utils.py: pure helpers (dates, paths, key validation, digest headers);
 - client.py: WebDavHttpClient, the AsyncHttpClient of the API with the
   retryable statuses and responses of 123pan;
-- limiter.py: Limiter, one trio.CapacityLimiter per WebDAV operation;
 - api.py: Pan123WebDavApi, one method per 123pan WebDAV operation (propfind,
   mkcol, upload, digest, get, delete);
 - store.py: Pan123WebDavStore, which binds the API to a workspace prefix and

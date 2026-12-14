@@ -42,7 +42,7 @@ import trio
 from yarl import URL
 
 from alasio.deploy.httpclient.client_async import AsyncHttpClient
-from alasio.deploy_dev.store import (
+from alasio.deploy_dev.store._base import (
     BucketNotFound, Capabilities, ObjectInfo, ObjectListing, ObjectNotFound, ObjectStore, StoreError, close_local,
     open_local, read_chunks
 )

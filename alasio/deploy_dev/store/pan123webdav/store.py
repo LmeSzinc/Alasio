@@ -27,7 +27,7 @@ stops reporting a digest raises IncompleteStore.
 
 import time
 
-from alasio.deploy_dev.store import (
+from alasio.deploy_dev.store._base import (
     BucketNotFound, Capabilities, ObjectInfo, ObjectListing, ObjectNotFound, ObjectStore, StoreError
 )
 from alasio.deploy_dev.store.pan123webdav.api import (

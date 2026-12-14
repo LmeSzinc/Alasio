@@ -1,15 +1,15 @@
 """
 Tests for Limiter: the per-operation trio.CapacityLimiter mapping.
 
-Every operation of the WebDAV API has its own limiter, so a slow operation
-holds only its own places; the caller enters the limiter of the operation
-with `async with limiter.get(name):`.
+Every operation of a store has its own limiter, so a slow operation holds only
+its own places; the caller enters the limiter of the operation with
+`async with limiter.get(name):`.
 """
 
 import pytest
 import trio
 
-from alasio.deploy_dev.store.pan123webdav.limiter import Limiter
+from alasio.deploy_dev.store._base import Limiter
 
 
 class TestLimiter:
@@ -31,7 +31,7 @@ class TestLimiter:
     def test_get_unknown_operation(self):
         """An operation without a limiter is an error."""
         limiter = Limiter({'upload': 2})
-        with pytest.raises(KeyError, match='unknown WebDAV operation: "delete"'):
+        with pytest.raises(KeyError, match='unknown operation: "delete"'):
             limiter.get('delete')
 
     @pytest.mark.parametrize('limits', [

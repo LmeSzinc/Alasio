@@ -44,7 +44,7 @@ cumulative usage. Each API method below names the rule of its operation.
 
 Because the sustained rate does not grow with parallel requests, every request
 to 123pan runs under a trio.CapacityLimiter of its own operation (see
-DEFAULT_CONCURRENCY and limiter.py): the limit differs by operation (PUT and
+DEFAULT_CONCURRENCY and _base/limiter.py): the limit differs by operation (PUT and
 MKCOL about 2 req/s, the GET producing the 302 digest, GET 404 and DELETE
 about 5 req/s, PROPFIND is not held to those rates). The whole 123pan service
 is one budget per operation: routing to another host (the signed CDN address)
@@ -64,9 +64,8 @@ import msgspec
 import trio
 from yarl import URL
 
-from alasio.deploy_dev.store import StoreError, close_local, open_local, read_chunks
+from alasio.deploy_dev.store._base import Limiter, StoreError, close_local, open_local, read_chunks
 from alasio.deploy_dev.store.pan123webdav.client import WebDavHttpClient
-from alasio.deploy_dev.store.pan123webdav.limiter import Limiter
 from alasio.deploy_dev.store.pan123webdav.utils import (
     DIGEST_HEADERS, MD5_VALUE, decode_href, digest_from_headers, encode_key, normalize_decoded_path, normalize_etag,
     parse_base_url, parse_http_date, parse_location_md5, status_is_200, strip_namespaces, validate_relative

@@ -1,16 +1,12 @@
 """
-The per-operation concurrency limiters of the 123pan WebDAV API.
+The per-operation concurrency limiters of a store.
 
-123pan throttles by request rate, not by concurrency, and the rate differs
-by operation: the write path (PUT) sustains about 2 req/s, the GET producing
-the 302 digest, GET 404 and DELETE about 5 req/s, while PROPFIND is not held
-to those rates. Raising concurrency does not raise the sustained rate, it
+A service may throttle by request rate, not by concurrency, and the rate may
+differ by operation. Raising concurrency does not raise the sustained rate, it
 only lengthens latency, so the caller side holds one trio.CapacityLimiter per
 operation: a slow operation keeps only its own places and never blocks
 another.
 """
-
-import trio
 
 
 class Limiter:
@@ -31,19 +27,22 @@ class Limiter:
             ValueError: If limits is not a mapping or a limit is not a
                 positive integer
         """
+        # local import: the base package is importable without the async stack
+        import trio
+
         if not isinstance(limits, dict):
             raise ValueError(
-                f'WebDAV concurrency must be a mapping of operation to a limit: {limits!r}')
+                f'concurrency must be a mapping of operation to a limit: {limits!r}')
         validated = {}
         for name, limit in limits.items():
             try:
                 value = int(limit)
             except (TypeError, ValueError):
                 raise ValueError(
-                    f'WebDAV concurrency of "{name}" is not an integer: "{limit}"') from None
+                    f'concurrency of "{name}" is not an integer: "{limit}"') from None
             if value < 1:
                 raise ValueError(
-                    f'WebDAV concurrency of "{name}" must be at least 1: {value}')
+                    f'concurrency of "{name}" must be at least 1: {value}')
             validated[name] = value
         self.limits = validated
         self._limiters = {
@@ -67,4 +66,4 @@ class Limiter:
         try:
             return self._limiters[name]
         except KeyError:
-            raise KeyError(f'unknown WebDAV operation: "{name}"') from None
+            raise KeyError(f'unknown operation: "{name}"') from None
