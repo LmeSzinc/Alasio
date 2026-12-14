@@ -325,6 +325,109 @@ WARNING | Request to "https://www.google.com/latest.pack" failed (attempt 3/3): 
 """
 
 
+class TestSyncRetryLoop:
+    """retry() is the public retry loop of HttpClient: it runs one
+    attempt, retries an error of retry_errors() up to the attempts, waits
+    RETRY_BACKOFF with time.sleep and logs every failed attempt. The
+    request() and stream() calls run their attempt under it."""
+
+    def test_the_value_of_the_winning_attempt_is_returned(self, fake_sleep):
+        """A successful attempt returns its value, with no wait and no log."""
+        calls = []
+
+        def attempt():
+            calls.append('attempt')
+            return 'ok'
+
+        client = HttpClient()
+        with logger.mock_capture_writer() as capture:
+            result = client.retry('http://test/a', attempt)
+        assert result == 'ok'
+        assert calls == ['attempt']
+        assert fake_sleep.seconds == []
+        assert capture.concat() == ''
+
+    def test_a_retryable_failure_runs_the_next_attempt(self, fake_sleep):
+        """A transport error is retried after RETRY_BACKOFF and the value
+        of the next attempt is returned; the failure is logged."""
+        calls = []
+
+        def attempt():
+            calls.append('attempt')
+            if len(calls) == 1:
+                raise httpx2.ReadTimeout('read timed out')
+            return 'ok'
+
+        client = HttpClient()
+        with logger.mock_capture_writer() as capture:
+            result = client.retry('http://test/a', attempt)
+        assert result == 'ok'
+        assert calls == ['attempt', 'attempt']
+        assert fake_sleep.seconds == [HttpClient.RETRY_BACKOFF]
+        assert capture.concat() == """\
+WARNING | Request to "http://test/a" failed (attempt 1/3): ReadTimeout: read timed out
+"""
+
+    def test_the_default_attempts_is_request_attempts(self, fake_sleep):
+        """Without attempts, retry() runs REQUEST_ATTEMPTS attempts and
+        logs the sequence of attempts."""
+        calls = []
+
+        def attempt():
+            calls.append('attempt')
+            raise httpx2.ReadTimeout('read timed out')
+
+        client = HttpClient()
+        with logger.mock_capture_writer() as capture:
+            with pytest.raises(httpx2.ReadTimeout):
+                client.retry('http://test/a', attempt)
+        assert calls == ['attempt'] * HttpClient.REQUEST_ATTEMPTS
+        assert fake_sleep.seconds == [HttpClient.RETRY_BACKOFF] * (HttpClient.REQUEST_ATTEMPTS - 1)
+        assert capture.concat() == """\
+WARNING | Request to "http://test/a" failed (attempt 1/3): ReadTimeout: read timed out
+WARNING | Request to "http://test/a" failed (attempt 2/3): ReadTimeout: read timed out
+WARNING | Request to "http://test/a" failed (attempt 3/3): ReadTimeout: read timed out
+"""
+
+    def test_custom_attempts_is_used(self, fake_sleep):
+        """The attempts argument bounds the loop and the log total."""
+        calls = []
+
+        def attempt():
+            calls.append('attempt')
+            raise httpx2.ReadTimeout('read timed out')
+
+        client = HttpClient()
+        with logger.mock_capture_writer() as capture:
+            with pytest.raises(httpx2.ReadTimeout):
+                client.retry('http://test/a', attempt, attempts=2)
+        assert calls == ['attempt', 'attempt']
+        assert fake_sleep.seconds == [HttpClient.RETRY_BACKOFF]
+        assert capture.concat() == """\
+WARNING | Request to "http://test/a" failed (attempt 1/2): ReadTimeout: read timed out
+WARNING | Request to "http://test/a" failed (attempt 2/2): ReadTimeout: read timed out
+"""
+
+    def test_a_non_retryable_failure_is_raised_at_once(self, fake_sleep):
+        """An error outside retry_errors() is raised after one attempt,
+        without a wait; the failure is logged."""
+        calls = []
+
+        def attempt():
+            calls.append('attempt')
+            raise ValueError('boom')
+
+        client = HttpClient()
+        with logger.mock_capture_writer() as capture:
+            with pytest.raises(ValueError, match='boom'):
+                client.retry('http://test/a', attempt)
+        assert calls == ['attempt']
+        assert fake_sleep.seconds == []
+        assert capture.concat() == """\
+WARNING | Request to "http://test/a" failed (attempt 1/3): ValueError: boom
+"""
+
+
 class TestSyncStream:
     """The streamed transfer: the consumer is called once per attempt, a
     transport error of the transfer (opening the response or reading it)

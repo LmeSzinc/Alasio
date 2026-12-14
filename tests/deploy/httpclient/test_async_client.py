@@ -337,6 +337,120 @@ WARNING | Request to "http://test/a" failed (attempt 3/3): ReadTimeout: read tim
 """
 
 
+class TestAsyncRetryLoop:
+    """retry() is the public retry loop of AsyncHttpClient: it runs one
+    attempt, retries an error of retry_errors() up to the attempts, waits
+    RETRY_BACKOFF with trio.sleep and logs every failed attempt. The
+    request() and stream() calls run their attempt under it."""
+
+    @pytest.mark.trio
+    async def test_the_value_of_the_winning_attempt_is_returned(self, autojump_clock):
+        """A successful attempt returns its value, with no wait and no log."""
+        calls = []
+
+        async def attempt():
+            calls.append('attempt')
+            return 'ok'
+
+        client = AsyncHttpClient()
+        start = trio.current_time()
+        with logger.mock_capture_writer() as capture:
+            result = await client.retry('http://test/a', attempt)
+        assert result == 'ok'
+        assert calls == ['attempt']
+        assert trio.current_time() - start == 0
+        assert capture.concat() == ''
+
+    @pytest.mark.trio
+    async def test_a_retryable_failure_runs_the_next_attempt(self, autojump_clock):
+        """A transport error is retried after RETRY_BACKOFF and the value
+        of the next attempt is returned; the failure is logged."""
+        calls = []
+
+        async def attempt():
+            calls.append('attempt')
+            if len(calls) == 1:
+                raise httpx2.ReadTimeout('read timed out')
+            return 'ok'
+
+        client = AsyncHttpClient()
+        start = trio.current_time()
+        with logger.mock_capture_writer() as capture:
+            result = await client.retry('http://test/a', attempt)
+        assert result == 'ok'
+        assert calls == ['attempt', 'attempt']
+        assert trio.current_time() - start == AsyncHttpClient.RETRY_BACKOFF
+        assert capture.concat() == """\
+WARNING | Request to "http://test/a" failed (attempt 1/3): ReadTimeout: read timed out
+"""
+
+    @pytest.mark.trio
+    async def test_the_default_attempts_is_request_attempts(self, autojump_clock):
+        """Without attempts, retry() runs REQUEST_ATTEMPTS attempts and
+        logs the sequence of attempts."""
+        calls = []
+
+        async def attempt():
+            calls.append('attempt')
+            raise httpx2.ReadTimeout('read timed out')
+
+        client = AsyncHttpClient()
+        start = trio.current_time()
+        with logger.mock_capture_writer() as capture:
+            with pytest.raises(httpx2.ReadTimeout):
+                await client.retry('http://test/a', attempt)
+        assert calls == ['attempt'] * AsyncHttpClient.REQUEST_ATTEMPTS
+        assert trio.current_time() - start == (
+            AsyncHttpClient.RETRY_BACKOFF * (AsyncHttpClient.REQUEST_ATTEMPTS - 1))
+        assert capture.concat() == """\
+WARNING | Request to "http://test/a" failed (attempt 1/3): ReadTimeout: read timed out
+WARNING | Request to "http://test/a" failed (attempt 2/3): ReadTimeout: read timed out
+WARNING | Request to "http://test/a" failed (attempt 3/3): ReadTimeout: read timed out
+"""
+
+    @pytest.mark.trio
+    async def test_custom_attempts_is_used(self, autojump_clock):
+        """The attempts argument bounds the loop and the log total."""
+        calls = []
+
+        async def attempt():
+            calls.append('attempt')
+            raise httpx2.ReadTimeout('read timed out')
+
+        client = AsyncHttpClient()
+        start = trio.current_time()
+        with logger.mock_capture_writer() as capture:
+            with pytest.raises(httpx2.ReadTimeout):
+                await client.retry('http://test/a', attempt, attempts=2)
+        assert calls == ['attempt', 'attempt']
+        assert trio.current_time() - start == AsyncHttpClient.RETRY_BACKOFF
+        assert capture.concat() == """\
+WARNING | Request to "http://test/a" failed (attempt 1/2): ReadTimeout: read timed out
+WARNING | Request to "http://test/a" failed (attempt 2/2): ReadTimeout: read timed out
+"""
+
+    @pytest.mark.trio
+    async def test_a_non_retryable_failure_is_raised_at_once(self, autojump_clock):
+        """An error outside retry_errors() is raised after one attempt,
+        without a wait; the failure is logged."""
+        calls = []
+
+        async def attempt():
+            calls.append('attempt')
+            raise ValueError('boom')
+
+        client = AsyncHttpClient()
+        start = trio.current_time()
+        with logger.mock_capture_writer() as capture:
+            with pytest.raises(ValueError, match='boom'):
+                await client.retry('http://test/a', attempt)
+        assert calls == ['attempt']
+        assert trio.current_time() - start == 0
+        assert capture.concat() == """\
+WARNING | Request to "http://test/a" failed (attempt 1/3): ValueError: boom
+"""
+
+
 class TestAsyncStream:
     """The streamed transfer: the async consumer is awaited once per
     attempt, a transport error of the transfer (opening the response or

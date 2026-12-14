@@ -139,7 +139,7 @@ class AsyncHttpClient(HttpClientBase):
         if self._own_client and client is not None:
             await client.aclose()
 
-    async def _retry(self, url, attempt, attempts):
+    async def retry(self, url, attempt, attempts=HttpClientBase.REQUEST_ATTEMPTS):
         """
         Run one attempt of a request, and run it again while it fails with
         an error this client retries.
@@ -149,7 +149,8 @@ class AsyncHttpClient(HttpClientBase):
             attempt (Callable[[], Awaitable]): One attempt, called with no
                 argument; it must leave nothing of a failed attempt behind,
                 a retry starts from the beginning
-            attempts (int): Attempts of the request
+            attempts (int): Attempts of the request. Defaults to
+                REQUEST_ATTEMPTS, a single-shot request passes 1
 
         Returns:
             Any: What the attempt that succeeded returned
@@ -235,7 +236,7 @@ class AsyncHttpClient(HttpClientBase):
             self._raise_for_status(response)
             return response
 
-        return await self._retry(url, attempt, attempts)
+        return await self.retry(url, attempt, attempts)
 
     async def get(self, url, headers=None, timeout=None, attempts=HttpClientBase.REQUEST_ATTEMPTS,
                   **kwargs):
@@ -350,4 +351,4 @@ class AsyncHttpClient(HttpClientBase):
                 self._raise_for_status(response)
                 await consume(response)
 
-        await self._retry(url, attempt, attempts)
+        await self.retry(url, attempt, attempts)
