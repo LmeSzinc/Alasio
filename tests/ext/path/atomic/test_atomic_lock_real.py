@@ -8,7 +8,10 @@ plain open(), an Event tells the main thread the file is held, and the atomic
 function is called while the handle is still open. The answer comes from the
 operating system, not from a stub. The holder lets go after the first attempt
 was refused, so the order of the conflict and the release is a fact of the
-test instead of a race against the clock.
+test instead of a race against the clock. The backoff between the attempts is
+recorded through the stand-in of the time module the in-memory tests use: the
+delay is asserted by the value the loop passed to sleep(), so the test does
+not wait on the clock nor depend on the timer granularity of the runner.
 
 The two platforms disagree on what a held open() blocks, and the retry exists
 for the Windows half only:
@@ -31,7 +34,6 @@ import os
 import shutil
 import tempfile
 import threading
-import time
 from unittest import mock
 
 import pytest
@@ -240,16 +242,15 @@ class TestWindowsRetriesTheHeldFile:
         holder = Holder(path)
         replaces = mock.Mock(wraps=os.replace)
         monkeypatch.setattr(os, 'replace', release_on_first_refusal(replaces, holder))
+        sleeps = record_sleeps(monkeypatch)
         with holder:
-            started = time.perf_counter()
             atomic_write(path, b'new')
-            elapsed = time.perf_counter() - started
 
         assert atomic_read_bytes(path) == b'new'
         # the first replace was refused by the held handle, a later one landed
         assert replaces.call_count >= 2
-        # the retry waited instead of spinning
-        assert elapsed >= windows_attempt_delay(0)
+        # the retry asked for the first backoff instead of spinning
+        assert sleeps.sleeps == [windows_attempt_delay(0)]
         # no tmp file of the retries is left behind
         assert tmp_files(folder) == []
 
@@ -257,19 +258,18 @@ class TestWindowsRetriesTheHeldFile:
     def test_write_gives_up_while_still_held(self, folder, monkeypatch):
         """A file never released ends with the real PermissionError of the replace."""
         path = make_file(folder, 'a.bin', b'old')
-        # three attempts keep the test fast, the window of three is 0.35s
+        # three attempts keep the test fast
         monkeypatch.setattr(atomic, 'WINDOWS_MAX_ATTEMPT', 3)
+        sleeps = record_sleeps(monkeypatch)
         with Holder(path):
-            started = time.perf_counter()
             with pytest.raises(PermissionError) as e:
                 atomic_write(path, b'new')
-            elapsed = time.perf_counter() - started
 
-        expected_window = sum(windows_attempt_delay(attempt) for attempt in range(3))
         assert e.value.errno == 13
         # the real replace reports it as an access denial of the target
         assert e.value.winerror == 5
-        assert elapsed >= expected_window * 0.8
+        # every attempt asked for its backoff before the next one
+        assert sleeps.sleeps == [windows_attempt_delay(attempt) for attempt in range(3)]
         # the target kept its content, and no tmp file of the failed write is left
         assert atomic_read_bytes(path) == b'old'
         assert tmp_files(folder) == []
@@ -282,15 +282,14 @@ class TestWindowsRetriesTheHeldFile:
         holder = Holder(target)
         replaces = mock.Mock(wraps=os.replace)
         monkeypatch.setattr(os, 'replace', release_on_first_refusal(replaces, holder))
+        sleeps = record_sleeps(monkeypatch)
         with holder:
-            started = time.perf_counter()
             assert atomic_replace(source, target) is False
-            elapsed = time.perf_counter() - started
 
         assert atomic_read_bytes(target) == b'new'
         assert not os.path.exists(source)
         assert replaces.call_count >= 2
-        assert elapsed >= windows_attempt_delay(0)
+        assert sleeps.sleeps == [windows_attempt_delay(0)]
 
     @WINDOWS_ONLY
     def test_remove_retries_until_released(self, folder, monkeypatch):
@@ -299,22 +298,26 @@ class TestWindowsRetriesTheHeldFile:
         holder = Holder(path)
         unlinks = mock.Mock(wraps=os.unlink)
         monkeypatch.setattr(os, 'unlink', release_on_first_refusal(unlinks, holder))
+        sleeps = record_sleeps(monkeypatch)
         with holder:
             assert atomic_remove(path) is True
 
         assert not os.path.exists(path)
         assert unlinks.call_count >= 2
+        assert sleeps.sleeps == [windows_attempt_delay(0)]
 
     @WINDOWS_ONLY
     def test_remove_gives_up_while_still_held(self, folder, monkeypatch):
         """A file never released ends with the real PermissionError of the unlink."""
         path = make_file(folder, 'a.bin', b'old')
         monkeypatch.setattr(atomic, 'WINDOWS_MAX_ATTEMPT', 3)
+        sleeps = record_sleeps(monkeypatch)
         with Holder(path):
             with pytest.raises(PermissionError) as e:
                 atomic_remove(path)
         assert e.value.errno == 13
         assert os.path.exists(path)
+        assert sleeps.sleeps == [windows_attempt_delay(attempt) for attempt in range(3)]
 
 
 class TestPosixIgnoresTheHolder:
