@@ -118,7 +118,7 @@ class AsyncGitClient(RetryPolicyBase):
         """
         return (OSError, trio.BrokenResourceError, PackBroken, PktLineBroken)
 
-    async def _retry(self, attempt, attempts):
+    async def retry(self, attempt, attempts=RetryPolicyBase.REQUEST_ATTEMPTS):
         """
         Run one attempt of an exchange, and run it again while it fails with an
         error this client retries.
@@ -127,7 +127,8 @@ class AsyncGitClient(RetryPolicyBase):
             attempt (Callable[[], Awaitable]): One attempt, called with no
                 argument; it must leave nothing of a failed attempt behind, a
                 retry starts from a fresh connection
-            attempts (int): Attempts of the exchange
+            attempts (int): Attempts of the exchange. Defaults to
+                REQUEST_ATTEMPTS, a single-shot exchange passes 1
 
         Returns:
             Any: What the attempt that succeeded returned
@@ -202,7 +203,7 @@ class AsyncGitClient(RetryPolicyBase):
 
             return parse_refs(content)
 
-        return await self._retry(attempt, attempts)
+        return await self.retry(attempt, attempts)
 
     async def fetch_pack(self, payload, output_file=None, attempts=RetryPolicyBase.REQUEST_ATTEMPTS):
         """
@@ -243,7 +244,7 @@ class AsyncGitClient(RetryPolicyBase):
                 # truncated pack raises out of this gather
                 return await agather_bytes(file_stream)
 
-        data = await self._retry(attempt, attempts)
+        data = await self.retry(attempt, attempts)
         if output_file is not None:
             atomic_write(output_file, data)
 

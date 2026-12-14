@@ -185,6 +185,139 @@ class TestRetryErrors:
         assert ValueError not in AsyncGitClient.retry_errors()
 
 
+class TestRetryLoop:
+    """retry() is the public retry loop of AsyncGitClient: it runs one attempt,
+    retries an error of retry_errors() up to the attempts, waits RETRY_BACKOFF
+    with trio.sleep and logs every failed attempt under the url of the client."""
+
+    @pytest.mark.trio
+    async def test_the_value_of_the_winning_attempt_is_returned(self, autojump_clock):
+        """A successful attempt returns its value, with no wait and no log."""
+        calls = []
+
+        async def attempt():
+            calls.append('attempt')
+            return 'ok'
+
+        client = AsyncGitClient(HOST, PORT, PATH)
+        start = trio.current_time()
+        with logger.mock_capture_writer() as capture:
+            result = await client.retry(attempt)
+        assert result == 'ok'
+        assert calls == ['attempt']
+        assert trio.current_time() - start == 0
+        assert capture.concat() == ''
+
+    @pytest.mark.trio
+    async def test_a_retryable_failure_runs_the_next_attempt(self, autojump_clock):
+        """A connection failure is retried after RETRY_BACKOFF and the value
+        of the next attempt is returned; the failure is logged."""
+        calls = []
+
+        async def attempt():
+            calls.append('attempt')
+            if len(calls) == 1:
+                raise OSError('connection refused')
+            return 'ok'
+
+        client = AsyncGitClient(HOST, PORT, PATH)
+        start = trio.current_time()
+        with logger.mock_capture_writer() as capture:
+            result = await client.retry(attempt)
+        assert result == 'ok'
+        assert calls == ['attempt', 'attempt']
+        assert trio.current_time() - start == AsyncGitClient.RETRY_BACKOFF
+        assert capture.concat() == """\
+WARNING | Request to "git://127.0.0.1:9418/server.git" failed (attempt 1/3): OSError: connection refused
+"""
+
+    @pytest.mark.trio
+    async def test_the_default_attempts_is_request_attempts(self, autojump_clock):
+        """Without attempts, retry() runs REQUEST_ATTEMPTS attempts and logs
+        the sequence of attempts."""
+        calls = []
+
+        async def attempt():
+            calls.append('attempt')
+            raise OSError('connection refused')
+
+        client = AsyncGitClient(HOST, PORT, PATH)
+        start = trio.current_time()
+        with logger.mock_capture_writer() as capture:
+            with pytest.raises(OSError, match='connection refused'):
+                await client.retry(attempt)
+        assert calls == ['attempt'] * AsyncGitClient.REQUEST_ATTEMPTS
+        assert trio.current_time() - start == (
+            AsyncGitClient.RETRY_BACKOFF * (AsyncGitClient.REQUEST_ATTEMPTS - 1))
+        assert capture.concat() == """\
+WARNING | Request to "git://127.0.0.1:9418/server.git" failed (attempt 1/3): OSError: connection refused
+WARNING | Request to "git://127.0.0.1:9418/server.git" failed (attempt 2/3): OSError: connection refused
+WARNING | Request to "git://127.0.0.1:9418/server.git" failed (attempt 3/3): OSError: connection refused
+"""
+
+    @pytest.mark.trio
+    async def test_custom_attempts_is_used(self, autojump_clock):
+        """The attempts argument bounds the loop and the log total."""
+        calls = []
+
+        async def attempt():
+            calls.append('attempt')
+            raise PktLineBroken('cut in the middle of a line')
+
+        client = AsyncGitClient(HOST, PORT, PATH)
+        start = trio.current_time()
+        with logger.mock_capture_writer() as capture:
+            with pytest.raises(PktLineBroken):
+                await client.retry(attempt, attempts=2)
+        assert calls == ['attempt', 'attempt']
+        assert trio.current_time() - start == AsyncGitClient.RETRY_BACKOFF
+        assert capture.concat() == """\
+WARNING | Request to "git://127.0.0.1:9418/server.git" failed (attempt 1/2): PktLineBroken: cut in the middle of a line
+WARNING | Request to "git://127.0.0.1:9418/server.git" failed (attempt 2/2): PktLineBroken: cut in the middle of a line
+"""
+
+    @pytest.mark.trio
+    async def test_attempts_one_is_single_shot(self, autojump_clock):
+        """attempts=1 runs one attempt without a wait."""
+        calls = []
+
+        async def attempt():
+            calls.append('attempt')
+            raise OSError('connection refused')
+
+        client = AsyncGitClient(HOST, PORT, PATH)
+        start = trio.current_time()
+        with logger.mock_capture_writer() as capture:
+            with pytest.raises(OSError):
+                await client.retry(attempt, attempts=1)
+        assert calls == ['attempt']
+        assert trio.current_time() - start == 0
+        assert capture.concat() == """\
+WARNING | Request to "git://127.0.0.1:9418/server.git" failed (attempt 1/1): OSError: connection refused
+"""
+
+    @pytest.mark.trio
+    async def test_a_non_retryable_failure_is_raised_at_once(self, autojump_clock):
+        """An error outside retry_errors() is raised after one attempt, without
+        a wait; the failure is logged."""
+        calls = []
+
+        async def attempt():
+            calls.append('attempt')
+            raise ValueError('boom')
+
+        client = AsyncGitClient(HOST, PORT, PATH)
+        start = trio.current_time()
+        with logger.mock_capture_writer() as capture:
+            with pytest.raises(ValueError, match='boom'):
+                await client.retry(attempt)
+        assert calls == ['attempt']
+        assert trio.current_time() - start == 0
+        assert capture.concat() == """\
+WARNING | Request to "git://127.0.0.1:9418/server.git" failed (attempt 1/3): ValueError: boom
+"""
+
+
 class TestFetchPack:
     """A pack is fetched again when an attempt did not bring it whole."""
 
