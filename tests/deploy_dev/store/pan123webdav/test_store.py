@@ -3,7 +3,7 @@ The 123pan WebDAV store against the fake 123pan WebDAV service.
 
 The store layer composes the API operations (Pan123WebDavApi, tested in
 test_api.py) into ObjectStore: workspace prefix binding, listing across
-collections, stat/head, the upload -> digest -> re-upload cycle of put(),
+collections, head, the upload -> digest -> re-upload cycle of put(),
 idempotent delete, non-recursive empty collection removal and the translation
 of API errors to store errors.
 
@@ -384,8 +384,6 @@ class TestVerification:
         await uploader.put(fs, store, 'v1/data.bin', b'data')
         listed = (await store.list()).objects['v1/data.bin']
         assert listed.checksum == ''
-        statted = (await store.stat(['v1/data.bin']))['v1/data.bin']
-        assert statted.checksum == ''
 
     @pytest.mark.trio
     async def test_put_with_a_digest_that_is_not_hex_is_refused(self, fs, store, fake_webdav):
@@ -606,21 +604,8 @@ class TestList:
         assert [request[1] for request in fake_webdav.requests] == [f'{BASE_PATH}/{PREFIX}/']
 
 
-class TestStatAndHead:
-    """The state of one key or a set of keys."""
-
-    @pytest.mark.trio
-    async def test_stat_returns_only_the_existing_keys(self, fs, store, uploader, fake_webdav):
-        """A missing key is absent, a present key is read with Depth 0."""
-        await uploader.put(fs, store, 'v1/a.bin', b'aaa')
-        start = len(fake_webdav.requests)
-        infos = await store.stat(['v1/a.bin', 'v1/missing.bin'])
-        assert sorted(infos) == ['v1/a.bin']
-        assert infos['v1/a.bin'].size == 3
-        assert infos['v1/a.bin'].checksum == ''
-        requests = fake_webdav.requests[start:]
-        assert [request[0] for request in requests] == ['PROPFIND', 'PROPFIND']
-        assert [request[2]['depth'] for request in requests] == ['0', '0']
+class TestHead:
+    """The state of one key."""
 
     @pytest.mark.trio
     async def test_head_reports_size_etag_time_and_checksum(self, fs, store, uploader, fake_webdav):

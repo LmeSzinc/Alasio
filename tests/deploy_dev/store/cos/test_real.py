@@ -270,15 +270,16 @@ class TestCosClientReal:
         assert await probe.get('v1/data.bin') == b'second'
 
     @pytest.mark.trio
-    async def test_head_and_stat(self, probe, make_file):
+    async def test_head_and_listing(self, probe, make_file):
         """HEAD and a listing agree on the size and the ETag."""
-        data = b'head and stat'
+        data = b'head and listing'
         written = await put(probe, make_file, 'v1/data.bin', data)
         head = await probe.head('v1/data.bin')
-        stat = await probe.stat(['v1/data.bin', 'v1/missing.bin'])
-        assert head.size == stat['v1/data.bin'].size == len(data)
-        assert head.etag == stat['v1/data.bin'].etag == written.etag
-        assert sorted(stat) == ['v1/data.bin']
+        listing = await probe.list()
+        listed = listing.objects['v1/data.bin']
+        assert head.size == listed.size == len(data)
+        assert head.etag == listed.etag == written.etag
+        assert sorted(listing.objects) == ['v1/data.bin']
 
     @pytest.mark.trio
     async def test_list_pagination(self, probe, make_file):
@@ -484,7 +485,7 @@ class TestCosCapabilitiesReal:
         info = await put(probe, make_file, 'v1/data.bin', data)
         expected = hashlib.md5(data).hexdigest()
         assert info.etag == expected
-        assert (await probe.stat(['v1/data.bin']))['v1/data.bin'].etag == expected
+        assert (await probe.list()).objects['v1/data.bin'].etag == expected
 
     @pytest.mark.trio
     async def test_the_checksum_of_the_stored_object_is_reported(self, probe, make_file):
@@ -532,7 +533,7 @@ class TestCosCapabilitiesReal:
             await probe.put('v1/bad.bin', path, len(data), '0' * 32)
         assert caught.value.status == 400
         assert caught.value.code == 'BadDigest'
-        assert await probe.stat(['v1/bad.bin']) == {}
+        assert 'v1/bad.bin' not in (await probe.list()).objects
         with pytest.raises(ObjectNotFound):
             await probe.get('v1/bad.bin')
 

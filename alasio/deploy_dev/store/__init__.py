@@ -23,10 +23,9 @@ core flow therefore never builds a key of a physical layout (a bucket prefix, a
 base url): only the store joins the two, and a wrong slash cannot move a file
 into the workspace next to it.
 
-The list / stat split is the one the core flow needs: the cleaner needs every
-object of the workspace (list), the uploader needs the state of a known set of
-keys (stat), and a store whose listing is expensive answers both with one
-request inside its own implementation.
+The core flow reads the mirror with two calls: list() for every object of the
+workspace (the snapshot the uploader compares against and the cleaner deletes
+from) and head() for the state of one written object, without downloading it.
 
 Every method is async: a mirror run has dozens of objects in flight, and the
 uploader lets trio schedule them instead of holding a thread per transfer. A
@@ -184,27 +183,6 @@ class ObjectStore:
         """
         raise NotImplementedError
 
-    async def stat(self, relatives):
-        """
-        The info of exactly these objects.
-
-        The default implementation lists the prefix and filters the result: a
-        store whose listing is expensive overrides it with the cheaper request
-        of its protocol (one HEAD per key, one PROPFIND per parent collection).
-
-        Args:
-            relatives (Iterable[str]): Relative keys to look up
-
-        Returns:
-            Dict[str, ObjectInfo]: The info of the keys that exist, a missing
-                key is absent from the result
-
-        Raises:
-            StoreError: If the lookup fails
-        """
-        objects = (await self.list()).objects
-        return {relative: objects[relative] for relative in relatives if relative in objects}
-
     async def get(self, relative):
         """
         Read one object.
@@ -228,11 +206,7 @@ class ObjectStore:
         The verification of a write reads it when the store declares
         head_checksum: the checksum of the stored object is compared with the
         one the PUT answered, so the flow proves the object a reader sees is
-        the one that was written without downloading it. A store that reports
-        the checksum in a listing may answer this from stat().
-
-        The default implementation asks stat() for the key, so a store whose
-        listing carries every value of ObjectInfo needs nothing of its own.
+        the one that was written without downloading it.
 
         Args:
             relative (str): Relative key of the object
@@ -244,11 +218,7 @@ class ObjectStore:
             ObjectNotFound: If the object does not exist
             StoreError: If the lookup fails
         """
-        found = await self.stat([relative])
-        try:
-            return found[relative]
-        except KeyError:
-            raise ObjectNotFound(f'Object "{relative}" does not exist') from None
+        raise NotImplementedError
 
     async def put(self, relative, file, size, md5, content_type=None, cache_control=None):
         """
@@ -299,15 +269,15 @@ class ObjectStore:
         """
         Remove the collections of the given keys that are now empty.
 
-        A store whose keys are flat has no collections and does nothing. A store
-        with collections removes only an empty one and never recurses: a
-        collection that still holds an object is left as it is.
+        A store whose keys are flat has no collections and returns without doing
+        anything. A store with collections removes only an empty one and never
+        recurses: a collection that still holds an object is left as it is.
 
         Args:
             relatives (Iterable[str]): Relative keys whose parent collections
                 are candidates for removal, deepest first
         """
-        return
+        raise NotImplementedError
 
     async def aclose(self):
         """
@@ -316,7 +286,7 @@ class ObjectStore:
         An injected client belongs to the caller and is not closed here. The
         method is idempotent, and a store must not send a request after it.
         """
-        return
+        raise NotImplementedError
 
 
 async def read_chunks(file, chunk_size=1 << 20):

@@ -385,30 +385,6 @@ class TestList:
         assert (await store.list()).objects == {}
 
 
-class TestStat:
-    """The state of a known set of keys."""
-
-    @pytest.mark.trio
-    async def test_only_the_requested_keys(self, fs, store, uploader):
-        """A key that does not exist is absent, not an error."""
-        await uploader.put(fs, store, 'v1/a.bin', b'aaa')
-        await uploader.put(fs, store, 'v1/b.bin', b'bb')
-        infos = await store.stat(['v1/a.bin', 'v1/missing.bin'])
-        assert sorted(infos) == ['v1/a.bin']
-        assert infos['v1/a.bin'].size == 3
-
-    @pytest.mark.trio
-    async def test_stat_of_a_store_with_sibling_keys(self, fs, fake_cos, store):
-        """stat() never returns a key of another prefix."""
-        other = make_store(fake_cos, prefix='other/')
-        try:
-            uploader = Uploader()
-            await uploader.put(fs, other, 'v1/a.bin', b'other')
-            assert await store.stat(['v1/a.bin']) == {}
-        finally:
-            await other.aclose()
-
-
 class TestHead:
     """A single object without listing the prefix."""
 

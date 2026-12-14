@@ -8,8 +8,8 @@ and composes the API operations into the verbs of ObjectStore:
 - list() walks the collections with PROPFIND Depth 1 and filters the entries
   to the workspace; a workspace that does not exist yet is an empty listing
   (the base collection is checked to tell it from an unreachable BaseUrl);
-- stat() and head() read one object with PROPFIND Depth 0, and head() adds the
-  content digest read from the API;
+- head() reads one object with PROPFIND Depth 0 and adds the content digest
+  read from the API;
 - put() is the composition of upload and verification: the API uploads the
   file, the API digest reads the MD5 of the stored bytes, and a digest that
   differs from the local MD5 uploads the file again, up to VERIFY_ATTEMPTS;
@@ -197,31 +197,6 @@ class Pan123WebDavStore(ObjectStore):
             objects=objects,
             server_date=server_date if server_date is not None else time.time(),
         )
-
-    async def stat(self, relatives):
-        """
-        The info of exactly these objects, one PROPFIND per key.
-
-        No content digest is read: the listing and stat() report what the
-        server knows for free, which on WebDAV does not include a digest. A
-        key that does not exist is absent from the result.
-
-        Args:
-            relatives (Iterable[str]): Relative keys to look up
-
-        Returns:
-            Dict[str, ObjectInfo]: The info of the keys that exist
-
-        Raises:
-            Pan123WebDavError: If a lookup fails
-        """
-        infos = {}
-        for relative in relatives:
-            try:
-                infos[relative] = await self._propfind_info(relative)
-            except ObjectNotFound:
-                continue
-        return infos
 
     async def get(self, relative):
         """

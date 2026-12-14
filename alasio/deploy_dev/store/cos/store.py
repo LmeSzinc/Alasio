@@ -568,6 +568,15 @@ class CosStore(ObjectStore):
             # an object removed by hand; the state the caller wants is reached
             return
 
+    async def remove_dirs(self, relatives):
+        """
+        COS keys are flat: there are no collections to remove.
+
+        Args:
+            relatives (Iterable[str]): Relative keys, ignored
+        """
+        return
+
     async def aclose(self):
         """
         Close the client of this store when the store created it.
@@ -586,7 +595,7 @@ class CosStore(ObjectStore):
         compared with the one the PUT answered, so the flow proves the object
         a reader sees is the one that was written without downloading it (see
         ChannelUpload._verify). The state of a whole workspace is one listing
-        (see stat()), this is the one object request.
+        (see list()), this is the one object request.
 
         Args:
             relative (str): Relative key of the object
