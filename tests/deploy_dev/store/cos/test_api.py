@@ -19,8 +19,8 @@ import pytest
 import trio
 
 from alasio.deploy.httpclient.client_async import AsyncHttpClient
-from alasio.deploy_dev.store import read_chunks
 from alasio.deploy_dev.store.cos import CosApi, CosError, CosStore
+from alasio.ext.path.atomic_trio import AtomicFile
 from alasio.testing.filesystem import fs  # noqa: F401
 
 pytestmark = [
@@ -499,10 +499,10 @@ class TestRetry:
 
         client = AsyncHttpClient(httpx2.AsyncClient(transport=httpx2.MockTransport(handler)))
         try:
-            with open('/client-retry.bin', 'rb') as f:
+            async with await AtomicFile.open('/client-retry.bin', 'rb') as f:
                 await client.request(
                     'PUT', 'http://h.example/k',
-                    content=read_chunks(f),
+                    content=f.read_chunks(),
                     headers={'Content-Length': str(len(data))}, attempts=2)
         finally:
             await client.aclose()

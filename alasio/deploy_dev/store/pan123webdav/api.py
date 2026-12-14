@@ -56,20 +56,19 @@ tasks wait on this side for a slot instead of piling requests on the service.
 """
 
 import base64
-import os
 from typing import List
 
 import httpx2
 import msgspec
-import trio
 from yarl import URL
 
-from alasio.deploy_dev.store._base import Limiter, StoreError, close_local, open_local, read_chunks
+from alasio.deploy_dev.store._base import Limiter, StoreError
 from alasio.deploy_dev.store.pan123webdav.client import WebDavHttpClient
 from alasio.deploy_dev.store.pan123webdav.utils import (
     DIGEST_HEADERS, MD5_VALUE, decode_href, digest_from_headers, encode_key, normalize_decoded_path, normalize_etag,
     parse_base_url, parse_http_date, parse_location_md5, status_is_200, strip_namespaces, validate_relative
 )
+from alasio.ext.path.atomic_trio import AtomicFile
 from alasio.logger.utils import stringify_event
 
 # the Content-Type of an object whose caller gives none: a pack, an index or a
@@ -755,9 +754,8 @@ class Pan123WebDavApi:
         """
         describe = self._describe(key)
         url = self.url_for_key(key)
-        f = await open_local(file)
-        try:
-            actual = await trio.to_thread.run_sync(lambda: os.fstat(f.fileno()).st_size)
+        async with await AtomicFile.open(file, 'rb') as f:
+            actual = (await f.stat()).st_size
             if actual != size:
                 raise Pan123WebDavError(
                     f'Size of "{describe}" is declared {size} bytes, the file has {actual}')
@@ -767,10 +765,8 @@ class Pan123WebDavApi:
             # attempt; the caller holds the upload limiter
             return await self._client.request(
                 'PUT', url, headers=headers,
-                content=read_chunks(f), timeout=self._request_timeout(), attempts=1,
+                content=f.read_chunks(), timeout=self._request_timeout(), attempts=1,
                 follow_redirects=True)
-        finally:
-            await close_local(f)
 
     async def _get_with_redirects(self, url, describe):
         """

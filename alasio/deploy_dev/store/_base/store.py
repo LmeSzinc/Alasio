@@ -289,69 +289,6 @@ class ObjectStore:
         raise NotImplementedError
 
 
-async def read_chunks(file, chunk_size=1 << 20):
-    """
-    Yield the rest of a binary file in chunks, without blocking the loop.
-
-    The body of an upload is an async iterable in httpx2: a sync file object
-    sent through an AsyncClient raises, and reading it inline would stall every
-    other transfer of the run while the disk works. The read runs in a worker
-    thread, one call per chunk.
-
-    Args:
-        file (IO[bytes]): Open binary file, read from its current position
-        chunk_size (int): Bytes per read, 1 MiB by default. Defaults to 1 << 20
-
-    Yields:
-        bytes: The next chunk of the file, empty at the end never yielded
-    """
-    # local import: the base package is importable without the async stack, the
-    # module that reads a file is the one that needs it
-    import trio
-
-    while True:
-        chunk = await trio.to_thread.run_sync(file.read, chunk_size)
-        if not chunk:
-            return
-        yield chunk
-
-
-async def open_local(path, mode='rb'):
-    """
-    Open a local file without blocking the loop.
-
-    `open()` is IO as well: it resolves the path and reads the inode of the
-    file, which on a network share or a slow disk can take milliseconds. An
-    async function that calls it inline stalls every other transfer of the run,
-    so the call goes to a worker thread like the reads of read_chunks().
-
-    Args:
-        path (str): Path of the file
-        mode (str): Mode of the open, 'rb' by default. Defaults to 'rb'
-
-    Returns:
-        IO: The open file, closed by close_local()
-
-    Raises:
-        OSError: If the file cannot be opened
-    """
-    import trio
-
-    return await trio.to_thread.run_sync(open, path, mode)
-
-
-async def close_local(file):
-    """
-    Close a file opened by open_local(), without blocking the loop.
-
-    Args:
-        file (IO): The open file
-    """
-    import trio
-
-    await trio.to_thread.run_sync(file.close)
-
-
 async def stat_local(path):
     """
     The os.stat of a local path, taken in a worker thread.

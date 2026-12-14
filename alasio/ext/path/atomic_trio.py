@@ -335,3 +335,34 @@ class AtomicFile(AsyncIOWrapper):
         """
         raw = await trio.to_thread.run_sync(self._wrapped.detach)
         return self.__class__(raw)
+
+    async def stat(self):
+        """
+        The state of the open file, taken in a worker thread
+
+        Reads the descriptor with os.fstat(): it reports the file the handle
+        points at, not whatever the path holds now.
+
+        Returns:
+            os.stat_result: The stat of the open file
+        """
+        return await trio.to_thread.run_sync(os.fstat, self.fileno())
+
+    async def read_chunks(self, chunk_size=1 << 20):
+        """
+        Yield the rest of the file in chunks, without blocking the loop
+
+        Every read runs in a worker thread, from the current position of the
+        file: a binary file yields bytes, a text file yields str.
+
+        Args:
+            chunk_size (int): Bytes per read, 1 MiB by default. Defaults to 1 << 20
+
+        Yields:
+            bytes | str: The next chunk of the file, empty at the end never yielded
+        """
+        while True:
+            chunk = await self.read(chunk_size)
+            if not chunk:
+                return
+            yield chunk

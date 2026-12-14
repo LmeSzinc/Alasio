@@ -12,6 +12,7 @@ disk is never touched.
 """
 import io
 import os
+import stat
 import threading
 
 import pytest
@@ -335,3 +336,91 @@ class TestAtomicFileInterface:
             await f.aclose()
         assert len(threads) == 3
         assert loop_thread not in threads
+
+
+class TestAtomicFileReadChunks:
+    """Test cases for AtomicFile.read_chunks()."""
+
+    @pytest.mark.trio
+    async def test_read_chunks(self, fs):
+        """The chunks should cover the rest of the file in order."""
+        fs.create_file('/data/a.bin', contents=b'abcdef')
+        async with await AtomicFile.open('/data/a.bin', 'rb') as f:
+            chunks = [chunk async for chunk in f.read_chunks(chunk_size=4)]
+        assert chunks == [b'abcd', b'ef']
+
+    @pytest.mark.trio
+    async def test_read_chunks_empty(self, fs):
+        """An empty file should yield no chunk."""
+        fs.create_file('/data/a.bin', contents=b'')
+        async with await AtomicFile.open('/data/a.bin', 'rb') as f:
+            chunks = [chunk async for chunk in f.read_chunks()]
+        assert chunks == []
+
+    @pytest.mark.trio
+    async def test_read_chunks_from_current_position(self, fs):
+        """The stream should read from the current position of the file."""
+        fs.create_file('/data/a.bin', contents=b'abcdef')
+        async with await AtomicFile.open('/data/a.bin', 'rb') as f:
+            assert await f.read(2) == b'ab'
+            chunks = [chunk async for chunk in f.read_chunks(chunk_size=3)]
+        assert chunks == [b'cde', b'f']
+
+    @pytest.mark.trio
+    async def test_read_chunks_runs_in_worker_thread(self):
+        """Every chunk read should run outside of the event loop thread."""
+        loop_thread = threading.get_ident()
+        threads = []
+        sync_file = RecordingFile(io.BytesIO(b'abcdef'), threads)
+        f = AtomicFile(sync_file)
+        try:
+            chunks = [chunk async for chunk in f.read_chunks(chunk_size=4)]
+        finally:
+            await f.aclose()
+        assert chunks == [b'abcd', b'ef']
+        # three reads (4, 2, 0 bytes) and the close
+        assert len(threads) == 4
+        assert loop_thread not in threads
+
+
+class TestAtomicFileStat:
+    """Test cases for AtomicFile.stat()."""
+
+    @pytest.mark.trio
+    async def test_stat(self, fs):
+        """stat() should report the size and mode of the open file."""
+        fs.create_file('/data/a.bin', contents=b'abcdef', st_mode=0o640)
+        async with await AtomicFile.open('/data/a.bin', 'rb') as f:
+            st = await f.stat()
+        assert st.st_size == 6
+        assert stat.S_ISREG(st.st_mode)
+        assert stat.S_IMODE(st.st_mode) == 0o640
+
+    @pytest.mark.trio
+    async def test_stat_follows_the_handle(self, fs):
+        """stat() should report the handle, not the file now at the path."""
+        fs.create_file('/data/a.bin', contents=b'abcdef')
+        async with await AtomicFile.open('/data/a.bin', 'rb') as f:
+            # replace the path with another file of a different size
+            fs.create_file('/data/b.bin', contents=b'x')
+            os.replace('/data/b.bin', '/data/a.bin')
+            assert (await f.stat()).st_size == 6
+
+    @pytest.mark.trio
+    async def test_stat_runs_in_worker_thread(self, fs, monkeypatch):
+        """stat() should run outside of the event loop thread."""
+        fs.create_file('/data/a.bin', contents=b'abc')
+        loop_thread = threading.get_ident()
+        threads = []
+        original = atomic_trio.os.fstat
+
+        def spying_fstat(fd):
+            threads.append(threading.get_ident())
+            return original(fd)
+
+        monkeypatch.setattr(atomic_trio.os, 'fstat', spying_fstat)
+        async with await AtomicFile.open('/data/a.bin', 'rb') as f:
+            st = await f.stat()
+        assert st.st_size == 3
+        assert len(threads) == 1
+        assert threads[0] != loop_thread

@@ -10,8 +10,8 @@ service throttles each operation separately.
 
 from alasio.deploy_dev.store._base.limiter import Limiter
 from alasio.deploy_dev.store._base.store import (
-    BucketNotFound, Capabilities, ObjectInfo, ObjectListing, ObjectNotFound, ObjectStore, StoreError, close_local,
-    md5_local, open_local, read_chunks, stat_local
+    BucketNotFound, Capabilities, ObjectInfo, ObjectListing, ObjectNotFound, ObjectStore, StoreError, md5_local,
+    stat_local
 )
 
 __all__ = [
@@ -23,9 +23,6 @@ __all__ = [
     'ObjectNotFound',
     'ObjectStore',
     'StoreError',
-    'close_local',
     'md5_local',
-    'open_local',
-    'read_chunks',
     'stat_local',
 ]

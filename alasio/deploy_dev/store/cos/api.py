@@ -32,22 +32,21 @@ cannot be reused by the retry loop of request().
 """
 
 import base64
-import os
 import time
 from typing import List
 
 import httpx2
 import msgspec
-import trio
 from yarl import URL
 
 from alasio.deploy.httpclient.client_async import AsyncHttpClient
-from alasio.deploy_dev.store._base import ObjectInfo, StoreError, close_local, open_local, read_chunks
+from alasio.deploy_dev.store._base import ObjectInfo, StoreError
 from alasio.deploy_dev.store.cos.sign import CosSigner
 from alasio.deploy_dev.store.cos.utils import (
     CONNECT_TIMEOUT, CRC64_HEADER, DEFAULT_CONTENT_TYPE, MAX_PUT_SIZE, PAGE_SIZE, PUT_TIMEOUT, READ_TIMEOUT, encode_key,
     normalize_etag, parse_endpoint, parse_http_date, parse_iso8601, strip_namespaces, validate_relative
 )
+from alasio.ext.path.atomic_trio import AtomicFile
 from alasio.logger.utils import stringify_event
 
 
@@ -538,14 +537,13 @@ class CosApi:
             httpx2.HTTPError: If the request fails or the server refuses it
         """
         describe = self._describe(key)
-        f = await open_local(file)
-        try:
+        async with await AtomicFile.open(file, 'rb') as f:
             # the size of the open file, not a stat of the path: one lookup
             # instead of two, and the value cannot change between the check
             # and the read (a file replaced in that window would be declared
             # with one length and read with another, which the http stack
             # reports as a broken transfer and the loop retries again)
-            actual = await trio.to_thread.run_sync(lambda: os.fstat(f.fileno()).st_size)
+            actual = (await f.stat()).st_size
             if actual != size:
                 raise CosError(
                     f'Size of "{describe}" is declared {size} bytes, '
@@ -557,10 +555,8 @@ class CosApi:
             # handling raises a non-2xx answer; the outer retry() of put()
             # opens the file and signs again for the next attempt
             return await self._client.request(
-                'PUT', url, headers=signed, content=read_chunks(f),
+                'PUT', url, headers=signed, content=f.read_chunks(),
                 timeout=self._request_timeout(PUT_TIMEOUT), attempts=1)
-        finally:
-            await close_local(f)
 
     # ------------------------------------------------------------------
     # answers
