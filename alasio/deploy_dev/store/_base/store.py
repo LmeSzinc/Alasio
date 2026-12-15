@@ -122,7 +122,7 @@ class Capabilities(msgspec.Struct):
 
     A field here is read by the flow, not merely declared: the value changes a
     decision, and every one of them is pinned by a test against the real service
-    (tests/deploy_dev/store/cos/test_real.py). A fact the flow never reads does
+    (tests/deploy_dev/store/cos/test_store_real.py). A fact the flow never reads does
     not belong here - a store that cannot serve a workspace is refused by the
     driver that builds it, not by a flag nobody checks.
 

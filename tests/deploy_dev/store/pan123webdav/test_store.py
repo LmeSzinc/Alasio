@@ -307,6 +307,19 @@ class TestPutGet:
         assert third.md5 == hashlib.md5(b'CCCC').hexdigest()
 
     @pytest.mark.trio
+    async def test_overwrite_updates_the_bytes_and_digest(
+            self, fs, store, uploader, fake_webdav):
+        """A second put replaces the stored bytes; verify proves the new content."""
+        first = await uploader.put(fs, store, 'v1/data.bin', b'first')
+        second = await uploader.put(fs, store, 'v1/data.bin', b'second')
+        assert first.md5 != second.md5
+        assert second.md5 == hashlib.md5(b'second').hexdigest()
+        assert await store.get('v1/data.bin') == b'second'
+        listed = (await store.list()).objects['v1/data.bin']
+        assert await store.verify('v1/data.bin', second.md5, listed) is True
+        assert await store.verify('v1/data.bin', first.md5, listed) is False
+
+    @pytest.mark.trio
     async def test_content_type_and_headers_reach_the_service(
             self, fs, store, uploader, fake_webdav):
         """Content-Type and Content-MD5 are sent; Content-Range never is."""
@@ -624,6 +637,21 @@ class TestList:
             await store.aclose()
         assert listing.objects == {}
         assert [request[1] for request in fake_webdav.requests] == [f'{BASE_PATH}/{PREFIX}/']
+
+    @pytest.mark.trio
+    async def test_a_workspace_prefix_needing_an_escape(self, fs, fake_webdav):
+        """A workspace whose collection name has space and non-ascii works."""
+        store = fake_webdav.store('中文 目录')
+        try:
+            data = b'in a workspace with a space'
+            path = '/upload.bin'
+            fs.create_file(path, contents=data)
+            info = await store.put('v1/data.bin', path, len(data), hashlib.md5(data).hexdigest())
+            assert info.md5 == hashlib.md5(data).hexdigest()
+            assert await store.get('v1/data.bin') == data
+            assert sorted((await store.list()).objects) == ['v1/data.bin']
+        finally:
+            await store.aclose()
 
 
 class TestVerify:

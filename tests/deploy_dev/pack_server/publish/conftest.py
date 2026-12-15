@@ -8,8 +8,9 @@ tests/deploy_dev/store/cos/fake_cos.py: no socket is bound, the client of the
 store parses a real answer, and the service verifies the signature, Content-MD5
 and the listing on its own. The faithfulness of that service is not assumed
 here: it is pinned by the real bucket tests of the store
-(tests/deploy_dev/store/cos/test_real.py), which check the same properties
-against Tencent. The flow tests then drive it as many times as they need, with a
+(tests/deploy_dev/store/cos/test_api_real.py and test_store_real.py), which
+check the same properties against Tencent. The flow tests then drive it as many
+times as they need, with a
 failure injected where a real service cannot be made to fail.
 
 The config of the flow is the config file of a repo, the same file the pack

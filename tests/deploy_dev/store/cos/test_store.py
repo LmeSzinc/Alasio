@@ -30,7 +30,7 @@ import pytest
 import trio
 
 from alasio.deploy.httpclient.client_async import AsyncHttpClient
-from alasio.deploy_dev.store import BucketNotFound, ObjectInfo, ObjectNotFound
+from alasio.deploy_dev.store import BucketNotFound, Capabilities, ObjectInfo, ObjectNotFound
 from alasio.deploy_dev.store.cos import CosError, CosStore
 from alasio.ext.path.atomic_trio import AtomicFile
 from alasio.testing.filesystem import fs  # noqa: F401
@@ -147,18 +147,43 @@ def uploader():
     return Uploader()
 
 
+class TestStoreBasics:
+    """The capabilities and the flat key space of the store."""
+
+    @pytest.mark.trio
+    async def test_capabilities(self):
+        """COS has no collections and promises no dirs capability."""
+        assert CosStore.CAPABILITIES == Capabilities(dirs=False)
+
+    @pytest.mark.trio
+    async def test_remove_dirs_is_a_noop(self, fs, store, uploader):
+        """remove_dirs() does nothing: the keys of COS are flat."""
+        data = b'keep me'
+        await uploader.put(fs, store, 'v1/data.bin', data)
+        assert await store.remove_dirs(['v1', 'v1/deep']) is None
+        assert await store.get('v1/data.bin') == data
+        assert sorted((await store.list()).objects) == ['v1/data.bin']
+
+
 class TestPutGet:
     """A written object reads back with the bytes that were sent."""
 
     @pytest.mark.trio
     async def test_put_get_roundtrip(self, fs, store, uploader, fake_cos):
-        """The bytes of the file, the ETag of its MD5 and the size come back."""
+        """The bytes, the ETag of its MD5 and the size come back."""
         data = b'\x00\x01hello world' * 100
         info = await uploader.put(fs, store, 'v1/data.bin', data)
         assert info.size == len(data)
         assert info.md5 == hashlib.md5(data).hexdigest()
+        assert info.checksum
         assert await store.get('v1/data.bin') == data
         assert fake_cos.get(PREFIX + 'v1/data.bin').data == data
+        head = await store.api.head(PREFIX + 'v1/data.bin')
+        listed = (await store.list()).objects['v1/data.bin']
+        assert listed.size == len(data)
+        assert listed.md5 == info.md5
+        assert listed.checksum == ''
+        assert listed.last_modified == head.last_modified
 
     @pytest.mark.trio
     async def test_nested_key(self, fs, store):
@@ -211,13 +236,41 @@ class TestPutGet:
 
     @pytest.mark.trio
     async def test_content_type_and_cache_control(self, fs, store, uploader, fake_cos):
-        """The two headers of the object reach the server."""
+        """The two headers of the object reach the server and the HEAD answer."""
         await uploader.put(
             fs, store, 'v1/manifest.json', b'{}',
             content_type='application/json', cache_control='no-cache')
         written = fake_cos.get(PREFIX + 'v1/manifest.json')
         assert written.content_type == 'application/json'
         assert written.cache_control == 'no-cache'
+        response = await store.api._request('HEAD', PREFIX + 'v1/manifest.json')
+        assert response.headers['Content-Type'] == 'application/json'
+        assert response.headers['Cache-Control'] == 'no-cache'
+
+    @pytest.mark.trio
+    async def test_key_at_the_workspace_root(self, fs, store, uploader):
+        """manifest.json sits at the root of the workspace, not under a folder."""
+        data = b'{"schema": 1}'
+        info = await uploader.put(fs, store, 'manifest.json', data)
+        assert info.md5 == hashlib.md5(data).hexdigest()
+        assert await store.get('manifest.json') == data
+        assert sorted((await store.list()).objects) == ['manifest.json']
+        assert (await store.api.head(PREFIX + 'manifest.json')).size == len(data)
+
+    @pytest.mark.trio
+    async def test_a_large_upload_never_reads_the_object_back(
+            self, fs, store, uploader, fake_cos):
+        """An upload costs one PUT and no GET at all."""
+        start = len(fake_cos.requests)
+        data = b'no read back ' * (1 << 17)
+        assert len(data) > (1 << 20)
+        info = await uploader.put(fs, store, 'v1/large.pack', data)
+        assert [request[0] for request in fake_cos.requests[start:]] == ['PUT']
+        assert info.size == len(data)
+        assert info.md5 == hashlib.md5(data).hexdigest()
+        head = await store.api.head(PREFIX + 'v1/large.pack')
+        assert head.size == len(data)
+        assert head.md5 == info.md5
 
     @pytest.mark.trio
     async def test_default_content_type(self, fs, store, uploader, fake_cos):
@@ -319,6 +372,29 @@ class TestList:
         assert abs(listing.server_date - time.time()) < 60
 
     @pytest.mark.trio
+    async def test_list_returns_every_depth_with_relative_keys(self, fs, store, uploader):
+        """One listing returns the whole workspace relative to its prefix."""
+        keys = [
+            'manifest.json',
+            'packrepo/latest.pack',
+            'packrepo/aaaaaaaa/full.pack',
+            'wheel/msgspec/0.22.0/msgspec-0.22.0-py3-none-any.whl',
+        ]
+        for relative in keys:
+            await uploader.put(fs, store, relative, relative.encode())
+        listing = await store.list()
+        assert sorted(listing.objects) == sorted(keys)
+        for relative in keys:
+            info = listing.objects[relative]
+            assert info.size == len(relative.encode())
+            assert info.md5 == hashlib.md5(relative.encode()).hexdigest()
+            assert info.checksum == ''
+        assert abs(listing.server_date - time.time()) < 60
+        for relative in keys:
+            info = listing.objects[relative]
+            assert 0 <= listing.server_date - info.last_modified <= 300
+
+    @pytest.mark.trio
     async def test_pagination(self, fs, store, uploader, fake_cos):
         """A listing larger than a page is followed with the continuation token."""
         store.PAGE_SIZE = 2
@@ -374,6 +450,18 @@ class TestList:
         fake_cos.store(PREFIX + 'v1/', b'', 'application/octet-stream', None)
         fake_cos.store(PREFIX + 'v1/data.bin', b'data', 'application/octet-stream', None)
         assert sorted((await store.list()).objects) == ['v1/data.bin']
+
+    @pytest.mark.trio
+    async def test_a_prefix_needing_an_escape(self, fs, fake_cos, uploader):
+        """A workspace prefix with a space and non-ascii lists its objects."""
+        prefixed = make_store(fake_cos, prefix='pack/中文 目录/')
+        try:
+            data = b'in a folder with a space'
+            await uploader.put(fs, prefixed, 'v1/data.bin', data)
+            assert await prefixed.get('v1/data.bin') == data
+            assert sorted((await prefixed.list()).objects) == ['v1/data.bin']
+        finally:
+            await prefixed.aclose()
 
     @pytest.mark.trio
     async def test_empty_prefix(self, store):
@@ -481,6 +569,17 @@ class TestDelete:
     async def test_delete_of_a_missing_key(self, store):
         """A key that never existed is a success as well."""
         await store.delete('v1/never.bin')
+
+    @pytest.mark.trio
+    async def test_a_404_from_the_api_is_swallowed(self, fs, store, uploader, monkeypatch):
+        """A S3-compatible endpoint that answers 404 to DELETE stays idempotent."""
+        await uploader.put(fs, store, 'v1/data.bin', b'data')
+
+        async def delete(key):
+            raise CosError('Object does not exist', status=404, code='NoSuchKey')
+
+        monkeypatch.setattr(store.api, 'delete', delete)
+        await store.delete('v1/data.bin')
 
     @pytest.mark.trio
     async def test_delete_does_not_touch_the_others(self, fs, store, uploader):

@@ -3,8 +3,8 @@ The 123pan WebDAV API layer against the real 123pan WebDAV service.
 
 The real service is the external judge of Pan123WebDavApi: these tests pin the
 protocol behavior the API layer (api.py) relies on and exposes. The store layer
-(store.py) is tested against the fake service in test_store.py, so a change of
-the real service is noticed here, at the layer that wraps it.
+(Pan123WebDavStore) is pinned by test_store_real.py against the same service,
+and the offline suite pins both layers against the fake service.
 
 The tests of this module are skipped unless the credential is configured:
 ALAS2026_123PAN_USERNAME and ALAS2026_123PAN_PASSWORD must both be in the
@@ -16,18 +16,21 @@ environment. The base URL falls back to the production WebDAV endpoint of
 The module is marked `network` as well, so it runs on CI only, see
 tests/conftest.py. A local run with a credential is:
 
-    CI=1 pytest tests/deploy_dev/store/pan123webdav/test_real.py
+    CI=1 pytest tests/deploy_dev/store/pan123webdav/test_api_real.py
 
 Fixed here:
 
 - Basic auth refuses wrong credentials with 401;
-- PROPFIND Depth 0 / 1 returns size, ETag (not a content digest), mtime and
-  the Date header; a missing path answers 404;
+- PROPFIND Depth 0 / 1 / infinity returns size, ETag (not a content digest),
+  mtime and the Date header; a missing path answers 404;
+- HEAD answers 200 for a file and for a collection, reports no Last-Modified
+  and a fixed text/plain Content-Type, so the API does not use HEAD;
 - MKCOL creates a collection, an existing collection answers 201 and a
   missing parent answers 409;
 - PUT answers 201 and ignores Content-MD5 (a wrong header still stores the
   bytes); the digest read from the 302 Location is the MD5 of the stored bytes;
-- GET of a file follows the signed redirect and returns the bytes;
+- GET of a file follows the signed redirect and returns the bytes; a missing
+  key answers 404 and a collection answers 405;
 - DELETE of a file answers 204, a missing key answers 404, a collection delete
   is recursive; a delete becomes visible to PROPFIND and the digest after a
   moment.
@@ -51,18 +54,18 @@ import hashlib
 import os
 import re
 import secrets
-import shutil
-import tempfile
 import time
 
 # httpx2 resolves the version of its transport with importlib.metadata at
 # import time, and a fake filesystem of another test cannot answer that call:
 # the transport is imported at collection, before any test patches the disk
 import httpcore2  # noqa: F401
+import httpx2
 import pytest
 import trio
 
 from alasio.deploy_dev.store.pan123webdav import Pan123WebDavApi, Pan123WebDavError
+from alasio.testing.filesystem import fs  # noqa: F401
 
 ENV_PREFIX = 'ALAS2026_123PAN'
 
@@ -195,36 +198,35 @@ async def probe(request):
 
 
 @pytest.fixture
-def make_file():
+def make_file(fs):
     """
-    Write a local file of the test.
+    Write a local file of the test into the in-memory filesystem.
 
-    The file is a real file on the disk: these tests speak https to 123pan, and
-    the ssl context of the client reads the certificate store of the machine. A
-    temporary folder per test keeps the files out of the project.
+    The local file of a PUT lives in the in-memory filesystem of the project:
+    the store reads it through AtomicFile in a worker thread and the server
+    receives the bytes over the socket, as the real one does.
 
-    Yields:
+    Returns:
         Callable[[str, bytes], str]: Write a content and return its path
     """
-    folder = tempfile.mkdtemp(prefix='alasio-pan123-test-')
-    try:
-        def write(name, data):
-            """
-            Args:
-                name (str): File name
-                data (bytes): Content of the file
+    count = 0
 
-            Returns:
-                str: Path of the file
-            """
-            path = os.path.join(folder, name)
-            with open(path, 'wb') as f:
-                f.write(data)
-            return path
+    def write(name, data):
+        """
+        Args:
+            name (str): File name
+            data (bytes): Content of the file
 
-        yield write
-    finally:
-        shutil.rmtree(folder, ignore_errors=True)
+        Returns:
+            str: Path of the file
+        """
+        nonlocal count
+        count += 1
+        path = '/upload-%d-%s' % (count, name)
+        fs.create_file(path, contents=data)
+        return path
+
+    return write
 
 
 async def upload(probe, make_file, relative, data, md5=None, **kwargs):
@@ -248,6 +250,35 @@ async def upload(probe, make_file, relative, data, md5=None, **kwargs):
     path = make_file('upload.bin', data)
     digest = hashlib.md5(data).hexdigest() if md5 is None else md5
     return await probe.api.upload(probe.key(relative), path, len(data), digest, **kwargs)
+
+
+async def head_request(probe, key, collection=False):
+    """
+    Send one HEAD request to the WebDAV origin without retry or logging.
+
+    The API layer does not expose HEAD: the service answers a file and a
+    collection with the same 200 and lacks Last-Modified, which is why the API
+    reads metadata with PROPFIND instead. The raw answer is requested here to
+    pin that property against the service.
+
+    Args:
+        probe (Probe): The test probe
+        key (str): Key relative to the base URL
+        collection (bool): Send the trailing slash of a collection path.
+            Defaults to False
+
+    Returns:
+        httpx2.Response: The answer of the service
+
+    Raises:
+        httpx2.HTTPStatusError: If the answer is not a success status
+    """
+    return await probe.api._client.request_once(
+        'HEAD',
+        probe.api.url_for_key(key, collection=collection),
+        headers=probe.api._headers(),
+        timeout=probe.api._request_timeout(),
+    )
 
 
 class TestPan123WebDavApiReal:
@@ -275,6 +306,8 @@ class TestPan123WebDavApiReal:
         expected_dir = probe.api.decoded_path(probe.key('v1'), collection=True).rstrip('/')
         expected_file = probe.api.decoded_path(probe.key('v1/data.bin'))
         assert by_href[expected_dir].collection is True
+        assert by_href[expected_dir].size == 0
+        assert by_href[expected_dir].etag == ''
         assert probe.api.decoded_path(probe.key('v1/deep'), collection=True).rstrip('/') in by_href
         file_entry = by_href[expected_file]
         assert file_entry.collection is False
@@ -293,6 +326,42 @@ class TestPan123WebDavApiReal:
         with pytest.raises(Pan123WebDavError) as caught:
             await probe.api.propfind(probe.key('v1/missing.bin'), 0)
         assert caught.value.status == 404
+
+    @pytest.mark.trio
+    async def test_propfind_depth_infinity_reaches_descendants(self, probe, make_file):
+        """PROPFIND Depth: infinity returns the deep files of the collection."""
+        await upload(probe, make_file, 'v1/deep/more/c.bin', b'deep')
+        result = await probe.api.propfind(probe.key('v1'), 'infinity', collection=True)
+        hrefs = {entry.href for entry in result.entries}
+        assert probe.api.decoded_path(probe.key('v1/deep/more/c.bin')) in hrefs
+        assert probe.api.decoded_path(
+            probe.key('v1/deep/more'), collection=True).rstrip('/') in hrefs
+        assert abs(result.server_date - time.time()) < 300
+
+    @pytest.mark.trio
+    async def test_head_is_not_usable_for_file_metadata(self, probe, make_file):
+        """HEAD answers a file and a collection with 200 and lacks Last-Modified.
+
+        The API reads metadata with PROPFIND instead: a file HEAD has no
+        Last-Modified, its Content-Type is the fixed text/plain of the service,
+        and a collection answers 200 as well, so the status cannot tell the two
+        apart. A missing key is the only 404.
+        """
+        data = b'head payload'
+        await upload(probe, make_file, 'v1/data.bin', data)
+        file_response = await head_request(probe, probe.key('v1/data.bin'))
+        assert file_response.status_code == 200
+        assert file_response.headers['content-length'] == str(len(data))
+        assert file_response.headers.get('etag')
+        assert 'last-modified' not in file_response.headers
+        assert file_response.headers.get('content-type', '').startswith('text/plain')
+        collection_response = await head_request(
+            probe, probe.key('v1'), collection=True)
+        assert collection_response.status_code == 200
+        assert collection_response.headers.get('content-length') == '0'
+        with pytest.raises(httpx2.HTTPStatusError) as caught:
+            await head_request(probe, probe.key('v1/missing.bin'))
+        assert caught.value.response.status_code == 404
 
     @pytest.mark.trio
     async def test_upload_returns_201_and_digest_is_content_md5(self, probe, make_file):
@@ -353,6 +422,25 @@ class TestPan123WebDavApiReal:
         assert first == second == 201
         assert await probe.api.digest(probe.key('v1/data.bin')) == hashlib.md5(b'second').hexdigest()
         assert await probe.api.get(probe.key('v1/data.bin')) == b'second'
+
+    @pytest.mark.trio
+    async def test_missing_key_answers_404_on_digest_and_get(self, probe):
+        """A missing object answers 404 to both the digest GET and the body GET."""
+        missing = probe.key('v1/missing.bin')
+        with pytest.raises(Pan123WebDavError) as caught:
+            await probe.api.digest(missing)
+        assert caught.value.status == 404
+        with pytest.raises(Pan123WebDavError) as caught:
+            await probe.api.get(missing)
+        assert caught.value.status == 404
+
+    @pytest.mark.trio
+    async def test_get_of_a_collection_answers_405(self, probe):
+        """A collection is not an object: GET answers 405."""
+        await probe.ensure_dir('v1')
+        with pytest.raises(Pan123WebDavError) as caught:
+            await probe.api.get(probe.key('v1'))
+        assert caught.value.status == 405
 
     @pytest.mark.trio
     async def test_delete_answers_204_missing_answers_404_and_visibility_settles(

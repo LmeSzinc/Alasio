@@ -403,9 +403,10 @@ class CosApi:
         """
         Delete one object.
 
-        The success status of the DELETE is returned as it arrived; a missing
-        key is an error of the API like any other refusal, so the store layer
-        decides whether it is a success.
+        The success status of the DELETE is returned as it arrived. COS answers
+        204 to a DELETE of a key that does not exist as well (deletion is
+        idempotent); an S3 compatible endpoint may answer 404, which the store
+        layer treats as a success.
 
         Args:
             key (str): Key of the object relative to the bucket root

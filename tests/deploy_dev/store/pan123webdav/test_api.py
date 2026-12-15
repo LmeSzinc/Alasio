@@ -117,6 +117,32 @@ async def mkdirs(api, key):
         await api.mkcol(current)
 
 
+async def head_request(api, key, collection=False):
+    """
+    Send one HEAD request to the WebDAV origin without retry or logging.
+
+    The API layer does not expose HEAD: the service answers a file and a
+    collection with the same 200 and lacks Last-Modified, which is why the API
+    reads metadata with PROPFIND instead. The raw answer is requested here to
+    pin that property.
+
+    Args:
+        api (Pan123WebDavApi): The API client
+        key (str): Key relative to the base URL
+        collection (bool): Send the trailing slash of a collection path.
+            Defaults to False
+
+    Returns:
+        httpx2.Response: The answer of the service
+    """
+    return await api._client.request_once(
+        'HEAD',
+        api.url_for_key(key, collection=collection),
+        headers=api._headers(),
+        timeout=api._request_timeout(),
+    )
+
+
 class TestConstruction:
     """The constructor, its validation and the URL builders."""
 
@@ -267,6 +293,8 @@ class TestPropfind:
             f'{BASE_PATH}/v1/deep',
         ]
         assert by_href[f'{BASE_PATH}/v1'].collection is True
+        assert by_href[f'{BASE_PATH}/v1'].size == 0
+        assert by_href[f'{BASE_PATH}/v1'].etag == ''
         assert by_href[f'{BASE_PATH}/v1/deep'].collection is True
         assert by_href[f'{BASE_PATH}/v1/a.bin'].collection is False
         assert by_href[f'{BASE_PATH}/v1/a.bin'].size == 3
@@ -361,6 +389,29 @@ class TestPropfind:
         ).encode('utf-8')
         with pytest.raises(Pan123WebDavError, match=message):
             api._parse_multistatus(body, 'v1')
+
+
+class TestHead:
+    """HEAD of the server: why the API reads metadata with PROPFIND instead."""
+
+    @pytest.mark.trio
+    async def test_head_is_not_usable_for_file_metadata(self, api, fake_webdav):
+        """HEAD answers a file and a collection with 200 and lacks Last-Modified."""
+        data = b'head payload'
+        fake_webdav.store_file('v1/data.bin', data)
+        fake_webdav.ensure_dirs('v1')
+        file_response = await head_request(api, 'v1/data.bin')
+        assert file_response.status_code == 200
+        assert file_response.headers['content-length'] == str(len(data))
+        assert file_response.headers.get('etag')
+        assert 'last-modified' not in file_response.headers
+        assert file_response.headers.get('content-type', '').startswith('text/plain')
+        collection_response = await head_request(api, 'v1', collection=True)
+        assert collection_response.status_code == 200
+        assert collection_response.headers.get('content-length') == '0'
+        with pytest.raises(httpx2.HTTPStatusError) as caught:
+            await head_request(api, 'v1/missing.bin')
+        assert caught.value.response.status_code == 404
 
 
 class TestMkcol:
@@ -476,6 +527,46 @@ class TestUpload:
         status = await uploader.upload(fs, api, 'large.pack', data)
         assert status == 201
         assert fake_webdav.file('large.pack').data == data
+
+    @pytest.mark.trio
+    async def test_upload_returns_201_and_digest_is_content_md5(
+            self, fs, api, uploader, fake_webdav):
+        """The PUT answers 201; the digest is the MD5 of the stored bytes."""
+        data = b'hello real 123pan ' * 128
+        status = await uploader.upload(fs, api, 'v1/data.bin', data)
+        assert status == 201
+        assert await api.digest('v1/data.bin') == hashlib.md5(data).hexdigest()
+        assert await api.get('v1/data.bin') == data
+        entry = (await api.propfind('v1/data.bin', 0)).entries[0]
+        assert entry.size == len(data)
+        assert entry.etag != hashlib.md5(data).hexdigest()
+
+    @pytest.mark.trio
+    async def test_overwrite_updates_the_stored_bytes_and_digest(
+            self, fs, api, uploader, fake_webdav):
+        """A second PUT over the same key replaces the bytes and the digest."""
+        first = await uploader.upload(fs, api, 'v1/data.bin', b'first')
+        second = await uploader.upload(fs, api, 'v1/data.bin', b'second')
+        assert first == second == 201
+        assert await api.digest('v1/data.bin') == hashlib.md5(b'second').hexdigest()
+        assert await api.get('v1/data.bin') == b'second'
+
+    @pytest.mark.trio
+    async def test_concurrent_uploads(self, fs, api, uploader, fake_webdav):
+        """Four transfers run at once over one client, and all of them arrive."""
+        await mkdirs(api, 'v1/x.bin')
+        contents = {index: b'concurrent %d' % index for index in range(4)}
+
+        async def send(index):
+            await uploader.upload(fs, api, 'v1/c%d.bin' % index, contents[index])
+
+        async with trio.open_nursery() as nursery:
+            for index in contents:
+                nursery.start_soon(send, index)
+        result = await api.propfind('v1', 1, collection=True)
+        hrefs = {entry.href for entry in result.entries}
+        for index in contents:
+            assert api.decoded_path('v1/c%d.bin' % index) in hrefs
 
     @pytest.mark.trio
     async def test_upload_wrong_content_md5_is_stored_unchecked(self, fs, api, uploader, fake_webdav):

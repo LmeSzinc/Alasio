@@ -29,13 +29,13 @@ What is faithful:
 
 - Content-MD5 is verified before the object is written, a mismatch answers
   400 BadDigest and stores nothing;
-- a missing object answers 404 with an xml NoSuchKey for GET and HEAD, and 404
-  for DELETE (stricter than COS, to exercise the idempotent delete of the
-  client);
-- a bad signature answers 403 SignatureDoesNotMatch with the xml error body;
-- ListObjectsV2 supports prefix, max-keys and continuation-token, where the
-  token is the last key of the previous page;
-- every response carries a Date header, LastModified is ISO 8601 in UTC.
+- a missing object answers 404 with an xml NoSuchKey for GET and HEAD, while
+  DELETE of a missing key answers 204 like COS (deletion is idempotent);
+- the checksum header is the CRC-64/XZ of the stored bytes;
+- every answer carries a Date header, and ListObjectsV2 supports prefix,
+  max-keys, delimiter and continuation-token, where the token is the last key
+  of the previous page;
+- LastModified is ISO 8601 in UTC.
 
 What is not: ACL, storage classes, multipart, encryption, versioning. The store
 never asks for them.
@@ -118,6 +118,27 @@ def signature_of(secret_key, key_time, http_string):
         sign_key.encode('utf-8'), to_sign.encode('utf-8'), hashlib.sha1).hexdigest()
 
 
+def crc64_xz(data):
+    """
+    Compute the CRC-64/XZ of a content, the x-cos-hash-crc64ecma of COS.
+
+    Args:
+        data (bytes): Content of the object
+
+    Returns:
+        int: Unsigned 64 bit CRC-64/XZ
+    """
+    crc = 0xFFFFFFFFFFFFFFFF
+    for byte in data:
+        crc ^= byte
+        for _ in range(8):
+            if crc & 1:
+                crc = (crc >> 1) ^ 0xC96C5795D7870F42
+            else:
+                crc >>= 1
+    return crc ^ 0xFFFFFFFFFFFFFFFF
+
+
 class FakeObject:
     """
     One object of the fake bucket.
@@ -156,16 +177,13 @@ class FakeObject:
     def checksum(self):
         """
         Returns:
-            str: The value of x-cos-hash-crc64ecma of this content
+            str: The decimal CRC-64/XZ of the stored content
 
-        The real service answers the CRC-64/XZ of the object, a digest this
-        fake does not compute (the flow never does either: it compares the value
-        of a PUT with the value of a HEAD). Any content-dependent token pins
-        that comparison, and the value of the real service is pinned by the
-        bucket test of test_real.py.
+        The value is pinned by the real bucket test against a known content
+        ('hello world' is 5981764153023615706), so the fake reports the same
+        checksum the service does.
         """
-        digest = hashlib.md5(self.data).digest()
-        return str(int.from_bytes(digest[:8], 'big'))
+        return str(crc64_xz(self.data))
 
 
 class FakeCos:
@@ -402,7 +420,7 @@ class FakeCos:
             request.headers.get('content-type', 'application/octet-stream'),
             request.headers.get('cache-control'),
         )
-        return self._answer(200, b'', {
+        return self._answer(201, b'', {
             'ETag': self.objects[key].etag,
             'x-cos-hash-crc64ecma': self.objects[key].checksum,
         })
@@ -444,7 +462,10 @@ class FakeCos:
 
     def _delete(self, key):
         """
-        Delete one object.
+        Delete one object; a missing key is a success as well.
+
+        COS answers 204 to a DELETE of a key that does not exist (deletion is
+        idempotent), which is the behavior the real bucket test pins.
 
         Args:
             key (str): Full key of the object
@@ -454,8 +475,7 @@ class FakeCos:
         """
         if key in self.fail_delete_keys:
             return self._error(500, 'InternalError', 'injected delete failure')
-        if not self.remove(key):
-            return self._error(404, 'NoSuchKey', 'The specified key does not exist.')
+        self.remove(key)
         return self._answer(204, b'')
 
     def _list(self, request):
@@ -475,16 +495,34 @@ class FakeCos:
         except ValueError:
             return self._error(400, 'InvalidArgument', 'max-keys is not a number')
         token = query.get('continuation-token')
+        delimiter = query.get('delimiter')
         keys = [key for key in self.keys(prefix) if token is None or key > token]
+        common_prefixes = []
+        if delimiter:
+            # keys below the requested delimiter collapse into CommonPrefixes
+            # and only the root level keys stay in Contents, as COS answers a
+            # listing with a delimiter
+            displayed = []
+            for key in keys:
+                rest = key[len(prefix):]
+                index = rest.find(delimiter)
+                if index < 0:
+                    displayed.append(key)
+                    continue
+                common = prefix + rest[:index + len(delimiter)]
+                if common not in common_prefixes:
+                    common_prefixes.append(common)
+            keys = displayed
         page = keys[:max_keys]
         truncated = len(keys) > len(page)
         next_token = page[-1] if truncated and page else None
         if self.repeat_token is not None:
             # the page names the token it was asked with: a client that trusts
             # it walks the same page forever, as a faulty proxy would make it
-            body = self._listing_xml(prefix, page, True, self.repeat_token)
+            body = self._listing_xml(
+                prefix, page, True, self.repeat_token, common_prefixes)
             return self._answer(200, body, {'Content-Type': 'application/xml'})
-        body = self._listing_xml(prefix, page, truncated, next_token)
+        body = self._listing_xml(prefix, page, truncated, next_token, common_prefixes)
         return self._answer(200, body, {'Content-Type': 'application/xml'})
 
     # ------------------------------------------------------------------
@@ -581,7 +619,7 @@ class FakeCos:
         """
         return formatdate(timestamp, usegmt=True)
 
-    def _listing_xml(self, prefix, keys, truncated, next_token):
+    def _listing_xml(self, prefix, keys, truncated, next_token, common_prefixes=None):
         """
         Build the ListBucketResult of one page.
 
@@ -590,6 +628,7 @@ class FakeCos:
             keys (list[str]): Keys of the page
             truncated (bool): Whether another page follows
             next_token (str): Continuation token of the next page
+            common_prefixes (list[str]): CommonPrefixes of a delimited listing
 
         Returns:
             bytes: The xml document
@@ -603,6 +642,9 @@ class FakeCos:
         if next_token:
             parts.append(
                 f'<NextContinuationToken>{saxutils.escape(next_token)}</NextContinuationToken>')
+        for common in common_prefixes or ():
+            parts.append(
+                f'<CommonPrefixes><Prefix>{saxutils.escape(common)}</Prefix></CommonPrefixes>')
         for key in keys:
             obj = self.objects[key]
             last_modified = datetime.fromtimestamp(obj.last_modified, timezone.utc)
@@ -638,7 +680,7 @@ class FakeCos:
     @staticmethod
     def _answer(status, body, headers=None):
         """
-        Build a response.
+        Build a response with the Date header of the service.
 
         Args:
             status (int): Http status
@@ -648,4 +690,6 @@ class FakeCos:
         Returns:
             starlette.responses.Response: The answer
         """
+        headers = dict(headers or {})
+        headers.setdefault('Date', formatdate(time.time(), usegmt=True))
         return Response(body, status_code=status, headers=headers)

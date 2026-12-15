@@ -245,9 +245,57 @@ class TestList:
             expected.append(key)
         listing = await api.list(PREFIX, page_size=2)
         assert sorted(entry.key for entry in listing.entries) == expected
-        assert listing.server_date == 0.0
+        assert abs(listing.server_date - time.time()) < 60
         # five objects, two per page: three requests
         assert len([request for request in fake_cos.requests if request[0] == 'GET']) == 3
+
+    @pytest.mark.trio
+    async def test_list_reports_size_etag_time_and_server_date(self, fs, api, uploader):
+        """A listing carries the size, ETag, LastModified and Date of the service."""
+        before = time.time()
+        data = b'listed object'
+        await uploader.put(fs, api, PREFIX + 'v1/data.bin', data)
+        listing = await api.list(PREFIX)
+        assert [entry.key for entry in listing.entries] == [PREFIX + 'v1/data.bin']
+        entry = listing.entries[0]
+        assert entry.size == len(data)
+        assert entry.etag == hashlib.md5(data).hexdigest()
+        assert before - 60 <= entry.last_modified <= time.time() + 60
+        assert abs(listing.server_date - time.time()) < 60
+        assert 0 <= listing.server_date - entry.last_modified <= 300
+
+    @pytest.mark.trio
+    async def test_list_is_recursive_without_a_delimiter(self, fs, api, uploader):
+        """One listing returns the root file and the deep keys at once."""
+        for relative in ('manifest.json', 'packrepo/aaaaaaaa/full.pack'):
+            await uploader.put(fs, api, PREFIX + relative, relative.encode())
+        listing = await api.list(PREFIX)
+        assert sorted(entry.key for entry in listing.entries) == [
+            PREFIX + 'manifest.json', PREFIX + 'packrepo/aaaaaaaa/full.pack']
+        response = await api._request(
+            'GET', '',
+            params={'list-type': '2', 'prefix': PREFIX, 'delimiter': '/'},
+        )
+        text = response.content.decode('utf-8')
+        assert '<Key>' in text and 'manifest.json' in text
+        assert 'full.pack' not in text
+        assert '<CommonPrefixes>' in text
+
+    @pytest.mark.trio
+    async def test_list_of_a_missing_prefix_is_empty(self, api):
+        """A prefix that does not exist is an empty answer with the server clock."""
+        listing = await api.list(PREFIX + 'never-published/')
+        assert listing.entries == []
+        assert abs(listing.server_date - time.time()) < 60
+
+    @pytest.mark.trio
+    async def test_a_prefix_needing_an_escape_lists_its_objects(self, fs, api, uploader):
+        """A prefix with a space and non-ascii characters filters correctly."""
+        key = PREFIX + '中文 目录/v1/data.bin'
+        data = b'in a folder with a space'
+        await uploader.put(fs, api, key, data)
+        listing = await api.list(PREFIX + '中文 目录/')
+        assert [entry.key for entry in listing.entries] == [key]
 
     @pytest.mark.trio
     async def test_a_token_that_does_not_advance_is_refused(self, fs, api, uploader, fake_cos):
@@ -344,12 +392,9 @@ class TestObjects:
         assert caught.value.code is None
 
     @pytest.mark.trio
-    async def test_delete_missing_is_a_cos_error(self, api):
-        """The API does not decide that a missing delete is a success."""
-        with pytest.raises(CosError) as caught:
-            await api.delete(PREFIX + 'v1/missing.bin')
-        assert caught.value.status == 404
-        assert caught.value.code == 'NoSuchKey'
+    async def test_delete_missing_is_a_success(self, api):
+        """DELETE of a missing key answers 204, as COS does (deletion is idempotent)."""
+        assert await api.delete(PREFIX + 'v1/missing.bin') == 204
 
     @pytest.mark.trio
     async def test_a_broken_content_length_is_a_store_error(self, fs, api, uploader, fake_cos):
@@ -361,6 +406,74 @@ class TestObjects:
             await api.head(key)
         assert 'unusable Content-Length' in str(caught.value)
         assert 'not-a-number' in str(caught.value)
+
+    @pytest.mark.trio
+    async def test_the_crc64_of_known_content_is_reported(self, fs, api, uploader):
+        """The checksum header is the decimal CRC-64/XZ of the stored content."""
+        info = await uploader.put(fs, api, PREFIX + 'v1/known.bin', b'hello world')
+        assert info.md5 == hashlib.md5(b'hello world').hexdigest()
+        assert info.checksum == '5981764153023615706'
+        head = await api.head(PREFIX + 'v1/known.bin')
+        assert head.checksum == '5981764153023615706'
+
+    @pytest.mark.trio
+    async def test_overwrite_reports_the_md5_and_checksum_of_the_new_content(
+            self, fs, api, uploader):
+        """A single PUT reports the ETag MD5 and CRC64 of the stored bytes."""
+        first = await uploader.put(fs, api, PREFIX + 'v1/data.bin', b'first')
+        second = await uploader.put(fs, api, PREFIX + 'v1/data.bin', b'second')
+        assert first.md5 == hashlib.md5(b'first').hexdigest()
+        assert second.md5 == hashlib.md5(b'second').hexdigest()
+        assert first.md5 != second.md5
+        assert first.checksum != second.checksum
+        assert await api.get(PREFIX + 'v1/data.bin') == b'second'
+
+    @pytest.mark.trio
+    async def test_put_of_a_large_object_reports_the_whole_object(
+            self, fs, api, uploader):
+        """An object larger than a megabyte is uploaded and reported whole."""
+        data = b'large object ' * (1 << 17)
+        assert len(data) > (1 << 20)
+        info = await uploader.put(fs, api, PREFIX + 'v1/large.pack', data)
+        assert info.size == len(data)
+        assert info.md5 == hashlib.md5(data).hexdigest()
+        head = await api.head(PREFIX + 'v1/large.pack')
+        assert head.size == len(data)
+        assert head.md5 == info.md5
+
+    @pytest.mark.trio
+    async def test_a_large_upload_never_reads_the_object_back(
+            self, fs, api, uploader, fake_cos):
+        """An upload costs one PUT and no GET at all."""
+        start = len(fake_cos.requests)
+        data = b'no read back ' * (1 << 17)
+        assert len(data) > (1 << 20)
+        await uploader.put(fs, api, PREFIX + 'v1/large.pack', data)
+        assert [request[0] for request in fake_cos.requests[start:]] == ['PUT']
+
+    @pytest.mark.trio
+    @pytest.mark.parametrize('segment', [
+        'a#b.txt', 'a?b.txt', 'a%b.txt', 'a&b.txt', 'a=b.txt', 'a b.txt',
+        'a+b.txt', '中文 目录.bin',
+    ])
+    async def test_a_key_needing_an_escape_roundtrips(
+            self, fs, api, uploader, segment):
+        """A key of reserved or non-ascii characters is stored under that very key."""
+        relative = f'v1/{segment}'
+        data = ('content of ' + segment).encode('utf-8')
+        info = await uploader.put(fs, api, PREFIX + relative, data)
+        assert info.md5 == hashlib.md5(data).hexdigest()
+        assert await api.get(PREFIX + relative) == data
+
+    @pytest.mark.trio
+    async def test_object_headers_reach_the_bucket(self, fs, api, uploader):
+        """Content-Type and Cache-Control are stored on the object."""
+        await uploader.put(
+            fs, api, PREFIX + 'manifest.json', b'{}',
+            content_type='application/json; charset=utf-8', cache_control='no-cache')
+        response = await api._request('HEAD', PREFIX + 'manifest.json')
+        assert response.headers['Content-Type'] == 'application/json; charset=utf-8'
+        assert response.headers['Cache-Control'] == 'no-cache'
 
     @pytest.mark.trio
     async def test_an_etag_missing_from_put_costs_one_head(self, fs, uploader):

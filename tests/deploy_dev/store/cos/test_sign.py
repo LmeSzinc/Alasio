@@ -7,7 +7,7 @@ requests (compared byte for byte when the client was written), so a change of
 the separator, of the sorting or of the encoding fails here. The signatures of
 a fixed credential and a frozen clock are a regression guard of this
 implementation; the external judge of the signature is the real bucket test,
-see test_real.py.
+see test_api_real.py.
 """
 
 import pytest
