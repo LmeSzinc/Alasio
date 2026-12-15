@@ -77,7 +77,7 @@
     <CardTitle class="mx-auto text-xl">{t.Auth.LoginToAlasio()}</CardTitle>
   </CardHeader>
   <CardContent>
-    <form onsubmit={handleSubmit}>
+    <form id="login-form" onsubmit={handleSubmit}>
       <div class="flex flex-col">
         <div class="grid gap-2">
           <div class="flex items-center">
@@ -105,6 +105,6 @@
     </form>
   </CardContent>
   <CardFooter class="flex-col gap-2">
-    <Button type="submit" class="w-full" disabled={loading}>{t.Auth.Login()}</Button>
+    <Button type="submit" form="login-form" class="w-full" disabled={loading}>{t.Auth.Login()}</Button>
   </CardFooter>
 </Card>

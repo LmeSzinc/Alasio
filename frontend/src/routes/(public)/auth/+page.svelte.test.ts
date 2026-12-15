@@ -83,6 +83,12 @@ describe("TestLoginSubmission", () => {
     expect(button.disabled).toBe(false);
   });
 
+  it("button submits the form it lives outside of", () => {
+    // the button sits in the card footer, outside the form element: without
+    // the form attribute a click would not submit anything
+    expect(button.form).toBe(form);
+  });
+
   it("sends one request per press", async () => {
     mocks.login.mockResolvedValue(response(401, { err: "FAIL2BAN_LOGIN_FAILED", data: { remain: 4 } }));
 
