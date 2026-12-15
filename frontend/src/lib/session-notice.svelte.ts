@@ -1,4 +1,5 @@
-// Why the user was sent back to the login page.
+// Why the user was sent back to the login page, and whether this document
+// already knows its session is over.
 //
 // The login page is the only page an unauthenticated browser can open, but
 // the navigation that lands there is silent: a user who logged out (or whose
@@ -13,6 +14,11 @@
 //
 // The first notice wins: a logout followed by a Back navigation whose renew
 // check fails keeps "logged-out" instead of being overwritten by "expired".
+//
+// The state lives in memory for the lifetime of the document: it is enough to
+// stop a Back navigation in the same page session from calling renew again. A
+// full reload starts a fresh document, so the next private navigation asks
+// renew once and records "expired" when the backend refuses it.
 import type { jwtError } from "$lib/api/auth";
 
 export type SessionNoticeKind = "logged-out" | "expired";
@@ -52,4 +58,14 @@ export function noticeExpired(error: jwtError | null = null) {
  */
 export function clearSessionNotice() {
   sessionNotice.value = null;
+}
+
+/**
+ * Returns:
+ *     bool: True when this document already knows its session is over (an
+ *         explicit logout or a refused renew), so a renew request would only
+ *         fail again
+ */
+export function isSessionEnded(): boolean {
+  return sessionNotice.value !== null;
 }

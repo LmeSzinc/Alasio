@@ -1,10 +1,19 @@
 import { redirect } from "@sveltejs/kit";
 import { authApi } from "$lib/api/auth";
-import { clearSessionNotice, noticeExpired } from "$lib/session-notice.svelte";
+import { clearSessionNotice, isSessionEnded, noticeExpired } from "$lib/session-notice.svelte";
+import { isElectron, isElectronSession } from "$lib/use/useElectronEnv.svelte";
 import { errorText } from "$public/auth/translate";
 import type { LayoutLoad } from "./$types";
 
 export const load: LayoutLoad = async () => {
+  // A remote browser that already ended its session (explicit logout or a
+  // refused renew) skips the renew check: it can only answer 401/403 again.
+  // The desktop client has its own authentication channel (injected header
+  // token), so a previous logout does not lock it out: it still asks renew,
+  // which answers 200 and clears the notice.
+  if (!isElectronSession && !isElectron.value && isSessionEnded()) {
+    throw redirect(307, `/auth`);
+  }
   try {
     // User must have a valid token, otherwise redirect to login page
     const response = await authApi.renew.call();

@@ -11,7 +11,7 @@ import { mount, unmount } from "svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { goto } from "$app/navigation";
 import { t } from "$lib/i18n";
-import { sessionNotice } from "$lib/session-notice.svelte";
+import { clearSessionNotice, isSessionEnded, sessionNotice } from "$lib/session-notice.svelte";
 import { flushEffects } from "$lib/test-utils/flush-effects";
 import { toast } from "svelte-sonner";
 import Tool from "./ReturnToLoginTool.svelte";
@@ -43,7 +43,7 @@ let button: HTMLButtonElement;
 
 beforeEach(() => {
   vi.clearAllMocks();
-  sessionNotice.value = null;
+  clearSessionNotice();
   target = document.createElement("div");
   document.body.appendChild(target);
   mounted = mount(Tool, { target });
@@ -71,6 +71,7 @@ describe("TestReturnToLogin", () => {
     expect(toast.error).not.toHaveBeenCalled();
     // the login page shows the reason the user is there
     expect(sessionNotice.value).toEqual({ kind: "logged-out", error: null });
+    expect(isSessionEnded()).toBe(true);
   });
 
   it("stays on the page when the session was not ended", async () => {
@@ -83,6 +84,7 @@ describe("TestReturnToLogin", () => {
     // private page load, so there is nothing to gain by navigating
     expect(goto).not.toHaveBeenCalled();
     expect(sessionNotice.value).toBeNull();
+    expect(isSessionEnded()).toBe(false);
   });
 
   it("reports a network failure and stays", async () => {

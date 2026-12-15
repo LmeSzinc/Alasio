@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { goto } from "$app/navigation";
+  import { beforeNavigate, goto } from "$app/navigation";
   import { authApi, type jwtError } from "$lib/api/auth";
   import { Button } from "$lib/components/ui/button/index.js";
   import { Card, CardContent, CardFooter, CardHeader, CardTitle } from "$lib/components/ui/card/index.js";
@@ -7,13 +7,27 @@
   import { Input } from "$lib/components/ui/input/index.js";
   import { Label } from "$lib/components/ui/label/index.js";
   import { t } from "$lib/i18n";
-  import { clearSessionNotice, sessionNotice } from "$lib/session-notice.svelte";
-  import { isElectron } from "$lib/use/useElectronEnv.svelte";
+  import { clearSessionNotice, isSessionEnded, sessionNotice } from "$lib/session-notice.svelte";
+  import { isElectron, isElectronSession } from "$lib/use/useElectronEnv.svelte";
   import { errorText } from "./translate";
 
   // Why the user was sent back to the login page (logout or an expired
   // session), shown above the password field until the next successful login.
   const notice = $derived(sessionNotice.value);
+
+  // After a logout (or a refused session) the browser history still holds the
+  // private pages visited before. A Back/Forward in a remote browser would
+  // replay that navigation and trigger a renew request that can only fail;
+  // SvelteKit cancels it and restores the login entry, so the URL only flashes
+  // the old path. The desktop client is left alone: its own token still makes
+  // renew succeed.
+  beforeNavigate((navigation) => {
+    if (navigation.type !== "popstate") return;
+    if (isElectronSession || isElectron.value) return;
+    if (!isSessionEnded()) return;
+    if (navigation.to?.url.pathname === "/auth") return;
+    navigation.cancel();
+  });
 
   let showTip = $state(false);
   let error = $state<jwtError | null>(null);

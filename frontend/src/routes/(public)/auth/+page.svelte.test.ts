@@ -18,16 +18,26 @@
  */
 import { mount, unmount } from "svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { goto } from "$app/navigation";
+import { beforeNavigate, goto } from "$app/navigation";
 import { t } from "$lib/i18n";
-import { sessionNotice } from "$lib/session-notice.svelte";
+import {
+  clearSessionNotice,
+  isSessionEnded,
+  noticeExpired,
+  noticeLoggedOut,
+  sessionNotice,
+} from "$lib/session-notice.svelte";
 import Page from "./+page.svelte";
 
 // Hoisted: the component module is imported before this file's body runs, and
 // the mock factory needs the fn before that import is evaluated
 const mocks = vi.hoisted(() => ({ login: vi.fn() }));
 
-const electron = vi.hoisted(() => ({ embedded: false, isElectron: { value: false } }));
+const electron = vi.hoisted(() => ({
+  embedded: false,
+  isElectron: { value: false },
+  isElectronSession: false,
+}));
 
 vi.mock("$lib/use/useElectronEnv.svelte", () => ({
   electronEnv: {
@@ -36,7 +46,9 @@ vi.mock("$lib/use/useElectronEnv.svelte", () => ({
     },
   },
   isElectron: electron.isElectron,
-  isElectronSession: false,
+  get isElectronSession() {
+    return electron.isElectronSession;
+  },
   reportRoute: vi.fn(),
 }));
 
@@ -57,12 +69,21 @@ let target: HTMLElement;
 let button: HTMLButtonElement;
 let form: HTMLFormElement;
 
+interface FakeNavigation {
+  type: string;
+  to: { url: URL } | null;
+  cancel: ReturnType<typeof vi.fn>;
+}
+
+let guard: ((navigation: FakeNavigation) => void) | undefined;
+
 function render() {
   target = document.createElement("div");
   document.body.appendChild(target);
   mounted = mount(Page, { target });
   button = target.querySelector("button[type=submit]") as HTMLButtonElement;
   form = target.querySelector("form") as HTMLFormElement;
+  guard = vi.mocked(beforeNavigate).mock.calls.at(-1)?.[0] as typeof guard;
 }
 
 /**
@@ -84,7 +105,8 @@ function pressEnter() {
 beforeEach(() => {
   vi.clearAllMocks();
   electron.isElectron.value = false;
-  sessionNotice.value = null;
+  electron.isElectronSession = false;
+  clearSessionNotice();
   render();
 });
 
@@ -119,7 +141,7 @@ describe("TestLoginSubmission", () => {
   });
 
   it("tells the user who just logged out why they are here", () => {
-    sessionNotice.value = { kind: "logged-out", error: null };
+    noticeLoggedOut();
     unmount(mounted!);
     target.remove();
     render();
@@ -128,7 +150,7 @@ describe("TestLoginSubmission", () => {
   });
 
   it("tells the user an expired session brought them back", () => {
-    sessionNotice.value = { kind: "expired", error: null };
+    noticeExpired();
     unmount(mounted!);
     target.remove();
     render();
@@ -137,12 +159,85 @@ describe("TestLoginSubmission", () => {
   });
 
   it("shows the backend reason when the session was refused", () => {
-    sessionNotice.value = { kind: "expired", error: { err: "DEPLOY_PASSWORD_NOT_SET" } };
+    noticeExpired({ err: "DEPLOY_PASSWORD_NOT_SET" });
     unmount(mounted!);
     target.remove();
     render();
 
     expect(target.textContent).toContain(t.Auth.ErrDeployPasswordNotSet());
+  });
+
+  it("cancels a popstate back to a private path after the session ended", () => {
+    noticeLoggedOut();
+    const navigation: FakeNavigation = {
+      type: "popstate",
+      to: { url: new URL("http://127.0.0.1:5173/dev/setting") },
+      cancel: vi.fn(),
+    };
+
+    guard!(navigation);
+
+    expect(navigation.cancel).toHaveBeenCalledTimes(1);
+  });
+
+  it("lets a popstate back pass while the session is alive", () => {
+    const navigation: FakeNavigation = {
+      type: "popstate",
+      to: { url: new URL("http://127.0.0.1:5173/dev/setting") },
+      cancel: vi.fn(),
+    };
+
+    guard!(navigation);
+
+    expect(navigation.cancel).not.toHaveBeenCalled();
+  });
+
+  it("leaves the electron client's own authentication alone", () => {
+    noticeLoggedOut();
+    electron.isElectron.value = true;
+    const navigation: FakeNavigation = {
+      type: "popstate",
+      to: { url: new URL("http://127.0.0.1:5173/dev/setting") },
+      cancel: vi.fn(),
+    };
+
+    guard!(navigation);
+
+    expect(navigation.cancel).not.toHaveBeenCalled();
+  });
+
+  it("leaves an embedded electron session alone", () => {
+    noticeLoggedOut();
+    electron.isElectronSession = true;
+    const navigation: FakeNavigation = {
+      type: "popstate",
+      to: { url: new URL("http://127.0.0.1:5173/dev/setting") },
+      cancel: vi.fn(),
+    };
+
+    guard!(navigation);
+
+    expect(navigation.cancel).not.toHaveBeenCalled();
+  });
+
+  it("does not cancel a goto or a popstate that stays on the login page", () => {
+    noticeLoggedOut();
+    const gotoNavigation: FakeNavigation = {
+      type: "goto",
+      to: { url: new URL("http://127.0.0.1:5173/") },
+      cancel: vi.fn(),
+    };
+    const authNavigation: FakeNavigation = {
+      type: "popstate",
+      to: { url: new URL("http://127.0.0.1:5173/auth") },
+      cancel: vi.fn(),
+    };
+
+    guard!(gotoNavigation);
+    guard!(authNavigation);
+
+    expect(gotoNavigation.cancel).not.toHaveBeenCalled();
+    expect(authNavigation.cancel).not.toHaveBeenCalled();
   });
 
   it("sends one request per press", async () => {
@@ -192,13 +287,14 @@ describe("TestLoginSubmission", () => {
   });
 
   it("clears the session notice after a successful login", async () => {
-    sessionNotice.value = { kind: "logged-out", error: null };
+    noticeLoggedOut();
     mocks.login.mockResolvedValue(response(200));
 
     pressButton();
 
     await vi.waitFor(() => expect(goto).toHaveBeenCalledWith("/", { replaceState: true }));
     expect(sessionNotice.value).toBeNull();
+    expect(isSessionEnded()).toBe(false);
   });
 
   it("frees the form again when the navigation fails", async () => {

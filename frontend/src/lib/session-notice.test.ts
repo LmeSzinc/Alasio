@@ -1,21 +1,31 @@
 /**
- * Tests for the session notice shown on the login page.
+ * Tests for the session notice shown on the login page and the in-memory
+ * "session ended" marker that keeps the private layout from replaying a
+ * renew request that can only fail.
  */
 import { beforeEach, describe, expect, it } from "vitest";
-import { clearSessionNotice, noticeExpired, noticeLoggedOut, sessionNotice } from "./session-notice.svelte";
+import {
+  clearSessionNotice,
+  isSessionEnded,
+  noticeExpired,
+  noticeLoggedOut,
+  sessionNotice,
+} from "./session-notice.svelte";
 
 beforeEach(() => {
-  sessionNotice.value = null;
+  clearSessionNotice();
 });
 
 describe("TestSessionNotice", () => {
   it("starts empty", () => {
     expect(sessionNotice.value).toBeNull();
+    expect(isSessionEnded()).toBe(false);
   });
 
   it("records an explicit logout", () => {
     noticeLoggedOut();
     expect(sessionNotice.value).toEqual({ kind: "logged-out", error: null });
+    expect(isSessionEnded()).toBe(true);
   });
 
   it("records an expired session with an optional backend error", () => {
@@ -24,6 +34,7 @@ describe("TestSessionNotice", () => {
       kind: "expired",
       error: { err: "DEPLOY_PASSWORD_NOT_SET" },
     });
+    expect(isSessionEnded()).toBe(true);
 
     clearSessionNotice();
     noticeExpired();
@@ -42,5 +53,6 @@ describe("TestSessionNotice", () => {
     noticeExpired();
     clearSessionNotice();
     expect(sessionNotice.value).toBeNull();
+    expect(isSessionEnded()).toBe(false);
   });
 });

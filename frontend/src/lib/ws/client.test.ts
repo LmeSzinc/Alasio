@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { goto, invalidateAll } from "$app/navigation";
 import { FakeWebSocket } from "$lib/test-utils/fake-websocket";
-import { sessionNotice } from "$lib/session-notice.svelte";
+import { clearSessionNotice, sessionNotice } from "$lib/session-notice.svelte";
 import { WebsocketManager } from "./client.svelte";
 import { routeState } from "./route-state.svelte";
 
@@ -1197,7 +1197,7 @@ beforeEach(() => {
   );
   FakeWebSocket.reset();
   vi.clearAllMocks();
-  sessionNotice.value = null;
+  clearSessionNotice();
   // Most tests drive the connection machinery directly; default to a
   // private (non-public) route, tests for the public-route guard
   // override it.

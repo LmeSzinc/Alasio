@@ -5,10 +5,19 @@
  */
 import { isRedirect } from "@sveltejs/kit";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { sessionNotice } from "$lib/session-notice.svelte";
+import { clearSessionNotice, isSessionEnded, noticeLoggedOut, sessionNotice } from "$lib/session-notice.svelte";
 import { load } from "./+layout";
 
 const mocks = vi.hoisted(() => ({ renew: vi.fn() }));
+
+const electron = vi.hoisted(() => ({ isElectron: { value: false }, isElectronSession: false }));
+
+vi.mock("$lib/use/useElectronEnv.svelte", () => ({
+  isElectron: electron.isElectron,
+  get isElectronSession() {
+    return electron.isElectronSession;
+  },
+}));
 
 vi.mock("$lib/api/auth", () => ({
   authApi: {
@@ -42,16 +51,18 @@ async function redirectOf(promise: Promise<unknown>) {
 
 beforeEach(() => {
   vi.clearAllMocks();
-  sessionNotice.value = null;
+  clearSessionNotice();
+  electron.isElectron.value = false;
+  electron.isElectronSession = false;
 });
 
 describe("TestPrivateLayoutLoad", () => {
-  it("keeps the session and clears an old notice when renew succeeds", async () => {
-    sessionNotice.value = { kind: "expired", error: null };
+  it("keeps the session when renew succeeds", async () => {
     mocks.renew.mockResolvedValue(response(200));
 
     await expect(load({} as never)).resolves.toEqual({ success: true, data: null });
     expect(sessionNotice.value).toBeNull();
+    expect(isSessionEnded()).toBe(false);
   });
 
   it("records an expired session before redirecting on 401", async () => {
@@ -62,6 +73,7 @@ describe("TestPrivateLayoutLoad", () => {
     expect(redirect.status).toBe(307);
     expect(redirect.location).toBe("/auth");
     expect(sessionNotice.value).toEqual({ kind: "expired", error: null });
+    expect(isSessionEnded()).toBe(true);
   });
 
   it("keeps the backend reason of a 403 refusal", async () => {
@@ -75,12 +87,36 @@ describe("TestPrivateLayoutLoad", () => {
     });
   });
 
-  it("keeps the logged-out notice when a Back navigation fails the renew check", async () => {
-    sessionNotice.value = { kind: "logged-out", error: null };
-    mocks.renew.mockResolvedValue(response(401, { err: "AUTH_TOKEN_INVALID" }));
+  it("skips the renew request when the session already ended", async () => {
+    noticeLoggedOut();
 
-    await redirectOf(load({} as never) as never);
+    const redirect = await redirectOf(load({} as never) as never);
 
+    expect(redirect.status).toBe(307);
+    expect(redirect.location).toBe("/auth");
+    expect(mocks.renew).not.toHaveBeenCalled();
     expect(sessionNotice.value).toEqual({ kind: "logged-out", error: null });
+  });
+
+  it("still asks renew for the electron client after a logout", async () => {
+    // the desktop client's own token makes renew succeed: it is not locked
+    // out by a logout in the remote browser
+    noticeLoggedOut();
+    electron.isElectron.value = true;
+    mocks.renew.mockResolvedValue(response(200));
+
+    await expect(load({} as never)).resolves.toEqual({ success: true, data: null });
+    expect(mocks.renew).toHaveBeenCalledTimes(1);
+    expect(sessionNotice.value).toBeNull();
+    expect(isSessionEnded()).toBe(false);
+  });
+
+  it("still asks renew for an embedded electron session after a logout", async () => {
+    noticeLoggedOut();
+    electron.isElectronSession = true;
+    mocks.renew.mockResolvedValue(response(200));
+
+    await expect(load({} as never)).resolves.toEqual({ success: true, data: null });
+    expect(mocks.renew).toHaveBeenCalledTimes(1);
   });
 });
