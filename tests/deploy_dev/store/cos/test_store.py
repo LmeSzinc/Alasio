@@ -157,6 +157,12 @@ class TestStoreBasics:
         assert CosStore.CAPABILITIES == Capabilities(dirs=False)
 
     @pytest.mark.trio
+    async def test_no_direct_link_verb(self, store):
+        """The direct-link readback is a 123pan channel, absent from COS."""
+        assert not hasattr(store, 'verify_cdn')
+        assert not hasattr(store, 'cdn_api')
+
+    @pytest.mark.trio
     async def test_remove_dirs_is_a_noop(self, fs, store, uploader):
         """remove_dirs() does nothing: the keys of COS are flat."""
         data = b'keep me'

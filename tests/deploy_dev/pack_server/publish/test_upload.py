@@ -897,6 +897,60 @@ class TestCosNoReadback:
         ]
         assert reads == []
 
+    @pytest.mark.parametrize('concurrency', [1, MAX_CONCURRENCY])
+    @pytest.mark.trio
+    async def test_publish_never_calls_verify_or_verify_many(
+            self, workspace, credentials_env, concurrency):
+        """COS decides every key from the listing, never through verify()."""
+        store = make_store(make_remote(), CHANNEL, credentials_env)
+        calls = []
+
+        async def verify(relative, md5, info):
+            calls.append(('verify', relative))
+            raise AssertionError(f'verify() must not be called for COS: {relative}')
+
+        async def verify_many(requests):
+            calls.append(('verify_many', [request.relative for request in requests]))
+            raise AssertionError('verify_many() must not be called for COS')
+            yield  # pragma: no cover
+
+        store.verify = verify
+        store.verify_many = verify_many
+        try:
+            first = await make_upload(
+                workspace, store, concurrency=concurrency).run()
+            dry = await make_upload(
+                workspace, store, concurrency=concurrency).run(dry_run=True)
+            second = await make_upload(
+                workspace, store, concurrency=concurrency).run()
+            workspace.write('aaaaaaaa', {
+                **workspace.files,
+                'wheel/msgspec/0.22.0/msgspec-0.22.0-py3-none-any.whl': b'changed wheel',
+            })
+            changed = await make_upload(
+                workspace, store, concurrency=concurrency).run()
+        finally:
+            await store.aclose()
+        assert calls == []
+        assert first.status == STATUS_OK
+        assert first.uploaded == len(workspace.files) + 2
+        assert dry.status == STATUS_DRY_RUN
+        assert dry.uploaded == 0
+        assert dry.skipped == len(workspace.files) + 2
+        assert second.status == STATUS_OK
+        assert second.uploaded == 0
+        assert second.skipped == len(workspace.files) + 2
+        assert changed.status == STATUS_OK
+        assert changed.uploaded >= 1
+        assert not hasattr(store, 'verify_cdn')
+        assert not hasattr(store, 'cdn_api')
+        requests = requests_of(credentials_env)
+        assert [key for method, key in requests if method == 'HEAD'] == []
+        assert [
+            key for method, key in requests
+            if method == 'GET' and key and not key.startswith('?')
+        ] == []
+
 
 class TestProgress:
     """A run logs one numbered line per entry, so it reads as a progress bar.
