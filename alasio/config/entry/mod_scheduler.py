@@ -33,10 +33,74 @@ def _conflict_message(key, refs):
     return f'"{key[1]}" of task "{key[0]}" is declared with different models {listed}'
 
 
+def _scheduler_group_error(task, group, group_ref, global_bind=False):
+    """
+    The warning message of a Scheduler group reference that breaks the index rules.
+
+    The config generator rejects a task that references another task's Scheduler
+    and a Scheduler group declared under _global_bind. An index written by hand
+    or by an older generator can still reach the runtime: the declaration is
+    ignored and reported with this message.
+
+    Args:
+        task (str): Task that declares the group, or "_global_bind"
+        group (str): Group name
+        group_ref (ModelGroupRef): Reference of the group
+        global_bind (bool): True when the declaration comes from _global_bind
+
+    Returns:
+        str | None: Warning message when the declaration is invalid, else None
+    """
+    if not group.startswith('Scheduler'):
+        return None
+    if global_bind:
+        return f'DataInconsistent: Global bind task should not have group "{group}"'
+    if group_ref.task != task:
+        return (
+            f'DataInconsistent: Task "{task}" should not reference '
+            f'scheduler group "{group}" of task "{group_ref.task}"'
+        )
+    return None
+
+
 class ModScheduler(ModBase):
     """
     Scheduler
     """
+
+    @cached_property
+    def invalid_scheduler_refs(self) -> "set[tuple[str, str]]":
+        """
+        Declarations in the task index that break the Scheduler group rules.
+
+        The config generator already rejects them, but an index written by hand
+        or by an older generator can still reach the runtime. Each declaration
+        is reported once and ignored by the schedulers and iterators.
+
+        Returns:
+            set[tuple[str, str]]: (task, group) of the ignored declarations,
+                with "_global_bind" as the task of a global bind declaration
+        """
+        invalid = set()
+        index = self.task_index_data()
+
+        global_bind = index.get('_global_bind', None)
+        if global_bind is not None:
+            for group, group_ref in global_bind.group.items():
+                message = _scheduler_group_error('_global_bind', group, group_ref, global_bind=True)
+                if message is not None:
+                    logger.warning(message)
+                    invalid.add(('_global_bind', group))
+
+        for task_name, task_ref in index.items():
+            if task_name == '_global_bind':
+                continue
+            for group, group_ref in task_ref.group.items():
+                message = _scheduler_group_error(task_name, group, group_ref)
+                if message is not None:
+                    logger.warning(message)
+                    invalid.add((task_name, group))
+        return invalid
 
     @cached_property
     def _dict_task_priority(self) -> "dict[str, int]":
@@ -69,11 +133,14 @@ class ModScheduler(ModBase):
             tuple[str, ModelGroupRef]:
         """
         index = self.task_index_data()
+        invalid = self.invalid_scheduler_refs
 
         # iter global bind groups first
         global_bind = index.get('_global_bind', None)
         if global_bind is not None:
             for group, group_ref in global_bind.group.items():
+                if invalid and ('_global_bind', group) in invalid:
+                    continue
                 yield group, group_ref
 
         # then task groups
@@ -85,6 +152,8 @@ class ModScheduler(ModBase):
             except KeyError:
                 raise KeyError(f'No such task "{task}"')
             for group, group_ref in task_ref.group.items():
+                if invalid and (task, group) in invalid:
+                    continue
                 yield group, group_ref
 
     def get_sweep_refs(self, raise_on_conflict=False):
@@ -116,20 +185,27 @@ class ModScheduler(ModBase):
                 raise_on_conflict is set.
         """
         index = self.task_index_data()
+        invalid = self.invalid_scheduler_refs
 
-        def iter():
+        def iter_declared():
             # _global_bind first, then the order of the index, so the first
             # declaration of a row wins exactly like the binding of init_task()
             global_bind = index.get('_global_bind', None)
             if global_bind is not None:
-                yield from global_bind.group.items()
+                for group_name, group_ref in global_bind.group.items():
+                    if invalid and ('_global_bind', group_name) in invalid:
+                        continue
+                    yield group_name, group_ref
             for task, task_ref in index.items():
                 if task == '_global_bind':
                     continue
-                yield from task_ref.group.items()
+                for group_name, group_ref in task_ref.group.items():
+                    if invalid and (task, group_name) in invalid:
+                        continue
+                    yield group_name, group_ref
 
         refs = {}
-        for group, ref in iter():
+        for group, ref in iter_declared():
             key = (ref.task, group)
             entry = refs.get(key)
             if entry is None:
@@ -168,6 +244,8 @@ class ModScheduler(ModBase):
         if not dict_task_priority:
             dict_task_priority = self._dict_task_priority
         group_name = 'Scheduler'
+        # Read the property first so invalid declarations are reported once per index
+        _ = self.invalid_scheduler_refs
         for task_name, task_data in self.task_index_data().items():
             if task_name not in dict_task_priority:
                 continue

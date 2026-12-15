@@ -7,7 +7,7 @@ from msgspec.msgpack import encode as msgpack_encode
 from alasio.config.alasio.group_proxy import GroupProxy
 from alasio.config.base import AlasioConfigBase, config_access
 from alasio.config.const import DataInconsistent
-from alasio.config.entry.model import ConfigSetEvent
+from alasio.config.entry.model import ConfigSetEvent, ModelConfigRef, ModelGroupRef, ModelTaskRef
 from alasio.config.sweep.core import ConfigSweep
 from alasio.config.table.config import AlasioConfigTable, ConfigRow
 from alasio.config.table.key import AlasioKeyTable
@@ -380,6 +380,46 @@ WARNING | cross_get failed, no such group: "Main.NonExistentGroup"
         assert result == '127.0.0.1:5555'
         assert capture.concat() == ''
         assert ('Device', 'Emulator') in config._dict_group
+
+    def test_cross_get_ignores_cross_task_scheduler(self, config, monkeypatch):
+        """A Scheduler group referenced from another task is ignored with a warning"""
+        index = dict(config.mod.task_index_data())
+        index['OpsiExplore'] = ModelTaskRef(
+            group={
+                'Scheduler': ModelGroupRef(file='alasio/alasio_model.py', cls='Scheduler', task='Main'),
+            },
+            config=ModelConfigRef(task=[], group=[]),
+        )
+        monkeypatch.setattr(config.mod, 'task_index_data', lambda: index)
+        config.mod.__dict__.pop('invalid_scheduler_refs', None)
+
+        with logger.mock_capture_writer() as capture:
+            result = config.cross_get('OpsiExplore', 'Scheduler', 'Enable', default=False)
+
+        assert result is False
+        assert capture.concat() == (
+            'WARNING | DataInconsistent: Task "OpsiExplore" should not reference '
+            'scheduler group "Scheduler" of task "Main"\n'
+        )
+
+    def test_cross_get_ignores_global_bind_scheduler(self, config, monkeypatch):
+        """A Scheduler group declared under _global_bind is ignored with a warning"""
+        original = config.mod.task_index_data()
+        global_bind = original['_global_bind']
+        groups = dict(global_bind.group)
+        groups['Scheduler'] = ModelGroupRef(file='alasio/alasio_model.py', cls='Scheduler', task='Main')
+        index = dict(original)
+        index['_global_bind'] = ModelTaskRef(group=groups, config=global_bind.config)
+        monkeypatch.setattr(config.mod, 'task_index_data', lambda: index)
+        config.mod.__dict__.pop('invalid_scheduler_refs', None)
+
+        with logger.mock_capture_writer() as capture:
+            result = config.cross_get('Alas', 'Scheduler', 'Enable', default=False)
+
+        assert result is False
+        assert capture.concat() == (
+            'WARNING | DataInconsistent: Global bind task should not have group "Scheduler"\n'
+        )
 
     def test_cross_get_cross_task_group_warns_on_stale_row(self, config_cls):
         """A conflicting non-owner row is ignored with a warning in favor of the owner row"""

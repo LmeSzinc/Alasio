@@ -234,6 +234,99 @@ class TestConflicts:
         assert capture.concat() == ''
 
 
+class TestInvalidSchedulerRefs:
+    """A task may only own its own Scheduler, and _global_bind carries none"""
+
+    def test_cross_task_scheduler_ref_is_ignored(self):
+        mod = IndexMod({
+            'Main': task_ref(Scheduler=group_ref('Main', cls='Scheduler')),
+            'Other': task_ref(
+                Scheduler=group_ref('Main', cls='Scheduler'),
+                Campaign=group_ref('Main'),
+            ),
+        })
+        with logger.mock_capture_writer() as capture:
+            groups = list(mod.iter_task_groups('Other'))
+
+        assert [group for group, _ in groups] == ['Campaign']
+        assert capture.concat() == (
+            'WARNING | DataInconsistent: Task "Other" should not reference '
+            'scheduler group "Scheduler" of task "Main"\n'
+        )
+
+    def test_own_scheduler_and_cross_task_group_are_kept_without_warning(self):
+        mod = IndexMod({
+            'Main': task_ref(Scheduler=group_ref('Main', cls='Scheduler')),
+            'OpsiGeneral': task_ref(OpsiGeneral=group_ref('OpsiGeneral')),
+            'OpsiExplore': task_ref(
+                OpsiGeneral=group_ref('OpsiGeneral'),
+                Scheduler=group_ref('OpsiExplore', cls='Scheduler'),
+            ),
+        })
+        with logger.mock_capture_writer() as capture:
+            groups = list(mod.iter_task_groups('OpsiExplore'))
+
+        assert [group for group, _ in groups] == ['OpsiGeneral', 'Scheduler']
+        assert capture.concat() == ''
+
+    def test_global_bind_scheduler_is_ignored(self):
+        mod = IndexMod({
+            '_global_bind': task_ref(
+                Scheduler=group_ref('Main', cls='Scheduler'),
+                Shared=group_ref('Device'),
+            ),
+            'Main': task_ref(Campaign=group_ref('Main')),
+        })
+        with logger.mock_capture_writer() as capture:
+            groups = list(mod.iter_task_groups('Main'))
+
+        assert [group for group, _ in groups] == ['Shared', 'Campaign']
+        assert capture.concat() == (
+            'WARNING | DataInconsistent: Global bind task should not have group "Scheduler"\n'
+        )
+
+    def test_warning_is_reported_once_per_index(self):
+        mod = IndexMod({'Other': task_ref(Scheduler=group_ref('Main', cls='Scheduler'))})
+        with logger.mock_capture_writer() as capture:
+            list(mod.iter_task_groups('Other'))
+            list(mod.iter_task_groups('Other'))
+
+        assert capture.concat() == (
+            'WARNING | DataInconsistent: Task "Other" should not reference '
+            'scheduler group "Scheduler" of task "Main"\n'
+        )
+
+    def test_scheduler_iterator_ignores_cross_task_scheduler(self):
+        mod = IndexMod({
+            'Main': task_ref(Scheduler=group_ref('Main', cls='Scheduler')),
+            'Other': task_ref(Scheduler=group_ref('Main', cls='Scheduler')),
+        })
+        with logger.mock_capture_writer() as capture:
+            items = list(mod.iter_task_scheduler_group(dict_task_priority={'Main': 1, 'Other': 2}))
+
+        assert [task for task, _ in items] == ['Main']
+        assert capture.concat() == (
+            'WARNING | DataInconsistent: Task "Other" should not reference '
+            'scheduler group "Scheduler" of task "Main"\n'
+        )
+
+    def test_sweep_refs_ignore_invalid_scheduler_declarations(self):
+        mod = IndexMod({
+            '_global_bind': task_ref(Scheduler=group_ref('Main', cls='Scheduler')),
+            'Main': task_ref(Scheduler=group_ref('Main', cls='Scheduler')),
+            'Other': task_ref(Scheduler=group_ref('Main', cls='Scheduler')),
+        })
+        with logger.mock_capture_writer() as capture:
+            refs = mod.get_sweep_refs()
+
+        assert list(refs) == [('Main', 'Scheduler')]
+        assert capture.concat() == (
+            'WARNING | DataInconsistent: Global bind task should not have group "Scheduler"\n'
+            'WARNING | DataInconsistent: Task "Other" should not reference '
+            'scheduler group "Scheduler" of task "Main"\n'
+        )
+
+
 @pytest.fixture(scope='module')
 def mod():
     """The index of ExampleMod, the one the sweep pass runs on"""

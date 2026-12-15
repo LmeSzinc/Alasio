@@ -417,12 +417,18 @@ class AlasioConfigBaseAccess(AlasioConfigGenerated):
         if task_ref is None:
             logger.warning(f'cross_get failed, no such task: "{task}"')
             return NODEFAULT
+        invalid = self.mod.invalid_scheduler_refs
         group_ref = task_ref.group.get(group, None)
-        if group_ref is None:
+        if group_ref is not None:
+            if invalid and (task, group) in invalid:
+                return NODEFAULT
+        else:
             # check global_bind
             global_bind = index.get('_global_bind', None)
             if global_bind is not None:
                 group_ref = global_bind.group.get(group, None)
+                if group_ref is not None and invalid and ('_global_bind', group) in invalid:
+                    return NODEFAULT
         if group_ref is None:
             logger.warning(f'cross_get failed, no such group: "{task}.{group}"')
             return NODEFAULT
