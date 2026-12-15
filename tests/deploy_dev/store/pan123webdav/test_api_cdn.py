@@ -123,6 +123,18 @@ class TestCdnConstruction:
                 'https://vip.fake-pan123.local/pack', concurrency={'download': 2})
 
     @pytest.mark.trio
+    async def test_url_for_key_refuses_percent_and_hash(self):
+        """A key the direct link cannot serve is refused by the URL builder too."""
+        api = Pan123CdnApi('http://vip.fake-pan123.local/1815343254/pack')
+        try:
+            with pytest.raises(ValueError, match='%" or "#"'):
+                api.url_for_key('v1/pct%20name.bin')
+            with pytest.raises(ValueError, match='%" or "#"'):
+                api.url_for_key('v1/hash#tag.bin')
+        finally:
+            await api.aclose()
+
+    @pytest.mark.trio
     async def test_invalid_md5_arguments_send_nothing(self, cdn_api, fake_webdav):
         """A key or max_bytes the API refuses does not reach the service."""
         with pytest.raises(ValueError):
@@ -514,6 +526,17 @@ WARNING | Request to "http://vip.fake-pan123.local/1815343254/pack/v1/data.bin" 
 """
 
     @pytest.mark.trio
+    async def test_a_client_created_by_the_api_is_closed(self):
+        """A client the API created is released by aclose(); an injected one is not."""
+        api = Pan123CdnApi('http://vip.fake-pan123.local/1815343254/pack')
+        raw = api._client._get_aclient()
+        assert raw.is_closed is False
+        await api.aclose()
+        assert raw.is_closed is True
+        # closing is idempotent
+        await api.aclose()
+
+    @pytest.mark.trio
     async def test_an_injected_client_is_wrapped_and_not_closed(self):
         """The API wraps an injected client and leaves it owned by the caller."""
         raw = httpx2.AsyncClient(transport=httpx2.MockTransport(
@@ -612,3 +635,37 @@ class TestCdnConcurrency:
             await api.aclose()
             await raw.aclose()
         assert api._limiter.get_default().borrowed_tokens == 0
+
+    @pytest.mark.trio
+    async def test_the_limiter_is_independent_of_the_webdav_api(self, fake_webdav):
+        """Holding every WebDAV GET place does not delay a direct-link read."""
+        data = b'data'
+        fake_webdav.store_file('v1/data.bin', data)
+        fake_webdav.store_file('v1/other.bin', b'other')
+        webdav = fake_webdav.api()
+        cdn = fake_webdav.cdn_api()
+        fake_webdav.get_gate = trio.Event()
+        held = webdav.concurrency['get']
+
+        async def blocked_digest():
+            await webdav.digest('v1/other.bin')
+
+        try:
+            async with trio.open_nursery() as nursery:
+                for _ in range(held):
+                    nursery.start_soon(blocked_digest)
+                with trio.fail_after(5):
+                    while len([
+                        request for request in fake_webdav.requests
+                        if request[1] == '/webdav/v1/other.bin'
+                    ]) < held:
+                        await trio.sleep(0)
+                # all WebDAV GET places are occupied and blocked; the direct
+                # link has its own limiter and completes at once
+                with trio.fail_after(1):
+                    assert await cdn.md5(
+                        'v1/data.bin', 1024) == hashlib.md5(data).hexdigest()
+                fake_webdav.get_gate.set()
+        finally:
+            await cdn.aclose()
+            await webdav.aclose()

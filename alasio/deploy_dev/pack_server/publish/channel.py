@@ -53,7 +53,7 @@ from alasio.deploy_dev.pack_server.publish.common import (
     MANIFEST_KEY, MAX_CONCURRENCY, PublishError, SkipChannel, content_type, find_skip, first_failure
 )
 from alasio.deploy_dev.pack_server.publish.retire import DeletePlan, SkipRetire, build_delete_plan
-from alasio.deploy_dev.store import BucketNotFound, ObjectInfo, ObjectNotFound, StoreError
+from alasio.deploy_dev.store import BucketNotFound, ObjectInfo, ObjectNotFound, StoreError, VerifyRequest
 from alasio.ext.cache import cached_property_async_trio_lock
 from alasio.logger import logger
 from alasio.logger.utils import stringify_event
@@ -414,11 +414,16 @@ class ChannelUpload:
         """
         Publish the content files of the generation, a few at a time.
 
-        Each file runs its own pipeline — resolve its key, compare, write it if
-        it differs — so a key the listing already proves costs no request at
-        all and a key it cannot prove is asked about while the others are being
-        written. The entry of a file in the report is claimed when the file
-        reaches it, so the lines of a concurrent run read as a progress bar.
+        In serial mode each file runs its own pipeline — resolve its key,
+        compare, write it if it differs — so the lines follow the manifest.
+        In concurrent mode the listing decides which keys need a proof: a key
+        absent from the listing or already carrying an MD5 is decided without a
+        network proof, and the other keys are collected into one verify_many()
+        batch built from the listing alone (without waiting for the local
+        files). Results are consumed as they stream in and each result is
+        handled in a task of its own, so waiting for one key's local file never
+        blocks the other results or the proof of the rest of the batch; a key
+        that differs is written while the remaining proofs are still running.
 
         Args:
             relatives (List[str]): Keys of the content files, in manifest order
@@ -439,30 +444,99 @@ class ChannelUpload:
         # and the keys to retire continue from where the content stopped
         counter = itertools.count(1)
 
-        async def one(relative):
-            item = await self.local.item(relative)
-            entry = _Entry(counter)
-            outcome = compare(item, await self._resolve(item, entry))
-            if outcome == COMPARE_SAME:
-                self._step('SAME', item.relative, item.size, number=entry.claim())
-            elif dry_run:
-                self._step('PUT', item.relative, item.size, number=entry.claim())
-            else:
-                await self._put(item, KIND_CONTENT, entry)
-            found[relative] = (outcome, item)
+        if not relatives:
+            return []
 
         if self.concurrency == 1:
+            async def one(relative):
+                item = await self.local.item(relative)
+                entry = _Entry(counter)
+                outcome = compare(item, await self._resolve(item, entry))
+                if outcome == COMPARE_SAME:
+                    self._step('SAME', item.relative, item.size, number=entry.claim())
+                elif dry_run:
+                    self._step('PUT', item.relative, item.size, number=entry.claim())
+                else:
+                    await self._put(item, KIND_CONTENT, entry)
+                found[relative] = (outcome, item)
+
             # one at a time, in the order of the manifest: the progress lines of
             # a serial run follow the manifest, not the scheduler
             for relative in relatives:
                 await one(relative)
-        else:
-            try:
-                async with trio.open_nursery() as nursery:
-                    for relative in relatives:
-                        nursery.start_soon(one, relative)
-            except BaseExceptionGroup as group:
-                raise first_failure(group) from None
+            return [found[relative] for relative in relatives]
+
+        listing = await self.snapshot
+        candidate_entries = {}
+        requests = []
+
+        try:
+            async with trio.open_nursery() as nursery:
+                async def resolve_local(relative, info):
+                    """Decide a key that needs no network proof, local read only."""
+                    item = await self.local.item(relative)
+                    entry = _Entry(counter)
+                    if info is not None and compare(item, info) == COMPARE_SAME:
+                        self._step(
+                            'SAME', item.relative, item.size, number=entry.claim())
+                        found[item.relative] = (COMPARE_SAME, item)
+                        return
+                    if dry_run:
+                        self._step(
+                            'PUT', item.relative, item.size, number=entry.claim())
+                    else:
+                        await self._put(item, KIND_CONTENT, entry)
+                    found[item.relative] = (COMPARE_UPLOAD, item)
+
+                for relative in relatives:
+                    info = listing.objects.get(relative)
+                    if info is None or info.md5:
+                        # absent from the listing, or the listing carries the
+                        # MD5 of the content: decided without a proof request
+                        nursery.start_soon(resolve_local, relative, info)
+                        continue
+                    entry = _Entry(counter)
+                    number = entry.claim()
+                    self._step(
+                        'VERIFY', relative, note='the stored object', number=number)
+                    candidate_entries[relative] = entry
+                    requests.append(VerifyRequest(relative=relative, info=info))
+
+                async def handle_result(result):
+                    """Compare one proof result with its local file, maybe put it."""
+                    entry = candidate_entries[result.relative]
+                    info = listing.objects[result.relative]
+                    item = await self.local.item(result.relative)
+                    shown = ObjectInfo(
+                        size=info.size,
+                        last_modified=info.last_modified,
+                        md5=result.md5,
+                        checksum=info.checksum,
+                    )
+                    if compare(item, shown) == COMPARE_SAME:
+                        self._step(
+                            'SAME', item.relative, item.size, number=entry.claim())
+                        found[item.relative] = (COMPARE_SAME, item)
+                    elif dry_run:
+                        self._step(
+                            'PUT', item.relative, item.size, number=entry.claim())
+                        found[item.relative] = (COMPARE_UPLOAD, item)
+                    else:
+                        await self._put(item, KIND_CONTENT, entry)
+                        found[item.relative] = (COMPARE_UPLOAD, item)
+
+                if requests:
+                    results = self.store.verify_many(requests)
+                    try:
+                        async for result in results:
+                            # each result waits for its own local file in a task
+                            # of its own: a file the warmup has not reached yet
+                            # never blocks the results behind it
+                            nursery.start_soon(handle_result, result)
+                    finally:
+                        await results.aclose()
+        except BaseExceptionGroup as group:
+            raise first_failure(group) from None
         return [found[relative] for relative in relatives]
 
     def _skipped(self, error):

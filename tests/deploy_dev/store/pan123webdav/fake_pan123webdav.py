@@ -169,6 +169,14 @@ class FakePan123WebDav:
         direct_fail_next_status (int): Status of those injected failures
         direct_body_override (dict): Key -> bytes served by the public CDN
             instead of the stored bytes, for a length or content mismatch
+        direct_gate (trio.Event): When set, every direct-link request waits for
+            the event before answering, for ordering the two proof channels
+        direct_gates (dict): Key -> trio.Event; the direct-link request of that
+            key waits for the event before answering
+        get_gate (trio.Event): When set, every WebDAV GET waits for the event
+            before answering, for ordering the two proof channels
+        get_gate_keys (set): When set, only these WebDAV GET keys wait for
+            get_gate; None waits for every key
     """
 
     def __init__(
@@ -213,6 +221,10 @@ class FakePan123WebDav:
         self.direct_fail_next = 0
         self.direct_fail_next_status = 500
         self.direct_body_override = {}
+        self.direct_gate = None
+        self.direct_gates = {}
+        self.get_gate = None
+        self.get_gate_keys = None
         self.digest_override = {}
         self.wrong_digest_checks = 0
         self.ghost_deleted_dirs = False
@@ -284,6 +296,35 @@ class FakePan123WebDav:
         )
         arguments.update(kwargs)
         return Pan123CdnApi(**arguments)
+
+    def store(self, prefix='', **kwargs):
+        """
+        A store of the fake service bound to one workspace prefix.
+
+        The WebDAV and direct-link APIs share the in-process client of the
+        fake; the direct-link channel is configured with the fake direct root
+        unless the caller overrides direct_base_url or readback_max_bytes.
+
+        Args:
+            prefix (str): Workspace prefix of the store. Defaults to ''
+            **kwargs (dict): Overrides of the store constructor arguments
+
+        Returns:
+            Pan123WebDavStore: The store over this fake service
+        """
+        from alasio.deploy.httpclient.client_async import AsyncHttpClient
+        from alasio.deploy_dev.store.pan123webdav import Pan123WebDavStore
+
+        arguments = dict(
+            base_url=self.base_url,
+            username=self.username,
+            password=self.password,
+            prefix=prefix,
+            client=AsyncHttpClient(self.client()),
+            direct_base_url=self.direct_base_url,
+        )
+        arguments.update(kwargs)
+        return Pan123WebDavStore(**arguments)
 
     async def aclose(self):
         """
@@ -432,6 +473,11 @@ class FakePan123WebDav:
         # are told apart by the host; neither asks for the WebDAV credential
         if path == self.direct_base_path or path.startswith(self.direct_base_path + '/'):
             rel = path[len(self.direct_base_path):].strip('/')
+            gate = self.direct_gates.get(rel)
+            if gate is not None:
+                await gate.wait()
+            if self.direct_gate is not None:
+                await self.direct_gate.wait()
             host = request.headers.get('host', '').partition(':')[0]
             if host == self.public_cdn_host:
                 return self._public_cdn(rel)
@@ -462,6 +508,9 @@ class FakePan123WebDav:
         if method == 'PUT':
             return self._put(request, rel, body)
         if method == 'GET':
+            if self.get_gate is not None and (
+                    self.get_gate_keys is None or rel in self.get_gate_keys):
+                await self.get_gate.wait()
             return self._get(rel)
         if method == 'HEAD':
             return self._head(rel)

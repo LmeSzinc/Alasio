@@ -15,6 +15,11 @@ environment. The base URL falls back to the production WebDAV endpoint of
 
     ALAS2026_123PAN_BASE_URL  https://webdav.123pan.cn/webdav
 
+The public direct-link root falls back to the account of the production
+endpoint and is overridable as well:
+
+    ALAS2026_123PAN_DIRECT_BASE_URL  https://vip.123pan.cn/1815343254/pack
+
 The module is marked `network` as well, so it runs on CI only, see
 tests/conftest.py. A local run with a credential is:
 
@@ -31,6 +36,10 @@ Fixed here:
   returned ObjectInfo carries that MD5 and the listing carries none;
 - verify() proves a listed object with one digest GET and a key with a
   reported md5 without a request; a missing key is ObjectNotFound;
+- verify_cdn() reads a stored object through the public direct link,
+  compares the read-back MD5 and falls back as CdnVerifyUnavailable on the
+  403 code 1023 of a missing or unavailable key, on an empty 416 object and
+  on a length that differs from the listing;
 - get() follows the redirect and returns the bytes; delete() is idempotent;
 - remove_dirs() removes only collections confirmed empty, because DELETE of a
   collection on 123pan is recursive;
@@ -40,8 +49,7 @@ Fixed here:
 What is deliberately not tested here: the retry schedule and the body of a
 retried PUT (a real service cannot be made to fail on demand, the offline
 suite pins both), the visibility delay of a deleted collection (polled where a
-test depends on it), and the external direct-link read-back / LOCK paths,
-which the store does not use yet.
+test depends on it), and the LOCK paths, which the store does not use yet.
 
 Every test writes under tests/ of the account, in a collection of its own: its
 name plus eight random hex characters, e.g.
@@ -68,6 +76,7 @@ import trio
 
 from alasio.deploy_dev.store import BucketNotFound, Capabilities, ObjectInfo, ObjectNotFound
 from alasio.deploy_dev.store.pan123webdav import Pan123WebDavError, Pan123WebDavStore
+from alasio.deploy_dev.store.pan123webdav.store import CdnVerifyUnavailable
 from alasio.testing.filesystem import fs  # noqa: F401
 
 ENV_PREFIX = 'ALAS2026_123PAN'
@@ -79,6 +88,8 @@ TESTS_ROOT = 'tests'
 USERNAME = os.environ.get(f'{ENV_PREFIX}_USERNAME', '')
 PASSWORD = os.environ.get(f'{ENV_PREFIX}_PASSWORD', '')
 BASE_URL = os.environ.get(f'{ENV_PREFIX}_BASE_URL', 'https://webdav.123pan.cn/webdav')
+DIRECT_BASE_URL = os.environ.get(
+    f'{ENV_PREFIX}_DIRECT_BASE_URL', 'https://vip.123pan.cn/1815343254/pack')
 
 CONFIGURED = bool(USERNAME and PASSWORD)
 
@@ -518,6 +529,72 @@ class TestVerifyReal:
                 ObjectInfo(size=0, last_modified=0.0))
 
 
+class TestVerifyCdnReal:
+    """Proving one object through the public direct link of the account."""
+
+    @pytest.mark.trio
+    async def test_verify_cdn_reads_the_uploaded_digest(self, probe, make_file):
+        """The direct link proves the uploaded bytes and reports their MD5."""
+        data = b'direct verify bytes' * 8
+        relative = 'v1/data.bin'
+        await put(probe, make_file, relative, data)
+        store = make_store(probe.folder, direct_base_url=DIRECT_BASE_URL)
+        md5 = hashlib.md5(data).hexdigest()
+        info = ObjectInfo(size=len(data), last_modified=0.0)
+        try:
+            await wait_until_cdn_verify(store, relative, md5, info)
+            assert await store.verify_cdn(relative, info) == md5
+        finally:
+            await store.aclose()
+
+    @pytest.mark.trio
+    async def test_verify_cdn_empty_object_falls_back(self, probe, make_file):
+        """The stable CDN answers 416 for an empty object, so verify_cdn falls back."""
+        relative = 'v1/empty.bin'
+        await put(probe, make_file, relative, b'')
+        store = make_store(probe.folder, direct_base_url=DIRECT_BASE_URL)
+        try:
+            message = await wait_until_cdn_unavailable(
+                store, relative, ObjectInfo(size=0, last_modified=0.0), '416')
+        finally:
+            await store.aclose()
+        assert '416' in message
+
+    @pytest.mark.trio
+    async def test_verify_cdn_missing_key_is_unavailable(self, request):
+        """403 code 1023 is CdnVerifyUnavailable, never ObjectNotFound."""
+        store = make_store(
+            folder_of(request), direct_base_url=DIRECT_BASE_URL)
+        relative = 'v1/never-' + secrets.token_hex(4) + '.bin'
+        info = ObjectInfo(size=8, last_modified=0.0)
+        try:
+            with pytest.raises(CdnVerifyUnavailable) as caught:
+                await store.verify_cdn(relative, info)
+        finally:
+            await store.aclose()
+        assert not isinstance(caught.value, ObjectNotFound)
+        assert '403' in str(caught.value)
+        assert '1023' in str(caught.value)
+
+    @pytest.mark.trio
+    async def test_verify_cdn_size_mismatch_falls_back(self, probe, make_file):
+        """A listing size different from the served body falls back to WebDAV."""
+        data = b'size mismatch'
+        relative = 'v1/data.bin'
+        await put(probe, make_file, relative, data)
+        store = make_store(probe.folder, direct_base_url=DIRECT_BASE_URL)
+        md5 = hashlib.md5(data).hexdigest()
+        try:
+            await wait_until_cdn_verify(
+                store, relative, md5, ObjectInfo(size=len(data), last_modified=0.0))
+            message = await wait_until_cdn_unavailable(
+                store, relative,
+                ObjectInfo(size=len(data) + 1, last_modified=0.0), 'expected')
+        finally:
+            await store.aclose()
+        assert 'expected' in message
+
+
 class TestDeleteReal:
     """Deleting an object, twice or not at all."""
 
@@ -533,6 +610,69 @@ class TestDeleteReal:
         with pytest.raises(ObjectNotFound):
             await probe.store.get('v1/data.bin')
         assert 'v1/data.bin' not in (await probe.store.list()).objects
+
+
+async def wait_until_cdn_verify(store, relative, md5, info, timeout=30.0):
+    """
+    Wait until verify_cdn() proves a newly uploaded object.
+
+    Args:
+        store (Pan123WebDavStore): The store with the direct link configured
+        relative (str): Key relative to the workspace
+        md5 (str): MD5 of the uploaded bytes
+        info (ObjectInfo): Listing metadata with the uploaded size
+        timeout (float): Seconds to keep polling. Defaults to 30.0
+
+    Raises:
+        AssertionError: If the direct link never proves the object
+    """
+    deadline = time.time() + timeout
+    last = ''
+    while True:
+        try:
+            if await store.verify_cdn(relative, info) == md5:
+                return
+            last = 'the direct link reported another digest'
+        except CdnVerifyUnavailable as e:
+            last = str(e)
+        if time.time() >= deadline:
+            raise AssertionError(
+                f'"{relative}" is not proven through the direct link: {last}')
+        await trio.sleep(0.5)
+
+
+async def wait_until_cdn_unavailable(store, relative, info, needle, timeout=30.0):
+    """
+    Wait until verify_cdn() falls back with a message naming needle.
+
+    Args:
+        store (Pan123WebDavStore): The store with the direct link configured
+        relative (str): Key relative to the workspace
+        info (ObjectInfo): Listing metadata of the request
+        needle (str): Text the fallback reason must contain
+        timeout (float): Seconds to keep polling. Defaults to 30.0
+
+    Returns:
+        str: The message of the matching CdnVerifyUnavailable
+
+    Raises:
+        AssertionError: If the expected fallback never happens
+    """
+    deadline = time.time() + timeout
+    last = ''
+    while True:
+        try:
+            done = await store.verify_cdn(relative, info)
+        except CdnVerifyUnavailable as e:
+            last = str(e)
+            if needle in last:
+                return last
+        else:
+            last = f'verify_cdn returned {done}'
+        if time.time() >= deadline:
+            raise AssertionError(
+                f'"{relative}" did not fall back with "{needle}": {last}')
+        await trio.sleep(0.5)
 
 
 class TestRemoveDirsReal:

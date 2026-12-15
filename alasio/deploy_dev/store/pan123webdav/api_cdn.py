@@ -322,7 +322,12 @@ class Pan123CdnApi:
 
         Returns:
             str: Absolute URL with every segment percent-encoded
+
+        Raises:
+            ValueError: If the key is not a plain relative path
         """
+        if key:
+            validate_relative(key)
         encoded = encode_key(key)
         path = self._base_path
         if encoded:

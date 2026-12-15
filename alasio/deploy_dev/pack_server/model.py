@@ -420,6 +420,18 @@ class WebDavRemote(RemoteBase, tag='webdav', tag_field='Driver'):
         "The origin, never a CDN domain: the publication lists and writes the origin",
         "Example: 'https://nas.example:5006/dav/pack'",
     ]})] = ""
+    DirectBaseUrl: Annotated[str, Meta(extra={"help": [
+        "Direct-link base url of the public readback channel, no trailing slash",
+        "Example: 'https://vip.123pan.cn/{uid}/pack'",
+        "'' disables CDN readback: every object is proven through the server digest",
+        "Must include the uid and the extra pack/ collection below BaseUrl",
+        "Must be http(s) and carry no query, fragment or credentials",
+    ]})] = ""
+    ReadbackMaxBytes: Annotated[int, Meta(ge=0, extra={"help": [
+        "Maximum bytes read back per file through the direct link; 0 disables it",
+        "It is only the upper bound of the readback channel, not a static split:",
+        "WebDAV proves the largest pending objects and CDN the smallest ones",
+    ]})] = 1 << 20
 
 
 # the discriminant is the Driver key: msgspec picks the variant from it and

@@ -38,6 +38,11 @@ from typing import Dict
 
 import msgspec
 
+try:
+    BaseExceptionGroup
+except NameError:  # python 3.8 / 3.9
+    from exceptiongroup import BaseExceptionGroup
+
 
 class StoreError(Exception):
     """
@@ -114,6 +119,40 @@ class ObjectListing(msgspec.Struct):
 
     objects: Dict[str, ObjectInfo]
     server_date: float
+
+
+class VerifyRequest(msgspec.Struct):
+    """
+    One stored object a caller wants to prove.
+
+    The request carries no local digest: a store proves what is stored and
+    reports the MD5 it read, and the caller compares that answer with its
+    local file. It also carries no local size: the size of the listing is the
+    size of the stored object, which is the quantity a proof channel pays for.
+
+    Attributes:
+        relative (str): Relative key of the object
+        info (ObjectInfo): What the mirror reported about the key, e.g. the
+            entry of a listing
+    """
+
+    relative: str
+    info: ObjectInfo
+
+
+class VerifyResult(msgspec.Struct):
+    """
+    The proof of one VerifyRequest.
+
+    Attributes:
+        relative (str): Relative key of the object
+        md5 (str): Lowercase hex MD5 of the stored content as the store proved
+            it, '' when the object no longer exists or no digest could be
+            obtained, so the caller writes the file again
+    """
+
+    relative: str
+    md5: str
 
 
 class Capabilities(msgspec.Struct):
@@ -217,6 +256,48 @@ class ObjectStore:
             StoreError: If the proof fails
         """
         raise NotImplementedError
+
+    async def verify_many(self, requests):
+        """
+        Prove a batch of stored objects, yielding each result as it is ready.
+
+        The default implementation proves only what a listing already states:
+        an entry that carries the MD5 of the content yields that MD5 in input
+        order. An entry without a digest cannot be proven by the base store,
+        which has no server digest channel of its own, and raises
+        IncompleteStore. A store with a digest channel or several proof
+        channels overrides this method; the result contract stays the same.
+
+        Args:
+            requests (Iterable[VerifyRequest]): The objects to prove, built
+                from the listing
+
+        Yields:
+            VerifyResult: The stored MD5 of each request, at most once and in
+                completion order
+
+        Raises:
+            StoreError: If a proof fails and aborts the batch
+            IncompleteStore: If the store cannot prove an object
+
+        Note:
+            An async generator that owns background tasks must be consumed to
+            the end, or closed with aclose() in the same task (e.g. in a
+            try/finally), so the tasks are torn down cleanly
+        """
+        # imported lazily: the store package does not depend on the publish
+        # flow at import time
+        from alasio.deploy_dev.pack_server.publish.common import IncompleteStore
+
+        for request in requests:
+            info = request.info
+            if info is not None and info.md5:
+                yield VerifyResult(relative=request.relative, md5=info.md5)
+                continue
+            raise IncompleteStore(
+                f'"{request.relative}" is on the mirror with no MD5 of its content '
+                f'that can be compared, so the store cannot prove which of the two '
+                f'is the current one')
 
     async def put(self, relative, file, size, md5, content_type=None, cache_control=None):
         """
@@ -340,3 +421,20 @@ async def md5_local(path, chunk_size=1 << 20):
         return size, hasher.hexdigest()
 
     return await trio.to_thread.run_sync(digest)
+
+
+def _first_failure(group):
+    """
+    The first leaf exception of a nursery group.
+
+    Args:
+        group (BaseExceptionGroup): The group a nursery raised
+
+    Returns:
+        BaseException: The first non-group exception of the group
+    """
+    for error in group.exceptions:
+        if isinstance(error, BaseExceptionGroup):
+            return _first_failure(error)
+        return error
+    return group

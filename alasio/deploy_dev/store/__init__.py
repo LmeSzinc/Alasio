@@ -8,8 +8,8 @@ from this package without depending on where the base is laid out.
 """
 
 from alasio.deploy_dev.store._base import (
-    BucketNotFound, Capabilities, ObjectInfo, ObjectListing, ObjectNotFound, ObjectStore, StoreError, md5_local,
-    stat_local
+    BucketNotFound, Capabilities, ObjectInfo, ObjectListing, ObjectNotFound, ObjectStore, StoreError, VerifyRequest,
+    VerifyResult, md5_local, stat_local
 )
 
 __all__ = [
@@ -20,6 +20,8 @@ __all__ = [
     'ObjectNotFound',
     'ObjectStore',
     'StoreError',
+    'VerifyRequest',
+    'VerifyResult',
     'md5_local',
     'stat_local',
 ]

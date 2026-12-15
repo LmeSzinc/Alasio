@@ -78,9 +78,13 @@ alasio/deploy_dev/store/
     ├── utils.py                # 纯函数：base url、href 解码、location md5 等
     ├── api.py                  # Pan123WebDavApi：propfind / mkcol / upload / digest / get / delete
     ├── api_cdn.py              # Pan123CdnApi：直链 md5
+    ├── verify_queue.py         # VerifyQueue / BatchState / WorkerReady：候选队列、批次状态与 worker 启动屏障
     └── store.py                # Pan123WebDavStore：ObjectStore 实现
 
 tests/deploy_dev/store/
+├── _base/
+│   ├── test_limiter.py         # Limiter 测试
+│   └── test_store.py           # 基类默认 verify_many() 契约测试
 ├── cos/
 │   ├── conftest.py             # fake_cos fixture
 │   ├── fake_cos.py             # FakeCos：进程内 COS 服务
@@ -96,6 +100,7 @@ tests/deploy_dev/store/
     ├── test_utils.py
     ├── test_api.py
     ├── test_api_cdn.py
+    ├── test_verify_queue.py
     ├── test_store.py
     ├── test_api_real.py
     └── test_store_real.py
@@ -142,6 +147,7 @@ tests/deploy_dev/pack_server/publish/conftest.py   # 业务测试复用 FakeCos
 | `list()` | 返回 workspace 前缀下全部对象，相对 key；缺失 workspace 返回空 listing，不是错误 |
 | `get(relative)` | 返回 `bytes`；缺失抛 `ObjectNotFound`；空对象返回 `b''` |
 | `verify(relative, md5, info)` | 证明存储字节与本地 MD5 是否一致；`info` 已带 `md5` 时零请求比较；否则向服务端取证（COS HEAD CRC64 / 123pan 302 摘要）；无法证明抛 `IncompleteStore` |
+| `verify_many(requests)` | async 生成器：批量证明 `VerifyRequest`（`relative / info`，不携带本地 md5/size）；按完成顺序 yield `VerifyResult(relative, md5)`（存储内容的 MD5，`''` 表示对象消失或无法证明）；默认实现：`info.md5` 非空则产出该 MD5，否则抛 `IncompleteStore`；异常原样传播。消费到结束或在同任务内用 `aclose()` 关闭（生成器内部拥有后台 worker 任务） |
 | `put(relative, file, size, md5, content_type=None, cache_control=None)` | 单次 PUT 写入整个文件，返回服务端 `ObjectInfo`；每次重试重新打开本地文件 |
 | `delete(relative)` | 幂等删除，缺失视为成功 |
 | `remove_dirs(relatives)` | 只删除确认空的集合；扁平 key 空间是 no-op；绝不递归删非空集合 |
@@ -155,7 +161,14 @@ tests/deploy_dev/pack_server/publish/conftest.py   # 业务测试复用 FakeCos
 - **禁止多段 / 分片上传**：对象存储的分片 ETag 不再是内容 MD5，会让 listing 中的跳过判定失效。
 - 上传读取本地文件必须经过 `AtomicFile.open()` / `read_chunks()`  Streaming，不把整文件读进内存；
   每次重试重新 open + `stat` 校验长度。
-- 写后证明 / 跳过证明不能下载整个对象（除 123pan 的 302 头读取，其响应体不读）。
+- 写后证明 / 跳过证明不能下载整个对象（除 123pan 的 302 头读取，其响应体不读）——
+  例外只有 123pan 的 `verify_many()` 派发到直链的跳过证明请求：正文流式流入 MD5，
+  不整块进内存，受 `ReadbackMaxBytes` 与 listing size 双重限制；写后证明（`put` / `verify`）
+  永远只走 302。
+- **`verify_cdn` 不是公共契约**：它是 `Pan123WebDavStore` 的内部通道，只由
+  `verify_many()` 调用，不进入 `ObjectStore` 基类，也不进入 `Capabilities`。失败以
+  `CdnVerifyUnavailable(StoreError)` 表示“通道此刻给不出结论”，调用方回退 302，绝不当作
+  `ObjectNotFound` 或内容不同。
 
 ### 3.3 并发限制 `Limiter`
 
@@ -216,7 +229,7 @@ API 层只做一件事：**一个方法对应服务商的一个 API / 一个 HTT
   - DELETE 缺失键返回 204，删除幂等。
 - **123pan WebDAV**：
   - 不是对象存储：ETag = `mtime + size`，不是摘要；`Content-MD5` 收下但不校验。
-  - 唯一服务端内容摘要来自 `GET` 的 302 `Location` 32 位段；请求必须
+  - 唯一 WebDAV 服务端内容摘要来自 `GET` 的 302 `Location` 32 位段；请求必须
     `follow_redirects=False`、流式只读响应头，服务端改为直接返回正文且无摘要头时抛
     `DigestUnavailable`（不能升级为下载）。
   - 没有原子替换（覆盖 MOVE 500、条件写被忽略），中断 PUT 会删掉目标键，所以 PUT 必须
@@ -225,6 +238,25 @@ API 层只做一件事：**一个方法对应服务商的一个 API / 一个 HTT
     是递归的；`MKCOL` 已存在返回 201、缺父返回 409；集合 HEAD 也返回 200 且无
     Last-Modified，所以单对象状态用 PROPFIND Depth 0。
   - 服务层限速是**延迟**而不是 429：调用侧用 `Limiter` 按操作限速，超时需覆盖排队。
+- **123pan 公开直链（`api_cdn.py`）**：
+  - 形态 `https://vip.123pan.cn/{uid}/pack/{workspace}/{relative path}`，302 到稳定的
+    `{uid}.cdn.123clouddisk.com` 同路径地址；无认证、无 ETag / 摘要头，只有正文与
+    `content-length` / `last-modified`。
+  - `Pan123CdnApi(base_url, client=None, timeout=DEFAULT_READBACK_TIMEOUT=30.0, concurrency=None)`：
+    `base_url` 是直链根（含 uid 与多出来的 `pack/` 层，无尾斜杠），复用
+    `utils.parse_base_url()` / `encode_key()`；独立 `Limiter`
+    （`DEFAULT_CONCURRENCY = {'default': 8}`，不与 WebDAV 共享）；独立超时。
+  - `md5(key, max_bytes, expected_size=None)`：GET 跟随重定向（httpx 自带 20 跳上限，
+    `TooManyRedirects` 映射为 `Pan123CdnError`），最终必须 200；正文逐块流入
+    `hashlib.md5()`；`Content-Length > max_bytes` 先拒绝，流式超限中止；长度与
+    `Content-Length` / `expected_size` 不符抛 `Pan123CdnError`。
+  - `403` 的 JSON 体解析到 `{code, message}`：`code == 1023` 抛
+    `Pan123CdnUnavailable(Pan123CdnError)`（同时表示缺失、直链未启用、路径异常）；其它
+    403 / 非 JSON / 其它非 200 状态抛 `Pan123CdnError(status=...)`；零字节对象稳定 CDN
+    返回 `416`，映射为 `Pan123CdnError(status=416)`。
+  - `CdnHttpClient` 继承 `WebDavHttpClient`：403 返回给调用方读 JSON，不重试；
+    `408/423/429/5xx` 与传输错误由 `AsyncHttpClient` 共享重试循环重试。
+  - 客户端所有权同 WebDAV API：注入 client 不关闭，自建 client 由 `aclose()` 关闭。
 
 ---
 
@@ -259,6 +291,42 @@ store 层把 API 聚合为 `ObjectStore`，并绑定 workspace 前缀。
 - **`CAPABILITIES`**：类常量，描述 `dirs`；`channel.py` 用
   `self.store.CAPABILITIES.dirs` 决定退役计划是否产出待删目录。
 
+### 5.1.1 123pan 的 CDN 回读与 `verify_many()`
+
+- `Pan123WebDavStore` 构造新增：`direct_base_url=None`、`readback_max_bytes=1 << 20`、
+  `readback_timeout=DEFAULT_READBACK_TIMEOUT`、`cdn_concurrency=None`。
+  - `direct_base_url` 为空（`None` / `''`）或 `readback_max_bytes == 0`：不创建
+    `Pan123CdnApi`，且即使 `readback_max_bytes == 0` 也会校验已填写的直链 URL；
+  - 非法直链 URL / 负数或非整数 `readback_max_bytes` 在构造时抛 `ValueError`；
+  - 注入的 `client` 同时交给 WebDAV 与 CDN API（共享底层连接池，均不关闭）；自建时
+    `aclose()` 关闭两个 API client。
+- `verify_cdn(relative, info) -> str`（内部方法，不导出到包公共面）：
+  - 未配置直链抛 `CdnVerifyUnavailable(StoreError)`；
+  - 调 `api_cdn.md5(self._object_key(relative), max_bytes=readback_max_bytes,
+    expected_size=info.size)`；
+  - 200 正文读取完整 → 返回正文的小写 hex MD5（不在 store 内与本地 MD5 比较，比较由流程侧 `compare()` 完成）；
+  - `Pan123CdnError`（含 403+1023、超时、5xx 耗尽、416 空对象、超限、长度不符）→
+    `CdnVerifyUnavailable`；非法 key 请求前 `ValueError`。
+- `verify_many(requests)` async 生成器双向调度（调度原语 `VerifyQueue` / `BatchState` / `WorkerReady` 在 `verify_queue.py`，生成器本身在 `store.py`）：
+  - 输入为从 listing 构造的完整候选列表；候选条件：`req.info.size <= readback_max_bytes`、
+    键不含 `%`/`#`、`cdn_api` 已配置。其它请求为 WebDAV-only；不根据 key 的路径或内容类型做判断；
+  - 所有请求按 `info.size` 排序，构造时一次性预切分为 `VerifyQueue` 的两个列表：`high`（全部请求，`get_webdav()` 取最大端）与 `low`（只含 eligible 请求，`get_cdn()` 取最小端）；eligible 判断（`max_bytes` 上限、键不含 `%`/`#`）只在构造时做一次；
+  - 启动两类 worker（各 `start_soon` 多个 `cdn_worker` / `webdav_worker`，worker 不接受初始任务，只接收 `ready: WorkerReady`）；每个 worker 在循环内从自己那一端 `get_webdav()` / `get_cdn()` 领取，直到返回 None 或熔断退出；每个请求只执行一次、yield 一次；
+  - 首批领取先于网络请求：worker 领取首个任务后调用 `ready.mark_cdn_ready()` / `ready.mark_webdav_ready()`，再 `await ready.wait_all_ready()`；调度器在 CDN 池就绪（`wait_cdn_ready()`）后才启动 WebDAV worker，两端就绪（`wait_webdav_ready()`）后才放行网络请求，保证起始分配确定、小文件优先走直链；`cdn_workers=0` / `webdav_workers=0` 的池在构造时就视为就绪；
+  - 批量统计与熔断状态放在 `BatchState(msgspec.Struct)`，由 worker 共享修改；
+  - WebDAV worker 数 = `api.concurrency['get']`，CDN worker 数 = `Pan123CdnApi.default_concurrency`，
+    各自受独立 limiter 约束；
+  - CDN `CdnVerifyUnavailable`：在该 worker 内直接回退 `_digest()`；连续失败计数 +1，CDN 成功清零；
+    连续 `READBACK_FAILURE_LIMIT = 3` 次失败打开本轮熔断，CDN worker 不再领取新任务（在途任务正常结束，
+    失败者仍回退），记一条 warning（含回退数量与原因）；
+  - WebDAV `ObjectNotFound` → yield `md5=''`；其它 `StoreError` / `IncompleteStore` 为致命错误，
+    原样向上传播并取消批次（`BaseExceptionGroup` 解包为原异常）；
+  - worker 通过 store 内部的有缓冲 memory channel（容量为请求数）把 `VerifyResult` 交给生成器 yield；
+    全部结束后记录一条 summary：`readback: N files, X MiB; digest: M files`；
+  - 生成器持有后台 worker nursery：必须消费到结束，或在同任务内 `aclose()`（调用方用 `try/finally`）。
+- 不变量：`put()` / `verify()` 只走 302；写后证明不调用 `verify_cdn()`；直链回读的候选只由
+  store 的调度与 `ReadbackMaxBytes` 决定，publish 流程不区分 key 的内容类型。
+
 ### 5.2 错误映射规则
 
 | API 层结果 | store 层结果 |
@@ -278,11 +346,21 @@ store 层把 API 聚合为 `ObjectStore`，并绑定 workspace 前缀。
   `check()` 全部字段（非法 → `ConfigError`），从环境变量读取凭据，返回绑定 workspace 前缀的 store。
 - `DRIVERS = {CosRemote: CosDriver()}` 按 `type(remote)` 分发，不做字段嗅探。
 - 目前仅 COS 接入发布流程；123pan WebDAV 只有 api/store 与测试，driver 与 remote 模型
-  接入是后续工作。
+  接入是后续工作。`WebDavRemote` 已增加 `DirectBaseUrl`（默认 `''` 禁用 CDN 回读）与
+  `ReadbackMaxBytes`（默认 `1 << 20`，`Meta(ge=0)`，0 禁用）；`WebDavDriver` 落地时需把
+  两者传给 `Pan123WebDavStore`，并将直链 URL 的 `ValueError` 转为 `ConfigError`。
 - 业务测试通过 `create_store(..., client=fake.client())` 注入内存 client，不访问网络；
-  123pan 尚无 driver，测试直接构造 `Pan123WebDavStore(..., client=fake.client())`。
-  fake 只提供传输层 `client()` 与 API 层客户端工厂（`api()` / `cdn_api()`），不提供 store
-  工厂。
+  123pan 尚无 driver，测试直接构造 `Pan123WebDavStore(..., client=fake.client())` 或用
+  `fake.store(prefix=...)` 工厂（默认接管 fake 的 `direct_base_url`）。
+- publish 流程不判断 key 的内容类型：`VerifyRequest` 只携带 `relative / info`，
+  哪些候选走直链由 store 的大小上限与调度决定。
+- `ChannelUpload._sync()` 并发路径（`concurrency > 1`）：从 listing 直接分类（缺失与 listing 带 MD5
+  的键走 `resolve_local` 任务；其余直接从 listing 构造 `VerifyRequest`，不等待本地 item）；
+  一次性交给 `store.verify_many(requests)` async 生成器消费，`try/finally: await results.aclose()`；
+  每个结果只 `nursery.start_soon(handle_result, result)`，handler 内 `await local.item()` 后比较，
+  SAME 记录或 `_put`（PUT、本地读取与其他证明并发）；`concurrency == 1` 保留串行 `_resolve()`；
+  barrier / `manifest.json` 始终走单键 `_resolve()` → `store.verify()`；
+  `dry_run=True` 不写对象；进度编号由 `_Entry` 复用。
 
 ---
 
@@ -299,7 +377,8 @@ store 层把 API 聚合为 `ObjectStore`，并绑定 workspace 前缀。
   - COS：`ALAS2026_COS_SECRET_ID` / `ALAS2026_COS_SECRET_KEY`（必需），
     `ALAS2026_COS_BUCKET` / `ALAS2026_COS_REGION` / `ALAS2026_COS_ENDPOINT`（可选覆盖）；
   - 123pan：`ALAS2026_123PAN_USERNAME` / `ALAS2026_123PAN_PASSWORD`（必需），
-    `ALAS2026_123PAN_BASE_URL`（可选）。
+    `ALAS2026_123PAN_BASE_URL`（可选，默认 `https://webdav.123pan.cn/webdav`），
+    `ALAS2026_123PAN_DIRECT_BASE_URL`（可选，默认 `https://vip.123pan.cn/1815343254/pack`）。
   - 凭据只在 `os.environ` 中读取；测试输出与异常中不得出现凭据值。若进程没继承环境变量，
     用外部脚本从系统注册表加载到子进程环境，**不要打印值**。
 - 隔离：每个测试在 `tests/` 下用「测试名 + 随机 hex」创建唯一前缀 / 集合；结束时只清理
@@ -336,7 +415,8 @@ store 层把 API 聚合为 `ObjectStore`，并绑定 workspace 前缀。
   - COS：`fake.store_object(key, data, ...)` / `fake.get/keys/remove`，或直接操作
     `fake.objects`；`fake.client()`；
   - 123pan：`fake.store_file()`、`fake.ensure_dirs()`、`fake.file()`、`fake.keys()`；API 层
-    客户端工厂 `fake.api()`、`fake.cdn_api()`；`fake.client()`。
+    客户端工厂 `fake.api()`、`fake.cdn_api()`，store 工厂 `fake.store(prefix=..., ...)`
+    （默认配置 `direct_base_url`，可覆盖关闭）；`fake.client()`。
 - **故障注入字段**是离线测试的核心，真实服务不能按需失败：
   - COS：`fail_next_puts`、`fail_next_requests`、`fail_put_keys`、`fail_delete_keys`、
     `bad_length_keys`、`repeat_token`、`bucket_missing`；
@@ -344,7 +424,8 @@ store 层把 API 聚合为 `ObjectStore`，并绑定 workspace 前缀。
     `fail_next_status`、`fail_put_keys`、`fail_delete_keys`、`direct_get`（`no_digest` /
     `digest_header` / `redirect_no_md5`）、`digest_override`、`wrong_digest_checks`、
     `ghost_deleted_dirs`、`direct_unavailable` / `direct_unavailable_keys`、`direct_fail_keys` /
-    `direct_fail_next` / `direct_fail_next_status`、`direct_body_override`。
+    `direct_fail_next` / `direct_fail_next_status`、`direct_body_override`、
+    `direct_gate` / `get_gate`（`trio.Event` 阻塞，用于确定性固定 CDN / WebDAV 完成顺序）。
 
 ### 6.3 离线测试（`test_api.py` / `test_store.py`）
 
@@ -352,16 +433,29 @@ store 层把 API 聚合为 `ObjectStore`，并绑定 workspace 前缀。
   「真实测试 → 实现 → fake」这条链闭合。
 - `test_api.py`：构造与校验、每个 API 方法的请求头/转义/解析/状态码/错误、重试与退避
   （`autojump_clock`）、limiter 行为。
+- `test_api_cdn.py`：直链 URL 构造与逐段编码、`%`/`#` 拒绝、302→稳定 CDN 流式 MD5、
+  无 Authorization、重定向链与循环、403+1023→`Pan123CdnUnavailable`、416、`max_bytes` /
+  `Content-Length` / `expected_size` 校验、共享重试、独立 limiter 与客户端所有权。
 - `test_store.py`：前缀绑定与隔离、`list` 全深度/分页/空 workspace、`verify` 零请求与
-  HEAD/digest 分支、`put` 组合循环与重新上传、`get/delete` 错误映射、`remove_dirs`、
-  `CAPABILITIES`、并发、日志（`logger.mock_capture_writer()` 完整断言）。
+  HEAD/digest 分支、`verify_cdn` 错误映射、`verify_many` 双向调度/回退/熔断/汇总日志、
+  `put` 组合循环与重新上传、`get/delete` 错误映射、`remove_dirs`、`CAPABILITIES`、并发、
+  日志（`logger.mock_capture_writer()` 完整断言）。
+- `test_verify_queue.py`：`VerifyQueue` 构造时预切分、`get_webdav` / `get_cdn`、边界与 `%`/`#`
+  排除、两端共享领取；`BatchState` 默认值与实例隔离；`WorkerReady` 各池就绪等待、空池、越界 mark、非法计数与实例隔离。
+- `tests/deploy_dev/store/_base/test_store.py`：基类默认 `verify_many()` 按 `info.md5` 产出 /
+  无摘要抛 `IncompleteStore`、异常传播、空批次。
 - 上传的本地文件走 `fs` fixture；store / API 通过注入的 `AsyncHttpClient(fake.client())`
   运行。
 
 ### 6.4 业务测试（publish / cleanup 等）
 
 - 使用 `FakeCos` / `FakePan123WebDav` 构造真实 store（通过 `create_store(..., client=fake.client())`
-  或直接构造 store 并注入 `fake.client()`），不在业务测试里 mock `store` 方法。
+  或 `fake.store(prefix=...)` / 直接构造 store 并注入 `fake.client()`），不在业务测试里 mock
+  `store` 方法。
+- `ChannelUpload._sync` 并发路径的测试覆盖：候选由 listing 构造一次性交给 `verify_many`、
+  结果驱动 SAME/PUT、listing 带 MD5 零请求、缺失键直接上传、本地读取阻塞时网络证明已在进行
+  （结果 handler 在 nursery 任务中）、`dry_run` 不写、进度编号连续、`concurrency == 1` 串行路径不变、
+  以及完整发布中写后证明阶段直链请求数为 0。
 - fake 的协议行为由离线测试和真实测试共同约束；业务测试只关心流程正确性（upload → barrier
   → manifest 顺序、跳过判定、退役计划、错误分类等）。
 
@@ -410,6 +504,10 @@ store 层把 API 聚合为 `ObjectStore`，并绑定 workspace 前缀。
   是 no-op。
 - **服务端时钟**：`server_date` 用响应的 `Date` 头，不用本机时间；fake 也必须下发 `Date`。
 - **限速**：在调用侧用 `Limiter`；不要靠提高并发提升吞吐；重试等待不计入 limiter 占用。
+- **123pan 直链回读**：只由 store 的 `verify_many()` 派发，不按 key 路径判断内容类型；
+  `put()` / `verify()` / barrier / manifest 永远是 302，绝不使用直链（写后证明有 CDN 陈旧窗口）；
+  403+1023、416、超时、超限、长度不符都回退 302，不能映射为 `ObjectNotFound` 或内容不同；
+  连续 3 次失败本轮熔断，剩余全部走 302；键含 `%`/`#` 不进入 CDN 队列。
 - **凭据**：只进环境变量；异常消息、日志、`repr` 都不出现；Basic 只保留编码串。
 - **真实测试的凭据**：不进入命令输出与上下文，运行真实测试时通过子进程环境注入。
 - **测试文件命名**：真实测试必须以 `test_api_real.py` / `test_store_real.py` 结尾，离线测试

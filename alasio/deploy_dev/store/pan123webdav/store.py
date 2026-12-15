@@ -2,7 +2,8 @@
 The 123pan WebDAV store: the ObjectStore interface composed from the API layer.
 
 This module does no HTTP of its own: every WebDAV request is one method call of
-Pan123WebDavApi (api.py). The store layer binds the API to a workspace prefix
+Pan123WebDavApi (api.py) and every direct-link read is one call of
+Pan123CdnApi (api_cdn.py). The store layer binds the APIs to a workspace prefix
 and composes the API operations into the verbs of ObjectStore:
 
 - list() walks the collections with PROPFIND Depth 1 and filters the entries
@@ -11,6 +12,13 @@ and composes the API operations into the verbs of ObjectStore:
 - verify() proves the stored bytes of one object against a local MD5 with the
   server digest read from the API; a listing carries no digest, so this is
   the request that proves an existing object;
+- verify_cdn() proves one object by reading its bytes back through the public
+  direct link and hashing them locally. It is an internal channel of
+  verify_many() and never replaces the WebDAV proof of a write;
+- verify_many() schedules the skip proof over both channels at once: WebDAV
+  takes the largest pending objects and the direct link the smallest ones its
+  bound admits; a direct-link failure falls back to WebDAV and consecutive
+  failures open the breaker for the rest of the batch;
 - put() is the composition of upload and verification: the API uploads the
   file, the API digest reads the MD5 of the stored bytes, and a digest that
   differs from the local MD5 uploads the file again, up to VERIFY_ATTEMPTS;
@@ -28,16 +36,39 @@ stops reporting a digest raises IncompleteStore.
 
 import time
 
+try:
+    BaseExceptionGroup
+except NameError:  # python 3.8 / 3.9
+    from exceptiongroup import BaseExceptionGroup
+
 from alasio.deploy_dev.store._base import (
-    BucketNotFound, Capabilities, ObjectInfo, ObjectListing, ObjectNotFound, ObjectStore, StoreError
+    BucketNotFound, Capabilities, ObjectInfo, ObjectListing, ObjectNotFound, ObjectStore, StoreError, VerifyResult
 )
+from alasio.deploy_dev.store._base.store import _first_failure
 from alasio.deploy_dev.store.pan123webdav.api import (
     DEFAULT_TIMEOUT, DigestUnavailable, Pan123WebDavApi, Pan123WebDavError
 )
+from alasio.deploy_dev.store.pan123webdav.api_cdn import DEFAULT_READBACK_TIMEOUT, Pan123CdnApi, Pan123CdnError
 from alasio.deploy_dev.store.pan123webdav.utils import (
-    MD5_VALUE, normalize_decoded_path, normalize_prefix, relative_from_href, validate_relative
+    MD5_VALUE, normalize_decoded_path, normalize_prefix, parse_base_url, relative_from_href, validate_relative
 )
+from alasio.deploy_dev.store.pan123webdav.verify_queue import BatchState, VerifyQueue, WorkerReady
 from alasio.logger import logger
+
+# consecutive direct-link failures that disable the channel for the rest of the
+# batch, so a broken or unavailable direct link does not delay every remaining key
+READBACK_FAILURE_LIMIT = 3
+
+
+class CdnVerifyUnavailable(StoreError):
+    """
+    Raised when the direct-link channel cannot prove an object right now.
+
+    A missing object, a disabled direct link, a timeout, a refused status or a
+    body whose length differs from the listing all mean the channel gave no
+    answer, not that the object differs or is absent: the caller falls back to
+    the WebDAV digest for that object.
+    """
 
 
 class Pan123WebDavStore(ObjectStore):
@@ -51,8 +82,11 @@ class Pan123WebDavStore(ObjectStore):
 
     Attributes:
         api (Pan123WebDavApi): The API client bound to the base URL
+        cdn_api (Pan123CdnApi): The direct-link API client, None when CDN
+            readback is disabled
         prefix (str): Collection prefix the store is bound to, '' for the base
             collection itself
+        readback_max_bytes (int): Largest object the direct link may read back
     """
 
     CAPABILITIES = Capabilities(
@@ -64,9 +98,13 @@ class Pan123WebDavStore(ObjectStore):
     # cycle, and a failed proof repeats the cycle until this bound
     VERIFY_ATTEMPTS = 3
 
+    # consecutive direct-link failures that open the breaker for one batch
+    READBACK_FAILURE_LIMIT = READBACK_FAILURE_LIMIT
+
     def __init__(
             self, base_url, username, password, prefix='', client=None, timeout=DEFAULT_TIMEOUT,
-            concurrency=None):
+            concurrency=None, direct_base_url=None, readback_max_bytes=1 << 20,
+            readback_timeout=DEFAULT_READBACK_TIMEOUT, cdn_concurrency=None):
         """
         Args:
             base_url (str): Base URL of the WebDAV collection, e.g.
@@ -76,22 +114,48 @@ class Pan123WebDavStore(ObjectStore):
             prefix (str): Collection prefix the store is bound to, e.g.
                 'Author_Repo_master'. Defaults to ''
             client (AsyncHttpClient | httpx2.AsyncClient): Injected client, the
-                API sends its requests with it and never closes it. Defaults to
-                None: the client is created on the first request
-            timeout (float): Read/write timeout of one request in seconds.
+                APIs send their requests with it and never close it. Defaults to
+                None: the clients are created on the first request
+            timeout (float): Read/write timeout of one WebDAV request in seconds.
                 Defaults to DEFAULT_TIMEOUT
             concurrency (dict | int): Overrides of the default concurrency
                 dictionary of the channel, operation name -> int at least 1 or
                 an integer limit of the whole channel; see Pan123WebDavApi.
                 Defaults to None: DEFAULT_CONCURRENCY
+            direct_base_url (str): Root URL of the public direct links, e.g.
+                'https://vip.123pan.cn/1815343254/pack'. '' or None disables the
+                CDN readback channel. Defaults to None
+            readback_max_bytes (int): Largest object in bytes the direct link
+                may read back; 0 disables the channel. Defaults to 1 << 20
+            readback_timeout (float): Read/write timeout of one direct-link read
+                in seconds. Defaults to DEFAULT_READBACK_TIMEOUT
+            cdn_concurrency (dict | int): Overrides of the concurrency of the
+                direct-link channel, separate from the WebDAV limiter. Defaults
+                to None: DEFAULT_CONCURRENCY of Pan123CdnApi
 
         Raises:
-            ValueError: If the base URL, the prefix, the username, the timeout
-                or the concurrency is not usable
+            ValueError: If a base URL, the prefix, the username, a timeout, a
+                concurrency or readback_max_bytes is not usable
         """
+        if isinstance(readback_max_bytes, bool) or not isinstance(readback_max_bytes, int):
+            raise ValueError(f'readback_max_bytes must be an integer: {readback_max_bytes!r}')
+        if readback_max_bytes < 0:
+            raise ValueError(f'readback_max_bytes must be non-negative: {readback_max_bytes}')
         self.api = Pan123WebDavApi(
             base_url, username, password, client=client, timeout=timeout,
             concurrency=concurrency)
+        self.readback_max_bytes = readback_max_bytes
+        self.cdn_api = None
+        if direct_base_url:
+            if not isinstance(direct_base_url, str):
+                raise ValueError(f'CDN base url must be a string: {direct_base_url!r}')
+            if readback_max_bytes == 0:
+                # validate the configured URL even while the channel is off
+                parse_base_url(direct_base_url, label='CDN')
+            else:
+                self.cdn_api = Pan123CdnApi(
+                    direct_base_url, client=client, timeout=readback_timeout,
+                    concurrency=cdn_concurrency)
         self.prefix = normalize_prefix(prefix)
         # collections already known to exist, as full keys relative to the base
         # URL (e.g. 'pack/Author_Repo/v1'). MKCOL is idempotent on 123pan, but a
@@ -262,6 +326,191 @@ class Pan123WebDavStore(ObjectStore):
         checksum = await self._digest(relative)
         return checksum == expected
 
+    async def verify_cdn(self, relative, info):
+        """
+        Read back one object through the public direct link and return its MD5.
+
+        The direct link serves only the body: the bytes are streamed into a
+        local MD5 bounded by readback_max_bytes and checked against the size
+        the listing reported. verify_many() chooses the channel per object;
+        put() and verify() never call this method because a recently
+        overwritten key can still serve stale bytes from the CDN.
+
+        Args:
+            relative (str): Relative key of the object
+            info (ObjectInfo): What the mirror reported about the key
+
+        Returns:
+            str: Lowercase hex MD5 of the stored bytes read back
+
+        Raises:
+            ValueError: If the key is not a plain relative path
+            CdnVerifyUnavailable: If the channel is not configured or cannot
+                give an answer right now (403 code 1023, timeout, size or
+                length mismatch, 416 of an empty object, another status)
+        """
+        describe = self._describe(relative)
+        key = self._object_key(relative)
+        if self.cdn_api is None:
+            raise CdnVerifyUnavailable(
+                f'CDN readback is not configured for "{describe}"')
+        try:
+            return await self.cdn_api.md5(
+                key, max_bytes=self.readback_max_bytes,
+                expected_size=info.size if info is not None else None)
+        except Pan123CdnError as e:
+            raise CdnVerifyUnavailable(
+                f'CDN readback of "{describe}" is unavailable: {e}') from None
+
+    async def verify_many(self, requests):
+        """
+        Prove a batch of stored objects over both channels at once.
+
+        The complete candidate list comes from the listing and is sorted by the
+        size the server reported: WebDAV workers claim from the largest end,
+        the public direct link workers from the smallest end of the eligible
+        keys (size at most readback_max_bytes and a key free of '%' and '#').
+        Both sides share the claimed set, so whichever worker finishes first
+        claims the next object from its end until the two ends meet. A
+        direct-link failure that gives no answer falls back to the WebDAV
+        digest in the same worker; consecutive failures open the breaker for the
+        rest of the batch, after which every remaining object uses WebDAV.
+
+        Args:
+            requests (Iterable[VerifyRequest]): The objects to prove
+
+        Yields:
+            VerifyResult: The stored MD5 of each request, in completion order;
+                '' when the object vanished since the listing
+
+        Raises:
+            ValueError: If a request names a key the store cannot use
+            StoreError: If a WebDAV proof fails and aborts the batch
+            IncompleteStore: If the store cannot prove an object
+
+        Note:
+            The generator owns background worker tasks; consume it to the end,
+            or close it with aclose() in the same task (e.g. in a try/finally),
+            so the workers are cancelled cleanly
+        """
+        requests = list(requests)
+        if not requests:
+            return
+
+        # local import: the base package is importable without the async stack
+        import trio
+
+        queue = VerifyQueue(
+            requests,
+            self.readback_max_bytes if self.cdn_api is not None else 0)
+        state = BatchState()
+
+        async def digest_or_missing(relative):
+            """
+            Read the server digest of one object, an absent key is ''.
+
+            Args:
+                relative (str): Relative key of the object
+
+            Returns:
+                str: Lowercase hex MD5, '' when the key does not exist
+            """
+            try:
+                return await self._digest(relative)
+            except ObjectNotFound:
+                return ''
+
+        # one slot per request, so a worker never waits for the consumer to
+        # take the result it just produced
+        results_tx, results_rx = trio.open_memory_channel(len(requests))
+
+        cdn_worker_count = 0
+        if self.cdn_api is not None and self.readback_max_bytes > 0:
+            cdn_worker_count = self.cdn_api.default_concurrency
+        webdav_worker_count = self.api.concurrency['get']
+        ready = WorkerReady(cdn_worker_count, webdav_worker_count)
+
+        async def webdav_worker(ready):
+            """
+            Prove requests through the WebDAV 302 digest until none is left.
+
+            Args:
+                ready (WorkerReady): The start barrier of the worker pools
+            """
+            request = queue.get_webdav()
+            ready.mark_webdav_ready()
+            # no worker touches the network before both ends claimed their
+            # first requests, so the direct link always starts with the
+            # smallest keys
+            await ready.wait_all_ready()
+            while request is not None:
+                md5 = await digest_or_missing(request.relative)
+                state.digest_files += 1
+                await results_tx.send(VerifyResult(relative=request.relative, md5=md5))
+                request = queue.get_webdav()
+
+        async def cdn_worker(ready):
+            """
+            Prove requests through the public direct link until none is left.
+
+            Args:
+                ready (WorkerReady): The start barrier of the worker pools
+            """
+            request = queue.get_cdn()
+            ready.mark_cdn_ready()
+            await ready.wait_all_ready()
+            while request is not None:
+                try:
+                    md5 = await self.verify_cdn(request.relative, request.info)
+                except CdnVerifyUnavailable as e:
+                    state.consecutive_failures += 1
+                    state.fallback_count += 1
+                    state.last_failure = str(e)
+                    if (state.consecutive_failures >= self.READBACK_FAILURE_LIMIT
+                            and not state.circuit_open):
+                        state.circuit_open = True
+                        logger.warning(
+                            f'CDN readback disabled for this batch after '
+                            f'{state.consecutive_failures} consecutive failures; '
+                            f'{state.fallback_count} object(s) fell back to the '
+                            f'WebDAV digest: {state.last_failure}')
+                    # fall back to the server digest in this worker
+                    md5 = await digest_or_missing(request.relative)
+                    state.digest_files += 1
+                else:
+                    state.consecutive_failures = 0
+                    state.readback_files += 1
+                    state.readback_bytes += request.info.size
+                await results_tx.send(VerifyResult(relative=request.relative, md5=md5))
+                if state.circuit_open:
+                    return
+                request = queue.get_cdn()
+
+        async def run_workers():
+            try:
+                async with trio.open_nursery() as workers:
+                    for _ in range(cdn_worker_count):
+                        workers.start_soon(cdn_worker, ready)
+                    await ready.wait_cdn_ready()
+                    for _ in range(webdav_worker_count):
+                        workers.start_soon(webdav_worker, ready)
+                    await ready.wait_webdav_ready()
+            finally:
+                results_tx.close()
+
+        try:
+            async with trio.open_nursery() as nursery:
+                nursery.start_soon(run_workers)
+                async with results_rx:
+                    async for result in results_rx:
+                        yield result
+        except BaseExceptionGroup as group:
+            raise _first_failure(group) from None
+        logger.info(
+            f'readback: {state.readback_files} files, '
+            f'{state.readback_bytes / (1 << 20):.1f} MiB; '
+            f'digest: {state.digest_files} files')
+
     async def put(self, relative, file, size, md5, content_type=None, cache_control=None):
         """
         Write one object and prove the stored bytes, re-uploading on mismatch.
@@ -392,9 +641,13 @@ class Pan123WebDavStore(ObjectStore):
 
     async def aclose(self):
         """
-        Close the API client of this store when the store created it.
+        Close the API clients of this store when the store created them.
         """
-        await self.api.aclose()
+        try:
+            await self.api.aclose()
+        finally:
+            if self.cdn_api is not None:
+                await self.cdn_api.aclose()
 
     # ------------------------------------------------------------------
     # keys and paths of the workspace

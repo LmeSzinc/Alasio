@@ -127,6 +127,47 @@ class TestPublishModel:
         assert not hasattr(remote, 'ContentCheck')
         assert not hasattr(remote, 'EnvVars')
 
+    def test_the_webdav_readback_defaults(self):
+        """A webdav remote has no direct channel and a 1 MiB readback bound."""
+        remote = WebDavRemote(BaseUrl='https://nas.example/dav/pack')
+        assert remote.DirectBaseUrl == ''
+        assert remote.ReadbackMaxBytes == 1 << 20
+
+    def test_the_webdav_readback_fields_are_read(self, fs, run_dir):
+        """DirectBaseUrl and ReadbackMaxBytes round-trip through the config."""
+        write_config(run_dir, make_model({
+            'nas': WebDavRemote(
+                BaseUrl='https://nas.example/dav/pack',
+                DirectBaseUrl='https://vip.123pan.cn/1815343254/pack',
+                ReadbackMaxBytes=4096,
+            ),
+        }))
+        config = PackRepoConfig(CONFIG_FILE)
+        remote = config.data.Publish['nas']
+        assert isinstance(remote, WebDavRemote)
+        assert remote.DirectBaseUrl == 'https://vip.123pan.cn/1815343254/pack'
+        assert remote.ReadbackMaxBytes == 4096
+        assert require_valid(config) is None
+
+    def test_a_negative_webdav_readback_bound_is_refused(self, fs, run_dir):
+        """A negative ReadbackMaxBytes falls back and require_valid() refuses it."""
+        config = write_config(run_dir, make_model({
+            'nas': WebDavRemote(
+                BaseUrl='https://nas.example/dav/pack', ReadbackMaxBytes=-1),
+        }))
+        assert config.data.Publish['nas'].ReadbackMaxBytes == 1 << 20
+        with pytest.raises(ConfigError, match='ReadbackMaxBytes'):
+            require_valid(config)
+
+    def test_a_zero_webdav_readback_bound_disables_the_cdn_channel(self, fs, run_dir):
+        """Zero is a usable value: it turns the direct-link channel off."""
+        config = write_config(run_dir, make_model({
+            'nas': WebDavRemote(
+                BaseUrl='https://nas.example/dav/pack', ReadbackMaxBytes=0),
+        }))
+        assert config.data.Publish['nas'].ReadbackMaxBytes == 0
+        assert require_valid(config) is None
+
 
 class TestPublishConfig:
     """The Publish group read from the config folder of the run directory."""

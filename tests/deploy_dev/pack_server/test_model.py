@@ -433,6 +433,16 @@ Publish:
     # The origin, never a CDN domain: the publication lists and writes the origin
     # Example: 'https://nas.example:5006/dav/pack'
     BaseUrl: https://nas.example/dav/pack
+    # Direct-link base url of the public readback channel, no trailing slash
+    # Example: 'https://vip.123pan.cn/{uid}/pack'
+    # '' disables CDN readback: every object is proven through the server digest
+    # Must include the uid and the extra pack/ collection below BaseUrl
+    # Must be http(s) and carry no query, fragment or credentials
+    DirectBaseUrl: ''
+    # Maximum bytes read back per file through the direct link; 0 disables it
+    # It is only the upper bound of the readback channel, not a static split:
+    # WebDAV proves the largest pending objects and CDN the smallest ones
+    ReadbackMaxBytes: 1048576
 '''
 
     def test_invalid_value_falls_back(self, fs, run_dir):

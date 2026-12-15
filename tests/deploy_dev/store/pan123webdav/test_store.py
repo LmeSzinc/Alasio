@@ -23,9 +23,10 @@ import pytest
 import trio
 
 from alasio.deploy.httpclient.client_async import AsyncHttpClient
-from alasio.deploy_dev.store import BucketNotFound, Capabilities, ObjectInfo, ObjectNotFound
+from alasio.deploy_dev.store import BucketNotFound, Capabilities, ObjectInfo, ObjectNotFound, VerifyRequest
 from alasio.deploy_dev.store.pan123webdav import Pan123WebDavError, Pan123WebDavStore
 from alasio.deploy_dev.store.pan123webdav.api import DEFAULT_CONCURRENCY
+from alasio.deploy_dev.store.pan123webdav.store import CdnVerifyUnavailable
 from alasio.logger import logger
 from alasio.testing.filesystem import fs  # noqa: F401
 
@@ -90,6 +91,133 @@ async def store(fake_webdav):
         yield store
     finally:
         await store.aclose()
+
+
+@pytest.fixture
+async def cdn_store(fake_webdav):
+    """
+    A store with the direct-link channel enabled, bound to the test workspace.
+
+    Yields:
+        Pan123WebDavStore: The store, closed when the test ends
+    """
+    store = fake_webdav.store(prefix=PREFIX)
+    try:
+        yield store
+    finally:
+        await store.aclose()
+
+
+def direct_relative_keys(fake_webdav):
+    """
+    Relative keys of every direct-link request the fake served, in order.
+
+    Args:
+        fake_webdav (FakePan123WebDav): The fake service
+
+    Returns:
+        list[str]: Workspace-relative keys, one per request
+    """
+    keys = []
+    prefix = PREFIX + '/'
+    for _method, path, _headers, _body in fake_webdav.requests:
+        if not path.startswith(fake_webdav.direct_base_path + '/'):
+            continue
+        relative = path[len(fake_webdav.direct_base_path) + 1:].split('?')[0]
+        if relative.startswith(prefix):
+            relative = relative[len(prefix):]
+        keys.append(relative)
+    return keys
+
+
+def digest_relative_keys(fake_webdav):
+    """
+    Relative keys of the WebDAV 302 digest requests the fake served, in order.
+
+    Args:
+        fake_webdav (FakePan123WebDav): The fake service
+
+    Returns:
+        list[str]: Workspace-relative keys of GET Range bytes=0-0 requests
+    """
+    keys = []
+    prefix = PREFIX + '/'
+    for method, path, headers, _body in fake_webdav.requests:
+        if method != 'GET' or headers.get('range') != 'bytes=0-0':
+            continue
+        if not path.startswith(fake_webdav.base_path + '/'):
+            continue
+        relative = path[len(fake_webdav.base_path) + 1:].split('?')[0]
+        if relative.startswith(prefix):
+            relative = relative[len(prefix):]
+        keys.append(relative)
+    return keys
+
+
+def verify_request(relative, data, size=None):
+    """
+    One request of a batch proof.
+
+    Args:
+        relative (str): Relative key of the object
+        data (bytes): Content whose size the listing reports
+        size (int): Size reported by the listing, len(data) when None
+
+    Returns:
+        VerifyRequest: The request, built from a listing entry of that size
+    """
+    return VerifyRequest(
+        relative=relative,
+        info=ObjectInfo(
+            size=len(data) if size is None else size,
+            last_modified=0.0,
+        ),
+    )
+
+
+async def collect_verify(store, requests):
+    """
+    Consume verify_many() of a store and collect its results.
+
+    Args:
+        store (Pan123WebDavStore): The store
+        requests (list[VerifyRequest]): The requests
+
+    Returns:
+        list[VerifyResult]: Results in yield order
+    """
+    results = []
+    results_generator = store.verify_many(requests)
+    try:
+        async for result in results_generator:
+            results.append(result)
+    finally:
+        await results_generator.aclose()
+    return results
+
+
+async def stream_verify(store, requests, results, done, ready=None, ready_count=None):
+    """
+    Consume verify_many() of a store in a task, signalling progress.
+
+    Args:
+        store (Pan123WebDavStore): The store
+        requests (list[VerifyRequest]): The requests
+        results (list): List the results are appended to
+        done (trio.Event): Event set after the generator closed
+        ready (trio.Event): Event set when ready_count results arrived. Defaults
+            to None
+        ready_count (int): Count of results that sets ready. Defaults to None
+    """
+    results_generator = store.verify_many(requests)
+    try:
+        async for result in results_generator:
+            results.append(result)
+            if ready is not None and len(results) == ready_count:
+                ready.set()
+    finally:
+        await results_generator.aclose()
+        done.set()
 
 
 class Uploader:
@@ -999,3 +1127,656 @@ class TestConcurrency:
         assert sorted((await store.list()).objects) == sorted(
             'v1/c%d.bin' % index for index in range(8))
         assert len(fake_webdav.files) == 8
+
+
+class TestCdnConfiguration:
+    """The direct-link settings of the store constructor."""
+
+    @pytest.mark.trio
+    async def test_the_direct_channel_is_disabled_by_default(self):
+        """Without a direct base URL the store has no CDN API."""
+        store = Pan123WebDavStore('https://host/dav', 'u', 'p')
+        try:
+            assert store.cdn_api is None
+            assert store.readback_max_bytes == 1 << 20
+        finally:
+            await store.aclose()
+
+    @pytest.mark.trio
+    async def test_the_direct_settings_build_the_cdn_api(self):
+        """The direct URL, timeout, concurrency and bound reach the CDN API."""
+        store = Pan123WebDavStore(
+            'https://host/dav', 'u', 'p',
+            direct_base_url='https://vip.123pan.cn/123/pack/',
+            readback_max_bytes=1234,
+            readback_timeout=12.5,
+            cdn_concurrency={'default': 3},
+        )
+        try:
+            assert store.readback_max_bytes == 1234
+            assert store.cdn_api is not None
+            assert store.cdn_api.base_url == 'https://vip.123pan.cn/123/pack'
+            assert store.cdn_api.timeout == 12.5
+            assert store.cdn_api.default_concurrency == 3
+        finally:
+            await store.aclose()
+
+    @pytest.mark.parametrize('kwargs', [
+        {'direct_base_url': ''},
+        {'direct_base_url': None},
+        {'direct_base_url': 'https://vip.123pan.cn/123/pack', 'readback_max_bytes': 0},
+    ])
+    @pytest.mark.trio
+    async def test_the_direct_channel_can_be_turned_off(self, kwargs):
+        """An empty URL or a zero bound leaves the CDN API unbuilt."""
+        store = Pan123WebDavStore('https://host/dav', 'u', 'p', **kwargs)
+        try:
+            assert store.cdn_api is None
+        finally:
+            await store.aclose()
+
+    @pytest.mark.trio
+    async def test_init_validation_of_the_direct_settings(self):
+        """A broken direct URL or bound is a ValueError before any request."""
+        with pytest.raises(ValueError, match='http or https'):
+            Pan123WebDavStore(
+                'https://host/dav', 'u', 'p', direct_base_url='ftp://vip.example/pack')
+        with pytest.raises(ValueError, match='query or a fragment'):
+            Pan123WebDavStore(
+                'https://host/dav', 'u', 'p',
+                direct_base_url='https://vip.example/pack?x=1')
+        with pytest.raises(ValueError, match='credentials'):
+            Pan123WebDavStore(
+                'https://host/dav', 'u', 'p',
+                direct_base_url='https://user:pass@vip.example/pack')
+        with pytest.raises(ValueError, match='http or https'):
+            Pan123WebDavStore(
+                'https://host/dav', 'u', 'p', direct_base_url='ftp://vip.example/pack',
+                readback_max_bytes=0)
+        with pytest.raises(ValueError, match='readback_max_bytes'):
+            Pan123WebDavStore('https://host/dav', 'u', 'p', readback_max_bytes=-1)
+        with pytest.raises(ValueError, match='readback_max_bytes'):
+            Pan123WebDavStore('https://host/dav', 'u', 'p', readback_max_bytes='many')
+        with pytest.raises(ValueError, match='readback_max_bytes'):
+            Pan123WebDavStore('https://host/dav', 'u', 'p', readback_max_bytes=True)
+
+    @pytest.mark.trio
+    async def test_aclose_closes_both_created_clients(self):
+        """Both API clients the store created are closed by aclose()."""
+        store = Pan123WebDavStore(
+            'https://host/dav', 'u', 'p',
+            direct_base_url='https://vip.example/123/pack')
+        raw_api = store.api._client._get_aclient()
+        raw_cdn = store.cdn_api._client._get_aclient()
+        try:
+            assert raw_api.is_closed is False
+            assert raw_cdn.is_closed is False
+        finally:
+            await store.aclose()
+        assert raw_api.is_closed is True
+        assert raw_cdn.is_closed is True
+
+    @pytest.mark.trio
+    async def test_an_injected_client_is_shared_and_never_closed(self, fake_webdav):
+        """The store hands the injected client to both APIs and leaves it open."""
+        store = fake_webdav.store(prefix=PREFIX)
+        await store.aclose()
+        assert fake_webdav._clients[-1].is_closed is False
+
+
+class TestVerifyCdn:
+    """Proving one object by reading it back through the public direct link."""
+
+    @pytest.mark.trio
+    async def test_reads_back_the_digest(self, cdn_store, fake_webdav):
+        """The read-back bytes are hashed and returned, never compared here."""
+        data = b'direct bytes'
+        fake_webdav.store_file(full('v1/data.bin'), data)
+        info = ObjectInfo(size=len(data), last_modified=0.0)
+        start = len(fake_webdav.requests)
+        assert await cdn_store.verify_cdn('v1/data.bin', info) == (
+            hashlib.md5(data).hexdigest())
+        requests = fake_webdav.requests[start:]
+        assert [request[0] for request in requests] == ['GET', 'GET']
+        assert all(
+            request[1].startswith(fake_webdav.direct_base_path + '/') for request in requests)
+        assert all('authorization' not in request[2] for request in requests)
+
+    @pytest.mark.trio
+    async def test_a_size_different_from_the_listing_falls_back(
+            self, cdn_store, fake_webdav):
+        """The expected listing size guards the read-back before hashing."""
+        data = b'data'
+        fake_webdav.store_file(full('v1/data.bin'), data)
+        info = ObjectInfo(size=len(data) + 1, last_modified=0.0)
+        with pytest.raises(CdnVerifyUnavailable, match='expected 5') as caught:
+            await cdn_store.verify_cdn('v1/data.bin', info)
+        assert not isinstance(caught.value, ObjectNotFound)
+
+    @pytest.mark.trio
+    async def test_a_missing_or_unavailable_key_is_not_object_not_found(
+            self, cdn_store, fake_webdav):
+        """403 code 1023 means the channel has no answer, never ObjectNotFound."""
+        data = b'data'
+        fake_webdav.store_file(full('v1/data.bin'), data)
+        fake_webdav.direct_unavailable_keys.add(full('v1/data.bin'))
+        info = ObjectInfo(size=len(data), last_modified=0.0)
+        for relative in ('v1/data.bin', 'v1/missing.bin'):
+            with pytest.raises(CdnVerifyUnavailable) as caught:
+                await cdn_store.verify_cdn(relative, info)
+            assert not isinstance(caught.value, ObjectNotFound)
+            message = str(caught.value)
+            assert '403' in message
+            assert '1023' in message
+
+    @pytest.mark.trio
+    async def test_a_server_error_falls_back(self, cdn_store, fake_webdav):
+        """A 5xx after retries cannot prove anything and falls back."""
+        data = b'data'
+        fake_webdav.store_file(full('v1/data.bin'), data)
+        fake_webdav.direct_fail_keys.add(full('v1/data.bin'))
+        cdn_store.cdn_api._client.REQUEST_ATTEMPTS = 1
+        info = ObjectInfo(size=len(data), last_modified=0.0)
+        with logger.mock_capture_writer():
+            with pytest.raises(CdnVerifyUnavailable, match='500'):
+                await cdn_store.verify_cdn('v1/data.bin', info)
+
+    @pytest.mark.trio
+    async def test_an_empty_object_416_falls_back(self, cdn_store, fake_webdav):
+        """The stable CDN answers 416 for a zero-byte object, so it falls back."""
+        fake_webdav.store_file(full('v1/empty.bin'), b'')
+        info = ObjectInfo(size=0, last_modified=0.0)
+        with pytest.raises(CdnVerifyUnavailable, match='416') as caught:
+            await cdn_store.verify_cdn('v1/empty.bin', info)
+        assert not isinstance(caught.value, ObjectNotFound)
+
+    @pytest.mark.trio
+    async def test_a_body_over_the_bound_falls_back(self, fake_webdav):
+        """A body larger than readback_max_bytes is refused and falls back."""
+        data = b'data'
+        fake_webdav.store_file(full('v1/data.bin'), data)
+        store = fake_webdav.store(prefix=PREFIX, readback_max_bytes=3)
+        info = ObjectInfo(size=len(data), last_modified=0.0)
+        try:
+            with pytest.raises(CdnVerifyUnavailable, match='exceeds'):
+                await store.verify_cdn('v1/data.bin', info)
+        finally:
+            await store.aclose()
+
+    @pytest.mark.trio
+    async def test_a_different_body_yields_its_own_digest(
+            self, cdn_store, fake_webdav):
+        """A complete body of another content is hashed, without a fallback."""
+        data = b'good'
+        fake_webdav.store_file(full('v1/data.bin'), data)
+        fake_webdav.direct_body_override[full('v1/data.bin')] = b'evil'
+        info = ObjectInfo(size=len(data), last_modified=0.0)
+        start = len(fake_webdav.requests)
+        assert await cdn_store.verify_cdn('v1/data.bin', info) == (
+            hashlib.md5(b'evil').hexdigest())
+        requests = fake_webdav.requests[start:]
+        assert len(requests) == 2
+        assert all(
+            request[1].startswith(fake_webdav.direct_base_path + '/') for request in requests)
+
+    @pytest.mark.trio
+    async def test_unconfigured_or_invalid_arguments(self, fake_webdav):
+        """No direct channel is an unavailable answer; an invalid key is ValueError."""
+        data = b'data'
+        fake_webdav.store_file(full('v1/data.bin'), data)
+        info = ObjectInfo(size=len(data), last_modified=0.0)
+        store = make_store(fake_webdav)
+        try:
+            with pytest.raises(CdnVerifyUnavailable, match='not configured'):
+                await store.verify_cdn('v1/data.bin', info)
+            assert fake_webdav.requests == []
+            with pytest.raises(ValueError):
+                await store.verify_cdn('v1/a#b.bin', info)
+            assert fake_webdav.requests == []
+        finally:
+            await store.aclose()
+
+
+class TestVerifyManyScheduling:
+    """The two-sided scheduler of verify_many() over WebDAV and the direct link."""
+
+    @pytest.mark.trio
+    async def test_cdn_takes_smallest_eligible_and_waits_for_webdav(self, fake_webdav):
+        """While WebDAV is blocked, CDN proves the smallest keys and then waits."""
+        store = fake_webdav.store(prefix=PREFIX, cdn_concurrency=1)
+        fake_webdav.get_gate = trio.Event()
+        fake_webdav.direct_gate = trio.Event()
+        keys = [f'wheel/p{index}/1.0/file{index}.whl' for index in range(8)]
+        requests = []
+        expected = {}
+        for index, relative in enumerate(keys):
+            data = bytes([65 + index]) * (10 * (index + 1))
+            fake_webdav.store_file(full(relative), data)
+            requests.append(verify_request(relative, data))
+            expected[relative] = hashlib.md5(data).hexdigest()
+        results = []
+        readback_ready = trio.Event()
+        all_done = trio.Event()
+
+        try:
+            async with trio.open_nursery() as nursery:
+                nursery.start_soon(
+                    stream_verify, store, requests, results, all_done, readback_ready, 3)
+                with trio.fail_after(5):
+                    # all five WebDAV workers have claimed the largest keys and
+                    # wait on the digest gate; the single CDN worker holds the
+                    # smallest key behind the direct gate
+                    while (len(digest_relative_keys(fake_webdav)) < 5
+                           or len(direct_relative_keys(fake_webdav)) < 1):
+                        await trio.sleep(0)
+                assert direct_relative_keys(fake_webdav) == [keys[0]]
+                assert results == []
+                fake_webdav.direct_gate.set()
+                with trio.fail_after(5):
+                    await readback_ready.wait()
+                # results arrive in completion order; WebDAV is still blocked
+                assert [result.relative for result in results] == keys[:3]
+                assert all(result.md5 == expected[result.relative] for result in results)
+                assert direct_relative_keys(fake_webdav) == [
+                    key for key in keys[:3] for _ in range(2)]
+                direct_records = [
+                    record for record in fake_webdav.requests
+                    if record[1].startswith(fake_webdav.direct_base_path + '/')
+                ]
+                assert all('authorization' not in record[2] for record in direct_records)
+                assert set(digest_relative_keys(fake_webdav)) == set(keys[3:])
+                fake_webdav.get_gate.set()
+                with trio.fail_after(5):
+                    await all_done.wait()
+            assert sorted((result.relative, result.md5) for result in results) == sorted(
+                expected.items())
+        finally:
+            await store.aclose()
+
+    @pytest.mark.trio
+    async def test_webdav_proves_small_files_when_cdn_is_blocked(self, fake_webdav):
+        """A slow direct link lets WebDAV claim small eligible keys too."""
+        store = fake_webdav.store(
+            prefix=PREFIX, cdn_concurrency=1, concurrency={'get': 1})
+        fake_webdav.direct_gate = trio.Event()
+        fake_webdav.get_gate = trio.Event()
+        keys = [f'wheel/p{index}/1.0/file{index}.whl' for index in range(4)]
+        requests = []
+        expected = {}
+        for index, relative in enumerate(keys):
+            data = bytes([65 + index]) * (10 * (index + 1))
+            fake_webdav.store_file(full(relative), data)
+            requests.append(verify_request(relative, data))
+            expected[relative] = hashlib.md5(data).hexdigest()
+        results = []
+        proofs_ready = trio.Event()
+        all_done = trio.Event()
+
+        try:
+            async with trio.open_nursery() as nursery:
+                nursery.start_soon(
+                    stream_verify, store, requests, results, all_done, proofs_ready, 3)
+                with trio.fail_after(5):
+                    while (not direct_relative_keys(fake_webdav)
+                           or not digest_relative_keys(fake_webdav)):
+                        await trio.sleep(0)
+                # the direct worker holds the smallest key; the single WebDAV
+                # worker waits on the largest key at the digest gate
+                assert direct_relative_keys(fake_webdav) == [keys[0]]
+                assert digest_relative_keys(fake_webdav) == [keys[3]]
+                fake_webdav.get_gate.set()
+                with trio.fail_after(5):
+                    await proofs_ready.wait()
+                assert {result.relative for result in results} == set(keys[1:])
+                assert all(result.md5 == expected[result.relative] for result in results)
+                # the smallest key holds the single direct-link task; the others
+                # were proven by the WebDAV digest even though they are small
+                assert direct_relative_keys(fake_webdav) == [keys[0]]
+                assert set(digest_relative_keys(fake_webdav)) == set(keys[1:])
+                fake_webdav.direct_gate.set()
+                with trio.fail_after(5):
+                    await all_done.wait()
+            assert sorted((result.relative, result.md5) for result in results) == sorted(
+                expected.items())
+        finally:
+            await store.aclose()
+
+    @pytest.mark.trio
+    async def test_a_single_direct_failure_falls_back_to_webdav(self, fake_webdav):
+        """One unavailable direct link is proven by the WebDAV digest instead."""
+        store = fake_webdav.store(
+            prefix=PREFIX, cdn_concurrency=1, concurrency={'get': 1})
+        small = 'wheel/a/1.0/a.whl'
+        small_data = b'data'
+        big = 'wheel/b/1.0/b.whl'
+        big_data = b'larger content'
+        fake_webdav.store_file(full(small), small_data)
+        fake_webdav.store_file(full(big), big_data)
+        fake_webdav.direct_unavailable_keys.add(full(small))
+        fake_webdav.get_gate = trio.Event()
+        fake_webdav.direct_gate = trio.Event()
+        requests = [
+            verify_request(small, small_data),
+            verify_request(big, big_data),
+        ]
+        expected = {
+            small: hashlib.md5(small_data).hexdigest(),
+            big: hashlib.md5(big_data).hexdigest(),
+        }
+        results = []
+        all_done = trio.Event()
+
+        try:
+            async with trio.open_nursery() as nursery:
+                nursery.start_soon(
+                    stream_verify, store, requests, results, all_done)
+                with trio.fail_after(5):
+                    while (not direct_relative_keys(fake_webdav)
+                           or not digest_relative_keys(fake_webdav)):
+                        await trio.sleep(0)
+                assert direct_relative_keys(fake_webdav) == [small]
+                assert digest_relative_keys(fake_webdav) == [big]
+                fake_webdav.direct_gate.set()
+                fake_webdav.get_gate.set()
+                with trio.fail_after(5):
+                    await all_done.wait()
+            assert sorted((result.relative, result.md5) for result in results) == sorted(
+                expected.items())
+            assert direct_relative_keys(fake_webdav) == [small]
+            assert sorted(digest_relative_keys(fake_webdav)) == sorted([small, big])
+        finally:
+            await store.aclose()
+
+    @pytest.mark.trio
+    async def test_a_proven_direct_body_yields_its_own_digest(self, fake_webdav):
+        """A complete body of another content is hashed, never a fallback."""
+        store = fake_webdav.store(
+            prefix=PREFIX, cdn_concurrency=1, concurrency={'get': 1})
+        small = 'wheel/a/1.0/a.whl'
+        small_data = b'good'
+        big = 'wheel/b/1.0/b.whl'
+        big_data = b'x' * 20
+        fake_webdav.store_file(full(small), small_data)
+        fake_webdav.store_file(full(big), big_data)
+        fake_webdav.direct_body_override[full(small)] = b'evil'
+        fake_webdav.get_gate = trio.Event()
+        requests = [
+            verify_request(small, small_data),
+            verify_request(big, big_data),
+        ]
+        expected = {
+            small: hashlib.md5(b'evil').hexdigest(),
+            big: hashlib.md5(big_data).hexdigest(),
+        }
+        results = []
+        all_done = trio.Event()
+
+        try:
+            async with trio.open_nursery() as nursery:
+                nursery.start_soon(
+                    stream_verify, store, requests, results, all_done)
+                with trio.fail_after(5):
+                    while len(results) < 1:
+                        await trio.sleep(0)
+                assert [(result.relative, result.md5) for result in results] == [
+                    (small, hashlib.md5(b'evil').hexdigest())]
+                assert direct_relative_keys(fake_webdav) == [small, small]
+                fake_webdav.get_gate.set()
+                with trio.fail_after(5):
+                    await all_done.wait()
+            assert sorted((result.relative, result.md5) for result in results) == sorted(
+                expected.items())
+            assert direct_relative_keys(fake_webdav) == [small, small]
+            assert digest_relative_keys(fake_webdav) == [big]
+        finally:
+            await store.aclose()
+
+    @pytest.mark.trio
+    async def test_three_consecutive_failures_open_the_breaker(self, fake_webdav):
+        """After three fallbacks the rest of the batch uses WebDAV only."""
+        fake_webdav.direct_unavailable = True
+        store = fake_webdav.store(
+            prefix=PREFIX, cdn_concurrency=4, concurrency={'get': 1})
+        fake_webdav.get_gate = trio.Event()
+        keys = [f'wheel/p{index}/1.0/file{index}.whl' for index in range(6)]
+        requests = []
+        expected = {}
+        for index, relative in enumerate(keys):
+            data = bytes([65 + index]) * (10 * (index + 1))
+            fake_webdav.store_file(full(relative), data)
+            requests.append(verify_request(relative, data))
+            expected[relative] = hashlib.md5(data).hexdigest()
+        results = []
+        all_done = trio.Event()
+        try:
+            with logger.mock_capture_writer() as capture:
+                async with trio.open_nursery() as nursery:
+                    nursery.start_soon(
+                        stream_verify, store, requests, results, all_done)
+                    with trio.fail_after(5):
+                        # the four CDN workers issue their direct-link requests
+                        # and wait on the digest gate in their fallback
+                        while len(direct_relative_keys(fake_webdav)) < 4:
+                            await trio.sleep(0)
+                        while 'CDN readback disabled' not in capture.concat():
+                            await trio.sleep(0)
+                    # the four CDN workers claimed the four smallest keys; once
+                    # the breaker opened, no further direct-link request is made
+                    assert sorted(direct_relative_keys(fake_webdav)) == sorted(keys[:4])
+                    fake_webdav.get_gate.set()
+                    with trio.fail_after(5):
+                        await all_done.wait()
+                text = capture.concat()
+        finally:
+            await store.aclose()
+        assert sorted((result.relative, result.md5) for result in results) == sorted(
+            expected.items())
+        assert sorted(direct_relative_keys(fake_webdav)) == sorted(keys[:4])
+        assert sorted(digest_relative_keys(fake_webdav)) == sorted(keys)
+        warning_lines = [
+            line for line in text.splitlines() if line.startswith('WARNING |')]
+        assert len(warning_lines) == 1
+        assert 'after 3 consecutive failures' in warning_lines[0]
+        assert '3 object(s) fell back to the WebDAV digest' in warning_lines[0]
+        assert '403' in warning_lines[0]
+        assert '1023' in warning_lines[0]
+        assert 'INFO | readback: 0 files, 0.0 MiB; digest: 6 files' in text
+
+    @pytest.mark.trio
+    async def test_a_success_resets_the_consecutive_failure_count(self, fake_webdav):
+        """A successful read-back breaks the failure streak, so no breaker opens."""
+        store = fake_webdav.store(
+            prefix=PREFIX, cdn_concurrency=4, concurrency={'get': 1})
+        keys = [f'wheel/p{index}/1.0/file{index}.whl' for index in range(5)]
+        requests = []
+        expected = {}
+        for index, relative in enumerate(keys):
+            data = bytes([65 + index]) * (10 * (index + 1))
+            fake_webdav.store_file(full(relative), data)
+            requests.append(verify_request(relative, data))
+            expected[relative] = hashlib.md5(data).hexdigest()
+        for index in (0, 1, 3):
+            fake_webdav.direct_unavailable_keys.add(full(keys[index]))
+        gates = {full(relative): trio.Event() for relative in keys[:4]}
+        fake_webdav.direct_gates = gates
+        fake_webdav.get_gate = trio.Event()
+        results = []
+        all_done = trio.Event()
+
+        async def wait_results(count):
+            with trio.fail_after(5):
+                while len(results) < count:
+                    await trio.sleep(0)
+
+        try:
+            with logger.mock_capture_writer() as capture:
+                async with trio.open_nursery() as nursery:
+                    nursery.start_soon(
+                        stream_verify, store, requests, results, all_done)
+                    with trio.fail_after(5):
+                        # the four CDN workers hold keys 0..3 behind their gates
+                        # and the WebDAV worker holds key 4 at the digest gate
+                        while (sorted(direct_relative_keys(fake_webdav)) != sorted(keys[:4])
+                               or not digest_relative_keys(fake_webdav)):
+                            await trio.sleep(0)
+                    fake_webdav.get_gate.set()
+                    await wait_results(1)
+                    assert results[0].relative == keys[4]
+                    # release the direct-link workers in order so the failure
+                    # streak follows the order of the keys
+                    for count, index in enumerate(range(4), start=2):
+                        gates[full(keys[index])].set()
+                        await wait_results(count)
+                    with trio.fail_after(5):
+                        await all_done.wait()
+                text = capture.concat()
+            assert sorted((result.relative, result.md5) for result in results) == sorted(
+                expected.items())
+            assert 'CDN readback disabled' not in text
+            assert sorted(direct_relative_keys(fake_webdav)) == sorted([
+                keys[0], keys[1], keys[2], keys[2], keys[3]])
+            assert sorted(digest_relative_keys(fake_webdav)) == sorted([
+                keys[0], keys[1], keys[3], keys[4]])
+            assert 'INFO | readback: 1 files, 0.0 MiB; digest: 4 files' in text
+        finally:
+            await store.aclose()
+
+    @pytest.mark.trio
+    async def test_results_once_and_summary_counts(self, fake_webdav):
+        """Every request is reported once and the summary counts both channels."""
+        store = fake_webdav.store(
+            prefix=PREFIX, readback_max_bytes=500_000, concurrency={'get': 1})
+        requests = []
+        expected = {}
+        wheel_keys = []
+        for index in range(3):
+            relative = f'wheel/p{index}/1.0/file{index}.whl'
+            data = bytes([65 + index]) * 300_000
+            fake_webdav.store_file(full(relative), data)
+            requests.append(verify_request(relative, data))
+            expected[relative] = hashlib.md5(data).hexdigest()
+            wheel_keys.append(relative)
+        pack_keys = []
+        for index in range(2):
+            relative = f'packrepo/c{index}/full.pack'
+            data = bytes([75 + index]) * 600_000
+            fake_webdav.store_file(full(relative), data)
+            requests.append(verify_request(relative, data))
+            expected[relative] = hashlib.md5(data).hexdigest()
+            pack_keys.append(relative)
+        fake_webdav.get_gate = trio.Event()
+        results = []
+        all_done = trio.Event()
+        try:
+            with logger.mock_capture_writer() as capture:
+                async with trio.open_nursery() as nursery:
+                    nursery.start_soon(
+                        stream_verify, store, requests, results, all_done)
+                    with trio.fail_after(5):
+                        while len(results) < 3:
+                            await trio.sleep(0)
+                    # the three wheels were read back while the WebDAV worker
+                    # waits on the first pack at the digest gate
+                    assert {result.relative for result in results} == set(wheel_keys)
+                    fake_webdav.get_gate.set()
+                    with trio.fail_after(5):
+                        await all_done.wait()
+                text = capture.concat()
+        finally:
+            await store.aclose()
+        assert len(results) == len(requests)
+        assert sorted((result.relative, result.md5) for result in results) == sorted(
+            expected.items())
+        assert text == (
+            'INFO | readback: 3 files, 0.9 MiB; digest: 2 files\n')
+        assert sorted(set(direct_relative_keys(fake_webdav))) == sorted(wheel_keys)
+        assert sorted(set(digest_relative_keys(fake_webdav))) == sorted(pack_keys)
+
+    @pytest.mark.trio
+    async def test_disabled_readback_uses_webdav_only(self, fake_webdav):
+        """With the direct channel off, verify_many() proves through WebDAV only."""
+        for kwargs in (
+                {'direct_base_url': None},
+                {'readback_max_bytes': 0}):
+            fake_webdav.files.clear()
+            fake_webdav.requests.clear()
+            relative = 'wheel/a/1.0/a.whl'
+            data = b'data'
+            fake_webdav.store_file(full(relative), data)
+            store = fake_webdav.store(prefix=PREFIX, **kwargs)
+            try:
+                results = await collect_verify(
+                    store, [verify_request(relative, data)])
+            finally:
+                await store.aclose()
+            assert [(result.relative, result.md5) for result in results] == [
+                (relative, hashlib.md5(data).hexdigest())]
+            assert direct_relative_keys(fake_webdav) == []
+            assert digest_relative_keys(fake_webdav) == [relative]
+
+    @pytest.mark.trio
+    async def test_missing_key_yields_empty_digest_and_others_continue(
+            self, cdn_store, fake_webdav):
+        """A missing key yields '', the other proofs still finish."""
+        ok_relative = 'wheel/ok/1.0/ok.whl'
+        ok_data = b'ok'
+        changed_relative = 'wheel/changed/1.0/changed.whl'
+        changed_data = b'stored'
+        missing_relative = 'wheel/missing/1.0/missing.whl'
+        fake_webdav.store_file(full(ok_relative), ok_data)
+        fake_webdav.store_file(full(changed_relative), changed_data)
+        requests = [
+            verify_request(ok_relative, ok_data),
+            verify_request(changed_relative, changed_data),
+            verify_request(missing_relative, b'miss'),
+        ]
+        results = await collect_verify(cdn_store, requests)
+        assert sorted((result.relative, result.md5) for result in results) == sorted([
+            (ok_relative, hashlib.md5(ok_data).hexdigest()),
+            (changed_relative, hashlib.md5(changed_data).hexdigest()),
+            (missing_relative, ''),
+        ])
+        assert len(results) == 3
+        # whichever channel proved the missing key, it yields '' and never
+        # prevents the other proofs from completing
+
+    @pytest.mark.trio
+    async def test_incomplete_store_propagates_and_aborts_the_batch(
+            self, fake_webdav):
+        """A WebDAV proof without a digest propagates IncompleteStore."""
+        from alasio.deploy_dev.pack_server.publish.common import IncompleteStore
+        store = fake_webdav.store(prefix=PREFIX, readback_max_bytes=3)
+        requests = []
+        for index in range(2):
+            relative = f'packrepo/c{index}/full.pack'
+            data = b'pack %d' % index
+            fake_webdav.store_file(full(relative), data)
+            requests.append(verify_request(relative, data))
+        fake_webdav.direct_get = 'no_digest'
+        try:
+            with pytest.raises(IncompleteStore, match='no content digest header'):
+                await collect_verify(store, requests)
+        finally:
+            await store.aclose()
+        assert direct_relative_keys(fake_webdav) == []
+
+    @pytest.mark.trio
+    async def test_put_and_verify_never_touch_the_direct_link(
+            self, fs, fake_webdav, uploader):
+        """The write proof stays on the WebDAV 302, even with CDN configured."""
+        store = fake_webdav.store(prefix=PREFIX)
+        try:
+            data = b'payload'
+            relative = 'wheel/a/1.0/a.whl'
+            info = await uploader.put(fs, store, relative, data)
+            assert info.md5 == hashlib.md5(data).hexdigest()
+            listed = (await store.list()).objects[relative]
+            start = len(fake_webdav.requests)
+            assert await store.verify(
+                relative, hashlib.md5(data).hexdigest(), listed) is True
+            assert direct_relative_keys(fake_webdav) == []
+            requests = fake_webdav.requests[start:]
+            assert [request[0] for request in requests] == ['GET']
+            assert requests[0][2]['range'] == 'bytes=0-0'
+        finally:
+            await store.aclose()

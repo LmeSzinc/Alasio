@@ -11,8 +11,10 @@ the uploader made.
 """
 
 import hashlib
+import re
 
 import pytest
+import trio
 
 from alasio.base.pretty import pretty_size
 from alasio.deploy_dev.pack_server.model import ConfigError, PackRepoConfig
@@ -20,7 +22,9 @@ from alasio.deploy_dev.pack_server.progress import SIZE_COLUMN
 from alasio.deploy_dev.pack_server.publish.channel import (
     COMPARE_SAME, COMPARE_UPLOAD, STATUS_DRY_RUN, STATUS_FAILED, STATUS_OK, STATUS_SKIPPED, ChannelUpload, compare
 )
-from alasio.deploy_dev.pack_server.publish.common import MANIFEST_KEY, IncompleteStore, PublishError, PublishRunError
+from alasio.deploy_dev.pack_server.publish.common import (
+    MANIFEST_KEY, MAX_CONCURRENCY, IncompleteStore, PublishError, PublishRunError
+)
 from alasio.deploy_dev.pack_server.publish.local import LocalGeneration, UploadItem
 from alasio.deploy_dev.pack_server.publish.upload import UploadRun
 from alasio.deploy_dev.store import ObjectInfo, ObjectListing, ObjectNotFound
@@ -31,6 +35,7 @@ from tests.deploy_dev.pack_server.publish.conftest import (
     BARRIER_KEY, BROKEN_VALUE_CONFIG, CHANNEL, REMOTE, REMOTE_PREFIX, age_objects, make_model, make_remote, make_store,
     write_config, write_text_config
 )
+from tests.deploy_dev.store.pan123webdav.fake_pan123webdav import FakePan123WebDav
 
 # every test drives an in-process store over the fake filesystem: no port, no
 # shared directory, nothing outside this process
@@ -1592,3 +1597,326 @@ class TestRemotePrefix:
             f'{CHANNEL}/wheel/msgspec/0.22.0/msgspec-0.22.0-py3-none-any.whl',
         ]
         assert not [key for key in credentials_env.objects if key.startswith('pack/')]
+
+
+@pytest.fixture
+async def fake_pan123():
+    """
+    A fake 123pan service for the business tests of this module.
+
+    Yields:
+        FakePan123WebDav: The service, its clients are closed when the test ends
+    """
+    service = FakePan123WebDav()
+    try:
+        yield service
+    finally:
+        await service.aclose()
+
+
+def pan123_direct_keys(fake_pan123):
+    """
+    Relative keys of the direct-link requests of a fake 123pan service.
+
+    Args:
+        fake_pan123 (FakePan123WebDav): The service
+
+    Returns:
+        list[str]: Workspace-relative keys, in request order
+    """
+    keys = []
+    prefix = CHANNEL + '/'
+    for _method, path, _headers, _body in fake_pan123.requests:
+        if not path.startswith(fake_pan123.direct_base_path + '/'):
+            continue
+        relative = path[len(fake_pan123.direct_base_path) + 1:].split('?')[0]
+        if relative.startswith(prefix):
+            relative = relative[len(prefix):]
+        keys.append(relative)
+    return keys
+
+
+def spy_verify_many(store):
+    """
+    Record the candidate keys passed to store.verify_many().
+
+    Args:
+        store (Pan123WebDavStore): The store to wrap
+
+    Returns:
+        list: One list of relative keys per verify_many() call
+    """
+    calls = []
+    original = store.verify_many
+
+    async def spy(requests):
+        calls.append([request.relative for request in requests])
+        inner = original(requests)
+        try:
+            async for result in inner:
+                yield result
+        finally:
+            await inner.aclose()
+
+    store.verify_many = spy
+    return calls
+
+
+class TestConcurrentSync:
+    """The concurrent _sync() path: one verify_many() batch and immediate writes."""
+
+    @pytest.mark.trio
+    async def test_candidates_are_submitted_once(self, workspace, fake_pan123):
+        """Concurrent mode groups all listing-only candidates into one batch."""
+        store = fake_pan123.store(prefix=CHANNEL)
+        try:
+            first = await make_upload(
+                workspace, store, remote_name='pan123', concurrency=MAX_CONCURRENCY).run()
+            assert first.status == STATUS_OK
+            assert first.uploaded == len(workspace.files) + 2
+            assert pan123_direct_keys(fake_pan123) == []
+
+            calls = spy_verify_many(store)
+            before = len(fake_pan123.requests)
+            second = await make_upload(
+                workspace, store, remote_name='pan123', concurrency=MAX_CONCURRENCY).run()
+        finally:
+            await store.aclose()
+        assert second.status == STATUS_OK
+        assert second.uploaded == 0
+        assert second.skipped == len(workspace.files) + 2
+        assert calls == [[
+            'packrepo/aaaaaaaa/full.pack',
+            'packrepo/aaaaaaaa/update_00000001.pack',
+            'wheel/msgspec/0.22.0/msgspec-0.22.0-py3-none-any.whl',
+        ]]
+        direct = pan123_direct_keys(fake_pan123)
+        assert sorted(direct) == sorted([
+            'packrepo/aaaaaaaa/full.pack',
+            'packrepo/aaaaaaaa/full.pack',
+            'packrepo/aaaaaaaa/update_00000001.pack',
+            'packrepo/aaaaaaaa/update_00000001.pack',
+            'wheel/msgspec/0.22.0/msgspec-0.22.0-py3-none-any.whl',
+            'wheel/msgspec/0.22.0/msgspec-0.22.0-py3-none-any.whl',
+        ])
+        second_requests = fake_pan123.requests[before:]
+        assert not [request for request in second_requests if request[0] == 'PUT']
+
+    @pytest.mark.trio
+    async def test_write_proof_never_uses_the_direct_link(self, workspace, fake_pan123):
+        """A full publish proves its writes through the WebDAV 302 only."""
+        store = fake_pan123.store(prefix=CHANNEL)
+        try:
+            result = await make_upload(
+                workspace, store, remote_name='pan123', concurrency=MAX_CONCURRENCY).run()
+        finally:
+            await store.aclose()
+        assert result.status == STATUS_OK
+        assert result.uploaded == len(workspace.files) + 2
+        assert pan123_direct_keys(fake_pan123) == []
+        assert set(fake_pan123.files) == {
+            f'{CHANNEL}/{relative}'
+            for relative in list(workspace.files) + [BARRIER_KEY, MANIFEST_KEY]
+        }
+
+    @pytest.mark.trio
+    async def test_absent_and_resized_keys_use_the_listing_driven_path(
+            self, workspace, fake_pan123):
+        """An absent key uploads; a resized key is proven then replaced."""
+        wheel = 'wheel/msgspec/0.22.0/msgspec-0.22.0-py3-none-any.whl'
+        resized = 'packrepo/aaaaaaaa/full.pack'
+        missing = 'packrepo/aaaaaaaa/update_00000001.pack'
+        fake_pan123.store_file(f'{CHANNEL}/{wheel}', workspace.files[wheel])
+        fake_pan123.store_file(f'{CHANNEL}/{resized}', b'stale size differs')
+        store = fake_pan123.store(prefix=CHANNEL)
+        calls = spy_verify_many(store)
+        try:
+            result = await make_upload(
+                workspace, store, remote_name='pan123', concurrency=MAX_CONCURRENCY).run()
+        finally:
+            await store.aclose()
+        assert result.status == STATUS_OK
+        # candidates are built from the listing alone: the resized key is proven
+        # too and its local size decides PUT after the proof comes back
+        assert calls == [[resized, wheel]]
+        assert result.uploaded == 4
+        assert result.skipped == 1
+        assert fake_pan123.file(f'{CHANNEL}/{missing}').data == workspace.files[missing]
+        assert fake_pan123.file(f'{CHANNEL}/{resized}').data == workspace.files[resized]
+        assert fake_pan123.file(f'{CHANNEL}/{wheel}').data == workspace.files[wheel]
+        direct = pan123_direct_keys(fake_pan123)
+        assert sorted(direct) == sorted([resized, resized, wheel, wheel])
+
+    @pytest.mark.trio
+    async def test_network_proof_runs_while_local_files_are_still_reading(
+            self, workspace, fake_pan123):
+        """The proof starts from the listing; a pending local read blocks only its own result."""
+        store = fake_pan123.store(prefix=CHANNEL)
+        first = await make_upload(
+            workspace, store, remote_name='pan123', concurrency=MAX_CONCURRENCY).run()
+        assert first.status == STATUS_OK
+        blocked = 'wheel/msgspec/0.22.0/msgspec-0.22.0-py3-none-any.whl'
+        gate = trio.Event()
+        local = LocalGeneration(workspace.workspace, workspace.latest, MAX_CONCURRENCY)
+        original_item = local.item
+
+        async def blocked_item(relative):
+            if relative == blocked:
+                await gate.wait()
+            return await original_item(relative)
+
+        local.item = blocked_item
+        upload = make_upload(
+            workspace, store, remote_name='pan123',
+            concurrency=MAX_CONCURRENCY, local=local)
+        runs = []
+        all_done = trio.Event()
+
+        async def run():
+            try:
+                runs.append(await upload.run())
+            finally:
+                all_done.set()
+
+        try:
+            with logger.mock_capture_writer() as capture:
+                async with trio.open_nursery() as nursery:
+                    nursery.start_soon(run)
+                    with trio.fail_after(5):
+                        while len(pan123_direct_keys(fake_pan123)) < 6:
+                            await trio.sleep(0)
+                    # all three candidates were proven through the direct link
+                    # while the local read of the blocked key is still pending
+                    assert not all_done.is_set()
+                    lines = capture.concat().splitlines()
+                    assert not [
+                        line for line in lines
+                        if blocked in line and ('SAME' in line or 'PUT' in line)
+                    ]
+                    gate.set()
+                    with trio.fail_after(5):
+                        await all_done.wait()
+            assert runs[0].status == STATUS_OK
+            assert runs[0].uploaded == 0
+            assert runs[0].skipped == len(workspace.files) + 2
+        finally:
+            await store.aclose()
+
+    @pytest.mark.trio
+    async def test_dry_run_verifies_without_writing(self, workspace, fake_pan123):
+        """A concurrent dry run proves the existing mirror and writes nothing."""
+        store = fake_pan123.store(prefix=CHANNEL)
+        try:
+            await make_upload(
+                workspace, store, remote_name='pan123', concurrency=1).run()
+            before = len(fake_pan123.requests)
+            with logger.mock_capture_writer() as capture:
+                result = await make_upload(
+                    workspace, store, remote_name='pan123',
+                    concurrency=MAX_CONCURRENCY).run(dry_run=True)
+        finally:
+            await store.aclose()
+        assert result.status == STATUS_DRY_RUN
+        assert result.uploaded == 0
+        assert result.skipped == len(workspace.files) + 2
+        requests = fake_pan123.requests[before:]
+        assert not [request for request in requests if request[0] == 'PUT']
+        lines = capture.concat().splitlines()
+        entries = sorted(
+            int(number) for line in lines
+            for number, _total in re.findall(r'\bSAME (\d+)/(\d+)\b', line))
+        assert entries == list(range(1, len(workspace.files) + 3))
+
+    @pytest.mark.trio
+    async def test_progress_entries_stay_continuous_with_same_and_put(
+            self, workspace, fake_pan123):
+        """Every content, barrier and contract entry is numbered once, 1..N."""
+        store = fake_pan123.store(prefix=CHANNEL)
+        try:
+            await make_upload(
+                workspace, store, remote_name='pan123', concurrency=1).run()
+            workspace.write('aaaaaaaa', {
+                **workspace.files,
+                'packrepo/aaaaaaaa/full.pack': b'changed full pack',
+                'packrepo/aaaaaaaa/extra.pack': b'extra pack',
+                'wheel/msgspec/0.22.0/msgspec-0.22.0-py3-none-any.whl': b'other bytes',
+            })
+            before = len(fake_pan123.requests)
+            with logger.mock_capture_writer() as capture:
+                result = await make_upload(
+                    workspace, store, remote_name='pan123',
+                    concurrency=MAX_CONCURRENCY).run()
+        finally:
+            await store.aclose()
+        assert result.status == STATUS_OK
+        assert result.uploaded == 4
+        assert result.skipped == 2
+        lines = capture.concat().splitlines()
+        result_entries = sorted(
+            int(number) for line in lines
+            for number in re.findall(r'\b(?:SAME|PUT) (\d+)/6\b', line))
+        assert result_entries == list(range(1, 7))
+        # every candidate is proven from the listing: the unchanged update pack,
+        # the resized full pack and the changed wheel, which is written after
+        # its proof reports another digest
+        direct = pan123_direct_keys(fake_pan123)
+        assert sorted(direct) == sorted([
+            'packrepo/aaaaaaaa/full.pack',
+            'packrepo/aaaaaaaa/full.pack',
+            'packrepo/aaaaaaaa/update_00000001.pack',
+            'packrepo/aaaaaaaa/update_00000001.pack',
+            'wheel/msgspec/0.22.0/msgspec-0.22.0-py3-none-any.whl',
+            'wheel/msgspec/0.22.0/msgspec-0.22.0-py3-none-any.whl',
+        ])
+
+    @pytest.mark.trio
+    async def test_serial_mode_keeps_the_existing_resolve_path(
+            self, workspace, fake_pan123):
+        """concurrency=1 compares through listing and verify(), never verify_many()."""
+        store = fake_pan123.store(prefix=CHANNEL)
+        try:
+            await make_upload(
+                workspace, store, remote_name='pan123', concurrency=1).run()
+
+            def forbidden(requests):
+                raise AssertionError('verify_many must not run with concurrency=1')
+
+            store.verify_many = forbidden
+            before = len(fake_pan123.requests)
+            result = await make_upload(
+                workspace, store, remote_name='pan123', concurrency=1).run()
+        finally:
+            await store.aclose()
+        assert result.status == STATUS_OK
+        assert result.uploaded == 0
+        assert result.skipped == len(workspace.files) + 2
+        requests = fake_pan123.requests[before:]
+        # serial mode asks every candidate through the WebDAV digest; the
+        # direct link is never touched
+        assert pan123_direct_keys(fake_pan123) == []
+        assert [request for request in requests if request[0] == 'PUT'] == []
+
+    @pytest.mark.trio
+    async def test_listing_with_md5_decides_without_verify_many(
+            self, workspace, credentials_env):
+        """A COS listing proves every key with the MD5 of its ETag, zero proofs."""
+        first_store = make_store(make_remote(), CHANNEL, credentials_env)
+        try:
+            await make_upload(workspace, first_store).run()
+        finally:
+            await first_store.aclose()
+        store = make_store(make_remote(), CHANNEL, credentials_env)
+        calls = spy_verify_many(store)
+        before = len(credentials_env.requests)
+        try:
+            result = await make_upload(
+                workspace, store, concurrency=MAX_CONCURRENCY).run()
+        finally:
+            await store.aclose()
+        assert result.status == STATUS_OK
+        assert result.uploaded == 0
+        assert calls == []
+        requests = credentials_env.requests[before:]
+        assert not [request for request in requests if request[0] in ('PUT', 'HEAD')]
+        assert not [request for request in requests
+                    if request[0] == 'GET' and 'list-type=2' not in request[1]]
