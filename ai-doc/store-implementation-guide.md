@@ -314,7 +314,8 @@ store 层把 API 聚合为 `ObjectStore`，并绑定 workspace 前缀。
   - 启动两类 worker（各 `start_soon` 多个 `cdn_worker` / `webdav_worker`，worker 不接受初始任务，只接收 `ready: WorkerReady`）；每个 worker 在循环内从自己那一端 `get_webdav()` / `get_cdn()` 领取，直到返回 None 或熔断退出；每个请求只执行一次、yield 一次；
   - 首批领取先于网络请求：worker 领取首个任务后调用 `ready.mark_cdn_ready()` / `ready.mark_webdav_ready()`，再 `await ready.wait_all_ready()`；调度器在 CDN 池就绪（`wait_cdn_ready()`）后才启动 WebDAV worker，两端就绪（`wait_webdav_ready()`）后才放行网络请求，保证起始分配确定、小文件优先走直链；`cdn_workers=0` / `webdav_workers=0` 的池在构造时就视为就绪；
   - 批量统计与熔断状态放在 `BatchState(msgspec.Struct)`，由 worker 共享修改；
-  - WebDAV worker 数 = `api.concurrency['get']`，CDN worker 数 = `Pan123CdnApi.default_concurrency`，
+  - WebDAV worker 数 = `api.concurrency['get']`，CDN worker 数 = `Pan123CdnApi.default_concurrency`
+    （直接取用，不再 `max(1, int(...))` 兜底：`Limiter` 已保证所有 limit 为正整数），
     各自受独立 limiter 约束；
   - CDN `CdnVerifyUnavailable`：在该 worker 内直接回退 `_digest()`；连续失败计数 +1，CDN 成功清零；
     连续 `READBACK_FAILURE_LIMIT = 3` 次失败打开本轮熔断，CDN worker 不再领取新任务（在途任务正常结束，
@@ -425,7 +426,8 @@ store 层把 API 聚合为 `ObjectStore`，并绑定 workspace 前缀。
     `digest_header` / `redirect_no_md5`）、`digest_override`、`wrong_digest_checks`、
     `ghost_deleted_dirs`、`direct_unavailable` / `direct_unavailable_keys`、`direct_fail_keys` /
     `direct_fail_next` / `direct_fail_next_status`、`direct_body_override`、
-    `direct_gate` / `get_gate`（`trio.Event` 阻塞，用于确定性固定 CDN / WebDAV 完成顺序）。
+    `direct_gate` / `direct_gates` / `get_gate` / `get_gate_keys`（`trio.Event` 阻塞，
+    用于确定性固定 CDN / WebDAV 完成顺序）。
 
 ### 6.3 离线测试（`test_api.py` / `test_store.py`）
 
@@ -456,6 +458,10 @@ store 层把 API 聚合为 `ObjectStore`，并绑定 workspace 前缀。
   结果驱动 SAME/PUT、listing 带 MD5 零请求、缺失键直接上传、本地读取阻塞时网络证明已在进行
   （结果 handler 在 nursery 任务中）、`dry_run` 不写、进度编号连续、`concurrency == 1` 串行路径不变、
   以及完整发布中写后证明阶段直链请求数为 0。
+- COS 不走 `verify()` / `verify_many()` 的复杂证明：`TestCosNoReadback` 把两个方法替换为调用即失败的桩，
+  断言首次上传、`dry_run`、重复上传、内容变更上传均不触发它们；同时断言 COS store 没有 `verify_cdn` /
+  `cdn_api`，请求中无 `HEAD` 或对象回读 `GET`。`tests/deploy_dev/store/cos/test_store.py` 断言 COS store
+  不暴露直链方法。
 - fake 的协议行为由离线测试和真实测试共同约束；业务测试只关心流程正确性（upload → barrier
   → manifest 顺序、跳过判定、退役计划、错误分类等）。
 
