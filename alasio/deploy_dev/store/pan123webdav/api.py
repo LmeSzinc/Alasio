@@ -38,15 +38,15 @@ Rate limits of 123pan are throttles, not errors: the server answers no 429
 and sends no Retry-After, it only delays the request. The sustained rates
 measured against the real service are independent of concurrency: about 2
 requests per second for PUT, about 5 per second for the GET that produces
-the 302 digest, for a GET 404 and for DELETE, while PROPFIND and the signed
-CDN download are not held to that limit. The limit becomes stricter with
+the 302 digest, for a GET 404, for DELETE and for PROPFIND, while the signed
+CDN download is not held to that limit. The limit becomes stricter with
 cumulative usage. Each API method below names the rule of its operation.
 
 Because the sustained rate does not grow with parallel requests, every request
 to 123pan runs under a trio.CapacityLimiter of its own operation (see
 DEFAULT_CONCURRENCY and _base/limiter.py): the limit differs by operation (PUT and
-MKCOL about 2 req/s, the GET producing the 302 digest, GET 404 and DELETE
-about 5 req/s, PROPFIND is not held to those rates). The whole 123pan service
+MKCOL about 2 req/s, the GET producing the 302 digest, GET 404, DELETE and
+PROPFIND about 5 req/s). The whole 123pan service
 is one budget per operation and one channel-wide budget: routing to another host
 (the signed CDN address) does not exempt a request, every request holds both its
 operation limiter and the global limiter of the channel, and each operation has
@@ -86,9 +86,8 @@ DEFAULT_TIMEOUT = 120.0
 # name plus the required 'default' entry holding the channel-wide limit.
 # 123pan throttles by request rate, not by concurrency, and the rate differs by
 # operation: PUT and MKCOL sustain about 2 req/s, the GET that produces the 302
-# digest, GET 404 and DELETE about 5 req/s, while PROPFIND is not held to those
-# rates (measured 116 req/s at concurrency 8). The whole 123pan service is one
-# budget per operation: routing a request to another host (the signed CDN
+# digest, GET 404, DELETE and PROPFIND about 5 req/s. The whole 123pan service
+# is one budget per operation: routing a request to another host (the signed CDN
 # address) does not exempt it. digest() is a GET and shares the `get` limiter
 # with get(); every redirect hop of get() is one request and takes a place of
 # the `get` limiter for its own duration. Each operation has its own limiter,
@@ -97,7 +96,7 @@ DEFAULT_TIMEOUT = 120.0
 # tasks wait on the caller side instead of piling requests on the service.
 DEFAULT_CONCURRENCY = {
     'default': 8,
-    'propfind': 8,
+    'propfind': 5,
     'mkcol': 2,
     'upload': 2,
     'get': 5,
@@ -272,9 +271,9 @@ class Pan123WebDavApi:
         """
         Send PROPFIND for a key and parse the multistatus answer.
 
-        Rate limit: PROPFIND is not held to the 5 req/s GET limit; measured
-        11.4 req/s at concurrency 1 and 116 req/s at concurrency 8 (9.4 req/s
-        at concurrency 32).
+        Rate limit: PROPFIND sustains about 5 req/s on 123pan, independent of
+        concurrency: requests over the limit are delayed, not refused, so the
+        caller bounds it with the same 5 places as the get and delete budget.
 
         Args:
             key (str): Key relative to the base URL, '' for the base collection

@@ -202,7 +202,7 @@ API 层只做一件事：**一个方法对应服务商的一个 API / 一个 HTT
 | 读 | `get(key)` | `get(key)`：手动逐跳跟随，跨 origin 不带 Basic |
 | 删 | `delete(key)` | `delete(key, collection=False)` |
 | 错误 | `CosError(message, status, code)` | `Pan123WebDavError(message, status)`；`DigestUnavailable` 子类 |
-| 限流 | `DEFAULT_CONCURRENCY = {'default': 8}` | `{'default': 8, 'propfind': 8, 'mkcol': 2, 'upload': 2, 'get': 5, 'delete': 5}` |
+| 限流 | `DEFAULT_CONCURRENCY = {'default': 8}` | `{'default': 8, 'propfind': 5, 'mkcol': 2, 'upload': 2, 'get': 5, 'delete': 5}` |
 
 ### 4.2 API 层实现要点
 
@@ -234,7 +234,7 @@ API 层只做一件事：**一个方法对应服务商的一个 API / 一个 HTT
     `DigestUnavailable`（不能升级为下载）。
   - 没有原子替换（覆盖 MOVE 500、条件写被忽略），中断 PUT 会删掉目标键，所以 PUT 必须
     带重试，写后证明只能靠 `digest()`。
-  - `PROPFIND` 支持 Depth 0/1/infinity，但 `list()` 优先 Depth 1 逐集合遍历，
+  - `PROPFIND` 支持 Depth 0/1/infinity，服务端持续约 5 次/秒且与并发无关；但 `list()` 优先 Depth 1 逐集合遍历，
     同一层集合在 `propfind` / 全通道 limiter 约束下并发请求；集合 DELETE
     是递归的；`MKCOL` 已存在返回 201、缺父返回 409；集合 HEAD 也返回 200 且无
     Last-Modified，所以单对象状态用 PROPFIND Depth 0。
