@@ -1566,9 +1566,8 @@ describe("TestFilterRegex", () => {
     expect(command.querySelector<HTMLElement>('[data-slot="filter-regex-command"]')!.getAttribute("title")).toBe(
       "Reset filter",
     );
-    // The command label is plain black text without a pill background
-    expect(label!.className).toContain("text-black");
-    expect(label!.className).not.toContain("text-muted-foreground");
+    // The command label is plain text in the inherited foreground colour (readable in the dark theme), without a pill background
+    expect(label!.className).toBe("min-w-0 flex-1 truncate text-left");
     expect(command.querySelector<HTMLElement>('[data-slot="filter-regex-command"]')!.className).not.toContain(
       "bg-accent",
     );
