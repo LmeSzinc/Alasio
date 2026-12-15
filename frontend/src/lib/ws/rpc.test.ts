@@ -617,7 +617,7 @@ describe("TestCreateResilientRpc", () => {
     await vi.advanceTimersByTimeAsync(0);
     await flushEffects();
 
-    expect(goto).toHaveBeenCalledWith("/auth");
+    expect(goto).toHaveBeenCalledWith("/auth", { replaceState: true });
     // The rejected session raises the shared flag that stops every client
     // from connecting until the login page takes over.
     expect(routeState.public).toBe(true);

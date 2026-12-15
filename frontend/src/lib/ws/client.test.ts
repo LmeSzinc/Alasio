@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { goto, invalidateAll } from "$app/navigation";
 import { FakeWebSocket } from "$lib/test-utils/fake-websocket";
+import { sessionNotice } from "$lib/session-notice.svelte";
 import { WebsocketManager } from "./client.svelte";
 import { routeState } from "./route-state.svelte";
 
@@ -855,7 +856,8 @@ describe("TestReconnect", () => {
 
     FakeWebSocket.last!.serverClose(4001);
     await vi.advanceTimersByTimeAsync(0);
-    expect(goto).toHaveBeenCalledWith("/auth");
+    expect(goto).toHaveBeenCalledWith("/auth", { replaceState: true });
+    expect(sessionNotice.value).toEqual({ kind: "expired", error: null });
     expect(client.topics).toEqual({});
     expect(client.topicReady).toEqual({});
   });
@@ -872,8 +874,9 @@ describe("TestReconnect", () => {
     FakeWebSocket.last!.serverClose(4001, "alasio:auth-failed");
     await vi.advanceTimersByTimeAsync(0);
 
-    expect(goto).toHaveBeenCalledWith("/auth");
+    expect(goto).toHaveBeenCalledWith("/auth", { replaceState: true });
     expect(routeState.public).toBe(true);
+    expect(sessionNotice.value).toEqual({ kind: "expired", error: null });
     expect(client.topics).toEqual({});
     // The backend already said why: nothing was asked over HTTP.
     expect(vi.mocked(globalThis.fetch)).not.toHaveBeenCalled();
@@ -892,7 +895,7 @@ describe("TestReconnect", () => {
     await vi.advanceTimersByTimeAsync(0);
 
     expect(vi.mocked(globalThis.fetch)).toHaveBeenCalled();
-    expect(goto).toHaveBeenCalledWith("/auth");
+    expect(goto).toHaveBeenCalledWith("/auth", { replaceState: true });
   });
 
   it("keeps the page and reconnects when the session is still valid (probe 200)", async () => {
@@ -999,7 +1002,7 @@ describe("TestReconnect", () => {
     FakeWebSocket.last!.serverClose(4001);
     await vi.advanceTimersByTimeAsync(0);
 
-    expect(goto).toHaveBeenCalledWith("/auth");
+    expect(goto).toHaveBeenCalledWith("/auth", { replaceState: true });
     // The session is rejected: the client refuses to connect until the
     // login page has taken over.
     expect(routeState.public).toBe(true);
@@ -1194,6 +1197,7 @@ beforeEach(() => {
   );
   FakeWebSocket.reset();
   vi.clearAllMocks();
+  sessionNotice.value = null;
   // Most tests drive the connection machinery directly; default to a
   // private (non-public) route, tests for the public-route guard
   // override it.

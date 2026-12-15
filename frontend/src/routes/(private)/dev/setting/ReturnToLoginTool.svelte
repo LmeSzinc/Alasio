@@ -7,6 +7,7 @@
   import type { ArgData } from "$lib/components/arg/utils.svelte";
   import { Button } from "$lib/components/ui/button";
   import { t } from "$lib/i18n";
+  import { noticeLoggedOut } from "$lib/session-notice.svelte";
   import { errorText } from "$public/auth/translate";
 
   // Display this tool as an arg row
@@ -33,10 +34,13 @@
       // 204: the backend cleared the login cookie, so the login page is the
       // only page this browser may still open
       if (response.is(204)) {
+        // the login page tells the user why they are there: record the
+        // explicit logout before navigating
+        noticeLoggedOut();
         // the logout already happened: a navigation that fails (a superseded
         // one) is only logged, a reload still reaches the login page
         try {
-          await goto("/auth");
+          await goto("/auth", { replaceState: true });
         } catch (err) {
           console.error("Navigation to the login page failed:", err);
         }

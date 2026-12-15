@@ -7,8 +7,13 @@
   import { Input } from "$lib/components/ui/input/index.js";
   import { Label } from "$lib/components/ui/label/index.js";
   import { t } from "$lib/i18n";
+  import { clearSessionNotice, sessionNotice } from "$lib/session-notice.svelte";
   import { isElectron } from "$lib/use/useElectronEnv.svelte";
   import { errorText } from "./translate";
+
+  // Why the user was sent back to the login page (logout or an expired
+  // session), shown above the password field until the next successful login.
+  const notice = $derived(sessionNotice.value);
 
   let showTip = $state(false);
   let error = $state<jwtError | null>(null);
@@ -43,8 +48,10 @@
       // a resubmitted form would mint a second token while the navigation is
       // still in flight
       if (response.is(200) || response.is(204)) {
+        // the old session notice is moot once a new session is established
+        clearSessionNotice();
         try {
-          await goto("/");
+          await goto("/", { replaceState: true });
         } catch (err) {
           // A failed or superseded navigation leaves the form usable again: the
           // cookie is already set, so a retry logs in at once instead of
@@ -81,6 +88,15 @@
     <form id="login-form" onsubmit={handleSubmit}>
       <div class="flex flex-col">
         <div class="grid gap-2">
+          {#if notice?.kind === "logged-out"}
+            <Help>{t.Auth.NoticeLoggedOut()}</Help>
+          {:else if notice?.kind === "expired"}
+            {#if notice.error}
+              <Help variant="error">{errorText(notice.error)}</Help>
+            {:else}
+              <Help>{t.Auth.NoticeExpired()}</Help>
+            {/if}
+          {/if}
           <div class="flex items-center">
             <Label for="password" class="text-sm">{t.Auth.Password()}</Label>
             <Button

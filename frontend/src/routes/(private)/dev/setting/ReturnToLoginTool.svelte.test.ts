@@ -11,6 +11,7 @@ import { mount, unmount } from "svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { goto } from "$app/navigation";
 import { t } from "$lib/i18n";
+import { sessionNotice } from "$lib/session-notice.svelte";
 import { flushEffects } from "$lib/test-utils/flush-effects";
 import { toast } from "svelte-sonner";
 import Tool from "./ReturnToLoginTool.svelte";
@@ -42,6 +43,7 @@ let button: HTMLButtonElement;
 
 beforeEach(() => {
   vi.clearAllMocks();
+  sessionNotice.value = null;
   target = document.createElement("div");
   document.body.appendChild(target);
   mounted = mount(Tool, { target });
@@ -64,9 +66,11 @@ describe("TestReturnToLogin", () => {
 
     button.click();
 
-    await vi.waitFor(() => expect(goto).toHaveBeenCalledWith("/auth"));
+    await vi.waitFor(() => expect(goto).toHaveBeenCalledWith("/auth", { replaceState: true }));
     expect(mocks.logout).toHaveBeenCalledTimes(1);
     expect(toast.error).not.toHaveBeenCalled();
+    // the login page shows the reason the user is there
+    expect(sessionNotice.value).toEqual({ kind: "logged-out", error: null });
   });
 
   it("stays on the page when the session was not ended", async () => {
@@ -78,6 +82,7 @@ describe("TestReturnToLogin", () => {
     // the cookie is still there: the login page would be skipped by the next
     // private page load, so there is nothing to gain by navigating
     expect(goto).not.toHaveBeenCalled();
+    expect(sessionNotice.value).toBeNull();
   });
 
   it("reports a network failure and stays", async () => {

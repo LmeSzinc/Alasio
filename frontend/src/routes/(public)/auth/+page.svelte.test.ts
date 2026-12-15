@@ -20,6 +20,7 @@ import { mount, unmount } from "svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { goto } from "$app/navigation";
 import { t } from "$lib/i18n";
+import { sessionNotice } from "$lib/session-notice.svelte";
 import Page from "./+page.svelte";
 
 // Hoisted: the component module is imported before this file's body runs, and
@@ -83,6 +84,7 @@ function pressEnter() {
 beforeEach(() => {
   vi.clearAllMocks();
   electron.isElectron.value = false;
+  sessionNotice.value = null;
   render();
 });
 
@@ -114,6 +116,33 @@ describe("TestLoginSubmission", () => {
 
   it("does not show the electron hint in a remote browser", () => {
     expect(target.textContent).not.toContain(t.Auth.ElectronHint());
+  });
+
+  it("tells the user who just logged out why they are here", () => {
+    sessionNotice.value = { kind: "logged-out", error: null };
+    unmount(mounted!);
+    target.remove();
+    render();
+
+    expect(target.textContent).toContain(t.Auth.NoticeLoggedOut());
+  });
+
+  it("tells the user an expired session brought them back", () => {
+    sessionNotice.value = { kind: "expired", error: null };
+    unmount(mounted!);
+    target.remove();
+    render();
+
+    expect(target.textContent).toContain(t.Auth.NoticeExpired());
+  });
+
+  it("shows the backend reason when the session was refused", () => {
+    sessionNotice.value = { kind: "expired", error: { err: "DEPLOY_PASSWORD_NOT_SET" } };
+    unmount(mounted!);
+    target.remove();
+    render();
+
+    expect(target.textContent).toContain(t.Auth.ErrDeployPasswordNotSet());
   });
 
   it("sends one request per press", async () => {
@@ -154,12 +183,22 @@ describe("TestLoginSubmission", () => {
 
     pressButton();
 
-    await vi.waitFor(() => expect(goto).toHaveBeenCalledWith("/"));
+    await vi.waitFor(() => expect(goto).toHaveBeenCalledWith("/", { replaceState: true }));
     // a resubmission would mint a second token while the navigation is in
     // flight, so the form stays busy
     pressButton();
     expect(mocks.login).toHaveBeenCalledTimes(1);
     expect(button.disabled).toBe(true);
+  });
+
+  it("clears the session notice after a successful login", async () => {
+    sessionNotice.value = { kind: "logged-out", error: null };
+    mocks.login.mockResolvedValue(response(200));
+
+    pressButton();
+
+    await vi.waitFor(() => expect(goto).toHaveBeenCalledWith("/", { replaceState: true }));
+    expect(sessionNotice.value).toBeNull();
   });
 
   it("frees the form again when the navigation fails", async () => {

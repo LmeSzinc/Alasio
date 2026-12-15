@@ -5,6 +5,7 @@ import type { RequestEvent, ResponseEvent } from "./event";
 import { RenewalCoordinator } from "./renewal.svelte";
 import { routeState } from "./route-state.svelte";
 import { type RpcCallbacks, type RpcOptions, createRpc } from "./rpc.svelte";
+import { noticeExpired } from "$lib/session-notice.svelte";
 
 /**
  * Configuration options for the WebsocketManager.
@@ -654,6 +655,8 @@ export class WebsocketManager {
   #endSession() {
     const navigate = !routeState.public;
     routeState.public = true;
+    // the login page tells the user why the session ended
+    noticeExpired();
     this.#clearProbeRetry();
     this.connectionState = "closed";
     // A session that can never come back must not burn the retry budget
@@ -674,7 +677,7 @@ export class WebsocketManager {
     // failures of a session that is already over is noise.
     this.#rpcCallbacks.clear();
     this.#cancelScrollFlush();
-    if (navigate) goto("/auth");
+    if (navigate) goto("/auth", { replaceState: true });
   }
 
   /**
