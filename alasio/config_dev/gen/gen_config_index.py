@@ -183,17 +183,14 @@ class GenConfigIndex(CrossNavGenerator):
             list[str]: indicates to read {nav}_i18n.json
         """
         i18n = {}
-        for keys, arg in deep_iter(config.config_data, depth=3):
-            nav, card, group = keys
-            # skip hidden
-            if group.startswith('_'):
-                continue
+
+        def add_group(arg, path):
             group_name = arg.get('i18ngroup', '')
             if not group_name:
                 group_name = arg.get('group', '')
             if not group_name:
                 # this shouldn't happen, because dict is build at above
-                raise DefinitionError(f'Missing "group" in {nav}.{card}', file=config.config_file)
+                raise DefinitionError(f'Missing "group" in {path}', file=config.config_file)
             try:
                 group = self.groups_data[group_name]
             except KeyError:
@@ -206,6 +203,21 @@ class GenConfigIndex(CrossNavGenerator):
                 file = group.parser.i18n_file.subpath(self.path_config)
             read = to_posix(file)
             i18n[read] = None
+
+        for card_name, card_data in config.config_data.items():
+            # card-level _info lives at depth 2 (wrapped in NoIndent)
+            info = card_data.get('_info')
+            if info is not None:
+                add_group(info, f'{card_name}._info')
+
+            for group_key, group_data in card_data.items():
+                if group_key.startswith('_'):
+                    continue
+                for arg_name, arg in group_data.items():
+                    # include group-level _info (e.g. dashboard items) as well as normal args
+                    if arg_name != '_info' and arg_name.startswith('_'):
+                        continue
+                    add_group(arg, f'{card_name}.{group_key}.{arg_name}')
 
         # sort i18n to load, for consistent behaviour
         # alasio first, then mod's

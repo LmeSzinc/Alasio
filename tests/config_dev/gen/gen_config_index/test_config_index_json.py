@@ -82,7 +82,8 @@ class TestConfigIndexData:
   "gems": {
     "file": "gems/gems_config.json",
     "i18n": [
-      "gems/gems_i18n.json"
+      "gems/gems_i18n.json",
+      "main/main_i18n.json"
     ],
     "config": {
       "task": ["GemsFarming"],
@@ -96,10 +97,95 @@ class TestConfigIndexData:
         gen = make_cross(fs, NAVS, TASKS, GenConfigIndex)
         assert gen.config_index_data == {}
 
-    def test_variant_reads_the_i18n_of_its_own_nav(self, fs):
-        """An arg overridden by the variant is translated in the nav of the variant."""
+    def test_variant_inherits_ancestor_card_info_i18n(self, fs):
+        """A variant without override_i18n inherits card._info from its ancestor nav."""
         gen = build(fs)
+        assert gen.config_index_data['gems']['i18n'] == [
+            'gems/gems_i18n.json',
+            'main/main_i18n.json',
+        ]
+
+    def test_variant_with_override_i18n_reads_its_own_nav_only(self, fs):
+        """A variant that sets override_i18n and overrides its args only loads its own nav's i18n."""
+        gen = make_cross(fs, {
+            'main': NAVS['main'],
+            'gems': """\
+GemsCampaign:
+  parent: Campaign
+  override_i18n: true
+  args:
+    Name:
+      value: gems
+      option: [gems, event]
+""",
+        }, TASKS, GenConfigIndex)
+        for nav in gen.dict_nav_config.values():
+            gen._generate_nav_config_json(nav)
         assert gen.config_index_data['gems']['i18n'] == ['gems/gems_i18n.json']
+
+    def test_card_info_only_group_loads_its_own_i18n(self, fs):
+        """
+        A nav whose card only has an empty info group plus groups from another nav
+        (e.g. `displays: [[{ info: Circle }, Scheduler]]`) must still load its own
+        {nav}_i18n.json so the card title does not fall back to UnknownGroupName.
+        """
+        gen = make_cross(fs, {
+            'main': """\
+SharedScheduler:
+  args:
+    Enable: true
+""",
+            'reward': """\
+Circle:
+""",
+        }, {
+            'reward': """\
+Circle:
+  groups:
+    SharedScheduler:
+  displays:
+    - [{ info: Circle }, SharedScheduler]
+""",
+        }, GenConfigIndex)
+        for nav in gen.dict_nav_config.values():
+            gen._generate_nav_config_json(nav)
+        assert gen.config_index_data['reward']['i18n'] == [
+            'main/main_i18n.json',
+            'reward/reward_i18n.json',
+        ]
+
+    def test_dashboard_group_info_loads_its_own_i18n(self, fs):
+        """
+        A dashboard nav whose args are all inherited via i18ngroup from another nav
+        must still load dashboard/dashboard_i18n.json for each item's group._info.
+        """
+        gen = make_cross(fs, {
+            'base': """\
+DashboardBase:
+  args:
+    Time: 2020-01-01 00:00:00
+DashboardAmount:
+  parent: DashboardBase
+  args:
+    Value: 0
+""",
+            'dashboard': """\
+Credit:
+  parent: DashboardAmount
+""",
+        }, {
+            'dashboard': """\
+Dashboard:
+  groups:
+    Credit:
+""",
+        }, GenConfigIndex)
+        for nav in gen.dict_nav_config.values():
+            gen._generate_nav_config_json(nav)
+        assert gen.config_index_data['dashboard']['i18n'] == [
+            'base/base_i18n.json',
+            'dashboard/dashboard_i18n.json',
+        ]
 
     def test_inherited_arg_reads_the_ancestor_i18n(self, fs):
         """An arg taken from an ancestor is translated in the nav of the ancestor."""
