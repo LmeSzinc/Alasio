@@ -401,6 +401,33 @@ class AlasioConfigBaseAccess(AlasioConfigGenerated):
             # pass copies a complete table, see WorkerSweep.request()
             self._sweep.request(self._dict_row)
 
+    def _resolve_group_ref(self, task, group):
+        """
+        Resolve the group reference of a task, including the global_bind fallback
+
+        Args:
+            task (str):
+            group (str):
+
+        Returns:
+            ModelGroupRef | NODEFAULT:
+        """
+        index = self.mod.task_index_data()
+        task_ref = index.get(task, None)
+        if task_ref is None:
+            logger.warning(f'cross_get failed, no such task: "{task}"')
+            return NODEFAULT
+        group_ref = task_ref.group.get(group, None)
+        if group_ref is None:
+            # check global_bind
+            global_bind = index.get('_global_bind', None)
+            if global_bind is not None:
+                group_ref = global_bind.group.get(group, None)
+        if group_ref is None:
+            logger.warning(f'cross_get failed, no such group: "{task}.{group}"')
+            return NODEFAULT
+        return group_ref
+
     def _cross_get_group(self, task, group):
         """
         Get config group from other task
@@ -415,20 +442,19 @@ class AlasioConfigBaseAccess(AlasioConfigGenerated):
         with self._lock:
             # Resolve the group reference first: global_bind and cross-task refs
             # read and write the row of the task that owns the group.
-            index = self.mod.task_index_data()
-            task_ref = index.get(task, None)
-            if task_ref is None:
-                logger.warning(f'cross_get failed, no such task: "{task}"')
+            group_ref = self._resolve_group_ref(task, group)
+            if group_ref is NODEFAULT:
                 return NODEFAULT
-            group_ref = task_ref.group.get(group, None)
-            if group_ref is None:
-                # check global_bind
-                global_bind = index.get('_global_bind', None)
-                if global_bind is not None:
-                    group_ref = global_bind.group.get(group, None)
-            if group_ref is None:
-                logger.warning(f'cross_get failed, no such group: "{task}.{group}"')
-                return NODEFAULT
+
+            if task != group_ref.task:
+                # A row under the requesting task is a leftover of the old
+                # cross_set key bug; the owner row is authoritative.
+                stale = self._dict_row.get((task, group), None)
+                if stale is not None and stale != self._dict_row.get((group_ref.task, group), b'\x80'):
+                    logger.warning(
+                        f'DataInconsistent: group "{task}.{group}" refers to "{group_ref.task}.{group}", '
+                        f'using the owner row and ignoring stale row "{task}.{group}"'
+                    )
 
             key = (group_ref.task, group)
             obj = self._dict_group.get(key, None)
@@ -546,6 +572,10 @@ class AlasioConfigBaseAccess(AlasioConfigGenerated):
             arg (str):
             value:
         """
+        group_ref = self._resolve_group_ref(task, group)
+        if group_ref is NODEFAULT:
+            logger.warning(f'cross_set failed, no such group: "{task}.{group}"')
+            return
         obj = self._cross_get_group(task, group)
         if obj is NODEFAULT:
             logger.warning(f'cross_set failed, no such group: "{task}.{group}"')
@@ -567,7 +597,8 @@ class AlasioConfigBaseAccess(AlasioConfigGenerated):
         except TypeError:
             logger.warning(f'cross_set failed, group "{task}.{group}" does not have arg: "{arg}"')
             return
-        return self.register_modify(task, group, arg, value)
+        # Save under the task that owns the group row
+        return self.register_modify(group_ref.task, group, arg, value)
 
     def _getattr(self, item):
         """

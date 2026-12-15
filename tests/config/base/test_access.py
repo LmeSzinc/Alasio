@@ -354,6 +354,69 @@ class TestConfigEdgeCases:
         assert capture.concat() == ''
         assert ('Device', 'Emulator') in config._dict_group
 
+    def test_cross_get_cross_task_group_warns_on_stale_row(self, config_cls):
+        """A conflicting non-owner row is ignored with a warning in favor of the owner row"""
+        owner = config_cls(self.TEST_CONFIG_NAME, task='OpsiGeneral')
+        owner.OpsiGeneral.OilLimit = 1234
+
+        # Simulate a row left under the referencing task by the old cross_set bug
+        AlasioConfigTable(self.TEST_CONFIG_NAME).upsert_row(
+            [ConfigRow(task='OpsiExplore', group='OpsiGeneral', value=msgpack_encode({'OilLimit': 999}))],
+            conflicts=('task', 'group'), updates='value')
+
+        config = config_cls(self.TEST_CONFIG_NAME, task='OpsiExplore')
+        with logger.mock_capture_writer() as capture:
+            result = config.cross_get('OpsiExplore', 'OpsiGeneral', 'OilLimit')
+
+        assert result == 1234
+        assert capture.concat() == (
+            'WARNING | DataInconsistent: group "OpsiExplore.OpsiGeneral" refers to "OpsiGeneral.OpsiGeneral", '
+            'using the owner row and ignoring stale row "OpsiExplore.OpsiGeneral"\n'
+        )
+
+    def test_cross_get_cross_task_group_ignores_identical_stale_row(self, config_cls):
+        """An identical non-owner row is harmless and does not log a warning"""
+        owner = config_cls(self.TEST_CONFIG_NAME, task='OpsiGeneral')
+        owner.OpsiGeneral.OilLimit = 1234
+        AlasioConfigTable(self.TEST_CONFIG_NAME).upsert_row(
+            [ConfigRow(task='OpsiExplore', group='OpsiGeneral', value=msgpack_encode({'OilLimit': 1234}))],
+            conflicts=('task', 'group'), updates='value')
+
+        config = config_cls(self.TEST_CONFIG_NAME, task='OpsiExplore')
+        with logger.mock_capture_writer() as capture:
+            result = config.cross_get('OpsiExplore', 'OpsiGeneral', 'OilLimit')
+
+        assert result == 1234
+        assert capture.concat() == ''
+
+    def test_cross_set_cross_task_group_saves_owner_row(self, config_cls):
+        """cross_set of a cross-task group records and saves the owner task row"""
+        config = config_cls(self.TEST_CONFIG_NAME, task='OpsiExplore')
+        config.auto_save = False
+        config.cross_set('OpsiExplore', 'OpsiGeneral', 'OilLimit', 2000)
+
+        assert list(config._modified) == [('OpsiGeneral', 'OpsiGeneral', 'OilLimit')]
+        assert config._modified[('OpsiGeneral', 'OpsiGeneral', 'OilLimit')].value == 2000
+
+        config.save()
+        fresh = config_cls(self.TEST_CONFIG_NAME, task='OpsiGeneral')
+        assert fresh.OpsiGeneral.OilLimit == 2000
+        assert ('OpsiExplore', 'OpsiGeneral') not in fresh._dict_row
+
+    def test_cross_set_global_bind_group_saves_owner_row(self, config_cls):
+        """cross_set of a global_bind group records and saves the owner task row"""
+        config = config_cls(self.TEST_CONFIG_NAME, task='Main')
+        config.auto_save = False
+        config.cross_set('Main', 'Emulator', 'Serial', '127.0.0.1:5555')
+
+        assert list(config._modified) == [('Device', 'Emulator', 'Serial')]
+        assert config._modified[('Device', 'Emulator', 'Serial')].value == '127.0.0.1:5555'
+
+        config.save()
+        fresh = config_cls(self.TEST_CONFIG_NAME, task='Device')
+        assert fresh.Emulator.Serial == '127.0.0.1:5555'
+        assert ('Main', 'Emulator') not in fresh._dict_row
+
     def test_cross_set_non_existent_group(self, config):
         """Test cross_set with non-existent group does not crash"""
         config.cross_set('NonExistentTask', 'Scheduler', 'Enable', True)
