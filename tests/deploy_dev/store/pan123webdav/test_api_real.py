@@ -13,8 +13,11 @@ environment. The base URL falls back to the production WebDAV endpoint of
 
     ALAS2026_123PAN_BASE_URL  https://webdav.123pan.cn/webdav
 
-The public direct-link root used by the CDN API tests falls back to the
-account of the production endpoint and is overridable:
+The public direct-link root used by the CDN API tests is optional. It is a test
+setting only: the runtime configuration of a remote sets the direct link
+through the DirectBaseUrl field of the configuration file, not through an
+environment variable. When it is unset, only the CDN tests are skipped and the
+rest of the module runs normally:
 
     ALAS2026_123PAN_DIRECT_BASE_URL  https://vip.123pan.cn/{uid}/pack
 

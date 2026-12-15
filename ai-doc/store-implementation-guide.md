@@ -353,7 +353,8 @@ store 层把 API 聚合为 `ObjectStore`，并绑定 workspace 前缀。
   `ConfigError` 并指出变量名；用户名含 `:` 拒绝。`create()` 将 `BaseUrl`、
   `DirectBaseUrl`（空串转为 `None`）、`ReadbackMaxBytes`、`TimeoutSeconds`、
   `Concurrency` 与 workspace 前缀传给 `Pan123WebDavStore`，store 构造的 `ValueError`
-  转为 `ConfigError`。
+  转为 `ConfigError`。`DirectBaseUrl` / `ReadbackMaxBytes` 是配置文件字段（不是环境变量）；
+  `DirectBaseUrl` 可选，`''` 时禁用 CDN 回读，全部对象只走 WebDAV 302 digest（发布仍正常，只是更慢）。
 - 业务测试通过 `create_store(..., client=fake.client())` 注入内存 client，不访问网络；
   123pan 的配置级测试走 `UploadRun(config, client=fake_pan123.client())` + 环境变量，
   单元测试也可直接构造 `Pan123WebDavStore(..., client=fake.client())` 或用
@@ -385,7 +386,9 @@ store 层把 API 聚合为 `ObjectStore`，并绑定 workspace 前缀。
     `ALAS2026_COS_BUCKET` / `ALAS2026_COS_REGION` / `ALAS2026_COS_ENDPOINT`（可选覆盖）；
   - 123pan：`ALAS2026_123PAN_USERNAME` / `ALAS2026_123PAN_PASSWORD`（必需），
     `ALAS2026_123PAN_BASE_URL`（可选，默认 `https://webdav.123pan.cn/webdav`），
-    `ALAS2026_123PAN_DIRECT_BASE_URL`（必填，形如 `https://vip.123pan.cn/{uid}/pack`）。
+    `ALAS2026_123PAN_DIRECT_BASE_URL`（可选，形如 `https://vip.123pan.cn/{uid}/pack`；
+    仅用于真实测试的 CDN 用例，未设置时只跳过 CDN 用例，其余真实测试照常运行；
+    运行时产品配置的直链基址来自配置文件字段 `WebDavRemote.DirectBaseUrl`，不是环境变量）。
   - 凭据只在 `os.environ` 中读取；测试输出与异常中不得出现凭据值。若进程没继承环境变量，
     用外部脚本从系统注册表加载到子进程环境，**不要打印值**。
 - 隔离：每个测试在 `tests/` 下用「测试名 + 随机 hex」创建唯一前缀 / 集合；结束时只清理

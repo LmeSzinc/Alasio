@@ -2148,6 +2148,27 @@ class TestWebDavUpload:
             list(workspace.files) + [BARRIER_KEY, MANIFEST_KEY])
 
     @pytest.mark.trio
+    async def test_a_config_without_direct_base_url_still_publishes(
+            self, workspace, fake_pan123, webdav_credentials, run_dir):
+        """DirectBaseUrl is optional: without it every proof uses the WebDAV digest."""
+        remote = WebDavRemote(
+            BaseUrl=fake_pan123.base_url, EnvPrefix=WEBDAV_ENV_PREFIX)
+        assert remote.DirectBaseUrl == ''
+        config = write_config(run_dir, make_model({'pan123': remote}))
+        client = fake_pan123.client()
+        [first] = await UploadRun(config, client=client).run()
+        assert first.status == STATUS_OK
+        assert first.uploaded == len(workspace.files) + 2
+        before = len(fake_pan123.requests)
+        [second] = await UploadRun(config, client=client).run()
+        assert second.status == STATUS_OK
+        assert second.uploaded == 0
+        assert second.skipped == len(workspace.files) + 2
+        assert pan123_direct_keys(fake_pan123) == []
+        assert sorted(pan123_digest_keys(fake_pan123, before)) == sorted(
+            list(workspace.files) + [BARRIER_KEY, MANIFEST_KEY])
+
+    @pytest.mark.trio
     async def test_a_broken_direct_link_falls_back_to_the_digest(
             self, workspace, fake_pan123, webdav_credentials, run_dir):
         """A direct link answering 403 code 1023 still proves every key by 302."""

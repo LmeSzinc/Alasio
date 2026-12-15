@@ -231,7 +231,8 @@ class WebDavDriver(Driver):
     The Basic credential comes from USERNAME / PASSWORD under the EnvPrefix of
     the remote, or ALASIO_WEBDAV when it is empty. The public direct link of
     DirectBaseUrl, when configured, is a second channel of the skip proof;
-    '' keeps every proof on the WebDAV digest.
+    it is optional: '' keeps every proof on the WebDAV digest (the publication
+    still works, only slower).
     """
 
     name = 'webdav'

@@ -437,7 +437,8 @@ Publish:
     BaseUrl: https://nas.example/dav/pack
     # Direct-link base url of the public readback channel, no trailing slash
     # Example: 'https://vip.123pan.cn/{uid}/pack'
-    # '' disables CDN readback: every object is proven through the server digest
+    # Optional: '' disables CDN readback: every object is proven through the server digest
+    # The publication still works without it, just slower (no readback channel)
     # Must include the uid and the extra pack/ collection below BaseUrl
     # Must be http(s) and carry no query, fragment or credentials
     DirectBaseUrl: ''
