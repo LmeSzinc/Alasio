@@ -47,7 +47,7 @@
     <SunIcon class="h-4 w-4" strokeWidth={1.5} />
   </Popover.Trigger>
 
-  <Popover.Content class="w-48 p-1" align="end">
+  <Popover.Content class="z-70 w-48 p-1" align="end">
     {#each themeOptions as opt}
       {@const Icon = opt.icon}
       <Button
