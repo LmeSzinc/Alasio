@@ -234,7 +234,8 @@ API 层只做一件事：**一个方法对应服务商的一个 API / 一个 HTT
     `DigestUnavailable`（不能升级为下载）。
   - 没有原子替换（覆盖 MOVE 500、条件写被忽略），中断 PUT 会删掉目标键，所以 PUT 必须
     带重试，写后证明只能靠 `digest()`。
-  - `PROPFIND` 支持 Depth 0/1/infinity，但 `list()` 优先 Depth 1 逐集合遍历；集合 DELETE
+  - `PROPFIND` 支持 Depth 0/1/infinity，但 `list()` 优先 Depth 1 逐集合遍历，
+    同一层集合在 `propfind` / 全通道 limiter 约束下并发请求；集合 DELETE
     是递归的；`MKCOL` 已存在返回 201、缺父返回 409；集合 HEAD 也返回 200 且无
     Last-Modified，所以单对象状态用 PROPFIND Depth 0。
   - 服务层限速是**延迟**而不是 429：调用侧用 `Limiter` 按操作限速，超时需覆盖排队。
@@ -270,7 +271,8 @@ store 层把 API 聚合为 `ObjectStore`，并绑定 workspace 前缀。
   `_object_key(relative)` 校验并拼前缀；listing 结果转回相对 key，过滤前缀外 key 与目录占位符。
 - **`list()`**：
   - COS：`api.list(prefix)` 一页 1000 个，跟随 continuation token；
-  - 123pan：逐集合 `PROPFIND Depth 1`；缺失 workspace 先 `PROPFIND Depth 0` 确认 base 集合，
+  - 123pan：逐集合 `PROPFIND Depth 1`，同一层集合并发请求（受 `propfind` 与全通道
+    limiter 约束）；缺失 workspace 先 `PROPFIND Depth 0` 确认 base 集合，
     base 存在返回空 listing，base 也 404 → `BucketNotFound`；
   - `server_date` 取首个响应的 `Date`；无日期时退回本机时间仅作为短缺省。
 - **`verify()`**：

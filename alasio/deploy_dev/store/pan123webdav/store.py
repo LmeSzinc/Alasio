@@ -6,7 +6,8 @@ Pan123WebDavApi (api.py) and every direct-link read is one call of
 Pan123CdnApi (api_cdn.py). The store layer binds the APIs to a workspace prefix
 and composes the API operations into the verbs of ObjectStore:
 
-- list() walks the collections with PROPFIND Depth 1 and filters the entries
+- list() walks the collections with PROPFIND Depth 1, fetching the
+  collections of one level concurrently, and filters the entries
   to the workspace; a workspace that does not exist yet is an empty listing
   (the base collection is checked to tell it from an unreachable BaseUrl);
 - verify() proves the stored bytes of one object against a local MD5 with the
@@ -216,62 +217,107 @@ class Pan123WebDavStore(ObjectStore):
         Every object under the prefix of this store.
 
         The walk starts at the workspace collection and lists each collection
-        with PROPFIND Depth: 1. A Depth: infinity listing is avoided on
-        purpose: its truncation on a workspace of thousands of objects has not
-        been established, while one Depth: 1 per collection reports every entry.
-        A workspace collection that does not exist yet is the first
-        publication: the base collection is checked, and the listing is empty
-        when it exists.
+        with PROPFIND Depth: 1. The collections of one level are listed
+        concurrently, bounded by the propfind / channel limiters of the API, so
+        a workspace of many collections costs one round trip per level instead
+        of one per collection. A Depth: infinity listing is avoided on purpose:
+        its truncation on a workspace of thousands of objects has not been
+        established, while one Depth: 1 per collection reports every entry. A
+        workspace collection that does not exist yet is the first publication:
+        the base collection is checked, and the listing is empty when it exists.
 
         Returns:
             ObjectListing: The objects and the Date of the first answer
 
         Raises:
             BucketNotFound: If the base collection itself does not exist
+            ObjectNotFound: If a subcollection vanished during the walk
             Pan123WebDavError: If a collection fails to list or its answer does
                 not parse
         """
+        # local import: the base package is importable without the async stack
+        import trio
+
         objects = {}
-        server_date = None
-        pending = ['']
-        while pending:
-            folder = pending.pop()
-            describe = self._folder_describe(folder)
-            key = self._folder_key(folder)
-            try:
-                result = await self.api.propfind(key, 1, collection=True)
-            except Pan123WebDavError as e:
-                if e.status != 404:
-                    raise
-                if folder:
-                    raise ObjectNotFound(f'Object "{describe}" does not exist') from None
-                # the workspace collection has not been created yet: an empty
-                # workspace, unless the base collection itself is missing
-                base_result = await self._check_base_collection()
-                if server_date is None:
-                    server_date = base_result.server_date if base_result.server_date else time.time()
-                return ObjectListing(objects={}, server_date=server_date)
-            if server_date is None:
-                server_date = result.server_date if result.server_date else time.time()
-            self._mark_known_dir_tree(key)
-            root_decoded = self._decoded_collection_path(folder)
-            for entry in result.entries:
-                relative = relative_from_href(entry.href, root_decoded)
-                if relative is None:
-                    continue
-                item_key = f'{folder}/{relative}' if folder else relative
-                if entry.collection:
-                    pending.append(item_key)
-                    self._mark_known_dir_tree(self.prefix + item_key)
-                    continue
-                objects[item_key] = ObjectInfo(
-                    size=entry.size,
-                    last_modified=entry.last_modified,
-                )
-        return ObjectListing(
-            objects=objects,
-            server_date=server_date if server_date is not None else time.time(),
-        )
+        try:
+            root = await self.api.propfind(self._folder_key(''), 1, collection=True)
+        except Pan123WebDavError as e:
+            if e.status != 404:
+                raise
+            # the workspace collection has not been created yet: an empty
+            # workspace, unless the base collection itself is missing
+            base_result = await self._check_base_collection()
+            return ObjectListing(
+                objects={},
+                server_date=base_result.server_date if base_result.server_date else time.time(),
+            )
+        server_date = root.server_date if root.server_date else time.time()
+        pending = self._collect_entries('', root, objects)
+        # one worker per available propfind place; the limiters of the API hold
+        # the real bound when another request type is sharing the channel
+        workers = min(self.api.concurrency['propfind'], self.api.default_concurrency)
+        try:
+            while pending:
+                folders = pending
+                results = {}
+                work = list(folders)
+
+                async def fetch(folder):
+                    key = self._folder_key(folder)
+                    describe = self._folder_describe(folder)
+                    try:
+                        results[folder] = await self.api.propfind(key, 1, collection=True)
+                    except Pan123WebDavError as e:
+                        if e.status != 404:
+                            raise
+                        raise ObjectNotFound(
+                            f'Object "{describe}" does not exist') from None
+
+                async def worker():
+                    while work:
+                        await fetch(work.pop())
+
+                async with trio.open_nursery() as nursery:
+                    for _ in range(min(workers, len(work))):
+                        nursery.start_soon(worker)
+                pending = [
+                    child
+                    for folder in folders
+                    for child in self._collect_entries(folder, results[folder], objects)
+                ]
+        except BaseExceptionGroup as group:
+            raise _first_failure(group) from None
+        return ObjectListing(objects=objects, server_date=server_date)
+
+    def _collect_entries(self, folder, result, objects):
+        """
+        Record the files of one PROPFIND answer and collect its subcollections.
+
+        Args:
+            folder (str): Relative folder key, '' for the workspace root
+            result (DavPropfind): Parsed multistatus answer of the folder
+            objects (dict): Relative key -> ObjectInfo of the listing being built
+
+        Returns:
+            list[str]: Relative keys of the subcollections in the answer
+        """
+        self._mark_known_dir_tree(self._folder_key(folder))
+        root_decoded = self._decoded_collection_path(folder)
+        children = []
+        for entry in result.entries:
+            relative = relative_from_href(entry.href, root_decoded)
+            if relative is None:
+                continue
+            item_key = f'{folder}/{relative}' if folder else relative
+            if entry.collection:
+                children.append(item_key)
+                self._mark_known_dir_tree(self.prefix + item_key)
+                continue
+            objects[item_key] = ObjectInfo(
+                size=entry.size,
+                last_modified=entry.last_modified,
+            )
+        return children
 
     async def get(self, relative):
         """

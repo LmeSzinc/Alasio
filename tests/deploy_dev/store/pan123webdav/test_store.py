@@ -737,6 +737,74 @@ class TestList:
         ]
 
     @pytest.mark.trio
+    async def test_sibling_collections_are_listed_concurrently(
+            self, store, fake_webdav, monkeypatch):
+        """Collections of one level are requested together, not one by one."""
+        for name in ('a', 'b', 'c'):
+            fake_webdav.store_file(full(f'{name}/data.bin'), name.encode())
+        original = store.api.propfind
+        started = []
+        release = trio.Event()
+
+        async def gated_propfind(key, depth=0, collection=False):
+            if depth == 1 and key != PREFIX:
+                started.append(key)
+                await release.wait()
+            return await original(key, depth=depth, collection=collection)
+
+        monkeypatch.setattr(store.api, 'propfind', gated_propfind)
+        listing = []
+
+        async def run_list():
+            listing.append(await store.list())
+
+        async with trio.open_nursery() as nursery:
+            nursery.start_soon(run_list)
+            with trio.fail_after(5):
+                while len(started) < 3:
+                    await trio.sleep(0)
+            assert sorted(started) == sorted(full(name) for name in ('a', 'b', 'c'))
+            release.set()
+        assert sorted(listing[0].objects) == ['a/data.bin', 'b/data.bin', 'c/data.bin']
+
+    @pytest.mark.trio
+    async def test_a_failing_collection_raises_the_api_error(
+            self, store, fake_webdav, monkeypatch):
+        """A failed collection of the walk surfaces as the API error, not a group."""
+        fake_webdav.store_file(full('a/data.bin'), b'a')
+        fake_webdav.store_file(full('b/data.bin'), b'b')
+        original = store.api.propfind
+
+        async def failing_propfind(key, depth=0, collection=False):
+            if key == full('b'):
+                raise Pan123WebDavError(f'PROPFIND of "{key}" failed: 500', status=500)
+            return await original(key, depth=depth, collection=collection)
+
+        monkeypatch.setattr(store.api, 'propfind', failing_propfind)
+        with pytest.raises(Pan123WebDavError) as caught:
+            await store.list()
+        assert caught.value.status == 500
+        assert str(caught.value) == f'PROPFIND of "{full("b")}" failed: 500'
+
+    @pytest.mark.trio
+    async def test_a_vanished_subcollection_is_object_not_found(
+            self, store, fake_webdav, monkeypatch):
+        """A subcollection that disappears during the walk is ObjectNotFound."""
+        fake_webdav.store_file(full('a/data.bin'), b'a')
+        fake_webdav.store_file(full('b/data.bin'), b'b')
+        original = store.api.propfind
+
+        async def vanishing_propfind(key, depth=0, collection=False):
+            if key == full('b'):
+                raise Pan123WebDavError(f'PROPFIND of "{key}" failed: 404', status=404)
+            return await original(key, depth=depth, collection=collection)
+
+        monkeypatch.setattr(store.api, 'propfind', vanishing_propfind)
+        with pytest.raises(ObjectNotFound) as caught:
+            await store.list()
+        assert str(caught.value) == f'Object "{full("b")}" does not exist'
+
+    @pytest.mark.trio
     async def test_missing_workspace_lists_nothing(self, fake_webdav):
         """First publication: the workspace collection does not exist yet."""
         fake_webdav.now = lambda: 1700000000.0
