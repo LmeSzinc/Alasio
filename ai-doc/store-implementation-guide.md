@@ -281,7 +281,8 @@ store 层把 API 聚合为 `ObjectStore`，并绑定 workspace 前缀。
 - **`put()`**：
   - COS：校验 `size >= 0` 与 `MAX_PUT_SIZE`，委托 `api.put()`；
   - 123pan：`VERIFY_ATTEMPTS = 3` 循环：先 `_ensure_dirs()`（逐级 MKCOL，缓存
-    `_known_dirs`，首级 404/409 → `BucketNotFound`）→ `api.upload()` →
+    `_known_dirs`；每个集合一个 `trio.Lock`，并发 put 共享一次 MKCOL，避免
+    同一集合并发 MKCOL 触发 423 Locked；首级 404/409 → `BucketNotFound`）→ `api.upload()` →
     `_digest()` 与本地 MD5 比较 → 一致再 `_propfind_info()` 核对 size；不一致记原因并
     重新上传；耗尽后抛 `Pan123WebDavError` 并**保留对象**（下一轮靠摘要重新上传）。
 - **`get()`**：API 404 → `ObjectNotFound`；其它错误原样传播。

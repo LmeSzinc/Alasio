@@ -162,6 +162,10 @@ class Pan123WebDavStore(ObjectStore):
         # run of hundreds of PUTs must not spend one request per parent on
         # every object
         self._known_dirs = set()
+        # one lock per collection whose MKCOL may be in flight: concurrent put()
+        # calls of one run share a single MKCOL instead of racing on the same
+        # collection (two MKCOLs on one collection answer 423 Locked)
+        self._dir_locks = {}
 
     @property
     def base_url(self):
@@ -868,7 +872,11 @@ class Pan123WebDavStore(ObjectStore):
 
         MKCOL is issued top down, one segment at a time: 123pan answers 409 for
         a missing parent and a PUT only creates the last missing level, so the
-        chain cannot be left to the PUT.
+        chain cannot be left to the PUT. Concurrent callers share one MKCOL per
+        collection: the creator holds the lock of the collection and the others
+        re-check the known collections after they acquire it, so hundreds of
+        concurrent puts into a new workspace issue one MKCOL per collection
+        instead of racing on the same one.
 
         Args:
             relative (str): Relative key of the object about to be written
@@ -884,8 +892,32 @@ class Pan123WebDavStore(ObjectStore):
             current = f'{current}/{part}' if current else part
             if current in self._known_dirs:
                 continue
-            await self._mkcol(current, base_segment=index == 0)
-            self._known_dirs.add(current)
+            await self._create_dir(current, base_segment=index == 0)
+
+    async def _create_dir(self, key, base_segment=False):
+        """
+        Create one collection once among concurrent callers.
+
+        Args:
+            key (str): Full key of the collection, without a trailing slash
+            base_segment (bool): The collection is the first segment below the
+                base URL. Defaults to False
+
+        Raises:
+            BucketNotFound: If the base collection cannot be created
+            Pan123WebDavError: If MKCOL fails
+        """
+        # local import: the base package is importable without the async stack
+        import trio
+
+        lock = self._dir_locks.get(key)
+        if lock is None:
+            lock = self._dir_locks[key] = trio.Lock()
+        async with lock:
+            if key in self._known_dirs:
+                return
+            await self._mkcol(key, base_segment=base_segment)
+            self._known_dirs.add(key)
 
     async def _mkcol(self, key, base_segment=False):
         """

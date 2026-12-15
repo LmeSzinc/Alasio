@@ -21,6 +21,7 @@ import time
 import httpcore2  # noqa: F401
 import pytest
 import trio
+import trio.testing
 
 from alasio.deploy.httpclient.client_async import AsyncHttpClient
 from alasio.deploy_dev.store import BucketNotFound, Capabilities, ObjectInfo, ObjectNotFound, VerifyRequest
@@ -1127,6 +1128,56 @@ class TestConcurrency:
         assert sorted((await store.list()).objects) == sorted(
             'v1/c%d.bin' % index for index in range(8))
         assert len(fake_webdav.files) == 8
+
+    @pytest.mark.trio
+    async def test_concurrent_puts_create_each_collection_once(
+            self, fs, store, fake_webdav, monkeypatch):
+        """Concurrent puts share one MKCOL per collection instead of racing.
+
+        123pan answers 423 Locked when two MKCOLs hit the same collection; the
+        store serializes the creation of each collection and the waiters skip
+        the MKCOL once the first one created it.
+        """
+        original = store.api.mkcol
+        first_started = trio.Event()
+        release = trio.Event()
+        called = []
+
+        async def gated_mkcol(key):
+            called.append(key)
+            first_started.set()
+            await release.wait()
+            return await original(key)
+
+        monkeypatch.setattr(store.api, 'mkcol', gated_mkcol)
+        contents = {}
+        for index in range(8):
+            data = b'concurrent %d' % index
+            path = '/shared-%d.bin' % index
+            fs.create_file(path, contents=data)
+            contents[index] = (path, data)
+
+        async def upload(index):
+            path, data = contents[index]
+            await store.put(
+                'v1/shared/c%d.bin' % index, path, len(data), hashlib.md5(data).hexdigest())
+
+        async with trio.open_nursery() as nursery:
+            for index in range(8):
+                nursery.start_soon(upload, index)
+            await first_started.wait()
+            await trio.testing.wait_all_tasks_blocked()
+            # one MKCOL holds the collection lock; the other puts wait on it
+            assert called == [PREFIX]
+            release.set()
+        assert sorted(fake_webdav.files) == sorted(
+            full('v1/shared/c%d.bin' % index) for index in range(8))
+        mkcols = [request[1] for request in fake_webdav.requests if request[0] == 'MKCOL']
+        assert mkcols == [
+            f'{BASE_PATH}/{PREFIX}/',
+            f'{BASE_PATH}/{PREFIX}/v1/',
+            f'{BASE_PATH}/{PREFIX}/v1/shared/',
+        ]
 
 
 class TestCdnConfiguration:
