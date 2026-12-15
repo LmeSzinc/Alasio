@@ -17,12 +17,14 @@ The package has these modules:
   retryable statuses and responses of 123pan;
 - api.py: Pan123WebDavApi, one method per 123pan WebDAV operation (propfind,
   mkcol, upload, digest, get, delete);
+- api_cdn.py: Pan123CdnApi, the public direct-link download of one object;
 - store.py: Pan123WebDavStore, which binds the API to a workspace prefix and
   composes those operations into the ObjectStore interface, including the
   upload -> verify -> re-upload cycle of put().
 """
 
 from alasio.deploy_dev.store.pan123webdav.api import DigestUnavailable, Pan123WebDavApi, Pan123WebDavError
+from alasio.deploy_dev.store.pan123webdav.api_cdn import Pan123CdnApi, Pan123CdnError, Pan123CdnUnavailable
 from alasio.deploy_dev.store.pan123webdav.store import Pan123WebDavStore
 from alasio.deploy_dev.store.pan123webdav.utils import (
     decode_href, decode_md5_token, digest_from_headers, encode_key, normalize_decoded_path, normalize_etag,
@@ -32,6 +34,9 @@ from alasio.deploy_dev.store.pan123webdav.utils import (
 
 __all__ = [
     'DigestUnavailable',
+    'Pan123CdnApi',
+    'Pan123CdnError',
+    'Pan123CdnUnavailable',
     'Pan123WebDavApi',
     'Pan123WebDavError',
     'Pan123WebDavStore',

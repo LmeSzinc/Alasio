@@ -13,6 +13,11 @@ environment. The base URL falls back to the production WebDAV endpoint of
 
     ALAS2026_123PAN_BASE_URL  https://webdav.123pan.cn/webdav
 
+The public direct-link root used by the CDN API tests falls back to the
+account of the production endpoint and is overridable:
+
+    ALAS2026_123PAN_DIRECT_BASE_URL  https://vip.123pan.cn/1815343254/pack
+
 The module is marked `network` as well, so it runs on CI only, see
 tests/conftest.py. A local run with a credential is:
 
@@ -33,7 +38,11 @@ Fixed here:
   key answers 404 and a collection answers 405;
 - DELETE of a file answers 204, a missing key answers 404, a collection delete
   is recursive; a delete becomes visible to PROPFIND and the digest after a
-  moment.
+  moment;
+- the public direct link of the same account returns the MD5 of the uploaded
+  bytes without a credential or digest header; a missing key answers 403 with
+  code 1023, a zero-byte object answers 416 on the stable CDN host, and a body
+  over the readback bound fails before it is hashed.
 
 What is deliberately not tested here: the retry schedule and the body of a
 retried PUT (a real service cannot be made to fail on demand, the offline suite
@@ -64,7 +73,9 @@ import httpx2
 import pytest
 import trio
 
-from alasio.deploy_dev.store.pan123webdav import Pan123WebDavApi, Pan123WebDavError
+from alasio.deploy_dev.store.pan123webdav import (
+    Pan123CdnApi, Pan123CdnError, Pan123CdnUnavailable, Pan123WebDavApi, Pan123WebDavError
+)
 from alasio.testing.filesystem import fs  # noqa: F401
 
 ENV_PREFIX = 'ALAS2026_123PAN'
@@ -76,6 +87,8 @@ TESTS_ROOT = 'tests'
 USERNAME = os.environ.get(f'{ENV_PREFIX}_USERNAME', '')
 PASSWORD = os.environ.get(f'{ENV_PREFIX}_PASSWORD', '')
 BASE_URL = os.environ.get(f'{ENV_PREFIX}_BASE_URL', 'https://webdav.123pan.cn/webdav')
+DIRECT_BASE_URL = os.environ.get(
+    f'{ENV_PREFIX}_DIRECT_BASE_URL', 'https://vip.123pan.cn/1815343254/pack')
 
 CONFIGURED = bool(USERNAME and PASSWORD)
 
@@ -106,6 +119,22 @@ def make_api(**kwargs):
     arguments = dict(base_url=BASE_URL, username=USERNAME, password=PASSWORD)
     arguments.update(kwargs)
     return Pan123WebDavApi(**arguments)
+
+
+def make_cdn_api(**kwargs):
+    """
+    Build a direct-link API client of the configured account.
+
+    Args:
+        **kwargs: Overrides of the constructor arguments (base_url, client,
+            timeout)
+
+    Returns:
+        Pan123CdnApi: The direct-link API client
+    """
+    arguments = dict(base_url=DIRECT_BASE_URL)
+    arguments.update(kwargs)
+    return Pan123CdnApi(**arguments)
 
 
 def folder_of(request):
@@ -548,3 +577,123 @@ class TestPan123WebDavApiReal:
         finally:
             await api.aclose()
         assert caught.value.status == 404
+
+
+async def wait_until_direct(cdn_api, key, data, timeout=30.0):
+    """
+    Wait until the direct link serves the uploaded bytes.
+
+    A newly written key becomes readable through the direct link after a short
+    delay (measured 0.33-0.38 s), while the cache of a key that does not exist
+    yet answers 403 with code 1023. Poll until the MD5 matches or fail.
+
+    Args:
+        cdn_api (Pan123CdnApi): The direct-link API client
+        key (str): Key relative to the direct-link root
+        data (bytes): Expected content
+        timeout (float): Seconds to keep polling. Defaults to 30.0
+
+    Raises:
+        AssertionError: If the direct link never serves the bytes
+    """
+    expected = hashlib.md5(data).hexdigest()
+    max_bytes = max(len(data) + 1, 1)
+    deadline = time.time() + timeout
+    last = ''
+    while True:
+        try:
+            got = await cdn_api.md5(key, max_bytes)
+        except Pan123CdnError as e:
+            last = f'{type(e).__name__}: {e}'
+        else:
+            if got == expected:
+                return
+            last = f'unexpected digest {got}'
+        if time.time() >= deadline:
+            raise AssertionError(f'"{key}" is not readable through the direct link: {last}')
+        await trio.sleep(0.5)
+
+
+class TestPan123CdnApiReal:
+    """The public direct-link API against the real account."""
+
+    @pytest.mark.trio
+    async def test_md5_returns_the_uploaded_digest(self, probe, make_file):
+        """The direct link returns the MD5 of the bytes stored through WebDAV."""
+        data = b'direct link bytes' * 10
+        relative = 'v1/data.bin'
+        await upload(probe, make_file, relative, data)
+        cdn = make_cdn_api()
+        try:
+            await wait_until_direct(cdn, probe.key(relative), data)
+            digest = await cdn.md5(probe.key(relative), len(data))
+            assert digest == hashlib.md5(data).hexdigest()
+        finally:
+            await cdn.aclose()
+
+    @pytest.mark.trio
+    async def test_md5_empty_object_answers_416(self, probe, make_file):
+        """A zero-byte object is uploaded but the stable CDN answers 416 for it."""
+        relative = 'v1/empty.bin'
+        await upload(probe, make_file, relative, b'')
+        cdn = make_cdn_api()
+        try:
+            # a new key is invisible for a moment (403 code 1023); the stable
+            # CDN then answers 416 Requested Range Not Satisfiable for zero bytes
+            deadline = time.time() + 15.0
+            while True:
+                try:
+                    await cdn.md5(probe.key(relative), 1)
+                except Pan123CdnUnavailable as e:
+                    if time.time() >= deadline:
+                        raise AssertionError(
+                            f'the empty object stayed unavailable: {e}') from None
+                    await trio.sleep(0.5)
+                    continue
+                except Pan123CdnError as e:
+                    assert e.status == 416
+                    assert '416' in str(e)
+                    break
+                raise AssertionError('the direct link served the zero-byte object')
+        finally:
+            await cdn.aclose()
+
+    @pytest.mark.trio
+    async def test_md5_unicode_space_and_plus_key(self, probe, make_file):
+        """A key with space, '+' and non-ascii is hashed through the direct link."""
+        data = b'unicode direct link'
+        relative = 'v1/中文 目录/a+b.txt'
+        await upload(probe, make_file, relative, data)
+        cdn = make_cdn_api()
+        try:
+            await wait_until_direct(cdn, probe.key(relative), data)
+            assert await cdn.md5(probe.key(relative), len(data)) == hashlib.md5(data).hexdigest()
+        finally:
+            await cdn.aclose()
+
+    @pytest.mark.trio
+    async def test_missing_key_is_403_with_code_1023(self, probe):
+        """A missing key answers 403 code 1023, never a missing-object error."""
+        key = probe.key('v1/never-' + secrets.token_hex(4) + '.bin')
+        cdn = make_cdn_api()
+        try:
+            with pytest.raises(Pan123CdnUnavailable) as caught:
+                await cdn.md5(key, 1024)
+        finally:
+            await cdn.aclose()
+        assert caught.value.status == 403
+        assert caught.value.code == 1023
+
+    @pytest.mark.trio
+    async def test_md5_over_max_bytes_is_refused(self, probe, make_file):
+        """An object larger than max_bytes fails without hashing its body."""
+        data = b'x' * 4096
+        relative = 'v1/large.bin'
+        await upload(probe, make_file, relative, data)
+        cdn = make_cdn_api()
+        try:
+            await wait_until_direct(cdn, probe.key(relative), data)
+            with pytest.raises(Pan123CdnError, match='exceeds the readback limit'):
+                await cdn.md5(probe.key(relative), 1024)
+        finally:
+            await cdn.aclose()

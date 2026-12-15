@@ -1,5 +1,5 @@
 """
-The WebDAV HTTP client of 123pan: the shared AsyncHttpClient with the
+The HTTP clients of the 123pan APIs: the shared AsyncHttpClient with the
 protocol answers of the service.
 
 AsyncHttpClient owns the retry loop, the retry policy (retry_errors(),
@@ -16,6 +16,10 @@ every failed attempt. WebDavHttpClient only declares what a WebDAV answer of
 - the sustained-rate throttle of 123pan is not an answer: over the limit the
   server delays the request without a 429 or a Retry-After, so the retry loop
   never sees it (see the rate limit notes of the API methods in api.py).
+
+CdnHttpClient extends the same policy to the direct-link API: 403 is returned
+to the caller instead of raised, because its JSON body is the only way to tell
+an unavailable object (code 1023) from another refusal.
 """
 
 import httpx2
@@ -76,3 +80,30 @@ class WebDavHttpClient(AsyncHttpClient):
             if status not in RETRY_STATUSES:
                 raise
             raise RetryableStatusError(str(e), request=e.request, response=e.response) from None
+
+
+class CdnHttpClient(WebDavHttpClient):
+    """
+    The client of the direct-link API: the WebDAV policy with a 403 returned
+    to the caller.
+
+    The direct link answers a missing or unavailable object with 403 and a JSON
+    body carrying code 1023; the API has to read that body to tell it from
+    another 403. Every other status is classified as WebDavHttpClient does.
+    """
+
+    def _raise_for_status(self, response):
+        """
+        Return a 403 to the caller for its body; classify every other answer
+        with the WebDAV policy.
+
+        Args:
+            response (httpx2.Response): Response of one attempt
+
+        Raises:
+            httpx2.HTTPStatusError: If the response is a refused or failed
+                status other than 403
+        """
+        if response.status_code == 403:
+            return
+        super()._raise_for_status(response)

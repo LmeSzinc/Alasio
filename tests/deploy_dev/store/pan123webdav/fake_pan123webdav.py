@@ -28,6 +28,10 @@ What is faithful to the real 123pan WebDAV (measured against the service):
   MD5 of the stored bytes, even when the request carries Range; GET of a
   collection answers 405; a missing key answers 404;
 - the CDN URL serves the bytes without authentication and supports Range;
+- the public direct link of the account, `/{uid}/pack/{key}` on the direct
+  host, serves the stored bytes through a 302 to the stable CDN host without
+  authentication and without any digest header; a missing object answers 403
+  with code 1023; a zero-byte object answers 416 on the stable CDN host;
 - DELETE of a file answers 204 (404 for a missing key); DELETE of a collection
   is recursive; MOVE to an existing name and COPY answer 500; a delete is
   immediately visible here (the real service may still report a deleted key
@@ -151,6 +155,16 @@ class FakePan123WebDav:
         ghost_deleted_dirs (bool): True to leave a deleted collection visible in
             the listing of its parent, as 123pan does for a second or two
         now (Callable[[], float]): Clock of the service, frozen in tests
+        direct_unavailable (bool): True to answer every direct-link request
+            with 403 and code 1023
+        direct_unavailable_keys (set): Keys whose direct link answers 403 and
+            code 1023
+        direct_fail_keys (set): Keys whose direct-link request answers 500
+        direct_fail_next (int): Number of direct-link requests to answer with
+            direct_fail_next_status before serving normally
+        direct_fail_next_status (int): Status of those injected failures
+        direct_body_override (dict): Key -> bytes served by the public CDN
+            instead of the stored bytes, for a length or content mismatch
     """
 
     def __init__(
@@ -173,6 +187,11 @@ class FakePan123WebDav:
         self.base_url = 'http://fake-pan123.local' + self.base_path
         self.uid = uid
         self.cdn_origin = cdn_origin.rstrip('/')
+        self.direct_origin = 'http://vip.fake-pan123.local'
+        self.direct_base_path = f'/{self.uid}/pack'
+        self.direct_base_url = self.direct_origin + self.direct_base_path
+        self.public_cdn_host = f'{self.uid}.cdn.123clouddisk.com'
+        self.public_cdn_origin = f'https://{self.public_cdn_host}'
         self.files = {}
         self.dirs = {''}
         self.dir_mtimes = {'': 0}
@@ -184,6 +203,12 @@ class FakePan123WebDav:
         self.fail_put_keys = set()
         self.fail_delete_keys = set()
         self.direct_get = None
+        self.direct_unavailable = False
+        self.direct_unavailable_keys = set()
+        self.direct_fail_keys = set()
+        self.direct_fail_next = 0
+        self.direct_fail_next_status = 500
+        self.direct_body_override = {}
         self.digest_override = {}
         self.wrong_digest_checks = 0
         self.ghost_deleted_dirs = False
@@ -234,6 +259,27 @@ class FakePan123WebDav:
         )
         arguments.update(kwargs)
         return Pan123WebDavApi(**arguments)
+
+    def cdn_api(self, **kwargs):
+        """
+        A direct-link API client of the fake service.
+
+        Args:
+            **kwargs (dict): Overrides of the API arguments (base_url, timeout,
+                client, ...)
+
+        Returns:
+            Pan123CdnApi: The API over this fake service
+        """
+        from alasio.deploy.httpclient.client_async import AsyncHttpClient
+        from alasio.deploy_dev.store.pan123webdav import Pan123CdnApi
+
+        arguments = dict(
+            base_url=self.direct_base_url,
+            client=AsyncHttpClient(self.client()),
+        )
+        arguments.update(kwargs)
+        return Pan123CdnApi(**arguments)
 
     def store(self, prefix='', **kwargs):
         """
@@ -396,6 +442,14 @@ class FakePan123WebDav:
         # WebDAV credential; it is served before any authentication
         if path.startswith('/123-443/'):
             return self._cdn(request, path)
+        # the public direct link and its stable CDN address share the path and
+        # are told apart by the host; neither asks for the WebDAV credential
+        if path == self.direct_base_path or path.startswith(self.direct_base_path + '/'):
+            rel = path[len(self.direct_base_path):].strip('/')
+            host = request.headers.get('host', '').partition(':')[0]
+            if host == self.public_cdn_host:
+                return self._public_cdn(rel)
+            return self._direct_link(rel)
         if self.base_path and path != self.base_path and not path.startswith(self.base_path + '/'):
             return self._answer(404, b'')
 
@@ -809,6 +863,78 @@ class FakePan123WebDav:
             return self._answer(500, b'')
         self.files[dest_rel] = self.files.pop(rel)
         return self._answer(201, b'')
+
+    # ------------------------------------------------------------------
+    # the public direct link
+    # ------------------------------------------------------------------
+
+    def _direct_link(self, rel):
+        """
+        Answer a public direct-link request with 302 to the stable CDN host.
+
+        Args:
+            rel (str): Key relative to the base collection
+
+        Returns:
+            starlette.responses.Response: 302, or 403 with code 1023 for a
+                missing or unavailable object, or the injected failure
+        """
+        if not rel or rel not in self.files:
+            return self._direct_missing()
+        if self.direct_unavailable or rel in self.direct_unavailable_keys:
+            return self._direct_missing()
+        if self.direct_fail_next:
+            self.direct_fail_next -= 1
+            return self._answer(self.direct_fail_next_status, b'')
+        if rel in self.direct_fail_keys:
+            return self._answer(500, b'')
+        location = f'{self.public_cdn_origin}{self.direct_base_path}/{quote(rel, safe="/")}'
+        return self._answer(
+            302, b'<a href="found">Found</a>', {
+                'Location': location,
+                'Content-Type': 'text/html',
+            })
+
+    def _public_cdn(self, rel):
+        """
+        Serve the bytes from the stable CDN address of the direct link.
+
+        The response carries only the object body and cache headers, no ETag
+        and no digest header, as the real stable CDN does. A zero-byte object
+        answers 416 Requested Range Not Satisfiable, pinned against the real
+        service.
+
+        Args:
+            rel (str): Key relative to the base collection
+
+        Returns:
+            starlette.responses.Response: 200 with the bytes, 416 for an empty
+                object, or 403 code 1023 for a missing key
+        """
+        obj = self.files.get(rel)
+        if obj is None:
+            return self._direct_missing()
+        data = self.direct_body_override.get(rel, obj.data)
+        if not data:
+            return self._answer(416, b'', {'Content-Type': 'application/octet-stream'})
+        return self._answer(200, data, {
+            'Content-Type': 'application/octet-stream',
+            'Content-Disposition': 'attachment',
+            'Accept-Ranges': 'bytes',
+            'Last-Modified': formatdate(obj.last_modified, usegmt=True),
+            'x-mf-cdn-cache-status': 'miss',
+        })
+
+    def _direct_missing(self):
+        """
+        The 403 JSON answer of a missing or unavailable direct-link object.
+
+        Returns:
+            starlette.responses.Response: 403 with the 123pan error JSON
+        """
+        body = json.dumps(
+            {'message': '文件不存在', 'code': 1023}, ensure_ascii=False).encode('utf-8')
+        return self._answer(403, body, {'Content-Type': 'application/json'})
 
     # ------------------------------------------------------------------
     # the signed CDN

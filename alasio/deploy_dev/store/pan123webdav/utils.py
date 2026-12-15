@@ -175,17 +175,19 @@ def normalize_prefix(prefix):
     return prefix + '/'
 
 
-def parse_base_url(base_url):
+def parse_base_url(base_url, label='WebDAV'):
     """
-    Parse and validate the base URL of the WebDAV collection.
+    Parse and validate a base URL of a 123pan collection.
 
-    The URL is the collection that holds the workspaces. It must not carry a
-    query, a fragment or credentials of its own, and its path may name a
-    sub-collection such as '/webdav'.
+    The URL is the collection that holds the workspaces (or the root of the
+    direct links). It must not carry a query, a fragment or credentials of its
+    own, and its path may name a sub-collection such as '/webdav'.
 
     Args:
         base_url (str): URL of the collection, e.g.
             'https://webdav.123pan.cn/webdav'
+        label (str): Name of the endpoint used in error messages. Defaults to
+            'WebDAV'
 
     Returns:
         tuple[str, str]: (origin, path), e.g.
@@ -197,20 +199,20 @@ def parse_base_url(base_url):
             query, a fragment, credentials or an invalid port
     """
     if not base_url:
-        raise ValueError('WebDAV base url is empty')
+        raise ValueError(f'{label} base url is empty')
     try:
         url = URL(base_url)
     except ValueError:
-        raise ValueError(f'WebDAV base url is not a valid URL: "{base_url}"') from None
+        raise ValueError(f'{label} base url is not a valid URL: "{base_url}"') from None
     if url.scheme not in ('http', 'https'):
-        raise ValueError(f'WebDAV base url must be http or https: "{base_url}"')
+        raise ValueError(f'{label} base url must be http or https: "{base_url}"')
     if not url.host:
-        raise ValueError(f'WebDAV base url has no host: "{base_url}"')
+        raise ValueError(f'{label} base url has no host: "{base_url}"')
     if url.query_string or url.fragment:
-        raise ValueError(f'WebDAV base url must not carry a query or a fragment: "{base_url}"')
+        raise ValueError(f'{label} base url must not carry a query or a fragment: "{base_url}"')
     if url.user is not None or url.password is not None:
         raise ValueError(
-            f'WebDAV base url must not carry credentials: "{base_url}"')
+            f'{label} base url must not carry credentials: "{base_url}"')
     origin = str(url.origin())
     path = url.raw_path.rstrip('/')
     return origin, path
