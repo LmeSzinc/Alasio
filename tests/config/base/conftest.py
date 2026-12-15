@@ -53,9 +53,22 @@ def no_bytecode_of_the_mod(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def backend_role(monkeypatch):
+    """
+    Load the model files the way the backend does.
+
+    A worker imports the mod as a package, which these tests do not put on
+    sys.path; the backend executes every model file on its own, so the log of
+    a test carries only what the test does.
+    """
+    monkeypatch.setattr(env, 'PROCESS_ROLE', 'backend')
+
+
+@pytest.fixture(autouse=True)
 def cleanup_memory_db():
     """Clear memory database after each test"""
-    with logger.mock_capture_writer():
-        yield
-        # delete_file(':memory:') will release the pool and clear the database
+    yield
+    # delete_file(':memory:') will release the pool and clear the database
+    with logger.mock_capture_writer() as capture:
         SQLITE_POOL.delete_file(':memory:')
+    assert capture.concat() == ''

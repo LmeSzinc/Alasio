@@ -2,6 +2,11 @@ import pytest
 
 from alasio.config.base import AlasioConfigBase
 from alasio.config.table.config import AlasioConfigTable
+from alasio.logger import logger
+
+pytestmark = [
+    pytest.mark.parallel,
+]
 
 
 class TestConfigOverride:
@@ -86,18 +91,26 @@ class TestConfigOverride:
 
     def test_override_invalid_group(self, config):
         """Test overriding invalid group logs warning but doesn't crash"""
-        prev_config, prev_const = config.override(InvalidGroup_Arg=True)
+        with logger.mock_capture_writer() as capture:
+            prev_config, prev_const = config.override(InvalidGroup_Arg=True)
 
         # Should not crash, just return empty
         assert len(prev_config) == 0
+        assert capture.concat() == """\
+WARNING | Trying to override InvalidGroup.Arg=True but no such group
+"""
 
     def test_override_invalid_arg(self, config):
         """Test overriding invalid arg logs warning but doesn't crash"""
-        prev_config, prev_const = config.override(Scheduler_InvalidArg=True)
+        with logger.mock_capture_writer() as capture:
+            prev_config, prev_const = config.override(Scheduler_InvalidArg=True)
 
         # Should not crash, just return empty or skip
         if 'Scheduler' in prev_config:
             assert 'InvalidArg' not in prev_config['Scheduler']
+        assert capture.concat() == """\
+WARNING | Trying to override Scheduler.InvalidArg=True but no such group.arg
+"""
 
     def test_override_on_unbound_group(self, config):
         """Test overriding value on unbound group creates it"""
@@ -172,8 +185,10 @@ class TestConfigOverrideClear:
     def test_override_clear_no_op(self, config):
         """Test override_clear without any overrides does not crash"""
         # Should not raise
-        config.override_clear()
+        with logger.mock_capture_writer() as capture:
+            config.override_clear()
         assert config.Scheduler.Enable is False
+        assert capture.concat() == ''
 
     def test_override_clear_after_init_task(self, config):
         """Test override_clear after init_task resets to DB values"""
@@ -518,10 +533,14 @@ class TestConfigConstOverride:
 
     def test_override_invalid_const(self, config_with_const):
         """Test overriding non-existent const logs warning"""
-        prev_config, prev_const = config_with_const.override(INVALID_CONST=500)
+        with logger.mock_capture_writer() as capture:
+            prev_config, prev_const = config_with_const.override(INVALID_CONST=500)
 
         # Should not crash, just return empty
         assert len(prev_const) == 0
+        assert capture.concat() == """\
+WARNING | Trying to override INVALID_CONST=500 but const not exist
+"""
 
     def test_override_mixed_config_and_const(self, config_with_const):
         """Test overriding both config and const values"""

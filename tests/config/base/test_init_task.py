@@ -14,6 +14,10 @@ from alasio.config.alasio.group_proxy import GroupProxy
 from alasio.db.conn import SQLITE_POOL
 from alasio.logger import logger
 
+pytestmark = [
+    pytest.mark.parallel,
+]
+
 # Use a single test config for all tests to reduce file creation
 TEST_CONFIG_NAME = ':memory:'
 NOTICE = 'Using template config, which is read only'
