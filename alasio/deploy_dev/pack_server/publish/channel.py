@@ -224,6 +224,11 @@ class ChannelUpload:
         # the manifest in order or lets trio schedule the files; the requests
         # in flight are limited by the store API
         self.concurrency = max(1, min(int(concurrency), MAX_CONCURRENCY))
+        # one budget for the writes of the run: the store API bounds the
+        # requests it sends, but a write waits here before it takes its report
+        # entry and logs its line, so a queued PUT or DELETE holds no entry
+        # and prints nothing until it is allowed to start
+        self.write_limit = trio.Semaphore(self.concurrency)
         # the progress report: entries announced, the denominator of every line
         self.total = 0
 
@@ -403,12 +408,16 @@ class ChannelUpload:
         note = kind if kind != KIND_CONTENT else ''
         if via:
             note = f'{note} via {via}' if note else f'via {via}'
-        number = entry.claim()
-        self._step('PUT', item.relative, item.size, note=note, number=number)
-        info = await self.store.put(
-            item.relative, item.file, item.size, item.md5,
-            content_type=content_type(item.relative),
-        )
+        # the entry and the line are taken once the write may start: a queued
+        # PUT prints nothing until its place is free, so the report follows the
+        # uploads in flight instead of listing every pending key at once
+        async with self.write_limit:
+            number = entry.claim()
+            self._step('PUT', item.relative, item.size, note=note, number=number)
+            info = await self.store.put(
+                item.relative, item.file, item.size, item.md5,
+                content_type=content_type(item.relative),
+            )
         if not await self._verify(info, item, number):
             raise PublishError(
                 f'{self._where()}: {item.relative} was written but the mirror reports '
@@ -896,10 +905,11 @@ class ChannelUpload:
                 self._step('WOULD DELETE', relative, size, number=next(counter))
                 return relative
             try:
-                # taken right before the line, so the entries follow the
-                # order the lines are written in
-                self._step('DELETE', relative, size, number=next(counter))
-                await self.store.delete(relative)
+                async with self.write_limit:
+                    # taken inside the limit: a task that is still queued has
+                    # no line yet, so it must not take an entry
+                    self._step('DELETE', relative, size, number=next(counter))
+                    await self.store.delete(relative)
             except Exception as e:  # noqa: BLE001 - one key must not stop the rest
                 logger.warning(f'{self._where()}: cannot delete "{relative}": {e}')
                 return None

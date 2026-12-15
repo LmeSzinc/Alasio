@@ -17,6 +17,7 @@ import threading
 
 import pytest
 import trio
+import trio.testing
 
 from alasio.deploy_dev.pack_server.publish.channel import STATUS_OK, ChannelUpload
 from alasio.deploy_dev.pack_server.publish.common import MANIFEST_KEY, MAX_CONCURRENCY
@@ -114,6 +115,59 @@ class TestUploadConcurrency:
         assert len(credentials_env.objects) == FILE_COUNT + 2, stats  # and the barrier
 
     @pytest.mark.trio
+    async def test_put_lines_follow_the_writes_in_flight(
+            self, workspace, credentials_env, monkeypatch):
+        """A queued PUT prints its line only once a write slot is free.
+
+        Every file is printed once, but the lines are paced by the writes in
+        flight: printing them before the first upload starts leaves the report
+        ahead of the work by the whole manifest.
+        """
+        store = make_store(make_remote(), CHANNEL, credentials_env)
+        upload = ChannelUpload(
+            LocalGeneration(workspace.workspace, workspace.latest, 2), store,
+            remote_name='cos-main', concurrency=2)
+        original_put = store.put
+        started = []
+        both_started = trio.Event()
+        release = trio.Event()
+
+        async def gated_put(relative, *args, **kwargs):
+            started.append(relative)
+            if len(started) == 2:
+                both_started.set()
+            await release.wait()
+            return await original_put(relative, *args, **kwargs)
+
+        monkeypatch.setattr(store, 'put', gated_put)
+        results = []
+        try:
+            with logger.mock_capture_writer() as capture:
+                with trio.fail_after(5):
+                    async with trio.open_nursery() as nursery:
+                        async def run():
+                            results.append(await upload.run())
+
+                        nursery.start_soon(run)
+                        await both_started.wait()
+                        await trio.testing.wait_all_tasks_blocked()
+                        lines = [
+                            line for line in capture.concat().splitlines()
+                            if '|   PUT ' in line]
+                        assert len(lines) == 2, capture.concat()
+                        assert [
+                            int(number) for number in re.findall(r'PUT (\d+)/5', capture.concat())
+                        ] == [1, 2]
+                        release.set()
+        finally:
+            await store.aclose()
+        assert results[0].status == STATUS_OK
+        assert results[0].uploaded == 5
+        entries = sorted(
+            int(number) for number in re.findall(r'\bPUT (\d+)/5\b', capture.concat()))
+        assert entries == [1, 2, 3, 4, 5]
+
+    @pytest.mark.trio
     async def test_the_cap_is_clamped(self, workspace, credentials_env):
         """A config that asks for more than the cap gets the cap."""
         remote = make_remote()
@@ -198,6 +252,60 @@ class TestRetireConcurrency:
             r'(?:SAME|PUT) (\d+)/', capture.concat())]
         assert entries == list(range(1, len(entries) + 1))
         assert len(entries) == result.uploaded + result.skipped
+
+    @pytest.mark.trio
+    async def test_delete_lines_follow_the_deletes_in_flight(
+            self, workspace, credentials_env, monkeypatch):
+        """A queued DELETE prints its line only once a write slot is free."""
+        await fill(workspace, credentials_env)
+        for index in range(FILE_COUNT):
+            credentials_env.store_object(
+                f'{PREFIX}old/w%02d.pack' % index, b'old', 'application/octet-stream', None)
+        age_objects(credentials_env, GRACE + 1)
+        store = make_store(make_remote(), CHANNEL, credentials_env)
+        upload = ChannelUpload(
+            LocalGeneration(workspace.workspace, workspace.latest, 2), store,
+            remote_name='cos-main', concurrency=2)
+        original_delete = store.delete
+        started = []
+        both_started = trio.Event()
+        release = trio.Event()
+
+        async def gated_delete(relative):
+            started.append(relative)
+            if len(started) == 2:
+                both_started.set()
+            await release.wait()
+            return await original_delete(relative)
+
+        monkeypatch.setattr(store, 'delete', gated_delete)
+        results = []
+        first_number = len(workspace.files) + 3
+        try:
+            with logger.mock_capture_writer() as capture:
+                with trio.fail_after(5):
+                    async with trio.open_nursery() as nursery:
+                        async def run():
+                            results.append(await upload.run())
+
+                        nursery.start_soon(run)
+                        await both_started.wait()
+                        await trio.testing.wait_all_tasks_blocked()
+                        lines = [
+                            line for line in capture.concat().splitlines()
+                            if '|   DELETE ' in line]
+                        assert len(lines) == 2, capture.concat()
+                        assert [
+                            int(number) for number in re.findall(r'DELETE (\d+)/', capture.concat())
+                        ] == [first_number, first_number + 1]
+                        release.set()
+        finally:
+            await store.aclose()
+        assert results[0].status == STATUS_OK
+        assert results[0].deleted == FILE_COUNT
+        entries = sorted(
+            int(number) for number in re.findall(r'\bDELETE (\d+)/', capture.concat()))
+        assert entries == list(range(first_number, first_number + FILE_COUNT))
 
     @pytest.mark.trio
     async def test_deletes_run_in_parallel_up_to_the_cap(self, workspace, credentials_env):

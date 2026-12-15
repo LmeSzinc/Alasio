@@ -370,6 +370,8 @@ store 层把 API 聚合为 `ObjectStore`，并绑定 workspace 前缀。
   `concurrency == 1` 保留串行 `_resolve()`；
   barrier / `manifest.json` 始终走单键 `_resolve()` → `store.verify()`；
   `dry_run=True` 不写对象；进度编号由 `_Entry` 复用。
+  并发写入（PUT / DELETE）另受 `ChannelUpload.write_limit`（容量为 `concurrency` 的信号量）约束；
+  进度行在拿到写槽位后才打印，排队中的任务不占编号也不提前打行，日志反映实际在途的写入而非全部待写键。
 
 ---
 
