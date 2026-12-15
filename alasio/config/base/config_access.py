@@ -413,11 +413,8 @@ class AlasioConfigBaseAccess(AlasioConfigGenerated):
             Struct | NODEFAULT:
         """
         with self._lock:
-            key = (task, group)
-            obj = self._dict_group.get(key, None)
-            if obj is not None:
-                return obj
-            # build group obj
+            # Resolve the group reference first: global_bind and cross-task refs
+            # read and write the row of the task that owns the group.
             index = self.mod.task_index_data()
             task_ref = index.get(task, None)
             if task_ref is None:
@@ -429,11 +426,14 @@ class AlasioConfigBaseAccess(AlasioConfigGenerated):
                 global_bind = index.get('_global_bind', None)
                 if global_bind is not None:
                     group_ref = global_bind.group.get(group, None)
-                    if group_ref is None:
-                        logger.warning(f'cross_get failed, no such group: "{task}.{group}"')
-                        return NODEFAULT
+            if group_ref is None:
                 logger.warning(f'cross_get failed, no such group: "{task}.{group}"')
                 return NODEFAULT
+
+            key = (group_ref.task, group)
+            obj = self._dict_group.get(key, None)
+            if obj is not None:
+                return obj
 
             model = self.mod.get_group_model(file=group_ref.file, cls=group_ref.cls)
             if model is None:

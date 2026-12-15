@@ -339,6 +339,21 @@ class TestConfigEdgeCases:
         result = config.cross_get('Main', 'NonExistentGroup', 'Enable', default=False)
         assert result is False
 
+    def test_cross_get_global_bind_group(self, config_cls):
+        """cross_get resolves a global_bind group to the row of its owner task"""
+        setup = config_cls(self.TEST_CONFIG_NAME, task='Device')
+        setup.Emulator.Serial = '127.0.0.1:5555'
+
+        config = config_cls(self.TEST_CONFIG_NAME, task='Main')
+        # Drop the bound cache so cross_get() must resolve the global_bind ref
+        config._dict_group.clear()
+        with logger.mock_capture_writer() as capture:
+            result = config.cross_get('Main', 'Emulator', 'Serial')
+
+        assert result == '127.0.0.1:5555'
+        assert capture.concat() == ''
+        assert ('Device', 'Emulator') in config._dict_group
+
     def test_cross_set_non_existent_group(self, config):
         """Test cross_set with non-existent group does not crash"""
         config.cross_set('NonExistentTask', 'Scheduler', 'Enable', True)
