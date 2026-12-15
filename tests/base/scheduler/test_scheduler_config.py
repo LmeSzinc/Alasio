@@ -101,6 +101,35 @@ class TestSchedulerConfigBasicLifecycle:
         # The value set through the API must still be accessible
         assert config.Campaign.Name == "3-4"
 
+    def test_scheduler_group_bound_after_release_get_next_task_init(self, example_mod):
+        """
+        Full _task_loop flow: release() -> get_next_task() -> task = ... -> init_task().
+        get_next_task() pre-caches every task's Scheduler in _dict_group; init_task()
+        must still bind config.Scheduler as a GroupProxy so custom ServerUpdate values
+        and task_delay(server_update=True) work instead of falling back to '00:00'.
+        """
+        class RealSchedulerConfig(AlasioConfigBase):
+            entry = example_mod.entry
+            Campaign: "main.Campaign"
+
+        config = RealSchedulerConfig(self.TEST_CONFIG_NAME, task="Main")
+        config.Scheduler.Enable = True
+        config.Scheduler.ServerUpdate = "04:00"
+
+        # Exact _task_loop() sequence
+        config.release()
+        config.get_next_task()
+        config.task = "Main"
+        config.init_task()
+
+        assert type(config.Scheduler) is GroupProxy
+        assert config.Scheduler.Enable is True
+        assert config.Scheduler.ServerUpdate == "04:00"
+
+        expected = config.servertime.get_next_update("04:00")
+        config.task_delay(server_update=True)
+        assert config.cross_get("Main", "Scheduler", "NextRun") == expected
+
     def test_multiple_release_init_cycles(self, example_mod):
         """
         Values survive multiple release + init_task cycles,

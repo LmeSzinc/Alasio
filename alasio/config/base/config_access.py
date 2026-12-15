@@ -329,8 +329,20 @@ class AlasioConfigBaseAccess(AlasioConfigGenerated):
             dict_group = self._dict_group
             for group, group_ref in self.mod.iter_task_groups(self.task):
                 key = (group_ref.task, group)
-                if key in dict_group:
+                obj = dict_group.get(key, None)
+                if obj is not None:
+                    # Groups pre-cached by cross_get() or get_task_schedule() still need a proxy
+                    existing = self.__dict__.get(group, None)
+                    if (
+                        type(existing) is GroupProxy
+                        and existing._obj is obj
+                        and existing._task == group_ref.task
+                        and existing._group == group
+                    ):
+                        continue
+                    setattr(self, group, GroupProxy(_obj=obj, _config=self, _task=group_ref.task, _group=group))
                     continue
+
                 model = self.mod.get_group_model(file=group_ref.file, cls=group_ref.cls)
                 if model is None:
                     # DataInconsistent error, ignore to reduce runtime crash
@@ -347,8 +359,8 @@ class AlasioConfigBaseAccess(AlasioConfigGenerated):
                 dict_group[key] = obj
 
                 # create proxy on groups, so we can catch arg set
-                obj = GroupProxy(_obj=obj, _config=self, _task=group_ref.task, _group=group)
-                setattr(self, group, obj)
+                proxy = GroupProxy(_obj=obj, _config=self, _task=group_ref.task, _group=group)
+                setattr(self, group, proxy)
 
             # Apply config overrides
             for key, value in self._override_const.items():

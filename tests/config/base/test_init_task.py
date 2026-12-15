@@ -91,6 +91,85 @@ class TestInitTaskBindsTask:
         assert type(config.Campaign) is GroupProxy
         assert config.Campaign.Name == '7-2'
 
+    def test_binds_group_pre_cached_by_cross_get(self, config_cls):
+        """A group pre-cached in _dict_group by cross_get() is still bound as GroupProxy by init_task()."""
+        setup = config_cls(TEST_CONFIG_NAME, task='Main')
+        setup.Campaign.Name = '7-2'
+
+        config = config_cls(TEST_CONFIG_NAME, task='')
+        assert config.cross_get('Main', 'Campaign', 'Name') == '7-2'
+        assert ('Main', 'Campaign') in config._dict_group
+        assert 'Campaign' not in config.__dict__
+
+        config.task = 'Main'
+        config.init_task()
+
+        assert type(config.Campaign) is GroupProxy
+        assert config.Campaign.Name == '7-2'
+        # Writes through the bound GroupProxy must persist to DB
+        config.Campaign.Name = '8-4'
+        assert config_cls(TEST_CONFIG_NAME, task='Main').Campaign.Name == '8-4'
+
+    def test_binds_scheduler_pre_cached_by_get_task_schedule(self, config_cls):
+        """
+        get_task_schedule() pre-caches (task, 'Scheduler') in _dict_group without binding
+        self.Scheduler. Subsequent init_task() must still bind self.Scheduler as a GroupProxy
+        wrapping the task's actual Scheduler model rather than falling back to default Scheduler.
+        """
+        setup = config_cls(TEST_CONFIG_NAME, task='Main')
+        setup.Scheduler.Enable = True
+        setup.Scheduler.ServerUpdate = '04:00'
+
+        config = config_cls(TEST_CONFIG_NAME, task='')
+        config.release()
+        config.get_task_schedule()
+        assert ('Main', 'Scheduler') in config._dict_group
+        assert 'Scheduler' not in config.__dict__
+
+        config.task = 'Main'
+        config.init_task()
+
+        assert type(config.Scheduler) is GroupProxy
+        assert config.Scheduler.Enable is True
+        assert config.Scheduler.ServerUpdate == '04:00'
+        # Writes to config.Scheduler must persist to DB
+        config.Scheduler.Enable = False
+        assert config_cls(TEST_CONFIG_NAME, task='Main').Scheduler.Enable is False
+
+    def test_replaces_default_group_bound_by_getattr(self, config_cls):
+        """A default group bound by unbound access is replaced by the proxied group on init_task()."""
+        setup = config_cls(TEST_CONFIG_NAME, task='Main')
+        setup.Campaign.Name = '7-2'
+
+        config = config_cls(TEST_CONFIG_NAME, task='')
+        # Accessing an unbound group binds a plain default struct
+        default = config.Campaign
+        assert type(default) is not GroupProxy
+        assert default.Name == '12-4'
+
+        config.task = 'Main'
+        config.init_task()
+
+        assert type(config.Campaign) is GroupProxy
+        assert config.Campaign is not default
+        assert config.Campaign.Name == '7-2'
+        config.Campaign.Name = '8-4'
+        assert config_cls(TEST_CONFIG_NAME, task='Main').Campaign.Name == '8-4'
+
+    def test_rebinds_proxy_bound_to_another_task(self, config_cls):
+        """A cached GroupProxy for the same object but another task is replaced by init_task()."""
+        config = config_cls(TEST_CONFIG_NAME, task='Main')
+
+        # Simulate a proxy that points at the right object but carries stale task metadata
+        config.__dict__['Campaign'] = GroupProxy(
+            _obj=config.Campaign._obj, _config=config, _task='Other', _group='Campaign')
+
+        config.init_task()
+
+        assert type(config.Campaign) is GroupProxy
+        assert config.Campaign._task == 'Main'
+        assert config.Campaign._group == 'Campaign'
+
 
 class TestInitTaskTemplateConfig:
     """
