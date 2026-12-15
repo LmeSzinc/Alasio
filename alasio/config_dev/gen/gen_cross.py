@@ -697,7 +697,9 @@ class CrossNavGenerator:
                     group = self.groups_data[ref.model]
                     args = {}
                     if group.dashboard:
-                        info = {'group': group_name, 'arg': '_info', 'dashboard': group.dashboard}
+                        # group_name is the display key of the task group, which
+                        # may alias another model; the i18n entry follows the model
+                        info = {'group': ref.model, 'arg': '_info', 'dashboard': group.dashboard}
                         if group.dashboard_color:
                             info['dashboard_color'] = group.dashboard_color
                         args['_info'] = NoIndent(info)

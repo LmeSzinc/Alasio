@@ -259,7 +259,7 @@
       }
     },
     "Emotion1": {
-      "_info": {"group": "Emotion1", "arg": "_info", "dashboard": "Amount"},
+      "_info": {"group": "EmotionRecord", "arg": "_info", "dashboard": "Amount"},
       "Time": {
         "task": "Main",
         "group": "Emotion1",
@@ -311,7 +311,7 @@
       }
     },
     "Emotion2": {
-      "_info": {"group": "Emotion2", "arg": "_info", "dashboard": "Amount"},
+      "_info": {"group": "EmotionRecord", "arg": "_info", "dashboard": "Amount"},
       "Time": {
         "task": "Main",
         "group": "Emotion2",

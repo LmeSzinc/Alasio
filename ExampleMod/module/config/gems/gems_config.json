@@ -293,7 +293,7 @@
   "card-GemsFarming-Emotion1": {
     "_info": {"group": "GemsEmotionRecord", "arg": "_info", "card": "card-GemsFarming-Emotion1"},
     "Emotion1": {
-      "_info": {"group": "Emotion1", "arg": "_info", "dashboard": "Amount"},
+      "_info": {"group": "GemsEmotionRecord", "arg": "_info", "dashboard": "Amount"},
       "Time": {
         "task": "GemsFarming",
         "group": "Emotion1",

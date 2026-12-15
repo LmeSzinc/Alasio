@@ -408,6 +408,59 @@ OilTask:
   }
 }"""
 
+    def test_dashboard_group_alias_uses_model_group(self, fs):
+        """A dashboard group displayed under an alias records its model for i18n."""
+        gen = make_cross(fs, {
+            'main': """\
+DashboardBase:
+  args:
+    Time: 2020-01-01 00:00:00
+DashboardAmount:
+  parent: DashboardBase
+  args:
+    Value: 0
+EmotionRecord:
+  parent: DashboardAmount
+""",
+            'gems': """\
+GemsCampaign:
+""",
+        }, {
+            'gems': """\
+GemsFarming:
+  groups:
+    Emotion1: EmotionRecord
+""",
+        })
+        assert nav_config_json(gen, 'gems') == """\
+{
+  "card-GemsFarming-Emotion1": {
+    "_info": {"group": "EmotionRecord", "arg": "_info", "card": "card-GemsFarming-Emotion1"},
+    "Emotion1": {
+      "_info": {"group": "EmotionRecord", "arg": "_info", "dashboard": "Amount"},
+      "Time": {
+        "task": "GemsFarming",
+        "group": "Emotion1",
+        "arg": "Time",
+        "cls": "EmotionRecord",
+        "i18ngroup": "DashboardBase",
+        "dt": "datetime",
+        "value": "2020-01-01T00:00:00Z"
+      },
+      "Value": {
+        "task": "GemsFarming",
+        "group": "Emotion1",
+        "arg": "Value",
+        "cls": "EmotionRecord",
+        "i18ngroup": "DashboardAmount",
+        "dt": "input-int",
+        "value": 0,
+        "ge": 0
+      }
+    }
+  }
+}"""
+
     def test_dashboard_nav_has_no_card_info(self, fs):
         """The dashboard nav has no card `_info`, its data stays flat."""
         gen = make_cross(fs, {

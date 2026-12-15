@@ -183,17 +183,15 @@ class GenConfigIndex(CrossNavGenerator):
             list[str]: indicates to read {nav}_i18n.json
         """
         i18n = {}
-        for keys, arg in deep_iter(config.config_data, depth=3):
-            nav, card, group = keys
-            # skip hidden
-            if group.startswith('_'):
+        for keys, arg in deep_iter(config.config_data, min_depth=2, depth=3):
+            # depth 2 yields the card-level _info, depth 3 yields args including group._info
+            arg_name = keys[-1]
+            if arg_name != '_info' and arg_name.startswith('_'):
                 continue
-            group_name = arg.get('i18ngroup', '')
-            if not group_name:
-                group_name = arg.get('group', '')
+            group_name = arg.get('i18ngroup', '') or arg.get('group', '')
             if not group_name:
                 # this shouldn't happen, because dict is build at above
-                raise DefinitionError(f'Missing "group" in {nav}.{card}', file=config.config_file)
+                raise DefinitionError(f'Missing "group" in {".".join(keys)}', file=config.config_file)
             try:
                 group = self.groups_data[group_name]
             except KeyError:
