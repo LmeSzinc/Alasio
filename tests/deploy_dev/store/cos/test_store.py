@@ -1,15 +1,16 @@
 """
 The COS store against the fake COS server of the tests.
 
-Every request of these tests goes over a real socket to fake_cos.FakeCos, which
-verifies the signature with its own implementation, checks Content-MD5 before
-it writes an object and answers the xml documents of COS. The two sides share
-the protocol, not the code: a signature the client gets wrong is refused here,
-and a value the server reports wrong (size, ETag) is caught by the assertions.
+Every request of these tests goes over the in-process ASGI transport to
+fake_cos.FakeCos, which verifies the signature with its own implementation,
+checks Content-MD5 before it writes an object and answers the xml documents of
+COS. The two sides share the protocol, not the code: a signature the client
+gets wrong is refused here, and a value the server reports wrong (size, ETag)
+is caught by the assertions.
 
 The file of a PUT lives in the in-memory filesystem of the project, the server
-never touches a file: it receives the bytes over the socket, as the real one
-does.
+never touches a file: it receives the bytes through the ASGI transport, as the
+real one does over the wire.
 
 Every test is async (pytest-trio): the store sends its requests through
 AsyncHttpClient and reads the body of an upload through
@@ -447,8 +448,8 @@ class TestList:
     @pytest.mark.trio
     async def test_folder_placeholder_is_skipped(self, fake_cos, store):
         """A key that ends with '/' is a folder placeholder, not an object."""
-        fake_cos.store(PREFIX + 'v1/', b'', 'application/octet-stream', None)
-        fake_cos.store(PREFIX + 'v1/data.bin', b'data', 'application/octet-stream', None)
+        fake_cos.store_object(PREFIX + 'v1/', b'', 'application/octet-stream', None)
+        fake_cos.store_object(PREFIX + 'v1/data.bin', b'data', 'application/octet-stream', None)
         assert sorted((await store.list()).objects) == ['v1/data.bin']
 
     @pytest.mark.trio

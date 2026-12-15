@@ -1,6 +1,10 @@
 """
 An equivalent 123pan WebDAV service of the tests: a starlette app in memory.
 
+The fake emulates the HTTP APIs of the service only (the WebDAV origin, the
+signed CDN address and the public direct link). It knows nothing about a
+workspace prefix or the ObjectStore contract, which stay in store.py.
+
 The store under test speaks to this app through httpx2.ASGITransport, the
 standard in-process ASGI flow of the project: no socket is bound, so the workers
 that run these files in parallel never compete for a port, and the client parses
@@ -281,32 +285,6 @@ class FakePan123WebDav:
         arguments.update(kwargs)
         return Pan123CdnApi(**arguments)
 
-    def store(self, prefix='', **kwargs):
-        """
-        A store bound to the fake service, the test tool for future business
-        tests.
-
-        Args:
-            prefix (str): Workspace collection prefix of the store
-            **kwargs (dict): Overrides of the store arguments (timeout, client,
-                base_url, ...)
-
-        Returns:
-            Pan123WebDavStore: The store over this fake service
-        """
-        from alasio.deploy.httpclient.client_async import AsyncHttpClient
-        from alasio.deploy_dev.store.pan123webdav import Pan123WebDavStore
-
-        arguments = dict(
-            base_url=self.base_url,
-            username=self.username,
-            password=self.password,
-            prefix=prefix,
-            client=AsyncHttpClient(self.client()),
-        )
-        arguments.update(kwargs)
-        return Pan123WebDavStore(**arguments)
-
     async def aclose(self):
         """
         Close every client handed out by client().
@@ -321,7 +299,12 @@ class FakePan123WebDav:
 
     def store_file(self, key, data, content_type='application/octet-stream', last_modified=None):
         """
-        Write a file, as a PUT would.
+        Seed a file directly into the service state, without an HTTP request.
+
+        This is a fixture helper that arranges the initial state of the fake
+        service; it is not an API operation and does not run the checks of PUT.
+        Missing parent collections are created as a setup shortcut: a real PUT
+        creates only the last missing parent and answers 404 deeper than that.
 
         Args:
             key (str): Full key relative to the base collection
@@ -341,7 +324,10 @@ class FakePan123WebDav:
 
     def ensure_dirs(self, key):
         """
-        Create a collection and its parents.
+        Seed a collection and its parents directly into the service state.
+
+        This is a fixture helper, not an MKCOL call: no request is sent and
+        no status is produced.
 
         Args:
             key (str): Collection key relative to the base collection

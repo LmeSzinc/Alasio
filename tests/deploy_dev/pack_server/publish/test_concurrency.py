@@ -204,7 +204,7 @@ class TestRetireConcurrency:
         """Twenty leftovers are removed, never more than eight at once."""
         await fill(workspace, credentials_env)
         for index in range(FILE_COUNT):
-            credentials_env.store(
+            credentials_env.store_object(
                 f'{PREFIX}old/w%02d.pack' % index, b'old', 'application/octet-stream', None)
         age_objects(credentials_env, GRACE + 1)
         remote = make_remote(Concurrency=MAX_CONCURRENCY)

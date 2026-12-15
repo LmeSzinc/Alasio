@@ -1,6 +1,8 @@
 """
 An equivalent COS service of the tests: a starlette app in the memory.
 
+The fake simulates the COS HTTP API only: it knows nothing about a workspace
+prefix, idempotent delete or the ObjectStore contract, which stay in store.py.
 The store under test speaks to this app through httpx2.ASGITransport, the
 standard in-process ASGI flow of the project (see
 tests/deploy/pack/test_server_asgi.py): no socket is bound, the app runs in the
@@ -266,9 +268,12 @@ class FakeCos:
     # helpers used by a test
     # ------------------------------------------------------------------
 
-    def store(self, key, data, content_type, cache_control, last_modified=None):
+    def store_object(self, key, data, content_type, cache_control, last_modified=None):
         """
-        Write an object, as a PUT would.
+        Seed an object directly into the bucket, without an HTTP request.
+
+        This is a fixture helper that arranges the initial state of the fake
+        service; it is not an API operation and does not run the checks of PUT.
 
         Args:
             key (str): Full key of the object
@@ -415,7 +420,7 @@ class FakeCos:
                 # nothing is written: the object of a rejected PUT does not
                 # exist, which is the property the uploader relies on
                 return self._error(400, 'BadDigest', 'The Content-MD5 you specified is not match.')
-        self.store(
+        self.store_object(
             key, body,
             request.headers.get('content-type', 'application/octet-stream'),
             request.headers.get('cache-control'),

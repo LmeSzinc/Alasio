@@ -11,30 +11,36 @@ store 时的落地步骤。
 每个 store 都按同一套三层结构组织：
 
 ```text
-真实对象存储服务 (腾讯云 COS / 123pan WebDAV)
-        ▲
-        │  test_api_real.py / test_store_real.py  —— 真实测试固定服务的真实行为
-        │
-   ┌────┴────────────────────────────────────────────┐
-   │  api.py    一个方法对应服务商的一个 API 调用      │
-   │            （请求构造、认证、解析、状态码、重试）  │
-   └────┬────────────────────────────────────────────┘
-        │  test_api.py  —— 用 fake remote 验证 API 层
-        │
-   ┌────┴────────────────────────────────────────────┐
-   │  store.py  把 API 聚合为 ObjectStore 接口         │
-   │            （workspace 前缀绑定、校验、幂等、错误映射）│
-   └────┬────────────────────────────────────────────┘
-        │  test_store.py —— 用 fake remote 验证 store 层
-        │
-   ┌────┴────────────────────────────────────────────┐
-   │  fake remote（tests/.../fake_*.py）               │
-   │  进程内 Starlette + ASGITransport，协议级仿真      │
-   └────┬────────────────────────────────────────────┘
+业务代码（ChannelUpload / retire / cleanup）
         │  publish / cleanup 等业务流程测试
-        │
-   业务代码（ChannelUpload / retire / cleanup）
+        ▼
+   ┌────────────────────────────────────────────┐
+   │  store.py  把 API 聚合为 ObjectStore 接口     │
+   │            （workspace 前缀绑定、校验、幂等、错误映射）│
+   └────┬───────────────────────────────────────┘
+        │  test_store.py —— 真实 store 经真实 api 访问 fake remote
+        ▼
+   ┌────────────────────────────────────────────┐
+   │  api.py    一个方法对应服务商的一个 API 调用   │
+   │            （请求构造、认证、解析、状态码、重试）│
+   └────┬───────────────────────────────────────┘
+        │  test_api.py —— 真实 api 访问 fake remote
+        ▼
+   ┌────────────────────────────────────────────┐
+   │  fake remote（tests/.../fake_*.py）          │
+   │  进程内 Starlette + ASGITransport，协议级仿真  │
+   │  只模拟服务商 HTTP API，不模拟 store 层       │
+   └────────────────────────────────────────────┘
+        ↕  真实测试时，同一 API 位置换成真实服务
+        │  test_api_real.py / test_store_real.py
+   ┌────────────────────────────────────────────┐
+   │  真实对象存储服务 HTTP API（COS / 123pan）    │
+   └────────────────────────────────────────────┘
 ```
+
+fake remote 是服务商 HTTP API 的进程内替身：只实现协议行为（认证、状态码、XML、
+302 摘要、直链 CDN 等），不实现 `ObjectStore`、workspace 前缀、幂等删除或校验循环。
+store 层测试使用真实 store 与真实 api 访问 fake，不在 fake 上模拟或构造 store 层。
 
 信任链的三个环节缺一不可：
 
@@ -43,7 +49,8 @@ store 时的落地步骤。
 2. **实现 → fake remote**：fake 不是随手写的桩，它必须复刻真实服务的行为。store 层对错误
    分类、幂等删除、校验重试循环的每一条约束，都要求在 fake 上得到同样的回答。
 3. **fake remote → 业务代码**：业务测试（`tests/deploy_dev/pack_server/publish/`）通过
-   `FakeCos` / `FakePan123WebDav` 驱动完整的发布、退役流程，不 mock store 本身。
+   真实 store / api 驱动 `FakeCos` / `FakePan123WebDav`，跑完整的发布、退役流程，
+   不 mock store 本身。
 
 **规则：真实服务的行为以真实测试为准。** 真实测试发现了与 fake 不一致的地方，先改 fake
 与离线测试对齐真实行为；不要为了通过而放宽真实测试断言。只有真实服务改变行为时，才修改
@@ -70,6 +77,7 @@ alasio/deploy_dev/store/
     ├── client.py               # WebDavHttpClient：声明可重试状态
     ├── utils.py                # 纯函数：base url、href 解码、location md5 等
     ├── api.py                  # Pan123WebDavApi：propfind / mkcol / upload / digest / get / delete
+    ├── api_cdn.py              # Pan123CdnApi：直链 md5
     └── store.py                # Pan123WebDavStore：ObjectStore 实现
 
 tests/deploy_dev/store/
@@ -87,6 +95,7 @@ tests/deploy_dev/store/
     ├── fake_pan123webdav.py    # FakePan123WebDav：进程内 123pan WebDAV 服务
     ├── test_utils.py
     ├── test_api.py
+    ├── test_api_cdn.py
     ├── test_store.py
     ├── test_api_real.py
     └── test_store_real.py
@@ -270,8 +279,10 @@ store 层把 API 聚合为 `ObjectStore`，并绑定 workspace 前缀。
 - `DRIVERS = {CosRemote: CosDriver()}` 按 `type(remote)` 分发，不做字段嗅探。
 - 目前仅 COS 接入发布流程；123pan WebDAV 只有 api/store 与测试，driver 与 remote 模型
   接入是后续工作。
-- 业务测试通过 `create_store(..., client=fake.client())` 或 `fake.store(prefix=...)` 注入
-  内存 client，不访问网络。
+- 业务测试通过 `create_store(..., client=fake.client())` 注入内存 client，不访问网络；
+  123pan 尚无 driver，测试直接构造 `Pan123WebDavStore(..., client=fake.client())`。
+  fake 只提供传输层 `client()` 与 API 层客户端工厂（`api()` / `cdn_api()`），不提供 store
+  工厂。
 
 ---
 
@@ -306,6 +317,10 @@ store 层把 API 聚合为 `ObjectStore`，并绑定 workspace 前缀。
 
 - 进程内 Starlette app + `httpx2.ASGITransport`，不绑定端口，因此可 `parallel` 运行；
   通过 `fake.client()` 把 `httpx2.AsyncClient` 注入 store / api。
+- **只模拟服务商 HTTP API**：fake 实现协议行为与故障注入，不实现 `ObjectStore` 的方法、
+  workspace 前缀绑定、404 错误映射或校验重试循环；那些必须由真实的 store / api 代码承担。
+  `fake.store_file()`、`fake.ensure_dirs()`、`fake.store_object()` 只是直接布置服务端
+  状态（不走 HTTP）的测试辅助，不是 API 调用。
 - **协议级独立实现**：fake 自己实现签名校验、`Content-MD5` 校验、XML multistatus 生成、
   CRC64 计算等（不复用被测代码的签名/解析器），否则两端共享同一个误解。
 - fake 行为必须与真实测试对齐，例如：
@@ -315,18 +330,21 @@ store 层把 API 聚合为 `ObjectStore`，并绑定 workspace 前缀。
   - 123pan：`PROPFIND` 的集合条目 size/etag 为空（404 propstat）；ETag = mtime+size；
     `PUT` 201 无 ETag、不校验 `Content-MD5`；`GET` 302 `Location` 带 MD5 段；`HEAD`
     文件和集合都 200 且无 `Last-Modified`、`Content-Type: text/plain`；集合 `DELETE` 递归；
-    `MKCOL` 已存在 201、缺父 409；`MOVE` 覆盖 500。
+    `MKCOL` 已存在 201、缺父 409；`MOVE` 覆盖 500；直链 `/{uid}/pack/{key}` 302 到稳定
+    CDN，缺失/不可用 403 + code 1023，零字节对象 416。
 - 暴露辅助方法供测试使用：
-  - COS：`fake.store(key, data, ...)` / `fake.file/get/keys`，或直接操作 `fake.objects`；
-  - 123pan：`fake.store_file()`、`fake.ensure_dirs()`、`fake.file()`、`fake.store(prefix=...)`、
-    `fake.api()`（以及 `ghost_deleted_dirs` 模拟删除可见性延迟）。
+  - COS：`fake.store_object(key, data, ...)` / `fake.get/keys/remove`，或直接操作
+    `fake.objects`；`fake.client()`；
+  - 123pan：`fake.store_file()`、`fake.ensure_dirs()`、`fake.file()`、`fake.keys()`；API 层
+    客户端工厂 `fake.api()`、`fake.cdn_api()`；`fake.client()`。
 - **故障注入字段**是离线测试的核心，真实服务不能按需失败：
   - COS：`fail_next_puts`、`fail_next_requests`、`fail_put_keys`、`fail_delete_keys`、
     `bad_length_keys`、`repeat_token`、`bucket_missing`；
   - 123pan：`fail_next_puts`（删目标键后断连接，模拟中断 PUT）、`fail_next_requests` /
     `fail_next_status`、`fail_put_keys`、`fail_delete_keys`、`direct_get`（`no_digest` /
     `digest_header` / `redirect_no_md5`）、`digest_override`、`wrong_digest_checks`、
-    `ghost_deleted_dirs`。
+    `ghost_deleted_dirs`、`direct_unavailable` / `direct_unavailable_keys`、`direct_fail_keys` /
+    `direct_fail_next` / `direct_fail_next_status`、`direct_body_override`。
 
 ### 6.3 离线测试（`test_api.py` / `test_store.py`）
 
@@ -342,8 +360,8 @@ store 层把 API 聚合为 `ObjectStore`，并绑定 workspace 前缀。
 
 ### 6.4 业务测试（publish / cleanup 等）
 
-- 使用 `FakeCos` / `FakePan123WebDav` 构造 store（或 `create_store(..., client=fake.client())`），
-  不在业务测试里 mock `store` 方法。
+- 使用 `FakeCos` / `FakePan123WebDav` 构造真实 store（通过 `create_store(..., client=fake.client())`
+  或直接构造 store 并注入 `fake.client()`），不在业务测试里 mock `store` 方法。
 - fake 的协议行为由离线测试和真实测试共同约束；业务测试只关心流程正确性（upload → barrier
   → manifest 顺序、跳过判定、退役计划、错误分类等）。
 

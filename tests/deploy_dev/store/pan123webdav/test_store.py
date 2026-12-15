@@ -22,6 +22,7 @@ import httpcore2  # noqa: F401
 import pytest
 import trio
 
+from alasio.deploy.httpclient.client_async import AsyncHttpClient
 from alasio.deploy_dev.store import BucketNotFound, Capabilities, ObjectInfo, ObjectNotFound
 from alasio.deploy_dev.store.pan123webdav import Pan123WebDavError, Pan123WebDavStore
 from alasio.deploy_dev.store.pan123webdav.api import DEFAULT_CONCURRENCY
@@ -50,6 +51,32 @@ def full(relative):
     return f'{PREFIX}/{relative}'
 
 
+def make_store(fake_webdav, prefix=PREFIX, **kwargs):
+    """
+    Build a store of the fake service.
+
+    The fake simulates the HTTP API of the service only; the real store is
+    constructed here, as a caller of the store layer would.
+
+    Args:
+        fake_webdav (FakePan123WebDav): The service the store talks to
+        prefix (str): Prefix of the store. Defaults to PREFIX
+        **kwargs: Overrides of the constructor arguments (client, password, ...)
+
+    Returns:
+        Pan123WebDavStore: The store
+    """
+    arguments = dict(
+        base_url=fake_webdav.base_url,
+        username=fake_webdav.username,
+        password=fake_webdav.password,
+        prefix=prefix,
+        client=AsyncHttpClient(fake_webdav.client()),
+    )
+    arguments.update(kwargs)
+    return Pan123WebDavStore(**arguments)
+
+
 @pytest.fixture
 async def store(fake_webdav):
     """
@@ -58,7 +85,7 @@ async def store(fake_webdav):
     Yields:
         Pan123WebDavStore: The store, closed when the test ends
     """
-    store = fake_webdav.store(PREFIX)
+    store = make_store(fake_webdav)
     try:
         yield store
     finally:
@@ -584,7 +611,7 @@ class TestList:
     async def test_missing_workspace_lists_nothing(self, fake_webdav):
         """First publication: the workspace collection does not exist yet."""
         fake_webdav.now = lambda: 1700000000.0
-        store = fake_webdav.store('never-published')
+        store = make_store(fake_webdav, 'never-published')
         try:
             listing = await store.list()
         finally:
@@ -602,7 +629,7 @@ class TestList:
     @pytest.mark.trio
     async def test_missing_base_collection_is_bucket_not_found(self, fake_webdav):
         """A BaseUrl the server cannot find is a bucket error, not an empty workspace."""
-        store = fake_webdav.store('ws', base_url='http://fake-pan123.local/missing')
+        store = make_store(fake_webdav, 'ws', base_url='http://fake-pan123.local/missing')
         try:
             with pytest.raises(BucketNotFound) as caught:
                 await store.list()
@@ -617,8 +644,8 @@ class TestList:
         """A store never sees the files of a sibling workspace."""
         fake_webdav.store_file(full('v1/mine.bin'), b'mine')
         fake_webdav.store_file(PREFIX + '2/v1/theirs.bin', b'theirs')
-        store = fake_webdav.store(PREFIX)
-        other = fake_webdav.store(PREFIX + '2')
+        store = make_store(fake_webdav)
+        other = make_store(fake_webdav, PREFIX + '2')
         try:
             assert sorted((await store.list()).objects) == ['v1/mine.bin']
             assert sorted((await other.list()).objects) == ['v1/theirs.bin']
@@ -630,7 +657,7 @@ class TestList:
     async def test_empty_workspace_lists_nothing(self, fake_webdav):
         """A workspace collection that exists but holds nothing is an empty listing."""
         fake_webdav.ensure_dirs(PREFIX)
-        store = fake_webdav.store(PREFIX)
+        store = make_store(fake_webdav)
         try:
             listing = await store.list()
         finally:
@@ -641,7 +668,7 @@ class TestList:
     @pytest.mark.trio
     async def test_a_workspace_prefix_needing_an_escape(self, fs, fake_webdav):
         """A workspace whose collection name has space and non-ascii works."""
-        store = fake_webdav.store('中文 目录')
+        store = make_store(fake_webdav, '中文 目录')
         try:
             data = b'in a workspace with a space'
             path = '/upload.bin'
@@ -789,7 +816,7 @@ class TestDelete:
     @pytest.mark.trio
     async def test_delete_auth_error_is_not_swallowed(self, fake_webdav):
         """Only a 404 is idempotent; a refused credential is an error."""
-        store = fake_webdav.store(PREFIX, password='wrong-password')
+        store = make_store(fake_webdav, password='wrong-password')
         try:
             with pytest.raises(Pan123WebDavError) as caught:
                 await store.delete('v1/data.bin')
@@ -868,7 +895,7 @@ class TestErrors:
     @pytest.mark.trio
     async def test_a_wrong_password_is_a_store_error_without_the_secret(self, fake_webdav):
         """A wrong credential answers 401 and the message never names it."""
-        store = fake_webdav.store(PREFIX, password='the-wrong-password')
+        store = make_store(fake_webdav, password='the-wrong-password')
         try:
             with pytest.raises(Pan123WebDavError) as caught:
                 await store.list()
@@ -881,7 +908,7 @@ class TestErrors:
     @pytest.mark.trio
     async def test_a_wrong_username_is_a_store_error_without_the_secret(self, fake_webdav):
         """A wrong username is refused the same way."""
-        store = fake_webdav.store(PREFIX, username='the-wrong-user')
+        store = make_store(fake_webdav, username='the-wrong-user')
         try:
             with pytest.raises(Pan123WebDavError) as caught:
                 await store.list()
@@ -893,7 +920,7 @@ class TestErrors:
     @pytest.mark.trio
     async def test_a_missing_base_on_put_is_bucket_not_found(self, fs, fake_webdav):
         """MKCOL of the first collection below a missing BaseUrl is BucketNotFound."""
-        store = fake_webdav.store('ws', base_url='http://fake-pan123.local/missing')
+        store = make_store(fake_webdav, 'ws', base_url='http://fake-pan123.local/missing')
         fs.create_file('/data.bin', contents=b'data')
         try:
             with pytest.raises(BucketNotFound) as caught:
@@ -907,7 +934,7 @@ class TestErrors:
     async def test_server_error_after_retries(self, fake_webdav, autojump_clock):
         """A repeated 500 is a Pan123WebDavError carrying the status."""
         fake_webdav.fail_next_requests = 10
-        store = fake_webdav.store(PREFIX)
+        store = make_store(fake_webdav)
         store.api._client.REQUEST_ATTEMPTS = 2
         try:
             with logger.mock_capture_writer() as capture:
@@ -928,7 +955,7 @@ WARNING | Request to "http://fake-pan123.local/webdav/Author_Repo_master/" faile
         """A PUT that always answers 500 fails after REQUEST_ATTEMPTS attempts."""
         fake_webdav.fail_put_keys.add(full('v1/data.bin'))
         fs.create_file('/data.bin', contents=b'data')
-        store = fake_webdav.store(PREFIX)
+        store = make_store(fake_webdav)
         store.api._client.REQUEST_ATTEMPTS = 3
         try:
             with logger.mock_capture_writer() as capture:
