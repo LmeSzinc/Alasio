@@ -7,6 +7,7 @@
   import { Input } from "$lib/components/ui/input/index.js";
   import { Label } from "$lib/components/ui/label/index.js";
   import { t } from "$lib/i18n";
+  import { isElectron } from "$lib/use/useElectronEnv.svelte";
   import { errorText } from "./translate";
 
   let showTip = $state(false);
@@ -91,6 +92,9 @@
             </Button>
           </div>
           <Input id="password" type="password" bind:value={password} />
+          {#if isElectron.value}
+            <Help>{t.Auth.ElectronHint()}</Help>
+          {/if}
           {#if insecure}
             <Help>{t.Auth.PlaintextWarning()}</Help>
           {/if}

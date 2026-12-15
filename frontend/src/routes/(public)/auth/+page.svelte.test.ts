@@ -26,6 +26,19 @@ import Page from "./+page.svelte";
 // the mock factory needs the fn before that import is evaluated
 const mocks = vi.hoisted(() => ({ login: vi.fn() }));
 
+const electron = vi.hoisted(() => ({ embedded: false, isElectron: { value: false } }));
+
+vi.mock("$lib/use/useElectronEnv.svelte", () => ({
+  electronEnv: {
+    get embedded() {
+      return electron.embedded;
+    },
+  },
+  isElectron: electron.isElectron,
+  isElectronSession: false,
+  reportRoute: vi.fn(),
+}));
+
 vi.mock("$lib/api/auth", () => ({
   authApi: {
     login: { call: mocks.login },
@@ -69,6 +82,7 @@ function pressEnter() {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  electron.isElectron.value = false;
   render();
 });
 
@@ -87,6 +101,19 @@ describe("TestLoginSubmission", () => {
     // the button sits in the card footer, outside the form element: without
     // the form attribute a click would not submit anything
     expect(button.form).toBe(form);
+  });
+
+  it("hints that the electron client needs no password", () => {
+    electron.isElectron.value = true;
+    unmount(mounted!);
+    target.remove();
+    render();
+
+    expect(target.textContent).toContain(t.Auth.ElectronHint());
+  });
+
+  it("does not show the electron hint in a remote browser", () => {
+    expect(target.textContent).not.toContain(t.Auth.ElectronHint());
   });
 
   it("sends one request per press", async () => {
