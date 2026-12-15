@@ -1553,6 +1553,47 @@ describe("TestFilterRegex", () => {
     expect(body(unreadable).children).toHaveLength(1 + regexLevelGaps(unreadable).length);
   });
 
+  it("shows the translated name of a command in the list", async () => {
+    const { target } = await mountArg(makeRegexArg({ option_i18n: { S9: "Series 9", reset: "Reset filter" } }));
+    await openDialog(target);
+
+    const command = regexRows()[2];
+    // The preview keeps the stored string, the first level column carries the translation
+    expect(regexPreview(command).textContent?.trim()).toBe("reset");
+    const label = command.querySelector<HTMLElement>('[data-slot="filter-regex-command-label"]');
+    expect(label).not.toBeNull();
+    expect(label!.textContent?.trim()).toBe("Reset filter");
+    expect(command.querySelector<HTMLElement>('[data-slot="filter-regex-command"]')!.getAttribute("title")).toBe(
+      "Reset filter",
+    );
+    // The command label is plain black text without a pill background
+    expect(label!.className).toContain("text-black");
+    expect(label!.className).not.toContain("text-muted-foreground");
+    expect(command.querySelector<HTMLElement>('[data-slot="filter-regex-command"]')!.className).not.toContain(
+      "bg-accent",
+    );
+    // The remaining level columns keep the alignment of a readable row
+    expect(regexLevelGaps(command)).toHaveLength(2);
+    expect(regexRowTexts()).toEqual(["Series 9-DR-0.5", "Series 9-E-315", "Reset filter"]);
+    // The constructor chip shows the same translated name
+    expect(regexComposer().querySelector('[data-slot="filter-command-label"]')?.textContent?.trim()).toBe(
+      "Reset filter",
+    );
+  });
+
+  it("falls back to the stored command when it has no translation", async () => {
+    const { target } = await mountArg(makeRegexArg({ value: ["S9-DR-0.5", "reset"] }));
+    await openDialog(target);
+
+    // Without a translation the label column still renders, with the stored command
+    const command = regexRows()[1];
+    const label = command.querySelector<HTMLElement>('[data-slot="filter-regex-command-label"]');
+    expect(label).not.toBeNull();
+    expect(label!.textContent?.trim()).toBe("reset");
+    expect(regexLevelGaps(command)).toHaveLength(2);
+    expect(regexRowTexts()).toEqual(["Series 9-DR-0.5", "reset"]);
+  });
+
   it("opens a single column editor with a constructor row", async () => {
     const { target } = await mountArg(makeRegexArg());
     await openDialog(target);

@@ -150,12 +150,13 @@
 
   /**
    * Label of a whole item: the translated level values joined by the level
-   * separator, the same form the value is stored in. A command is shown as it
-   * is stored, an unreadable item is shown as its raw text.
+   * separator, the same form the value is stored in. A command shows its
+   * translated name (falling back to the stored string), an unreadable item is
+   * shown as its raw text.
    */
   function labelOf(item: FilterOrderItemValue): string {
     const text = String(item);
-    if (commandSet.has(text)) return text;
+    if (commandSet.has(text)) return arg.getLabel(text);
     const values = valuesOf(item);
     if (!values) return text;
     return levels
@@ -298,6 +299,7 @@
               {levels}
               values={valuesOf(item)}
               text={textOf(item)}
+              command={commandSet.has(String(item))}
               invalid={isInvalid(item)}
               misfit={isMisfit(item)}
               duplicate={duplicated.has(index)}

@@ -52,6 +52,8 @@
     values: RegexValues | null;
     /** The label of a command or of an undecodable item */
     text: string;
+    /** True when the item is one of the commands declared by the arg */
+    command?: boolean;
     /** True when the item is not decoded by the pattern */
     invalid?: boolean;
     /** True when the item decodes but a level value is outside its table */
@@ -75,6 +77,7 @@
     levels,
     values,
     text,
+    command = false,
     invalid = false,
     misfit = false,
     duplicate = false,
@@ -138,13 +141,23 @@
          takes the place and the width of every level: the box carries the
          horizontal padding of a select trigger, which is what enters the flex
          base of the column, so the item column ends where it ends on a row
-         with selects and the marks of both rows line up -->
-    {#each levels as level (level.name)}
-      <span aria-hidden="true" class="min-w-0 flex-1 px-1.5" data-slot="filter-regex-level-gap"></span>
+         with selects and the marks of both rows line up.
+
+         A command shows its translated name in the first level column, the
+         same way a level value always shows its label even when the translation
+         equals the stored value: the raw command stays in the preview, the
+         label is plain text without a pill background, and the remaining
+         columns keep the same alignment. -->
+    {#each levels.length > 0 ? levels : [null] as level, index (level?.name ?? "level-gap")}
+      {#if command && index === 0}
+        <span data-slot="filter-regex-command" title={text} class="flex h-6 min-w-0 flex-1 items-center px-1.5 text-xs">
+          <span class="min-w-0 flex-1 truncate text-left" data-slot="filter-regex-command-label">
+            {text}
+          </span>
+        </span>
+      {:else}
+        <span aria-hidden="true" class="min-w-0 flex-1 px-1.5" data-slot="filter-regex-level-gap"></span>
+      {/if}
     {/each}
-    {#if levels.length === 0}
-      <!-- A filter with no level at all still keeps the preview at one column -->
-      <span aria-hidden="true" class="min-w-0 flex-1 px-1.5" data-slot="filter-regex-level-gap"></span>
-    {/if}
   {/if}
 </FilterItem>
