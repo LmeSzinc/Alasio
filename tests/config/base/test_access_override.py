@@ -1,8 +1,14 @@
+from typing import TYPE_CHECKING
+
 import pytest
 
 from alasio.config.base import AlasioConfigBase
 from alasio.config.table.config import AlasioConfigTable
 from alasio.logger import logger
+
+if TYPE_CHECKING:
+    from alasio.config.alasio import alasio_model as scheduler
+    from ExampleMod.module.config.main import main_model as main
 
 pytestmark = [
     pytest.mark.parallel,

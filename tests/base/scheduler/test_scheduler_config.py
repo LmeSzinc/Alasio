@@ -15,6 +15,8 @@ All values are set and accessed through the normal config API
 Uses ExampleMod which provides a minimal but complete mod structure.
 """
 
+from typing import TYPE_CHECKING
+
 import pytest
 
 from alasio.config.alasio.group_proxy import GroupProxy
@@ -23,6 +25,10 @@ from alasio.config.entry.mod_entry import ModEntry
 from alasio.db.conn import SQLITE_POOL
 from alasio.ext import env
 from alasio.logger import logger
+
+if TYPE_CHECKING:
+    from alasio.config.alasio import alasio_model as scheduler
+    from ExampleMod.module.config.main import main_model as main
 
 pytestmark = [
     pytest.mark.parallel,

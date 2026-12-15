@@ -1,4 +1,5 @@
 import sys
+from typing import TYPE_CHECKING
 
 import pytest
 
@@ -8,6 +9,9 @@ from alasio.config.entry.mod_entry import ModEntry
 from alasio.db.conn import SQLITE_POOL
 from alasio.ext import env
 from alasio.logger import logger
+
+if TYPE_CHECKING:
+    from ExampleMod.module.config.main import main_model as main
 
 # The mod the config tests of this folder run on
 entry = ModEntry(env.ALASIO_ROOT.joinpath('ExampleMod'))

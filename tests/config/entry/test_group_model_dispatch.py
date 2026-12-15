@@ -17,6 +17,7 @@ imported under the same name a deployed mod uses.
 import os
 import sys
 from types import SimpleNamespace
+from typing import TYPE_CHECKING
 
 import pytest
 
@@ -29,6 +30,9 @@ from alasio.config.entry.mod_entry import ModEntry, ModEntryModel
 from alasio.ext import env
 from alasio.ext.path import PathStr
 from alasio.logger import logger
+
+if TYPE_CHECKING:
+    from ExampleMod.module.config.main import main_model as main
 
 MODEL_FILE = 'main/main_model.py'
 MODULE_NAME = 'module.config.main.main_model'

@@ -20,6 +20,10 @@ from alasio.ext import env
 from alasio.ext.cache import cached_property as alasio_cached_property
 from alasio.logger import logger
 
+if t.TYPE_CHECKING:
+    from alasio.config.alasio import alasio_model as scheduler
+    from tests.config.alasio import test_group_proxy as test
+
 # The mod the tests of this file run on
 entry = ModEntry(env.ALASIO_ROOT.joinpath('ExampleMod'))
 

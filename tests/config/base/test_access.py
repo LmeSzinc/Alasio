@@ -1,5 +1,6 @@
 import datetime as d
 import threading
+from typing import TYPE_CHECKING
 
 import pytest
 from msgspec.msgpack import encode as msgpack_encode
@@ -12,6 +13,10 @@ from alasio.config.sweep.core import ConfigSweep
 from alasio.config.table.config import AlasioConfigTable, ConfigRow
 from alasio.config.table.key import AlasioKeyTable
 from alasio.logger import logger
+
+if TYPE_CHECKING:
+    from alasio.config.alasio import alasio_model as scheduler
+    from ExampleMod.module.config.main import main_model as main
 
 pytestmark = [
     pytest.mark.parallel,

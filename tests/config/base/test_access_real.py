@@ -12,12 +12,16 @@ per process, so a parallel run never shares it, and the pooled connection is
 released before the folder goes, so the file can be removed on Windows.
 """
 import os
+from typing import TYPE_CHECKING
 
 import pytest
 
 from alasio.config.base import AlasioConfigBase
 from alasio.db.conn import SQLITE_POOL
 from alasio.ext import env
+
+if TYPE_CHECKING:
+    from alasio.config.alasio import alasio_model as scheduler
 
 pytestmark = [
     pytest.mark.skipif(
