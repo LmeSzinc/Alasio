@@ -67,3 +67,28 @@ class TestTaskDelayServerUpdate:
         assert config.cross_get('Main', 'Scheduler', 'NextRun') == expected
         fresh = config_cls(TEST_CONFIG_NAME, task='Main')
         assert fresh.Scheduler.NextRun == expected
+
+    def test_task_delay_uses_target_task_server_update(self, config_cls):
+        """
+        task_delay(server_update=True, task=...) resolves ServerUpdate from the target task
+        both before init_task() (e.g. _skip_first_tasks) and when delaying a different task.
+        """
+        setup = config_cls(TEST_CONFIG_NAME, task='Main')
+        setup.Scheduler.ServerUpdate = '04:00'
+
+        # Case 1: delaying a task before init_task() (after release + get_task_schedule)
+        config = config_cls(TEST_CONFIG_NAME, task='')
+        config.release()
+        config.get_task_schedule()
+        expected = config.servertime.get_next_update('04:00')
+        config.task_delay(server_update=True, task='Main')
+        assert config.cross_get('Main', 'Scheduler', 'NextRun') == expected
+        assert 'Scheduler' not in config.__dict__
+
+        # Case 2: delaying another task while bound to a task with a different ServerUpdate ('00:00')
+        config.init_task('Commission')
+        assert config.Scheduler.ServerUpdate == '00:00'
+        config.cross_set('Main', 'Scheduler', 'ServerUpdate', '14:00')
+        expected_other = config.servertime.get_next_update('14:00')
+        config.task_delay(server_update=True, task='Main')
+        assert config.cross_get('Main', 'Scheduler', 'NextRun') == expected_other
