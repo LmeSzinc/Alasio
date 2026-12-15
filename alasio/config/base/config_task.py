@@ -8,6 +8,7 @@ from alasio.base.exception import RequestHumanTakeover, ScriptError, TaskStop
 from alasio.base.pretty import dict2kv
 from alasio.base.servertime import nearest_future, random_time
 from alasio.base.timer import getnow
+from alasio.config.alasio.group_proxy import GroupProxy
 from alasio.config.base.config_access import AlasioConfigBaseAccess
 from alasio.config.table.config import AlasioConfigTable
 from alasio.logger import logger
@@ -141,17 +142,24 @@ class AlasioConfigBaseTask(AlasioConfigBaseAccess):
                 None to delay current task
                 str to delay given task
         """
+        target_task = task or self.task
         futures = []
         if minute is not None:
             delay = int(random_time(minute) * 60)
             futures.append(getnow() + timedelta(seconds=delay))
         if server_update is not None:
             if server_update is True:
-                try:
-                    server_update = self.Scheduler.ServerUpdate
-                except AttributeError:
-                    logger.warning(f'DataInconsistent: Missing Scheduler.ServerUpdate in config')
+                scheduler = self.__dict__.get('Scheduler', None)
+                if target_task and type(scheduler) is GroupProxy and scheduler._task == target_task:
+                    server_update = getattr(scheduler, 'ServerUpdate', None)
+                elif target_task:
+                    # cross_get() reads the cached rows, which are empty after release()
+                    self.config_cache()
+                    server_update = self.cross_get(target_task, 'Scheduler', 'ServerUpdate', default=None)
+                else:
                     server_update = None
+                if server_update is None:
+                    logger.warning(f'DataInconsistent: Missing Scheduler.ServerUpdate in config')
             if server_update is not None:
                 futures.append(self.servertime.get_next_update(server_update))
         if target is not None:
