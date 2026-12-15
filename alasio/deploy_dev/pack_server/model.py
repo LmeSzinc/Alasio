@@ -420,10 +420,6 @@ class WebDavRemote(RemoteBase, tag='webdav', tag_field='Driver'):
         "The origin, never a CDN domain: the publication lists and writes the origin",
         "Example: 'https://nas.example:5006/dav/pack'",
     ]})] = ""
-    VerifyTls: Annotated[bool, Meta(extra={"help": [
-        "Verify the TLS certificate of the server",
-        "false only for a self-signed host in a network you trust",
-    ]})] = True
 
 
 # the discriminant is the Driver key: msgspec picks the variant from it and

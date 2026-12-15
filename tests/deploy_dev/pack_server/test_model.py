@@ -433,9 +433,6 @@ Publish:
     # The origin, never a CDN domain: the publication lists and writes the origin
     # Example: 'https://nas.example:5006/dav/pack'
     BaseUrl: https://nas.example/dav/pack
-    # Verify the TLS certificate of the server
-    # false only for a self-signed host in a network you trust
-    VerifyTls: true
 '''
 
     def test_invalid_value_falls_back(self, fs, run_dir):
