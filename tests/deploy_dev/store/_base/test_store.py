@@ -75,6 +75,7 @@ class TestVerifyManyDefault:
             VerifyResult(relative=request.relative, md5=request.info.md5)
             for request in requests
         ]
+        assert [result.via for result in results] == ['', '', '']
 
     @pytest.mark.trio
     async def test_empty_batch_yields_nothing(self):
@@ -107,3 +108,4 @@ class TestVerifyManyDefault:
         assert results == [
             VerifyResult(relative='ok', md5=requests[0].info.md5)
         ]
+        assert results[0].via == ''

@@ -408,11 +408,11 @@ class CosRemote(RemoteBase, tag='cos', tag_field='Driver'):
 
 class WebDavRemote(RemoteBase, tag='webdav', tag_field='Driver'):
     """
-    A WebDAV collection; the Driver key of the file reads 'webdav'
+    A 123pan WebDAV collection; the Driver key of the file reads 'webdav'
 
-    The driver is not implemented yet: the entry is accepted by the model so a
-    config that mentions one is not rewritten with the entry dropped, and the
-    store factory refuses it with a message that says so.
+    The credentials are USERNAME / PASSWORD under EnvPrefix (default
+    ALASIO_WEBDAV). DirectBaseUrl enables the public direct-link channel of
+    the skip proof; '' keeps every proof on the WebDAV digest.
     """
     BaseUrl: Annotated[str, Meta(extra={"help": [
         "URL of the collection that holds the workspaces, no trailing slash",

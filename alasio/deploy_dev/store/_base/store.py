@@ -149,10 +149,14 @@ class VerifyResult(msgspec.Struct):
         md5 (str): Lowercase hex MD5 of the stored content as the store proved
             it, '' when the object no longer exists or no digest could be
             obtained, so the caller writes the file again
+        via (str): Channel that proved the object, 'webdav' or 'cdn'; '' when
+            the store proved it from the listing without a channel (the
+            default implementation of verify_many())
     """
 
     relative: str
     md5: str
+    via: str = ''
 
 
 class Capabilities(msgspec.Struct):

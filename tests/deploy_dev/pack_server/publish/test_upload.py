@@ -17,7 +17,7 @@ import pytest
 import trio
 
 from alasio.base.pretty import pretty_size
-from alasio.deploy_dev.pack_server.model import ConfigError, PackRepoConfig
+from alasio.deploy_dev.pack_server.model import ConfigError, PackRepoConfig, WebDavRemote
 from alasio.deploy_dev.pack_server.progress import SIZE_COLUMN
 from alasio.deploy_dev.pack_server.publish.channel import (
     COMPARE_SAME, COMPARE_UPLOAD, STATUS_DRY_RUN, STATUS_FAILED, STATUS_OK, STATUS_SKIPPED, ChannelUpload, compare
@@ -29,6 +29,7 @@ from alasio.deploy_dev.pack_server.publish.local import LocalGeneration, UploadI
 from alasio.deploy_dev.pack_server.publish.upload import UploadRun
 from alasio.deploy_dev.store import ObjectInfo, ObjectListing, ObjectNotFound
 from alasio.ext.path import PathStr
+from alasio.ext.path.atomic import atomic_write
 from alasio.logger import logger
 from alasio.testing.filesystem import fs  # noqa: F401
 from tests.deploy_dev.pack_server.publish.conftest import (
@@ -1974,3 +1975,254 @@ class TestConcurrentSync:
         assert not [request for request in requests if request[0] in ('PUT', 'HEAD')]
         assert not [request for request in requests
                     if request[0] == 'GET' and 'list-type=2' not in request[1]]
+
+
+# the environment prefix of the webdav remote of the upload tests
+WEBDAV_ENV_PREFIX = 'ALASIO_TEST_WEBDAV'
+
+
+def make_webdav_remote(fake_pan123, **kwargs):
+    """
+    The remote of a fake 123pan service.
+
+    Args:
+        fake_pan123 (FakePan123WebDav): The service
+        **kwargs: Overrides of the config fields
+
+    Returns:
+        WebDavRemote: The remote
+    """
+    fields = dict(
+        BaseUrl=fake_pan123.base_url,
+        DirectBaseUrl=fake_pan123.direct_base_url,
+        EnvPrefix=WEBDAV_ENV_PREFIX,
+    )
+    fields.update(kwargs)
+    return WebDavRemote(**fields)
+
+
+def pan123_digest_keys(fake_pan123, since=0):
+    """
+    Relative keys of the WebDAV 302 digest requests of a fake 123pan service.
+
+    Args:
+        fake_pan123 (FakePan123WebDav): The service
+        since (int): Only requests from this index of the request log onwards.
+            Defaults to 0
+
+    Returns:
+        list[str]: Workspace-relative keys, in request order
+    """
+    keys = []
+    prefix = CHANNEL + '/'
+    for method, path, headers, _body in fake_pan123.requests[since:]:
+        if method != 'GET' or headers.get('range') != 'bytes=0-0':
+            continue
+        if not path.startswith(fake_pan123.base_path + '/'):
+            continue
+        relative = path[len(fake_pan123.base_path) + 1:].split('?')[0]
+        if relative.startswith(prefix):
+            relative = relative[len(prefix):]
+        keys.append(relative)
+    return keys
+
+
+def age_pan123(fake_pan123, seconds):
+    """
+    Move every file of a fake 123pan service into the past.
+
+    Args:
+        fake_pan123 (FakePan123WebDav): The service
+        seconds (int): Seconds to subtract from every last_modified
+    """
+    for obj in fake_pan123.files.values():
+        obj.last_modified -= int(seconds)
+
+
+@pytest.fixture
+def webdav_credentials(fake_pan123, monkeypatch):
+    """
+    The webdav credentials of a fake 123pan service in the environment.
+
+    Args:
+        fake_pan123 (FakePan123WebDav): The service
+        monkeypatch (pytest.MonkeyPatch): The fixture of the test
+    """
+    monkeypatch.setenv(f'{WEBDAV_ENV_PREFIX}_USERNAME', fake_pan123.username)
+    monkeypatch.setenv(f'{WEBDAV_ENV_PREFIX}_PASSWORD', fake_pan123.password)
+
+
+class TestWebDavUpload:
+    """A 123pan remote published from the config through WebDavDriver."""
+
+    @pytest.mark.trio
+    async def test_a_full_publish_goes_through_the_configured_remote(
+            self, workspace, fake_pan123, webdav_credentials, run_dir):
+        """The config names a webdav remote; UploadRun builds it and uploads all."""
+        config = write_config(
+            run_dir, make_model({'pan123': make_webdav_remote(fake_pan123)}))
+        [result] = await UploadRun(config, client=fake_pan123.client()).run()
+        assert result.status == STATUS_OK
+        assert result.channel == CHANNEL
+        assert result.remote == 'pan123'
+        assert result.uploaded == len(workspace.files) + 2
+        assert result.skipped == 0
+        expected = sorted(
+            f'{CHANNEL}/{relative}'
+            for relative in list(workspace.files) + [BARRIER_KEY, MANIFEST_KEY])
+        assert fake_pan123.keys() == expected
+        for relative, data in workspace.files.items():
+            assert fake_pan123.file(f'{CHANNEL}/{relative}').data == data
+        # every write is proven through the 302 digest; no direct-link request
+        assert pan123_direct_keys(fake_pan123) == []
+        assert sorted(pan123_digest_keys(fake_pan123)) == sorted(
+            list(workspace.files) + [BARRIER_KEY, MANIFEST_KEY])
+
+    @pytest.mark.trio
+    async def test_a_second_run_proves_through_the_direct_link(
+            self, workspace, fake_pan123, webdav_credentials, run_dir):
+        """An unchanged workspace is proven by the direct link, writes nothing."""
+        config = write_config(
+            run_dir, make_model({'pan123': make_webdav_remote(fake_pan123)}))
+        client = fake_pan123.client()
+        [first] = await UploadRun(config, client=client).run()
+        assert first.status == STATUS_OK
+        assert pan123_direct_keys(fake_pan123) == []
+        before = len(fake_pan123.requests)
+        [second] = await UploadRun(config, client=client).run()
+        assert second.status == STATUS_OK
+        assert second.uploaded == 0
+        assert second.skipped == len(workspace.files) + 2
+        requests = fake_pan123.requests[before:]
+        assert [request for request in requests if request[0] == 'PUT'] == []
+        content_keys = sorted(workspace.files)
+        assert sorted(pan123_direct_keys(fake_pan123)) == sorted(
+            key for key in content_keys for _ in range(2))
+        assert sorted(pan123_digest_keys(fake_pan123, before)) == sorted(
+            [BARRIER_KEY, MANIFEST_KEY])
+
+    @pytest.mark.trio
+    async def test_a_changed_file_of_the_same_size_is_uploaded_again(
+            self, workspace, fake_pan123, webdav_credentials, run_dir):
+        """The read-back MD5 of another content decides the upload."""
+        config = write_config(
+            run_dir, make_model({'pan123': make_webdav_remote(fake_pan123)}))
+        client = fake_pan123.client()
+        [first] = await UploadRun(config, client=client).run()
+        assert first.status == STATUS_OK
+        wheel = 'wheel/msgspec/0.22.0/msgspec-0.22.0-py3-none-any.whl'
+        changed = b'other wheel'
+        assert len(changed) == len(workspace.files[wheel])
+        atomic_write(workspace.path(wheel), changed)
+        before = len(fake_pan123.requests)
+        [result] = await UploadRun(config, client=client).run()
+        assert result.status == STATUS_OK
+        assert result.uploaded == 1
+        assert result.skipped == len(workspace.files) + 1
+        assert fake_pan123.file(f'{CHANNEL}/{wheel}').data == changed
+        assert sorted(pan123_direct_keys(fake_pan123)) == sorted(
+            key for key in workspace.files for _ in range(2))
+        assert sorted(pan123_digest_keys(fake_pan123, before)) == sorted(
+            [BARRIER_KEY, MANIFEST_KEY, wheel])
+
+    @pytest.mark.trio
+    @pytest.mark.parametrize('kwargs', [
+        {'DirectBaseUrl': ''},
+        {'ReadbackMaxBytes': 0},
+    ])
+    async def test_readback_can_be_disabled_from_the_config(
+            self, workspace, fake_pan123, webdav_credentials, run_dir, kwargs):
+        """An empty DirectBaseUrl or a zero bound proves everything via 302."""
+        remote = make_webdav_remote(fake_pan123, **kwargs)
+        config = write_config(run_dir, make_model({'pan123': remote}))
+        client = fake_pan123.client()
+        [first] = await UploadRun(config, client=client).run()
+        assert first.status == STATUS_OK
+        before = len(fake_pan123.requests)
+        [second] = await UploadRun(config, client=client).run()
+        assert second.status == STATUS_OK
+        assert second.uploaded == 0
+        assert second.skipped == len(workspace.files) + 2
+        assert pan123_direct_keys(fake_pan123) == []
+        assert sorted(pan123_digest_keys(fake_pan123, before)) == sorted(
+            list(workspace.files) + [BARRIER_KEY, MANIFEST_KEY])
+
+    @pytest.mark.trio
+    async def test_a_broken_direct_link_falls_back_to_the_digest(
+            self, workspace, fake_pan123, webdav_credentials, run_dir):
+        """A direct link answering 403 code 1023 still proves every key by 302."""
+        config = write_config(
+            run_dir, make_model({'pan123': make_webdav_remote(fake_pan123)}))
+        client = fake_pan123.client()
+        [first] = await UploadRun(config, client=client).run()
+        assert first.status == STATUS_OK
+        fake_pan123.direct_unavailable = True
+        before = len(fake_pan123.requests)
+        with logger.mock_capture_writer() as capture:
+            [second] = await UploadRun(config, client=client).run()
+        assert second.status == STATUS_OK
+        assert second.uploaded == 0
+        assert second.skipped == len(workspace.files) + 2
+        assert sorted(pan123_direct_keys(fake_pan123)) == sorted(workspace.files)
+        assert sorted(pan123_digest_keys(fake_pan123, before)) == sorted(
+            list(workspace.files) + [BARRIER_KEY, MANIFEST_KEY])
+        assert 'CDN readback disabled for this batch' in capture.concat()
+
+    @pytest.mark.trio
+    async def test_serial_concurrency_publishes_and_skips_through_the_driver(
+            self, workspace, fake_pan123, webdav_credentials, run_dir):
+        """concurrency=1 runs the serial resolve path on the configured remote."""
+        config = write_config(
+            run_dir, make_model({'pan123': make_webdav_remote(fake_pan123)}))
+        client = fake_pan123.client()
+        [first] = await UploadRun(config, client=client, concurrency=1).run()
+        assert first.status == STATUS_OK
+        assert first.uploaded == len(workspace.files) + 2
+        before = len(fake_pan123.requests)
+        [second] = await UploadRun(config, client=client, concurrency=1).run()
+        assert second.status == STATUS_OK
+        assert second.uploaded == 0
+        assert second.skipped == len(workspace.files) + 2
+        assert pan123_direct_keys(fake_pan123) == []
+        assert sorted(pan123_digest_keys(fake_pan123, before)) == sorted(
+            list(workspace.files) + [BARRIER_KEY, MANIFEST_KEY])
+
+    @pytest.mark.trio
+    async def test_the_old_generation_is_retired_with_its_collections(
+            self, workspace, fake_pan123, webdav_credentials, run_dir):
+        """A generation switched long ago is deleted and its empty folders go."""
+        config = write_config(
+            run_dir, make_model({'pan123': make_webdav_remote(fake_pan123)}))
+        client = fake_pan123.client()
+        [first] = await UploadRun(config, client=client).run()
+        assert first.status == STATUS_OK
+        workspace.write('bbbbbbbb', {
+            'packrepo/bbbbbbbb/full.pack': b'full pack of bbbbbbbb',
+            'wheel/msgspec/0.22.0/msgspec-0.22.0-py3-none-any.whl': b'wheel bytes',
+        })
+        [switched] = await UploadRun(config, client=client).run()
+        assert switched.status == STATUS_OK
+        assert switched.deleted == 0
+        assert fake_pan123.file(f'{CHANNEL}/packrepo/aaaaaaaa/full.pack') is not None
+        age_pan123(fake_pan123, 3600 + 1)
+        [result] = await UploadRun(config, client=client).run()
+        assert result.status == STATUS_OK
+        assert result.deleted == 2
+        assert fake_pan123.file(f'{CHANNEL}/packrepo/aaaaaaaa/full.pack') is None
+        assert fake_pan123.file(
+            f'{CHANNEL}/packrepo/aaaaaaaa/update_00000001.pack') is None
+        assert fake_pan123.file(
+            f'{CHANNEL}/packrepo/bbbbbbbb/full.pack').data == b'full pack of bbbbbbbb'
+        assert f'{CHANNEL}/packrepo/aaaaaaaa' not in fake_pan123.dirs
+        assert f'{CHANNEL}/packrepo/bbbbbbbb' in fake_pan123.dirs
+
+    @pytest.mark.trio
+    async def test_an_unusable_remote_field_stops_the_run(
+            self, workspace, fake_pan123, webdav_credentials, run_dir):
+        """A broken DirectBaseUrl is a ConfigError before any request."""
+        remote = make_webdav_remote(
+            fake_pan123, DirectBaseUrl='ftp://vip.example/pack')
+        config = write_config(run_dir, make_model({'pan123': remote}))
+        with pytest.raises(ConfigError, match='DirectBaseUrl'):
+            await UploadRun(config, client=fake_pan123.client()).run()
+        assert fake_pan123.requests == []

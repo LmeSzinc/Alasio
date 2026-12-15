@@ -15,16 +15,17 @@ it is, not a dict of values, and asks the environment for the few variables it
 needs. The variant therefore holds every setting of a remote, and the flow passes
 one object around.
 
-Only `cos` is implemented. The webdav entry exists in the config model so a file
-that mentions one is not rewritten with that entry dropped, and its driver is the
-next step of the plan: the factory refuses it with a message that says so, and
-nothing else in the flow knows the difference.
+Only `cos` and `webdav` are implemented. A variant of the config without a
+`DRIVERS` entry is refused by create_store() with a message naming the driver,
+so an entry is never accepted and silently dropped; the rest of the flow does
+not know which driver a remote uses.
 """
 
-from alasio.deploy_dev.pack_server.model import ConfigError, CosRemote
+from alasio.deploy_dev.pack_server.model import ConfigError, CosRemote, WebDavRemote
 from alasio.deploy_dev.pack_server.publish.common import MAX_CONCURRENCY
 from alasio.deploy_dev.pack_server.publish.env import env_value
 from alasio.deploy_dev.store.cos import CosStore, normalize_prefix, parse_endpoint
+from alasio.deploy_dev.store.pan123webdav import Pan123WebDavStore, parse_base_url
 from alasio.ext.path.validate import validate_filename
 
 
@@ -223,8 +224,109 @@ class CosDriver(Driver):
         )
 
 
+class WebDavDriver(Driver):
+    """
+    The 'webdav' variant: a 123pan WebDAV collection, over the project http client.
+
+    The Basic credential comes from USERNAME / PASSWORD under the EnvPrefix of
+    the remote, or ALASIO_WEBDAV when it is empty. The public direct link of
+    DirectBaseUrl, when configured, is a second channel of the skip proof;
+    '' keeps every proof on the WebDAV digest.
+    """
+
+    name = 'webdav'
+    config_type = WebDavRemote
+    env_prefix = 'ALASIO_WEBDAV'
+    capabilities = Pan123WebDavStore.CAPABILITIES
+
+    def check(self, name, remote):
+        """
+        Refuse a remote whose container fields are not usable.
+
+        Args:
+            name (str): Name of the remote in the config, for the message
+            remote (WebDavRemote): The configured remote
+
+        Raises:
+            ConfigError: If a field is empty or not usable
+        """
+        if not remote.BaseUrl:
+            raise ConfigError(f'Publish.{name}.BaseUrl is empty')
+        try:
+            parse_base_url(remote.BaseUrl)
+        except ValueError as e:
+            raise ConfigError(
+                f'Publish.{name}.BaseUrl is not usable: {e}') from None
+        if remote.DirectBaseUrl:
+            try:
+                parse_base_url(remote.DirectBaseUrl, label='CDN')
+            except ValueError as e:
+                raise ConfigError(
+                    f'Publish.{name}.DirectBaseUrl is not usable: {e}') from None
+        if (isinstance(remote.ReadbackMaxBytes, bool)
+                or not isinstance(remote.ReadbackMaxBytes, int)
+                or remote.ReadbackMaxBytes < 0):
+            raise ConfigError(
+                f'Publish.{name}.ReadbackMaxBytes is not usable: '
+                f'{remote.ReadbackMaxBytes!r}')
+
+    def create(self, name, remote, workspace, client=None, concurrency=None):
+        """
+        Check the remote, then build the store of one workspace of the collection.
+
+        The Basic credential is read from the environment here; the workspace
+        is the prefix of the store because a WebDAV base URL names the
+        collection that holds the workspaces directly.
+
+        Args:
+            name (str): Name of the remote in the config, for the message
+            remote (WebDavRemote): The configured remote
+            workspace (str): Name of the workspace, the last part of the prefix
+            client (httpx2.AsyncClient): Injected client. Defaults to None
+            concurrency (int): Requests in flight override. Defaults to None:
+                the Concurrency of the remote
+
+        Returns:
+            Pan123WebDavStore: The store bound to the workspace
+
+        Raises:
+            ConfigError: If a field or a credential is not usable
+        """
+        self.check(name, remote)
+        env_prefix = remote.EnvPrefix or self.env_prefix
+        username = env_value(env_prefix, 'USERNAME', required=True)
+        password = env_value(env_prefix, 'PASSWORD', required=True)
+        if ':' in username:
+            raise ConfigError(
+                f'Publish.{name}: the username in {env_prefix}_USERNAME is not '
+                f'usable: WebDAV usernames must not contain ":"')
+        if concurrency is None:
+            concurrency = remote.Concurrency
+        concurrency = max(1, min(int(concurrency), MAX_CONCURRENCY))
+        try:
+            prefix = workspace_prefix(remote, workspace)
+        except ValueError as e:
+            raise ConfigError(
+                f'Publish.{name}: the workspace name is not usable: {e}') from None
+        try:
+            return Pan123WebDavStore(
+                base_url=remote.BaseUrl,
+                username=username,
+                password=password,
+                prefix=prefix,
+                client=client,
+                timeout=remote.TimeoutSeconds,
+                concurrency=concurrency,
+                direct_base_url=remote.DirectBaseUrl or None,
+                readback_max_bytes=remote.ReadbackMaxBytes,
+            )
+        except ValueError as e:
+            raise ConfigError(
+                f'Publish.{name}: the remote is not usable: {e}') from None
+
+
 # dispatch is DRIVERS[type(remote)], never a field sniffing
-DRIVERS = {CosRemote: CosDriver()}
+DRIVERS = {CosRemote: CosDriver(), WebDavRemote: WebDavDriver()}
 
 
 def create_store(name, remote, workspace, client=None, concurrency=None):

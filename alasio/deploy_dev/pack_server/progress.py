@@ -59,7 +59,7 @@ def step(action, relative, size=None, note='', number=None, total=None):
     a size of a different length.
 
     Args:
-        action (str): 'SAME', 'PUT', 'BUILD', 'WRITE' or 'DELETE'
+        action (str): 'SAME', 'PUT', 'VARI', 'BUILD', 'WRITE' or 'DELETE'
         relative (str): Key of the entry, relative to the workspace
         size (int): Size of the file in bytes, None for an entry whose size is
             not known before it is written, e.g. a pack that is about to be

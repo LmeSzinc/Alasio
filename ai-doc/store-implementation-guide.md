@@ -147,7 +147,7 @@ tests/deploy_dev/pack_server/publish/conftest.py   # 业务测试复用 FakeCos
 | `list()` | 返回 workspace 前缀下全部对象，相对 key；缺失 workspace 返回空 listing，不是错误 |
 | `get(relative)` | 返回 `bytes`；缺失抛 `ObjectNotFound`；空对象返回 `b''` |
 | `verify(relative, md5, info)` | 证明存储字节与本地 MD5 是否一致；`info` 已带 `md5` 时零请求比较；否则向服务端取证（COS HEAD CRC64 / 123pan 302 摘要）；无法证明抛 `IncompleteStore` |
-| `verify_many(requests)` | async 生成器：批量证明 `VerifyRequest`（`relative / info`，不携带本地 md5/size）；按完成顺序 yield `VerifyResult(relative, md5)`（存储内容的 MD5，`''` 表示对象消失或无法证明）；默认实现：`info.md5` 非空则产出该 MD5，否则抛 `IncompleteStore`；异常原样传播。消费到结束或在同任务内用 `aclose()` 关闭（生成器内部拥有后台 worker 任务） |
+| `verify_many(requests)` | async 生成器：批量证明 `VerifyRequest`（`relative / info`，不携带本地 md5/size）；按完成顺序 yield `VerifyResult(relative, md5, via)`（存储内容的 MD5，`''` 表示对象消失或无法证明；`via` 为 `'webdav'` / `'cdn'`，基类默认实现为 `''`）；默认实现：`info.md5` 非空则产出该 MD5，否则抛 `IncompleteStore`；异常原样传播。消费到结束或在同任务内用 `aclose()` 关闭（生成器内部拥有后台 worker 任务） |
 | `put(relative, file, size, md5, content_type=None, cache_control=None)` | 单次 PUT 写入整个文件，返回服务端 `ObjectInfo`；每次重试重新打开本地文件 |
 | `delete(relative)` | 幂等删除，缺失视为成功 |
 | `remove_dirs(relatives)` | 只删除确认空的集合；扁平 key 空间是 no-op；绝不递归删非空集合 |
@@ -322,7 +322,7 @@ store 层把 API 聚合为 `ObjectStore`，并绑定 workspace 前缀。
     失败者仍回退），记一条 warning（含回退数量与原因）；
   - WebDAV `ObjectNotFound` → yield `md5=''`；其它 `StoreError` / `IncompleteStore` 为致命错误，
     原样向上传播并取消批次（`BaseExceptionGroup` 解包为原异常）；
-  - worker 通过 store 内部的有缓冲 memory channel（容量为请求数）把 `VerifyResult` 交给生成器 yield；
+  - worker 通过 store 内部的有缓冲 memory channel（容量为请求数）把 `VerifyResult` 交给生成器 yield；`via` 标记实际证明通道：直链成功为 `'cdn'`，WebDAV digest 及直链回退均为 `'webdav'`；
     全部结束后记录一条 summary：`readback: N files, X MiB; digest: M files`；
   - 生成器持有后台 worker nursery：必须消费到结束，或在同任务内 `aclose()`（调用方用 `try/finally`）。
 - 不变量：`put()` / `verify()` 只走 302；写后证明不调用 `verify_cdn()`；直链回读的候选只由
@@ -345,13 +345,18 @@ store 层把 API 聚合为 `ObjectStore`，并绑定 workspace 前缀。
 
 - `Driver.create(name, remote, workspace, client=None, concurrency=None)` 是唯一入口：
   `check()` 全部字段（非法 → `ConfigError`），从环境变量读取凭据，返回绑定 workspace 前缀的 store。
-- `DRIVERS = {CosRemote: CosDriver()}` 按 `type(remote)` 分发，不做字段嗅探。
-- 目前仅 COS 接入发布流程；123pan WebDAV 只有 api/store 与测试，driver 与 remote 模型
-  接入是后续工作。`WebDavRemote` 已增加 `DirectBaseUrl`（默认 `''` 禁用 CDN 回读）与
-  `ReadbackMaxBytes`（默认 `1 << 20`，`Meta(ge=0)`，0 禁用）；`WebDavDriver` 落地时需把
-  两者传给 `Pan123WebDavStore`，并将直链 URL 的 `ValueError` 转为 `ConfigError`。
+- `DRIVERS = {CosRemote: CosDriver(), WebDavRemote: WebDavDriver()}` 按 `type(remote)` 分发，不做字段嗅探。
+- COS 与 123pan WebDAV 都已接入发布流程。`WebDavDriver.check()` 校验 `BaseUrl`
+  （http(s)、无 query/fragment/凭据）、`DirectBaseUrl`（非空时同样规则；即使
+  `ReadbackMaxBytes == 0` 也会校验）与 `ReadbackMaxBytes`（非负整数）；凭据从
+  `EnvPrefix`（默认 `ALASIO_WEBDAV`）下的 `USERNAME` / `PASSWORD` 读取，缺失 →
+  `ConfigError` 并指出变量名；用户名含 `:` 拒绝。`create()` 将 `BaseUrl`、
+  `DirectBaseUrl`（空串转为 `None`）、`ReadbackMaxBytes`、`TimeoutSeconds`、
+  `Concurrency` 与 workspace 前缀传给 `Pan123WebDavStore`，store 构造的 `ValueError`
+  转为 `ConfigError`。
 - 业务测试通过 `create_store(..., client=fake.client())` 注入内存 client，不访问网络；
-  123pan 尚无 driver，测试直接构造 `Pan123WebDavStore(..., client=fake.client())` 或用
+  123pan 的配置级测试走 `UploadRun(config, client=fake_pan123.client())` + 环境变量，
+  单元测试也可直接构造 `Pan123WebDavStore(..., client=fake.client())` 或用
   `fake.store(prefix=...)` 工厂（默认接管 fake 的 `direct_base_url`）。
 - publish 流程不判断 key 的内容类型：`VerifyRequest` 只携带 `relative / info`，
   哪些候选走直链由 store 的大小上限与调度决定。
@@ -359,7 +364,8 @@ store 层把 API 聚合为 `ObjectStore`，并绑定 workspace 前缀。
   的键走 `resolve_local` 任务；其余直接从 listing 构造 `VerifyRequest`，不等待本地 item）；
   一次性交给 `store.verify_many(requests)` async 生成器消费，`try/finally: await results.aclose()`；
   每个结果只 `nursery.start_soon(handle_result, result)`，handler 内 `await local.item()` 后比较，
-  SAME 记录或 `_put`（PUT、本地读取与其他证明并发）；`concurrency == 1` 保留串行 `_resolve()`；
+  SAME 记录或 `_put`（PUT、本地读取与其他证明并发）；SAME/PUT 行带 `via webdav` / `via cdn`；
+  `concurrency == 1` 保留串行 `_resolve()`；
   barrier / `manifest.json` 始终走单键 `_resolve()` → `store.verify()`；
   `dry_run=True` 不写对象；进度编号由 `_Entry` 复用。
 

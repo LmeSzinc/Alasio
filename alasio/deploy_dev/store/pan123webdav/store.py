@@ -381,7 +381,9 @@ class Pan123WebDavStore(ObjectStore):
 
         Yields:
             VerifyResult: The stored MD5 of each request, in completion order;
-                '' when the object vanished since the listing
+                '' when the object vanished since the listing; via is 'cdn'
+                when the direct link proved it and 'webdav' otherwise (the
+                digest channel or a direct-link fallback)
 
         Raises:
             ValueError: If a request names a key the store cannot use
@@ -446,7 +448,8 @@ class Pan123WebDavStore(ObjectStore):
             while request is not None:
                 md5 = await digest_or_missing(request.relative)
                 state.digest_files += 1
-                await results_tx.send(VerifyResult(relative=request.relative, md5=md5))
+                await results_tx.send(VerifyResult(
+                    relative=request.relative, md5=md5, via='webdav'))
                 request = queue.get_webdav()
 
         async def cdn_worker(ready):
@@ -477,11 +480,14 @@ class Pan123WebDavStore(ObjectStore):
                     # fall back to the server digest in this worker
                     md5 = await digest_or_missing(request.relative)
                     state.digest_files += 1
+                    via = 'webdav'
                 else:
                     state.consecutive_failures = 0
                     state.readback_files += 1
                     state.readback_bytes += request.info.size
-                await results_tx.send(VerifyResult(relative=request.relative, md5=md5))
+                    via = 'cdn'
+                await results_tx.send(VerifyResult(
+                    relative=request.relative, md5=md5, via=via))
                 if state.circuit_open:
                     return
                 request = queue.get_cdn()

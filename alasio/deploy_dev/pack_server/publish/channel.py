@@ -113,7 +113,7 @@ class _Entry:
     """
     The number of one file in the progress report.
 
-    A file may print twice, a VERIFY and then the line of the decision, and the
+    A file may print twice, a VARI and then the line of the decision, and the
     two lines are one entry of the report: the number is allocated at the first
     of them and reused by the second.
 
@@ -250,14 +250,14 @@ class ChannelUpload:
         run announced, so the last entry of a run reads `n/n`.
 
         Args:
-            action (str): 'SAME', 'PUT', 'VERIFY', 'GET' or 'DELETE'
+            action (str): 'SAME', 'PUT', 'VARI', 'GET' or 'DELETE'
             relative (str): Key of the object
             size (int): Size of the object in bytes, None for a line whose key
                 is not the object the report measures. Defaults to None
             note (str): What the line says after the key, e.g. 'manifest'.
                 Defaults to ''
             number (int): The entry this line belongs to, None for a request
-                outside the count, e.g. a VERIFY of the barrier before the total
+                outside the count, e.g. a VARI of the barrier before the total
                 is known. Defaults to None
         """
         progress.step(action, relative, size, note=note, number=number, total=self.total)
@@ -312,7 +312,7 @@ class ChannelUpload:
 
         Args:
             item (UploadItem): The local file
-            entry (_Entry): The entry of the file in the report, so a VERIFY
+            entry (_Entry): The entry of the file in the report, so a VARI
                 and the line after it share the number. None for a lookup
                 outside the report, e.g. the barrier before the plan is known
 
@@ -340,7 +340,7 @@ class ChannelUpload:
             # position in the report, not the position of its key in the
             # queue, so the report of a concurrent run stays in order
             number = None if entry is None else entry.claim()
-            self._step('VERIFY', item.relative, note='the stored object', number=number)
+            self._step('VARI', item.relative, note='the stored object', number=number)
             same = await self.store.verify(item.relative, item.md5, info)
         except ObjectNotFound:
             # the key went away between the listing and the lookup, or the
@@ -370,7 +370,7 @@ class ChannelUpload:
         Args:
             info (ObjectInfo): What the mirror reports about the written object
             item (UploadItem): The local file
-            number (int): The entry of the progress report, for the VERIFY line
+            number (int): The entry of the progress report, for the VARI line
 
         Returns:
             bool: True when the object is the local file
@@ -381,10 +381,10 @@ class ChannelUpload:
         """
         if info.md5:
             return info.md5 == item.md5
-        self._step('VERIFY', item.relative, note='the checksum of the stored object', number=number)
+        self._step('VARI', item.relative, note='the checksum of the stored object', number=number)
         return await self.store.verify(item.relative, item.md5, info)
 
-    async def _put(self, item, kind, entry):
+    async def _put(self, item, kind, entry, via=''):
         """
         Write one file and verify the answer of the mirror.
 
@@ -393,11 +393,16 @@ class ChannelUpload:
             kind (str): KIND_CONTENT / KIND_BARRIER / KIND_MANIFEST
             entry (_Entry): The entry of the file in the report, claimed just
                 before its line is written
+            via (str): Channel that proved the stored object before this write,
+                'webdav' or 'cdn', '' when the decision needed no proof.
+                Defaults to ''
 
         Raises:
             PublishError: If the write fails or the object does not verify
         """
         note = kind if kind != KIND_CONTENT else ''
+        if via:
+            note = f'{note} via {via}' if note else f'via {via}'
         number = entry.claim()
         self._step('PUT', item.relative, item.size, note=note, number=number)
         info = await self.store.put(
@@ -498,7 +503,7 @@ class ChannelUpload:
                     entry = _Entry(counter)
                     number = entry.claim()
                     self._step(
-                        'VERIFY', relative, note='the stored object', number=number)
+                        'VARI', relative, note='the stored object', number=number)
                     candidate_entries[relative] = entry
                     requests.append(VerifyRequest(relative=relative, info=info))
 
@@ -513,16 +518,20 @@ class ChannelUpload:
                         md5=result.md5,
                         checksum=info.checksum,
                     )
+                    note = f'via {result.via}' if result.via else ''
                     if compare(item, shown) == COMPARE_SAME:
                         self._step(
-                            'SAME', item.relative, item.size, number=entry.claim())
+                            'SAME', item.relative, item.size, note=note,
+                            number=entry.claim())
                         found[item.relative] = (COMPARE_SAME, item)
                     elif dry_run:
                         self._step(
-                            'PUT', item.relative, item.size, number=entry.claim())
+                            'PUT', item.relative, item.size, note=note,
+                            number=entry.claim())
                         found[item.relative] = (COMPARE_UPLOAD, item)
                     else:
-                        await self._put(item, KIND_CONTENT, entry)
+                        await self._put(
+                            item, KIND_CONTENT, entry, via=result.via)
                         found[item.relative] = (COMPARE_UPLOAD, item)
 
                 if requests:

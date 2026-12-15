@@ -1709,10 +1709,52 @@ class TestVerifyManyScheduling:
                     store, [verify_request(relative, data)])
             finally:
                 await store.aclose()
-            assert [(result.relative, result.md5) for result in results] == [
-                (relative, hashlib.md5(data).hexdigest())]
+            assert [(result.relative, result.md5, result.via) for result in results] == [
+                (relative, hashlib.md5(data).hexdigest(), 'webdav')]
             assert direct_relative_keys(fake_webdav) == []
             assert digest_relative_keys(fake_webdav) == [relative]
+
+    @pytest.mark.trio
+    async def test_results_report_the_channel_that_proved_them(self, fake_webdav):
+        """A read-back result says cdn, a digest result says webdav."""
+        store = fake_webdav.store(
+            prefix=PREFIX, readback_max_bytes=10, cdn_concurrency=1,
+            concurrency={'get': 1})
+        small = 'wheel/a/1.0/a.whl'
+        small_data = b'12345'
+        big = 'wheel/b/1.0/b.whl'
+        big_data = b'x' * 20
+        fake_webdav.store_file(full(small), small_data)
+        fake_webdav.store_file(full(big), big_data)
+        try:
+            results = await collect_verify(store, [
+                verify_request(small, small_data),
+                verify_request(big, big_data),
+            ])
+        finally:
+            await store.aclose()
+        assert {result.relative: result.via for result in results} == {
+            small: 'cdn',
+            big: 'webdav',
+        }
+
+    @pytest.mark.trio
+    async def test_a_fallback_result_reports_webdav(self, fake_webdav):
+        """A direct-link failure proven by the digest reports webdav."""
+        store = fake_webdav.store(
+            prefix=PREFIX, readback_max_bytes=100, cdn_concurrency=1,
+            concurrency={'get': 1})
+        relative = 'wheel/a/1.0/a.whl'
+        data = b'data'
+        fake_webdav.store_file(full(relative), data)
+        fake_webdav.direct_unavailable_keys.add(full(relative))
+        try:
+            results = await collect_verify(
+                store, [verify_request(relative, data)])
+        finally:
+            await store.aclose()
+        assert [(result.relative, result.md5, result.via) for result in results] == [
+            (relative, hashlib.md5(data).hexdigest(), 'webdav')]
 
     @pytest.mark.trio
     async def test_missing_key_yields_empty_digest_and_others_continue(
