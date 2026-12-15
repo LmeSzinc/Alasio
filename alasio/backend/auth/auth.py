@@ -178,6 +178,13 @@ async def auth_login(
         cookie: SetCookie,
         fail2ban: Annotated[Fail2Ban, Depends(Fail2Ban('/login'))],
 ):
+    # Electron exemption: the desktop client has its own authentication channel
+    # through the injected header token, so returning to the login page and
+    # submitting any password (including an empty one) logs it back in. No JWT
+    # is issued: the iframe cannot store the SameSite=strict cookie and the
+    # header token is already its credential.
+    if token_table.verify_header(req):
+        return None
     fail2ban.check_ban()
     try:
         new = JWT_MANAGER.validate_pwd(request.pwd)

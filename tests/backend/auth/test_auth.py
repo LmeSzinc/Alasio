@@ -9,6 +9,7 @@ import pytest
 import trio
 
 from alasio.backend.auth.auth import JwtManager, router
+from alasio.backend.auth.fail2ban import Fail2BanManager
 from alasio.backend.mpipe.token_backend import token_table
 from alasio.ext.starapi.router import StarAPI
 
@@ -469,13 +470,139 @@ class TestRenew:
         assert json.loads(body) == {'err': 'AUTH_TOKEN_INVALID'}
 
 
-async def _drive(asgi, scope):
+class TestLogin:
+    """
+    Tests for POST /api/auth/login: the desktop client passes with any
+    password through its header token, while a remote browser still needs
+    the configured password.
+    """
+
+    ELECTRON_TOKEN = 'electron-token'
+
+    @pytest.fixture(autouse=True)
+    def context(self, monkeypatch):
+        """
+        A fresh manager, token table and fail2ban state per test: the
+        endpoint must never read the user's deploy.yaml / gui.db.
+
+        Yields:
+            JwtManager: The manager the endpoint sees
+        """
+        manager = JwtManager()
+        # instance attributes shadow the cached_property descriptors
+        manager.pwd = PASSWORD
+        manager.secret = SECRET
+        monkeypatch.setattr('alasio.backend.auth.auth.JWT_MANAGER', manager)
+        token_table.seed_from_supervisor((self.ELECTRON_TOKEN,))
+        Fail2BanManager.singleton_clear()
+        yield manager
+        token_table._tokens.clear()
+        Fail2BanManager.singleton_clear()
+
+    @staticmethod
+    def _app():
+        """
+        Returns:
+            StarAPI: The auth router mounted at /api, as the backend mounts it
+        """
+        app = StarAPI()
+        app.add_router('/api', router)
+        return app
+
+    async def _call(self, password, headers=()):
+        """
+        Args:
+            password (str): Password submitted on the login form
+            headers (tuple[tuple[bytes, bytes], ...]): Extra request headers
+
+        Returns:
+            tuple[int, list[tuple[str, str]], bytes]: Status code, headers
+                and body
+        """
+        body = json.dumps({'pwd': password}).encode()
+        scope = {
+            'type': 'http',
+            'method': 'POST',
+            'path': '/api/auth/login',
+            'query_string': b'',
+            'headers': list(headers) + [
+                (b'content-type', b'application/json'),
+                (b'content-length', str(len(body)).encode()),
+            ],
+            'scheme': 'http',
+            'server': ('127.0.0.1', 22267),
+            'client': ('127.0.0.1', 12345),
+            'root_path': '',
+        }
+        return await _drive(self._app(), scope, body)
+
+    @staticmethod
+    def _set_cookies(headers):
+        """
+        Args:
+            headers (list[tuple[str, str]]): Response headers
+
+        Returns:
+            list[str]: The Set-Cookie values
+        """
+        return [value for key, value in headers if key == 'set-cookie']
+
+    @pytest.mark.trio
+    @pytest.mark.parametrize('password', ['', 'anything', PASSWORD])
+    async def test_electron_succeeds_with_any_password(self, password):
+        """
+        The desktop client's credential is the header token: returning to
+        the login page and submitting any input (empty included) succeeds
+        without issuing a JWT cookie.
+        """
+        status, headers, body = await self._call(
+            password, [(b'x-alasio-token', self.ELECTRON_TOKEN.encode())])
+
+        assert status == 200
+        assert body == b'null'
+        assert self._set_cookies(headers) == []
+
+    @pytest.mark.trio
+    async def test_electron_bypasses_the_fail2ban_ban(self):
+        """A banned remote ip must not lock out the electron client."""
+        manager = Fail2BanManager('/login')
+        manager.banned_ips['127.0.0.1'] = time.time() + 600
+
+        status, headers, _ = await self._call(
+            '', [(b'x-alasio-token', self.ELECTRON_TOKEN.encode())])
+
+        assert status == 200
+        assert self._set_cookies(headers) == []
+
+    @pytest.mark.trio
+    async def test_remote_empty_password_is_refused(self):
+        """Without the electron token an empty password is still a failure."""
+        status, headers, body = await self._call('')
+
+        assert status == 401
+        assert json.loads(body) == {
+            'err': 'FAIL2BAN_LOGIN_FAILED',
+            'data': {'remain': 4},
+        }
+        assert self._set_cookies(headers) == []
+
+    @pytest.mark.trio
+    async def test_remote_correct_password_still_logs_in(self):
+        """The password flow of a remote browser is unchanged."""
+        status, headers, _ = await self._call(PASSWORD)
+
+        assert status == 200
+        assert len(self._set_cookies(headers)) == 1
+
+
+async def _drive(asgi, scope, body=None):
     """
     Run an ASGI app against a scope and collect its response
 
     Args:
         asgi (ASGIApp): The app to call
         scope (Scope): Request scope
+        body (bytes | None): Request body, None when the request has none
 
     Returns:
         tuple[int, list[tuple[str, str]], bytes]: Status code, headers and
@@ -484,8 +611,10 @@ async def _drive(asgi, scope):
     messages = []
 
     async def receive():
-        # a real server blocks here until the client disconnects
         if scope['type'] == 'http':
+            if body is not None:
+                return {'type': 'http.request', 'body': body, 'more_body': False}
+            # a real server blocks here until the client disconnects
             await trio.sleep_forever()
         return {'type': 'http.disconnect'}
 
