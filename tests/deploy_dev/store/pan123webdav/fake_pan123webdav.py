@@ -181,14 +181,14 @@ class FakePan123WebDav:
 
     def __init__(
         self, username='pan-user', password='pan-pass', base_path='/webdav',
-        uid='1815343254', cdn_origin='https://cdn.fake-pan123.local',
+        uid='test-uid', cdn_origin='https://cdn.fake-pan123.local',
     ):
         """
         Args:
             username (str): Basic auth username the service accepts
             password (str): Basic auth password the service accepts
             base_path (str): Path of the base collection. Defaults to '/webdav'
-            uid (str): Account id in the CDN path. Defaults to '1815343254'
+            uid (str): Account id in the CDN path. Defaults to 'test-uid'
             cdn_origin (str): Origin of the signed CDN address. Defaults to
                 'https://cdn.fake-pan123.local'
         """
@@ -781,7 +781,7 @@ class FakePan123WebDav:
             md5 = '0' * 32
         location = (
             f'{self.cdn_origin}/123-443/{md5[:8]}/{self.uid}-0/{md5}/c-m8006'
-            f'?k={quote(rel, safe="")}&t=1815343254'
+            f'?k={quote(rel, safe="")}&t=123'
         )
         return self._answer(
             302, b'<a href="found">Found</a>', {

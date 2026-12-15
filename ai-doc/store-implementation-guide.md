@@ -385,7 +385,7 @@ store 层把 API 聚合为 `ObjectStore`，并绑定 workspace 前缀。
     `ALAS2026_COS_BUCKET` / `ALAS2026_COS_REGION` / `ALAS2026_COS_ENDPOINT`（可选覆盖）；
   - 123pan：`ALAS2026_123PAN_USERNAME` / `ALAS2026_123PAN_PASSWORD`（必需），
     `ALAS2026_123PAN_BASE_URL`（可选，默认 `https://webdav.123pan.cn/webdav`），
-    `ALAS2026_123PAN_DIRECT_BASE_URL`（可选，默认 `https://vip.123pan.cn/1815343254/pack`）。
+    `ALAS2026_123PAN_DIRECT_BASE_URL`（必填，形如 `https://vip.123pan.cn/{uid}/pack`）。
   - 凭据只在 `os.environ` 中读取；测试输出与异常中不得出现凭据值。若进程没继承环境变量，
     用外部脚本从系统注册表加载到子进程环境，**不要打印值**。
 - 隔离：每个测试在 `tests/` 下用「测试名 + 随机 hex」创建唯一前缀 / 集合；结束时只清理

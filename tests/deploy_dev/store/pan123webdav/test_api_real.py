@@ -16,7 +16,7 @@ environment. The base URL falls back to the production WebDAV endpoint of
 The public direct-link root used by the CDN API tests falls back to the
 account of the production endpoint and is overridable:
 
-    ALAS2026_123PAN_DIRECT_BASE_URL  https://vip.123pan.cn/1815343254/pack
+    ALAS2026_123PAN_DIRECT_BASE_URL  https://vip.123pan.cn/{uid}/pack
 
 The module is marked `network` as well, so it runs on CI only, see
 tests/conftest.py. A local run with a credential is:
@@ -87,8 +87,7 @@ TESTS_ROOT = 'tests'
 USERNAME = os.environ.get(f'{ENV_PREFIX}_USERNAME', '')
 PASSWORD = os.environ.get(f'{ENV_PREFIX}_PASSWORD', '')
 BASE_URL = os.environ.get(f'{ENV_PREFIX}_BASE_URL', 'https://webdav.123pan.cn/webdav')
-DIRECT_BASE_URL = os.environ.get(
-    f'{ENV_PREFIX}_DIRECT_BASE_URL', 'https://vip.123pan.cn/1815343254/pack')
+DIRECT_BASE_URL = os.environ.get(f'{ENV_PREFIX}_DIRECT_BASE_URL', '')
 
 CONFIGURED = bool(USERNAME and PASSWORD)
 
@@ -614,6 +613,10 @@ async def wait_until_direct(cdn_api, key, data, timeout=30.0):
         await trio.sleep(0.5)
 
 
+@pytest.mark.skipif(
+    not DIRECT_BASE_URL,
+    reason=f'{ENV_PREFIX}_DIRECT_BASE_URL is not set',
+)
 class TestPan123CdnApiReal:
     """The public direct-link API against the real account."""
 

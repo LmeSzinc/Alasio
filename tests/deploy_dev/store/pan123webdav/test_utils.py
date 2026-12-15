@@ -161,7 +161,7 @@ class TestDatesAndDigests:
 
     @pytest.mark.parametrize('location, expected', [
         (
-            'https://123-443.pd1.cjjd19.com/123-63/51b31f43/1815343254-0/'
+            'https://123-443.pd1.cjjd19.com/123-63/51b31f43/{uid}-0/'
             '51b31f43b518e6d17404444d339d603f/c-m8006?t=123&sign=abc',
             '51b31f43b518e6d17404444d339d603f',
         ),

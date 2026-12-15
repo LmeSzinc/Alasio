@@ -140,14 +140,14 @@ class TestPublishModel:
         write_config(run_dir, make_model({
             'nas': WebDavRemote(
                 BaseUrl='https://nas.example/dav/pack',
-                DirectBaseUrl='https://vip.123pan.cn/1815343254/pack',
+                DirectBaseUrl='https://vip.123pan.cn/test-uid/pack',
                 ReadbackMaxBytes=4096,
             ),
         }))
         config = PackRepoConfig(CONFIG_FILE)
         remote = config.data.Publish['nas']
         assert isinstance(remote, WebDavRemote)
-        assert remote.DirectBaseUrl == 'https://vip.123pan.cn/1815343254/pack'
+        assert remote.DirectBaseUrl == 'https://vip.123pan.cn/test-uid/pack'
         assert remote.ReadbackMaxBytes == 4096
         assert require_valid(config) is None
 
@@ -188,6 +188,12 @@ class TestPublishConfig:
         assert 'Publish: {}' in text
         assert '# Each key creates one independent mirror with its own settings' in text
         assert "#       Driver: 'cos'" in text
+        assert '#     pan123:' in text
+        assert "#       Driver: 'webdav'" in text
+        assert "#       BaseUrl: 'https://webdav.123pan.cn/webdav'" in text
+        assert "#       DirectBaseUrl: 'https://vip.123pan.cn/{uid}/pack'" in text
+        assert '#       ReadbackMaxBytes: 1048576' in text
+        assert "#       EnvPrefix: 'ALASIO_WEBDAV'" in text
 
     def test_roundtrip(self, fs, run_dir):
         """A config written from the model reads back with the same values."""
@@ -462,7 +468,7 @@ def make_webdav_remote(**kwargs):
     """
     fields = dict(
         BaseUrl='https://nas.example:5006/dav/pack',
-        DirectBaseUrl='https://vip.123pan.cn/1815343254/pack',
+        DirectBaseUrl='https://vip.123pan.cn/test-uid/pack',
         EnvPrefix=WEBDAV_ENV,
     )
     fields.update(kwargs)
@@ -568,7 +574,7 @@ class TestWebDavDriver:
             assert store.api._limiter.get_default().total_tokens == 6
             assert store.readback_max_bytes == 4096
             assert store.cdn_api is not None
-            assert store.cdn_api.base_url == 'https://vip.123pan.cn/1815343254/pack'
+            assert store.cdn_api.base_url == 'https://vip.123pan.cn/test-uid/pack'
             assert store.api._authorization == f'Basic {expected}'
         finally:
             await store.aclose()

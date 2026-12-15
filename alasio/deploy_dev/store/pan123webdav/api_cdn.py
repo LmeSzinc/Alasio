@@ -111,7 +111,7 @@ class Pan123CdnApi:
     The direct-link API of one 123pan account, over AsyncHttpClient.
 
     An instance is bound to the root of the direct links, e.g.
-    'https://vip.123pan.cn/1815343254/pack'. Every key it takes is relative to
+    'https://vip.123pan.cn/{uid}/pack'. Every key it takes is relative to
     that root and is percent-encoded segment by segment. The link is public:
     no authorization header is sent on any hop.
 
@@ -128,7 +128,7 @@ class Pan123CdnApi:
         """
         Args:
             base_url (str): Root URL of the direct links, e.g.
-                'https://vip.123pan.cn/1815343254/pack'
+                'https://vip.123pan.cn/{uid}/pack'
             client (AsyncHttpClient | httpx2.AsyncClient): Injected client, the
                 API sends its requests with it and never closes it. Defaults to
                 None: the client is created on the first request

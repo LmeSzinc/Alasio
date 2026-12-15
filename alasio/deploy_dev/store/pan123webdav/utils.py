@@ -20,7 +20,7 @@ MD5_VALUE = re.compile(r'^[0-9a-fA-F]{32}$')
 
 # the content digest inside the signed CDN Location of a 302 answer: a path
 # segment of exactly 32 hex characters, e.g.
-#   .../123-63/51b31f43/1815343254-0/51b31f43b518e6d17404444d339d603f/c-m8006
+#   .../123-63/51b31f43/{uid}-0/51b31f43b518e6d17404444d339d603f/c-m8006
 LOCATION_MD5 = re.compile(r'/([0-9a-fA-F]{32})(?=/|$)')
 
 # the headers a server may use to report the MD5 of a directly answered object,

@@ -18,7 +18,7 @@ environment. The base URL falls back to the production WebDAV endpoint of
 The public direct-link root falls back to the account of the production
 endpoint and is overridable as well:
 
-    ALAS2026_123PAN_DIRECT_BASE_URL  https://vip.123pan.cn/1815343254/pack
+    ALAS2026_123PAN_DIRECT_BASE_URL  https://vip.123pan.cn/{uid}/pack
 
 The module is marked `network` as well, so it runs on CI only, see
 tests/conftest.py. A local run with a credential is:
@@ -88,8 +88,7 @@ TESTS_ROOT = 'tests'
 USERNAME = os.environ.get(f'{ENV_PREFIX}_USERNAME', '')
 PASSWORD = os.environ.get(f'{ENV_PREFIX}_PASSWORD', '')
 BASE_URL = os.environ.get(f'{ENV_PREFIX}_BASE_URL', 'https://webdav.123pan.cn/webdav')
-DIRECT_BASE_URL = os.environ.get(
-    f'{ENV_PREFIX}_DIRECT_BASE_URL', 'https://vip.123pan.cn/1815343254/pack')
+DIRECT_BASE_URL = os.environ.get(f'{ENV_PREFIX}_DIRECT_BASE_URL', '')
 
 CONFIGURED = bool(USERNAME and PASSWORD)
 
@@ -529,6 +528,10 @@ class TestVerifyReal:
                 ObjectInfo(size=0, last_modified=0.0))
 
 
+@pytest.mark.skipif(
+    not DIRECT_BASE_URL,
+    reason=f'{ENV_PREFIX}_DIRECT_BASE_URL is not set',
+)
 class TestVerifyCdnReal:
     """Proving one object through the public direct link of the account."""
 

@@ -123,7 +123,7 @@ class Pan123WebDavStore(ObjectStore):
                 an integer limit of the whole channel; see Pan123WebDavApi.
                 Defaults to None: DEFAULT_CONCURRENCY
             direct_base_url (str): Root URL of the public direct links, e.g.
-                'https://vip.123pan.cn/1815343254/pack'. '' or None disables the
+                'https://vip.123pan.cn/{uid}/pack'. '' or None disables the
                 CDN readback channel. Defaults to None
             readback_max_bytes (int): Largest object in bytes the direct link
                 may read back; 0 disables the channel. Defaults to 1 << 20

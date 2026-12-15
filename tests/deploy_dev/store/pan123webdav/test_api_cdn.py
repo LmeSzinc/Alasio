@@ -24,7 +24,8 @@ pytestmark = [
     pytest.mark.parallel,
 ]
 
-DIRECT_BASE_PATH = '/1815343254/pack'
+DIRECT_BASE_PATH = '/test-uid/pack'
+CDN_BASE_URL = 'http://vip.fake-pan123.local/test-uid/pack'
 
 
 class _ExplodingStream(httpx2.AsyncByteStream):
@@ -81,19 +82,19 @@ class TestCdnConstruction:
     @pytest.mark.trio
     async def test_attributes_and_url_escaping(self):
         """The direct-link root is normalized and every key segment is escaped."""
-        api = Pan123CdnApi('http://vip.fake-pan123.local/1815343254/pack/', timeout=12.5)
+        api = Pan123CdnApi(f'{CDN_BASE_URL}/', timeout=12.5)
         try:
-            assert api.base_url == 'http://vip.fake-pan123.local/1815343254/pack'
+            assert api.base_url == CDN_BASE_URL
             assert api.origin == 'http://vip.fake-pan123.local'
             assert api.timeout == 12.5
             assert api.concurrency == DEFAULT_CONCURRENCY
             assert api.default_concurrency == DEFAULT_CONCURRENCY['default']
             assert api._limiter.get_default().total_tokens == DEFAULT_CONCURRENCY['default']
             assert api.url_for_key('Author_Repo/v1/中文 目录/a+b.txt') == (
-                'http://vip.fake-pan123.local/1815343254/pack/'
+                f'{CDN_BASE_URL}/'
                 'Author_Repo/v1/%E4%B8%AD%E6%96%87%20%E7%9B%AE%E5%BD%95/a%2Bb.txt'
             )
-            assert api.url_for_key('') == 'http://vip.fake-pan123.local/1815343254/pack'
+            assert api.url_for_key('') == CDN_BASE_URL
         finally:
             await api.aclose()
 
@@ -125,7 +126,7 @@ class TestCdnConstruction:
     @pytest.mark.trio
     async def test_url_for_key_refuses_percent_and_hash(self):
         """A key the direct link cannot serve is refused by the URL builder too."""
-        api = Pan123CdnApi('http://vip.fake-pan123.local/1815343254/pack')
+        api = Pan123CdnApi(CDN_BASE_URL)
         try:
             with pytest.raises(ValueError, match='%" or "#"'):
                 api.url_for_key('v1/pct%20name.bin')
@@ -182,7 +183,7 @@ class TestCdnMd5:
         """An empty 200 body hashes to the MD5 of zero bytes."""
         raw = httpx2.AsyncClient(transport=httpx2.MockTransport(
             lambda request: httpx2.Response(200, content=b'')))
-        api = Pan123CdnApi('http://vip.fake-pan123.local/1815343254/pack', client=raw)
+        api = Pan123CdnApi(CDN_BASE_URL, client=raw)
         try:
             assert await api.md5('v1/empty.bin', 1024) == hashlib.md5(b'').hexdigest()
         finally:
@@ -197,7 +198,7 @@ class TestCdnMd5:
                 200, stream=_ChunkStream([b'abc', b'def', b'ghi']))
 
         raw = httpx2.AsyncClient(transport=httpx2.MockTransport(handler))
-        api = Pan123CdnApi('http://vip.fake-pan123.local/1815343254/pack', client=raw)
+        api = Pan123CdnApi(CDN_BASE_URL, client=raw)
         try:
             digest = await api.md5('v1/data.bin', 1024)
         finally:
@@ -233,7 +234,7 @@ class TestCdnMd5:
             return httpx2.Response(200, stream=_ChunkStream([b'abc']))
 
         raw = httpx2.AsyncClient(transport=httpx2.MockTransport(handler))
-        api = Pan123CdnApi('http://vip.fake-pan123.local/1815343254/pack', client=raw)
+        api = Pan123CdnApi(CDN_BASE_URL, client=raw)
         try:
             with pytest.raises(Pan123CdnError, match='body is 3 bytes, expected 5') as caught:
                 await api.md5('v1/data.bin', 1024, expected_size=5)
@@ -283,7 +284,7 @@ class TestCdnMd5:
         raw = httpx2.AsyncClient(transport=httpx2.MockTransport(
             lambda request: httpx2.Response(
                 403, json={'message': 'forbidden', 'code': 1000})))
-        api = Pan123CdnApi('http://vip.fake-pan123.local/1815343254/pack', client=raw)
+        api = Pan123CdnApi(CDN_BASE_URL, client=raw)
         try:
             with pytest.raises(Pan123CdnError) as caught:
                 await api.md5('v1/data.bin', 1024)
@@ -300,7 +301,7 @@ class TestCdnMd5:
         """A 403 with an unusable body keeps its status and has no code."""
         raw = httpx2.AsyncClient(transport=httpx2.MockTransport(
             lambda request: httpx2.Response(403, content=b'<html>no</html>')))
-        api = Pan123CdnApi('http://vip.fake-pan123.local/1815343254/pack', client=raw)
+        api = Pan123CdnApi(CDN_BASE_URL, client=raw)
         try:
             with pytest.raises(Pan123CdnError) as caught:
                 await api.md5('v1/data.bin', 1024)
@@ -317,7 +318,7 @@ class TestCdnMd5:
         raw = httpx2.AsyncClient(transport=httpx2.MockTransport(
             lambda request: httpx2.Response(
                 403, json={'message': 'odd', 'code': 'not-an-int'})))
-        api = Pan123CdnApi('http://vip.fake-pan123.local/1815343254/pack', client=raw)
+        api = Pan123CdnApi(CDN_BASE_URL, client=raw)
         try:
             with pytest.raises(Pan123CdnError) as caught:
                 await api.md5('v1/data.bin', 1024)
@@ -339,7 +340,7 @@ class TestCdnMd5:
             return httpx2.Response(404)
 
         raw = httpx2.AsyncClient(transport=httpx2.MockTransport(handler))
-        api = Pan123CdnApi('http://vip.fake-pan123.local/1815343254/pack', client=raw)
+        api = Pan123CdnApi(CDN_BASE_URL, client=raw)
         try:
             with logger.mock_capture_writer() as capture:
                 with pytest.raises(Pan123CdnError) as caught:
@@ -349,8 +350,8 @@ class TestCdnMd5:
             await raw.aclose()
         assert caught.value.status == 404
         assert len(seen) == 1
-        assert capture.concat() == """\
-WARNING | Request to "http://vip.fake-pan123.local/1815343254/pack/v1/missing.bin" failed (attempt 1/3): HTTPStatusError: Client error '404 Not Found' for url 'http://vip.fake-pan123.local/1815343254/pack/v1/missing.bin'
+        assert capture.concat() == f"""\
+WARNING | Request to "{CDN_BASE_URL}/v1/missing.bin" failed (attempt 1/3): HTTPStatusError: Client error '404 Not Found' for url '{CDN_BASE_URL}/v1/missing.bin'
 """
 
     @pytest.mark.trio
@@ -361,7 +362,7 @@ WARNING | Request to "http://vip.fake-pan123.local/1815343254/pack/v1/missing.bi
                 200, headers={'Content-Length': '100'}, stream=_ExplodingStream())
 
         raw = httpx2.AsyncClient(transport=httpx2.MockTransport(handler))
-        api = Pan123CdnApi('http://vip.fake-pan123.local/1815343254/pack', client=raw)
+        api = Pan123CdnApi(CDN_BASE_URL, client=raw)
         try:
             with pytest.raises(Pan123CdnError, match='exceeds the readback limit') as caught:
                 await api.md5('v1/data.bin', 50)
@@ -378,7 +379,7 @@ WARNING | Request to "http://vip.fake-pan123.local/1815343254/pack/v1/missing.bi
                 200, stream=_ChunkStream([b'12345', b'67890']))
 
         raw = httpx2.AsyncClient(transport=httpx2.MockTransport(handler))
-        api = Pan123CdnApi('http://vip.fake-pan123.local/1815343254/pack', client=raw)
+        api = Pan123CdnApi(CDN_BASE_URL, client=raw)
         try:
             with pytest.raises(Pan123CdnError, match='exceeds the readback limit') as caught:
                 await api.md5('v1/data.bin', 7)
@@ -395,7 +396,7 @@ WARNING | Request to "http://vip.fake-pan123.local/1815343254/pack/v1/missing.bi
                 200, headers={'Content-Length': '5'}, stream=_ChunkStream([b'abc']))
 
         raw = httpx2.AsyncClient(transport=httpx2.MockTransport(handler))
-        api = Pan123CdnApi('http://vip.fake-pan123.local/1815343254/pack', client=raw)
+        api = Pan123CdnApi(CDN_BASE_URL, client=raw)
         try:
             with pytest.raises(Pan123CdnError, match='Content-Length declared 5') as caught:
                 await api.md5('v1/data.bin', 1024)
@@ -409,7 +410,7 @@ WARNING | Request to "http://vip.fake-pan123.local/1815343254/pack/v1/missing.bi
         """A 302 without a Location is answered as an unexpected status."""
         raw = httpx2.AsyncClient(transport=httpx2.MockTransport(
             lambda request: httpx2.Response(302)))
-        api = Pan123CdnApi('http://vip.fake-pan123.local/1815343254/pack', client=raw)
+        api = Pan123CdnApi(CDN_BASE_URL, client=raw)
         try:
             with pytest.raises(Pan123CdnError, match='unexpected status 302') as caught:
                 await api.md5('v1/data.bin', 1024)
@@ -427,19 +428,19 @@ WARNING | Request to "http://vip.fake-pan123.local/1815343254/pack/v1/missing.bi
             hops.append(request.url.path)
             if len(hops) <= 8:
                 return httpx2.Response(
-                    302, headers={'Location': f'/1815343254/pack/hop{len(hops)}'})
+                    302, headers={'Location': f'{DIRECT_BASE_PATH}/hop{len(hops)}'})
             return httpx2.Response(200, content=b'tail')
 
         raw = httpx2.AsyncClient(transport=httpx2.MockTransport(handler))
-        api = Pan123CdnApi('http://vip.fake-pan123.local/1815343254/pack', client=raw)
+        api = Pan123CdnApi(CDN_BASE_URL, client=raw)
         try:
             assert await api.md5('v1/data.bin', 1024) == hashlib.md5(b'tail').hexdigest()
         finally:
             await api.aclose()
             await raw.aclose()
         assert len(hops) == 9
-        assert hops[0] == '/1815343254/pack/v1/data.bin'
-        assert hops[-1] == '/1815343254/pack/hop8'
+        assert hops[0] == f'{DIRECT_BASE_PATH}/v1/data.bin'
+        assert hops[-1] == f'{DIRECT_BASE_PATH}/hop8'
 
     @pytest.mark.trio
     async def test_redirect_loop_is_an_error(self):
@@ -448,10 +449,10 @@ WARNING | Request to "http://vip.fake-pan123.local/1815343254/pack/v1/missing.bi
 
         def handler(request):
             requests.append(request)
-            return httpx2.Response(302, headers={'Location': '/1815343254/pack/a.bin'})
+            return httpx2.Response(302, headers={'Location': f'{DIRECT_BASE_PATH}/a.bin'})
 
         raw = httpx2.AsyncClient(transport=httpx2.MockTransport(handler))
-        api = Pan123CdnApi('http://vip.fake-pan123.local/1815343254/pack', client=raw)
+        api = Pan123CdnApi(CDN_BASE_URL, client=raw)
         try:
             with pytest.raises(Pan123CdnError, match='too many redirects') as caught:
                 await api.md5('a.bin', 1024)
@@ -475,8 +476,8 @@ WARNING | Request to "http://vip.fake-pan123.local/1815343254/pack/v1/missing.bi
             elapsed = trio.current_time() - start
         assert elapsed == pytest.approx(0.5, abs=0.01)
         assert len(fake_webdav.requests) == 3
-        assert capture.concat() == """\
-WARNING | Request to "http://vip.fake-pan123.local/1815343254/pack/v1/data.bin" failed (attempt 1/3): RetryableStatusError: Server error '500 Internal Server Error' for url 'http://vip.fake-pan123.local/1815343254/pack/v1/data.bin'
+        assert capture.concat() == f"""\
+WARNING | Request to "{CDN_BASE_URL}/v1/data.bin" failed (attempt 1/3): RetryableStatusError: Server error '500 Internal Server Error' for url '{CDN_BASE_URL}/v1/data.bin'
 """
 
     @pytest.mark.trio
@@ -492,9 +493,9 @@ WARNING | Request to "http://vip.fake-pan123.local/1815343254/pack/v1/data.bin" 
                 await cdn_api.md5('v1/data.bin', 1024)
         assert caught.value.status == 500
         assert len(fake_webdav.requests) == 2
-        assert capture.concat() == """\
-WARNING | Request to "http://vip.fake-pan123.local/1815343254/pack/v1/data.bin" failed (attempt 1/2): RetryableStatusError: Server error '500 Internal Server Error' for url 'http://vip.fake-pan123.local/1815343254/pack/v1/data.bin'
-WARNING | Request to "http://vip.fake-pan123.local/1815343254/pack/v1/data.bin" failed (attempt 2/2): RetryableStatusError: Server error '500 Internal Server Error' for url 'http://vip.fake-pan123.local/1815343254/pack/v1/data.bin'
+        assert capture.concat() == f"""\
+WARNING | Request to "{CDN_BASE_URL}/v1/data.bin" failed (attempt 1/2): RetryableStatusError: Server error '500 Internal Server Error' for url '{CDN_BASE_URL}/v1/data.bin'
+WARNING | Request to "{CDN_BASE_URL}/v1/data.bin" failed (attempt 2/2): RetryableStatusError: Server error '500 Internal Server Error' for url '{CDN_BASE_URL}/v1/data.bin'
 """
 
     @pytest.mark.trio
@@ -508,7 +509,7 @@ WARNING | Request to "http://vip.fake-pan123.local/1815343254/pack/v1/data.bin" 
             raise httpx2.ConnectError('refused')
 
         raw = httpx2.AsyncClient(transport=httpx2.MockTransport(handler))
-        api = Pan123CdnApi('http://vip.fake-pan123.local/1815343254/pack', client=raw)
+        api = Pan123CdnApi(CDN_BASE_URL, client=raw)
         api._client.REQUEST_ATTEMPTS = 2
         try:
             with logger.mock_capture_writer() as capture:
@@ -520,15 +521,15 @@ WARNING | Request to "http://vip.fake-pan123.local/1815343254/pack/v1/data.bin" 
         assert caught.value.status is None
         assert 'failed after 2 attempts' in str(caught.value)
         assert len(seen) == 2
-        assert capture.concat() == """\
-WARNING | Request to "http://vip.fake-pan123.local/1815343254/pack/v1/data.bin" failed (attempt 1/2): ConnectError: refused
-WARNING | Request to "http://vip.fake-pan123.local/1815343254/pack/v1/data.bin" failed (attempt 2/2): ConnectError: refused
+        assert capture.concat() == f"""\
+WARNING | Request to "{CDN_BASE_URL}/v1/data.bin" failed (attempt 1/2): ConnectError: refused
+WARNING | Request to "{CDN_BASE_URL}/v1/data.bin" failed (attempt 2/2): ConnectError: refused
 """
 
     @pytest.mark.trio
     async def test_a_client_created_by_the_api_is_closed(self):
         """A client the API created is released by aclose(); an injected one is not."""
-        api = Pan123CdnApi('http://vip.fake-pan123.local/1815343254/pack')
+        api = Pan123CdnApi(CDN_BASE_URL)
         raw = api._client._get_aclient()
         assert raw.is_closed is False
         await api.aclose()
@@ -542,7 +543,7 @@ WARNING | Request to "http://vip.fake-pan123.local/1815343254/pack/v1/data.bin" 
         raw = httpx2.AsyncClient(transport=httpx2.MockTransport(
             lambda request: httpx2.Response(200, content=b'')))
         api = Pan123CdnApi(
-            base_url='http://vip.fake-pan123.local/1815343254/pack', client=raw)
+            base_url=CDN_BASE_URL, client=raw)
         try:
             assert isinstance(api._client, AsyncHttpClient)
             assert api._client.client is raw
@@ -573,7 +574,7 @@ class TestCdnConcurrency:
 
         raw = httpx2.AsyncClient(transport=httpx2.MockTransport(handler))
         api = Pan123CdnApi(
-            base_url='http://vip.fake-pan123.local/1815343254/pack',
+            base_url=CDN_BASE_URL,
             client=raw, concurrency=2)
         try:
             start = trio.current_time()
@@ -613,7 +614,7 @@ class TestCdnConcurrency:
 
         raw = httpx2.AsyncClient(transport=httpx2.MockTransport(handler))
         api = Pan123CdnApi(
-            base_url='http://vip.fake-pan123.local/1815343254/pack',
+            base_url=CDN_BASE_URL,
             client=raw, concurrency=1)
 
         async def first():

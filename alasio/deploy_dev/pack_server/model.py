@@ -376,8 +376,9 @@ class RemoteBase(Struct, forbid_unknown_fields=True):
     ]})] = 3600
     EnvPrefix: Annotated[str, Meta(extra={"help": [
         "Environment variable prefix of the credentials of this remote",
-        "'' for the default prefix of the driver: ALASIO_COS for 'cos'",
+        "'' for the default prefix of the driver: ALASIO_COS for 'cos', ALASIO_WEBDAV for 'webdav'",
         "'ALASIO_COS_BACKUP' -> ALASIO_COS_BACKUP_SECRET_ID / _SECRET_KEY",
+        "'ALASIO_WEBDAV' -> ALASIO_WEBDAV_USERNAME / _PASSWORD",
     ]})] = ""
     TimeoutSeconds: Annotated[int, Meta(ge=1, extra={"help": [
         "Read/write timeout of one request",
@@ -418,7 +419,7 @@ class WebDavRemote(RemoteBase, tag='webdav', tag_field='Driver'):
         "URL of the collection that holds the workspaces, no trailing slash",
         "The object URL is {BaseUrl}/{workspace}/{relative path}",
         "The origin, never a CDN domain: the publication lists and writes the origin",
-        "Example: 'https://nas.example:5006/dav/pack'",
+        "Example: 'https://webdav.123pan.cn/webdav'",
     ]})] = ""
     DirectBaseUrl: Annotated[str, Meta(extra={"help": [
         "Direct-link base url of the public readback channel, no trailing slash",
@@ -491,6 +492,13 @@ class PackRepoModel(Struct):
         "      Region: 'ap-guangzhou'",
         "      Prefix: 'pack'",
         "      EnvPrefix: 'ALASIO_COS'",
+        "    pan123:",
+        "      Driver: 'webdav'",
+        "      BaseUrl: 'https://webdav.123pan.cn/webdav'",
+        "      DirectBaseUrl: 'https://vip.123pan.cn/{uid}/pack'",
+        "      ReadbackMaxBytes: 1048576",
+        "      EnvPrefix: 'ALASIO_WEBDAV'",
+        "      123pan credentials are read from ALASIO_WEBDAV_USERNAME / ALASIO_WEBDAV_PASSWORD",
     ]})] = field(default_factory=dict)
 
     @property
