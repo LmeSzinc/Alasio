@@ -329,26 +329,29 @@ class AlasioConfigBaseAccess(AlasioConfigGenerated):
             dict_group = self._dict_group
             for group, group_ref in self.mod.iter_task_groups(self.task):
                 key = (group_ref.task, group)
-                if key in dict_group:
-                    continue
-                model = self.mod.get_group_model(file=group_ref.file, cls=group_ref.cls)
-                if model is None:
-                    # DataInconsistent error, ignore to reduce runtime crash
-                    continue
-                # using dict.get() as user config is more likely to be the same as default
-                # b'\x80' is {} in messagepack
-                value = dict_row.get(key, b'\x80')
-                obj, errors = load_msgpack_with_default(value, model)
-                # for error in errors:
-                #     logger.warning(f'Config data inconsistent at {row.task}.{row.group}: {error}')
-                if obj is NODEFAULT:
-                    logger.warning(f'Class "{group_ref.cls}" in "{group_ref.file}" cannot be default constructed')
-                    continue
-                dict_group[key] = obj
+                obj = dict_group.get(key, None)
+                if obj is None:
+                    model = self.mod.get_group_model(file=group_ref.file, cls=group_ref.cls)
+                    if model is None:
+                        # DataInconsistent error, ignore to reduce runtime crash
+                        continue
+                    # using dict.get() as user config is more likely to be the same as default
+                    # b'\x80' is {} in messagepack
+                    value = dict_row.get(key, b'\x80')
+                    obj, errors = load_msgpack_with_default(value, model)
+                    # for error in errors:
+                    #     logger.warning(f'Config data inconsistent at {row.task}.{row.group}: {error}')
+                    if obj is NODEFAULT:
+                        logger.warning(f'Class "{group_ref.cls}" in "{group_ref.file}" cannot be default constructed')
+                        continue
+                    dict_group[key] = obj
 
                 # create proxy on groups, so we can catch arg set
-                obj = GroupProxy(_obj=obj, _config=self, _task=group_ref.task, _group=group)
-                setattr(self, group, obj)
+                existing = self.__dict__.get(group, None)
+                if type(existing) is GroupProxy and existing._obj is obj:
+                    continue
+                proxy = GroupProxy(_obj=obj, _config=self, _task=group_ref.task, _group=group)
+                setattr(self, group, proxy)
 
             # Apply config overrides
             for key, value in self._override_const.items():

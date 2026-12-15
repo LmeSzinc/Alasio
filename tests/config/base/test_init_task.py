@@ -91,6 +91,76 @@ class TestInitTaskBindsTask:
         assert type(config.Campaign) is GroupProxy
         assert config.Campaign.Name == '7-2'
 
+    def test_binds_group_pre_cached_by_cross_get(self, config_cls):
+        """A group pre-cached in _dict_group by cross_get() is still bound as GroupProxy by init_task()."""
+        setup = config_cls(TEST_CONFIG_NAME, task='Main')
+        setup.Campaign.Name = '7-2'
+
+        config = config_cls(TEST_CONFIG_NAME, task='')
+        assert config.cross_get('Main', 'Campaign', 'Name') == '7-2'
+        assert ('Main', 'Campaign') in config._dict_group
+        assert 'Campaign' not in config.__dict__
+
+        config.task = 'Main'
+        config.init_task()
+
+        assert type(config.Campaign) is GroupProxy
+        assert config.Campaign.Name == '7-2'
+        # Writes through the bound GroupProxy must persist to DB
+        config.Campaign.Name = '8-4'
+        assert config_cls(TEST_CONFIG_NAME, task='Main').Campaign.Name == '8-4'
+
+    def test_binds_scheduler_pre_cached_by_get_task_schedule(self, config_cls):
+        """
+        get_task_schedule() pre-caches (task, 'Scheduler') in _dict_group without binding
+        self.Scheduler. Subsequent init_task() must still bind self.Scheduler as a GroupProxy
+        wrapping the task's actual Scheduler model rather than falling back to default Scheduler.
+        """
+        setup = config_cls(TEST_CONFIG_NAME, task='Main')
+        setup.Scheduler.Enable = True
+        setup.Scheduler.ServerUpdate = '04:00'
+
+        config = config_cls(TEST_CONFIG_NAME, task='')
+        config.release()
+        config.get_task_schedule()
+        assert ('Main', 'Scheduler') in config._dict_group
+        assert 'Scheduler' not in config.__dict__
+
+        config.task = 'Main'
+        config.init_task()
+
+        assert type(config.Scheduler) is GroupProxy
+        assert config.Scheduler.Enable is True
+        assert config.Scheduler.ServerUpdate == '04:00'
+        # Writes to config.Scheduler must persist to DB
+        config.Scheduler.Enable = False
+        assert config_cls(TEST_CONFIG_NAME, task='Main').Scheduler.Enable is False
+
+    def test_task_delay_uses_target_task_server_update(self, config_cls):
+        """
+        task_delay(server_update=True, task=...) resolves ServerUpdate from the target task
+        both before init_task() (e.g. _skip_first_tasks) and when delaying a different task.
+        """
+        setup = config_cls(TEST_CONFIG_NAME, task='Main')
+        setup.Scheduler.ServerUpdate = '04:00'
+
+        # Case 1: delaying a task before init_task() (after release + get_task_schedule)
+        config = config_cls(TEST_CONFIG_NAME, task='')
+        config.release()
+        config.get_task_schedule()
+        expected = config.servertime.get_next_update('04:00')
+        config.task_delay(server_update=True, task='Main')
+        assert config.cross_get('Main', 'Scheduler', 'NextRun') == expected
+        assert 'Scheduler' not in config.__dict__
+
+        # Case 2: delaying another task while bound to a task with a different ServerUpdate ('00:00')
+        config.init_task('Commission')
+        assert config.Scheduler.ServerUpdate == '00:00'
+        config.cross_set('Main', 'Scheduler', 'ServerUpdate', '14:00')
+        expected_other = config.servertime.get_next_update('14:00')
+        config.task_delay(server_update=True, task='Main')
+        assert config.cross_get('Main', 'Scheduler', 'NextRun') == expected_other
+
 
 class TestInitTaskTemplateConfig:
     """
