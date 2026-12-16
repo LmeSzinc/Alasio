@@ -638,7 +638,9 @@ class Pan123WebDavStore(ObjectStore):
             f'{state.readback_bytes / (1 << 20):.1f} MiB; '
             f'digest: {state.digest_files} files')
 
-    async def put(self, relative, file, size, md5, content_type=None, cache_control=None):
+    async def put(
+            self, relative, file, size, md5, content_type=None, cache_control=None,
+            on_upload=None):
         """
         Write one object and prove the stored bytes, re-uploading on mismatch.
 
@@ -666,6 +668,11 @@ class Pan123WebDavStore(ObjectStore):
                 when None. Defaults to None
             cache_control (str): Cache-Control of the object, unset when None.
                 Defaults to None
+            on_upload (Callable[[], None]): Called once immediately before the
+                first upload request of this call is sent, after directory
+                preparation and the upload limiter are acquired, before the
+                local file is opened; retries and re-upload cycles do not call
+                it again. Defaults to None
 
         Returns:
             ObjectInfo: Size, ETag, Last-Modified and the server MD5 of the
@@ -682,12 +689,23 @@ class Pan123WebDavStore(ObjectStore):
         if not isinstance(md5, str) or not MD5_VALUE.match(md5):
             raise Pan123WebDavError(f'MD5 of "{describe}" is not a hex string: "{md5}"')
         expected_md5 = md5.lower()
+        upload_started = False
+
+        def report_upload():
+            nonlocal upload_started
+            if upload_started:
+                return
+            upload_started = True
+            if on_upload is not None:
+                on_upload()
+
         last_reason = ''
         for attempt in range(1, self.VERIFY_ATTEMPTS + 1):
             await self._ensure_dirs(relative)
             await self.api.upload(
                 key, file, size, expected_md5,
-                content_type=content_type, cache_control=cache_control)
+                content_type=content_type, cache_control=cache_control,
+                on_upload=report_upload)
             try:
                 server_md5 = await self._digest(relative)
             except ObjectNotFound as e:

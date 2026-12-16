@@ -411,8 +411,8 @@ class ChannelUpload:
         Args:
             item (UploadItem): The file to write
             kind (str): KIND_CONTENT / KIND_BARRIER / KIND_MANIFEST
-            entry (_Entry): The entry of the file in the report, claimed just
-                before its line is written
+            entry (_Entry): The entry of the file in the report, claimed when
+                the store reports the upload request
             via (str): Channel that proved the stored object before this write,
                 'webdav' or 'cdn', '' when the decision needed no proof.
                 Defaults to ''
@@ -423,16 +423,24 @@ class ChannelUpload:
         note = kind if kind != KIND_CONTENT else ''
         if via:
             note = f'{note} via {via}' if note else f'via {via}'
-        # the entry and the line are taken once the write may start: a queued
-        # PUT prints nothing until its place is free, so the report follows the
-        # uploads in flight instead of listing every pending key at once
-        async with self.write_limit:
+
+        def on_upload():
+            """Print the PUT line right before the store sends the request."""
             number = entry.claim()
             self._step('PUT', item.relative, item.size, note=note, number=number)
+
+        # the entry and the line wait for the store: preparing collections and
+        # waiting for an upload slot are not an upload in flight yet, so the
+        # line is written by the callback right before the request is sent
+        async with self.write_limit:
             info = await self.store.put(
                 item.relative, item.file, item.size, item.md5,
                 content_type=content_type(item.relative),
+                on_upload=on_upload,
             )
+        # the callback has claimed the entry; asking again is a no-op when it
+        # ran and keeps the number valid for a store that did not use it
+        number = entry.claim()
         if not await self._verify(info, item, number):
             raise PublishError(
                 f'{self._where()}: {item.relative} was written but the mirror reports '

@@ -117,11 +117,11 @@ class TestUploadConcurrency:
     @pytest.mark.trio
     async def test_put_lines_follow_the_writes_in_flight(
             self, workspace, credentials_env, monkeypatch):
-        """A queued PUT prints its line only once a write slot is free.
+        """A queued PUT prints its line only once the upload request starts.
 
-        Every file is printed once, but the lines are paced by the writes in
-        flight: printing them before the first upload starts leaves the report
-        ahead of the work by the whole manifest.
+        Every file is printed once, but the lines are paced by the requests in
+        flight: the line is written by the store right before the PUT is sent,
+        so a put held before it enters the store prints nothing.
         """
         store = make_store(make_remote(), CHANNEL, credentials_env)
         upload = ChannelUpload(
@@ -154,17 +154,18 @@ class TestUploadConcurrency:
                         lines = [
                             line for line in capture.concat().splitlines()
                             if '|   PUT ' in line]
-                        assert len(lines) == 2, capture.concat()
-                        assert [
-                            int(number) for number in re.findall(r'PUT (\d+)/5', capture.concat())
-                        ] == [1, 2]
+                        assert lines == [], capture.concat()
                         release.set()
         finally:
             await store.aclose()
         assert results[0].status == STATUS_OK
         assert results[0].uploaded == 5
-        entries = sorted(
-            int(number) for number in re.findall(r'\bPUT (\d+)/5\b', capture.concat()))
+        lines = [
+            line for line in capture.concat().splitlines()
+            if '|   PUT ' in line]
+        assert len(lines) == 5, capture.concat()
+        entries = [
+            int(number) for number in re.findall(r'\bPUT (\d+)/5\b', capture.concat())]
         assert entries == [1, 2, 3, 4, 5]
 
     @pytest.mark.trio

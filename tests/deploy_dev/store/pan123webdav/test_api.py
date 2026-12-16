@@ -18,6 +18,7 @@ import httpcore2  # noqa: F401
 import httpx2
 import pytest
 import trio
+import trio.testing
 
 from alasio.deploy.httpclient.client_async import AsyncHttpClient
 from alasio.deploy_dev.store.pan123webdav import DigestUnavailable, Pan123WebDavApi, Pan123WebDavError
@@ -668,6 +669,71 @@ WARNING | Request to "http://fake-pan123.local/webdav/blocked.bin" failed (attem
 WARNING | Request to "http://fake-pan123.local/webdav/blocked.bin" failed (attempt 1/1): RetryableStatusError: Server error '500 Internal Server Error' for url 'http://fake-pan123.local/webdav/blocked.bin'
 WARNING | Request to "http://fake-pan123.local/webdav/blocked.bin" failed (attempt 3/3): RetryableStatusError: Server error '500 Internal Server Error' for url 'http://fake-pan123.local/webdav/blocked.bin'
 """
+
+    @pytest.mark.trio
+    async def test_on_upload_runs_once_before_the_first_put(
+            self, fs, api, uploader, fake_webdav, autojump_clock):
+        """A retried PUT reports the upload once, right before the first request."""
+        fake_webdav.fail_next_puts = 1
+        data = b'retried body'
+        calls = []
+        status = await uploader.upload(
+            fs, api, 'v1/data.bin', data,
+            on_upload=lambda: calls.append(len(fake_webdav.requests)))
+        assert status == 201
+        puts = [request for request in fake_webdav.requests if request[0] == 'PUT']
+        assert len(puts) == 2
+        assert calls == [0]
+
+    @pytest.mark.trio
+    async def test_on_upload_waits_for_the_upload_limiter(self, fs, uploader):
+        """The callback runs only after the upload limiter admits the request."""
+        started = trio.Event()
+        release = trio.Event()
+        reports = []
+
+        async def handler(request):
+            started.set()
+            await release.wait()
+            return httpx2.Response(201)
+
+        raw = httpx2.AsyncClient(transport=httpx2.MockTransport(handler))
+        api = Pan123WebDavApi(
+            base_url='http://fake-pan123.local/webdav', username='u', password='p',
+            client=raw, concurrency={'upload': 1})
+
+        async def upload(name, data):
+            await uploader.upload(
+                fs, api, 'v1/%s.bin' % name, data,
+                on_upload=lambda: reports.append(name))
+
+        try:
+            async with trio.open_nursery() as nursery:
+                nursery.start_soon(upload, 'a', b'a')
+                await started.wait()
+                assert reports == ['a']
+                nursery.start_soon(upload, 'b', b'b')
+                await trio.testing.wait_all_tasks_blocked()
+                assert reports == ['a']
+                release.set()
+        finally:
+            await api.aclose()
+            await raw.aclose()
+        assert reports == ['a', 'b']
+
+    @pytest.mark.trio
+    async def test_on_upload_runs_before_the_local_file_is_checked(
+            self, fs, api, fake_webdav):
+        """The callback fires before the local file is opened and checked."""
+        data = b'x' * 100
+        fs.create_file('/short.bin', contents=data)
+        calls = []
+        with pytest.raises(Pan123WebDavError, match='declared 10 bytes'):
+            await api.upload(
+                'v1/short.bin', '/short.bin', 10, hashlib.md5(data).hexdigest(),
+                on_upload=lambda: calls.append(True))
+        assert calls == [True]
+        assert fake_webdav.requests == []
 
     @pytest.mark.trio
     async def test_upload_follows_a_redirect(self, fs, uploader):

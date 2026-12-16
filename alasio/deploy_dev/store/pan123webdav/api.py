@@ -362,7 +362,9 @@ class Pan123WebDavApi:
             return status
         raise self._status_error('MKCOL', describe, response)
 
-    async def upload(self, key, file, size, md5, content_type=None, cache_control=None):
+    async def upload(
+            self, key, file, size, md5, content_type=None, cache_control=None,
+            on_upload=None):
         """
         Upload one object with a single PUT, re-opening the file on every try.
 
@@ -396,6 +398,9 @@ class Pan123WebDavApi:
                 when None. Defaults to None
             cache_control (str): Cache-Control of the object, unset when None.
                 Defaults to None
+            on_upload (Callable[[], None]): Called once right before the local
+                file of the first attempt is opened, after the upload limiter
+                is acquired. Defaults to None
 
         Returns:
             int: The success status of the PUT (200, 201 or 204)
@@ -420,9 +425,19 @@ class Pan123WebDavApi:
             headers['Cache-Control'] = cache_control
 
         attempts = self._client.REQUEST_ATTEMPTS
+        upload_started = False
+
+        def report_upload():
+            nonlocal upload_started
+            if upload_started:
+                return
+            upload_started = True
+            if on_upload is not None:
+                on_upload()
 
         async def attempt():
             async with self._limiter.get('upload'):
+                report_upload()
                 return await self._put_attempt(key, file, size, headers)
 
         try:

@@ -599,9 +599,30 @@ class TestVerification:
         """A declared size that is not the size of the open file never reaches PUT."""
         data = b'x' * 100
         fs.create_file('/short.bin', contents=data)
+        calls = []
         with pytest.raises(Pan123WebDavError, match='declared 10 bytes'):
-            await store.put('v1/short.bin', '/short.bin', 10, hashlib.md5(data).hexdigest())
+            await store.put(
+                'v1/short.bin', '/short.bin', 10, hashlib.md5(data).hexdigest(),
+                on_upload=lambda: calls.append(True))
+        # the callback runs before the local file is opened and checked
+        assert calls == [True]
         assert [request for request in fake_webdav.requests if request[0] == 'PUT'] == []
+
+    @pytest.mark.trio
+    async def test_put_reports_the_upload_once_before_the_first_request(
+            self, fs, store, uploader, fake_webdav):
+        """on_upload runs once before the first PUT across a re-upload cycle."""
+        fake_webdav.wrong_digest_checks = 1
+        data = b'the bytes that were sent'
+        calls = []
+        info = await uploader.put(
+            fs, store, 'v1/data.bin', data,
+            on_upload=lambda: calls.append(len(fake_webdav.requests)))
+        assert info.md5 == hashlib.md5(data).hexdigest()
+        puts = [request for request in fake_webdav.requests if request[0] == 'PUT']
+        assert len(puts) == 2
+        assert len(calls) == 1
+        assert fake_webdav.requests[calls[0]][0] == 'PUT'
 
     @pytest.mark.trio
     async def test_a_failed_proof_uploads_the_file_again(

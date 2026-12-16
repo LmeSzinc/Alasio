@@ -402,7 +402,7 @@ class CosApi:
         response = await self._retry_request('GET', key, attempt)
         return response.content
 
-    async def put(self, key, file, size, md5, content_type=None, cache_control=None):
+    async def put(self, key, file, size, md5, content_type=None, cache_control=None, on_upload=None):
         """
         Write one object with a single PUT.
 
@@ -425,6 +425,9 @@ class CosApi:
                 when None. Defaults to None
             cache_control (str): Cache-Control of the object, unset when None.
                 Defaults to None
+            on_upload (Callable[[], None]): Called once right before the local
+                file of the first attempt is opened, after the channel limiter
+                is acquired. Defaults to None
 
         Returns:
             ObjectInfo: What the server reports about the written object
@@ -459,9 +462,19 @@ class CosApi:
             headers['Cache-Control'] = cache_control
         attempts = self._client.REQUEST_ATTEMPTS
         url = str(self._url(key))
+        upload_started = False
+
+        def report_upload():
+            nonlocal upload_started
+            if upload_started:
+                return
+            upload_started = True
+            if on_upload is not None:
+                on_upload()
 
         async def attempt():
             async with self._limiter.get_default():
+                report_upload()
                 return await self._put_attempt(key, file, size, headers)
 
         try:

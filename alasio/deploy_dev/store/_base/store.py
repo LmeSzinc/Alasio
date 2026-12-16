@@ -334,7 +334,9 @@ class ObjectStore:
                 f'that can be compared, so the store cannot prove which of the two '
                 f'is the current one')
 
-    async def put(self, relative, file, size, md5, content_type=None, cache_control=None):
+    async def put(
+            self, relative, file, size, md5, content_type=None, cache_control=None,
+            on_upload=None):
         """
         Write one object with a single request.
 
@@ -354,6 +356,11 @@ class ObjectStore:
                 when None. Defaults to None
             cache_control (str): Cache-Control of the object, unset when None.
                 Defaults to None
+            on_upload (Callable[[], None]): Called once immediately before the
+                first upload request of this call is sent, after every local wait
+                (directory preparation, the upload limiter) and before the local
+                file is opened; retries and re-upload cycles do not call it
+                again. None when the caller needs no progress. Defaults to None
 
         Returns:
             ObjectInfo: What the server reports about the written object

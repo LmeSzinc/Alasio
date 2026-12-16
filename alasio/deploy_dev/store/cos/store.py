@@ -280,7 +280,9 @@ class CosStore(ObjectStore):
         except CosError as e:
             raise self._translate(relative, e) from None
 
-    async def put(self, relative, file, size, md5, content_type=None, cache_control=None):
+    async def put(
+            self, relative, file, size, md5, content_type=None, cache_control=None,
+            on_upload=None):
         """
         Write one object with a single PUT.
 
@@ -298,6 +300,10 @@ class CosStore(ObjectStore):
             content_type (str): Content-Type of the object, DEFAULT_CONTENT_TYPE
                 when None. Defaults to None
             cache_control (str): Cache-Control of the object, unset when None.
+                Defaults to None
+            on_upload (Callable[[], None]): Called once immediately before the
+                first upload request of this call is sent, after the channel
+                limiter is acquired and before the local file is opened.
                 Defaults to None
 
         Returns:
@@ -321,7 +327,8 @@ class CosStore(ObjectStore):
         try:
             return await self.api.put(
                 key, file, size, md5,
-                content_type=content_type, cache_control=cache_control)
+                content_type=content_type, cache_control=cache_control,
+                on_upload=on_upload)
         except CosError as e:
             raise self._translate(relative, e) from None
 

@@ -17,6 +17,7 @@ import httpcore2  # noqa: F401
 import httpx2
 import pytest
 import trio
+import trio.testing
 
 from alasio.deploy.httpclient.client_async import AsyncHttpClient
 from alasio.deploy_dev.store.cos import DEFAULT_CONCURRENCY, CosApi, CosError, CosStore
@@ -607,6 +608,78 @@ class TestPutValidation:
         assert caught.value.code == 'BadDigest'
         assert 'local file changed' in str(caught.value)
         assert fake_cos.get(key) is None
+
+
+class TestPutProgress:
+    """The upload progress callback of a PUT."""
+
+    @pytest.mark.trio
+    async def test_on_upload_runs_once_before_the_first_put(
+            self, fs, api, uploader, fake_cos, autojump_clock):
+        """A retried PUT reports the upload once, right before the first request."""
+        fake_cos.fail_next_puts = 1
+        data = b'retried body'
+        calls = []
+        info = await uploader.put(
+            fs, api, PREFIX + 'v1/data.bin', data,
+            on_upload=lambda: calls.append(len(fake_cos.requests)))
+        assert info.md5 == hashlib.md5(data).hexdigest()
+        puts = [request for request in fake_cos.requests if request[0] == 'PUT']
+        assert len(puts) == 2
+        assert calls == [0]
+
+    @pytest.mark.trio
+    async def test_on_upload_waits_for_the_channel_limiter(self, fs):
+        """The callback runs after the limiter admits the request."""
+        data = b'payload'
+        md5 = hashlib.md5(data).hexdigest()
+        started = trio.Event()
+        release = trio.Event()
+        reports = []
+
+        async def handler(request):
+            started.set()
+            await release.wait()
+            return httpx2.Response(200, headers={'ETag': '"%s"' % md5})
+
+        raw = httpx2.AsyncClient(transport=httpx2.MockTransport(handler))
+        api = CosApi(
+            BUCKET, REGION, 'AKID', 'SECRET', endpoint=ENDPOINT, client=raw,
+            concurrency=1)
+        fs.create_file('/a.bin', contents=data)
+        fs.create_file('/b.bin', contents=data)
+
+        async def put(name):
+            await api.put(
+                'v1/%s.bin' % name, '/%s.bin' % name, len(data), md5,
+                on_upload=lambda: reports.append(name))
+
+        try:
+            async with trio.open_nursery() as nursery:
+                nursery.start_soon(put, 'a')
+                await started.wait()
+                assert reports == ['a']
+                nursery.start_soon(put, 'b')
+                await trio.testing.wait_all_tasks_blocked()
+                assert reports == ['a']
+                release.set()
+        finally:
+            await api.aclose()
+            await raw.aclose()
+        assert reports == ['a', 'b']
+
+    @pytest.mark.trio
+    async def test_on_upload_runs_before_the_local_file_is_checked(self, fs, api, fake_cos):
+        """The callback fires before the local file is opened and checked."""
+        data = b'x' * 100
+        fs.create_file('/short.bin', contents=data)
+        calls = []
+        with pytest.raises(CosError, match='declared 10 bytes'):
+            await api.put(
+                PREFIX + 'v1/short.bin', '/short.bin', 10, hashlib.md5(data).hexdigest(),
+                on_upload=lambda: calls.append(True))
+        assert calls == [True]
+        assert fake_cos.requests == []
 
 
 class TestRequestConcurrency:

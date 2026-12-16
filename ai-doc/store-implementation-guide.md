@@ -154,7 +154,7 @@ tests/deploy_dev/pack_server/publish/conftest.py   # 业务测试复用 FakeCos
 | `get(relative)` | 返回 `bytes`；缺失抛 `ObjectNotFound`；空对象返回 `b''` |
 | `verify(relative, md5, info)` | 证明存储字节与本地 MD5 是否一致；`info` 已带 `md5` 时零请求比较；否则向服务端取证（COS HEAD CRC64 / 123pan 302 摘要）；无法证明抛 `IncompleteStore` |
 | `verify_many(requests)` | async 生成器：批量证明 `VerifyRequest`（`relative / info`，不携带本地 md5/size）；按完成顺序 yield `VerifyResult(relative, md5, via)`（存储内容的 MD5，`''` 表示对象消失或无法证明；`via` 为 `'webdav'` / `'cdn'`，基类默认实现为 `''`）；默认实现：`info.md5` 非空则产出该 MD5，否则抛 `IncompleteStore`；异常原样传播。消费到结束或在同任务内用 `aclose()` 关闭（生成器内部拥有后台请求任务） |
-| `put(relative, file, size, md5, content_type=None, cache_control=None)` | 单次 PUT 写入整个文件，返回服务端 `ObjectInfo`；每次重试重新打开本地文件 |
+| `put(relative, file, size, md5, content_type=None, cache_control=None, on_upload=None)` | 单次 PUT 写入整个文件，返回服务端 `ObjectInfo`；每次重试重新打开本地文件；`on_upload` 在目录创建与上传限流之后、打开本地文件之前调用一次，重试与重传循环不重复调用 |
 | `delete(relative)` | 幂等删除，缺失视为成功 |
 | `remove_dirs(relatives)` | 只删除确认空的集合；扁平 key 空间是 no-op；绝不递归删非空集合 |
 | `aclose()` | 只关闭自建 client，注入的 client 不关闭 |
@@ -203,7 +203,7 @@ API 层只做一件事：**一个方法对应服务商的一个 API / 一个 HTT
 | 构造 | `(bucket, region, secret_id, secret_key, token=None, endpoint=None, client=None, clock=time.time, concurrency=None)` | `(base_url, username, password, client=None, timeout=120.0, concurrency=None)` |
 | 列举 | `list_page(prefix='', page_size=None, continuation_token=None)` → `CosPage(entries, truncated, next_token, server_date)`（单页请求）；`list(prefix='', page_size=None, on_page=None)` → `CosListing(entries, server_date)`（跟随 token 翻完所有页） | `propfind(key, depth=0, collection=False)` → `DavPropfind(entries, server_date)` |
 | 单对象状态 | `head(key)` | 不提供 HEAD；内部 `_propfind_info` 用 PROPFIND Depth 0 |
-| 写 | `put(key, file, size, md5, content_type=None, cache_control=None)` | `upload(key, file, size, md5, content_type=None, cache_control=None)` |
+| 写 | `put(key, file, size, md5, content_type=None, cache_control=None, on_upload=None)` | `upload(key, file, size, md5, content_type=None, cache_control=None, on_upload=None)` |
 | 内容证明 | ETag=MD5（PUT/list）；`head()` 的 CRC64 | `digest(key)`：不跟随重定向、不读正文，从 302 `Location` 取 32 位 MD5 |
 | 读 | `get(key)` | `get(key)`：手动逐跳跟随，跨 origin 不带 Basic |
 | 删 | `delete(key)` | `delete(key, collection=False)` |
@@ -301,12 +301,12 @@ store 层把 API 聚合为 `ObjectStore`，并绑定 workspace 前缀。
   - 123pan：`api.digest()` 取服务端 MD5；`DigestUnavailable` → `IncompleteStore`；404 →
     `ObjectNotFound`。
 - **`put()`**：
-  - COS：校验 `size >= 0` 与 `MAX_PUT_SIZE`，委托 `api.put()`；
+  - COS：校验 `size >= 0` 与 `MAX_PUT_SIZE`，委托 `api.put()`；`on_upload` 在通道 limiter 之后、打开并校验本地文件之前触发一次；
   - 123pan：`VERIFY_ATTEMPTS = 3` 循环：先 `_ensure_dirs()`（逐级 MKCOL，缓存
     `_known_dirs`；每个集合一个 `trio.Lock`，并发 put 共享一次 MKCOL，避免
     同一集合并发 MKCOL 触发 423 Locked；首级 404/409 → `BucketNotFound`）→ `api.upload()` →
     `_digest()` 与本地 MD5 比较 → 一致再 `_propfind_info()` 核对 size；不一致记原因并
-    重新上传；耗尽后抛 `Pan123WebDavError` 并**保留对象**（下一轮靠摘要重新上传）。
+    重新上传；耗尽后抛 `Pan123WebDavError` 并**保留对象**（下一轮靠摘要重新上传）；`on_upload` 在目录创建与上传 limiter 之后、打开本地文件之前触发一次，验证失败后的重传循环不重复触发。
 - **`get()`**：API 404 → `ObjectNotFound`；其它错误原样传播。
 - **`delete()`**：吞掉 404（幂等）；`BucketNotFound` 必须继续抛出。
 - **`remove_dirs()`**：123pan 删除前必须 `PROPFIND Depth 1` 确认只剩集合自身；看不到集合
@@ -395,7 +395,8 @@ store 层把 API 聚合为 `ObjectStore`，并绑定 workspace 前缀。
   `LIST <index>/<total> <key>`（前缀本身的 key 显示 workspace 名）；
   与其他进度行一样先打印再发请求；行格式在 publish 层，store 负责报告列举进度，API 层只负责调用。
   并发写入（PUT / DELETE）另受 `ChannelUpload.write_limit`（容量为 `concurrency` 的信号量）约束；
-  进度行在拿到写槽位后才打印，排队中的任务不占编号也不提前打行，日志反映实际在途的写入而非全部待写键。
+  PUT 行由 `store.put(..., on_upload=...)` 在真实上传请求发出前触发（等待目录创建或上传 limiter 时还不打印），
+  排队中的任务不占编号也不提前打行，日志反映实际在途的写入而非全部待写键；DELETE 行仍在拿到写槽位后打印。
 
 ---
 

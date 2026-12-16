@@ -193,6 +193,17 @@ class TestPutGet:
         assert listed.last_modified == head.last_modified
 
     @pytest.mark.trio
+    async def test_put_reports_the_upload_before_the_request(
+            self, fs, store, uploader, fake_cos):
+        """on_upload runs once right before the PUT request is sent."""
+        calls = []
+        await uploader.put(
+            fs, store, 'v1/data.bin', b'data',
+            on_upload=lambda: calls.append(len(fake_cos.requests)))
+        assert len(calls) == 1
+        assert fake_cos.requests[calls[0]][0] == 'PUT'
+
+    @pytest.mark.trio
     async def test_nested_key(self, fs, store):
         """A key may be any depth, the path is escaped segment by segment."""
         data = b'nested'

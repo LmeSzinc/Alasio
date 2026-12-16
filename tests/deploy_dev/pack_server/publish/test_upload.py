@@ -15,6 +15,7 @@ import re
 
 import pytest
 import trio
+import trio.testing
 
 from alasio.base.pretty import pretty_size
 from alasio.deploy_dev.pack_server.model import ConfigError, PackRepoConfig, WebDavRemote
@@ -1917,6 +1918,49 @@ class TestConcurrentSync:
         same = re.findall(r'SAME (\d+)/5\s+\S+\s+(\S+)', text)
         assert [number for number, _key in same] == ['1', '2', '3', '4', '5']
         assert same[2][1] == full
+
+    @pytest.mark.trio
+    async def test_put_lines_wait_for_the_upload_request(
+            self, workspace, fake_pan123, monkeypatch):
+        """A queued upload prints its PUT line only when the request is sent."""
+        store = fake_pan123.store(
+            prefix=CHANNEL, concurrency={'default': 8, 'upload': 1})
+        original_request = store.api._client.request
+        started = trio.Event()
+        release = trio.Event()
+
+        async def gated_request(method, url, **kwargs):
+            if method == 'PUT' and not release.is_set():
+                started.set()
+                await release.wait()
+            return await original_request(method, url, **kwargs)
+
+        monkeypatch.setattr(store.api._client, 'request', gated_request)
+        upload = make_upload(
+            workspace, store, remote_name='pan123', concurrency=MAX_CONCURRENCY)
+        results = []
+        try:
+            with logger.mock_capture_writer() as capture:
+                with trio.fail_after(5):
+                    async with trio.open_nursery() as nursery:
+                        async def run():
+                            results.append(await upload.run())
+
+                        nursery.start_soon(run)
+                        await started.wait()
+                        await trio.testing.wait_all_tasks_blocked()
+                        lines = [
+                            line for line in capture.concat().splitlines()
+                            if '|   PUT ' in line]
+                        assert len(lines) == 1, capture.concat()
+                        release.set()
+        finally:
+            await store.aclose()
+        assert results[0].status == STATUS_OK
+        assert results[0].uploaded == len(workspace.files) + 2
+        entries = [
+            int(number) for number in re.findall(r'\bPUT (\d+)/5\b', capture.concat())]
+        assert entries == [1, 2, 3, 4, 5]
 
     @pytest.mark.trio
     async def test_network_proof_runs_while_local_files_are_still_reading(
