@@ -101,6 +101,53 @@ Task:
   }
 }"""
 
+    def test_secondary_select_width_payload(self, fs):
+        """A secondary-select carries its column widths to the frontend."""
+        gen = make_cross(fs, {
+            'main': """\
+Group:
+  args:
+    Server:
+      dt: secondary-select
+      value: cn-1
+      option_dict:
+        cn: [cn-0, cn-1]
+      width:
+        group: 1
+        option: 2
+""",
+        }, {
+            'main': """\
+Task:
+  groups:
+    Group:
+  displays:
+    - [{info: Group}, Group]
+""",
+        })
+        assert nav_config_json(gen, 'main') == """\
+{
+  "card-Task-Group": {
+    "_info": {"group": "Group", "arg": "_info", "card": "card-Task-Group"},
+    "Group": {
+      "Server": {
+        "task": "Task",
+        "group": "Group",
+        "arg": "Server",
+        "dt": "secondary-select",
+        "value": "cn-1",
+        "option_dict": {
+          "cn": ["cn-0", "cn-1"]
+        },
+        "width": {
+          "group": 1,
+          "option": 2
+        }
+      }
+    }
+  }
+}"""
+
     def test_input_line_gets_the_vert_layout(self, fs):
         """dt=input-line takes the whole width, the payload carries its vert layout."""
         gen = make_cross(fs, {
@@ -132,6 +179,50 @@ Task:
         "dt": "input-line",
         "value": "some text",
         "layout": "vert"
+      }
+    }
+  }
+}"""
+
+    def test_secondary_select_default_width_payload(self, fs):
+        """An unset width defaults to group 0.65 and option 1."""
+        gen = make_cross(fs, {
+            'main': """\
+Group:
+  args:
+    Server:
+      dt: secondary-select
+      value: cn-1
+      option_dict:
+        cn: [cn-0, cn-1]
+""",
+        }, {
+            'main': """\
+Task:
+  groups:
+    Group:
+  displays:
+    - [{info: Group}, Group]
+""",
+        })
+        assert nav_config_json(gen, 'main') == """\
+{
+  "card-Task-Group": {
+    "_info": {"group": "Group", "arg": "_info", "card": "card-Task-Group"},
+    "Group": {
+      "Server": {
+        "task": "Task",
+        "group": "Group",
+        "arg": "Server",
+        "dt": "secondary-select",
+        "value": "cn-1",
+        "option_dict": {
+          "cn": ["cn-0", "cn-1"]
+        },
+        "width": {
+          "group": 0.65,
+          "option": 1
+        }
       }
     }
   }

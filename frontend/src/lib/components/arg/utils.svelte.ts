@@ -81,6 +81,13 @@ export type ArgData = {
    *    help is ignored, input follows name instead of right aligned
    */
   layout?: "hori" | "vert" | "vert-rev" | "desc";
+  /**
+   * Width of the frontend input, relative to one input box width (1 = one
+   * input box). A number is a single width, a dict names the parts of a
+   * composite input. For dt="secondary-select" it names the two popup columns:
+   * `{ group: 0.65, option: 1 }` by default.
+   */
+  width?: number | Record<string, number>;
 
   option?: any[];
   /**

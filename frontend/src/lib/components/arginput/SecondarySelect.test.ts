@@ -338,6 +338,62 @@ describe("TestSecondarySelectFocus", () => {
   });
 });
 
+describe("TestSecondarySelectWidth", () => {
+  function grid(): HTMLElement {
+    const element = content()?.querySelector<HTMLElement>(".grid");
+    if (!element) throw new Error("the popup has no grid");
+    return element;
+  }
+
+  it("uses half an input width for groups and one for options by default", async () => {
+    const { target } = await mountInput();
+    await openPopup(target);
+
+    expect(content()?.style.width).toBe("calc(var(--bits-floating-anchor-width) * 1.65)");
+    expect(grid().style.gridTemplateColumns).toBe("0.65fr 1fr");
+  });
+
+  it("uses the width of each column from a dict", async () => {
+    const arg = makeArg();
+    arg.width = { group: 1, option: 2 };
+    const { target } = await mountInput(arg);
+    await openPopup(target);
+
+    expect(content()?.style.width).toBe("calc(var(--bits-floating-anchor-width) * 3)");
+    expect(grid().style.gridTemplateColumns).toBe("1fr 2fr");
+  });
+
+  it("fills a missing column from the defaults", async () => {
+    const arg = makeArg();
+    arg.width = { option: 2 };
+    const { target } = await mountInput(arg);
+    await openPopup(target);
+
+    expect(content()?.style.width).toBe("calc(var(--bits-floating-anchor-width) * 2.65)");
+    expect(grid().style.gridTemplateColumns).toBe("0.65fr 2fr");
+  });
+
+  it("uses a single number for the option column", async () => {
+    const arg = makeArg();
+    arg.width = 2;
+    const { target } = await mountInput(arg);
+    await openPopup(target);
+
+    expect(content()?.style.width).toBe("calc(var(--bits-floating-anchor-width) * 2.65)");
+    expect(grid().style.gridTemplateColumns).toBe("0.65fr 2fr");
+  });
+
+  it("falls back to the defaults for invalid width values", async () => {
+    const arg = makeArg();
+    arg.width = { group: 0, option: -1 };
+    const { target } = await mountInput(arg);
+    await openPopup(target);
+
+    expect(content()?.style.width).toBe("calc(var(--bits-floating-anchor-width) * 1.65)");
+    expect(grid().style.gridTemplateColumns).toBe("0.65fr 1fr");
+  });
+});
+
 describe("TestSecondarySelectScroll", () => {
   /** jsdom implements no scrolling, the component calls it through `?.` */
   let scrollIntoView: ReturnType<typeof vi.fn>;

@@ -3,14 +3,49 @@
   import Check from "@lucide/svelte/icons/check";
   import ChevronDown from "@lucide/svelte/icons/chevron-down";
   import ChevronRight from "@lucide/svelte/icons/chevron-right";
-  import { type InputProps, getArgName, i18nTextToOneLine, useArgValue } from "$lib/components/arg/utils.svelte";
+  import {
+    type ArgData,
+    type InputProps,
+    getArgName,
+    i18nTextToOneLine,
+    useArgValue,
+  } from "$lib/components/arg/utils.svelte";
   import * as Popover from "$lib/components/ui/popover";
   import { ScrollArea } from "$lib/components/ui/scroll-area";
   import { cn } from "$lib/utils";
 
+  // Widths are measured in input box widths (1 = one input box). The option
+  // column is one input width and the group column gets 0.65 of it as
+  // compensation for CJK labels; unset width or a missing column keeps these
+  // defaults.
+  const DEFAULT_COLUMN_WIDTHS = { group: 0.65, option: 1 };
+
+  function widthNumber(value: unknown, fallback: number): number {
+    return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : fallback;
+  }
+
+  // A single number sets the option column, the group column keeps its default.
+  function resolveColumnWidths(width: ArgData["width"]): { group: number; option: number } {
+    if (typeof width === "number") {
+      return {
+        group: DEFAULT_COLUMN_WIDTHS.group,
+        option: widthNumber(width, DEFAULT_COLUMN_WIDTHS.option),
+      };
+    }
+    if (width && typeof width === "object") {
+      return {
+        group: widthNumber(width.group, DEFAULT_COLUMN_WIDTHS.group),
+        option: widthNumber(width.option, DEFAULT_COLUMN_WIDTHS.option),
+      };
+    }
+    return { ...DEFAULT_COLUMN_WIDTHS };
+  }
+
   let { data = $bindable(), class: className, handleEdit, isDesc = false }: InputProps = $props();
 
   const arg = $derived(useArgValue<string>(data));
+  const columnWidths = $derived(resolveColumnWidths(data.width));
+  const totalWidth = $derived(columnWidths.group + columnWidths.option);
 
   // Group names are only a navigation aid for long option lists, they carry no
   // meaning in the stored value: only clicking an option commits.
@@ -205,11 +240,12 @@
     </Popover.Trigger>
 
     <Popover.Content
+      style={`width: calc(var(--bits-floating-anchor-width) * ${totalWidth});`}
       class={cn(
-        // The options column is as wide as the trigger, the groups column is
-        // half of it. Height is not capped by a fixed value: the columns are
-        // capped to the space the floating layer found inside the viewport.
-        "w-[calc(var(--bits-floating-anchor-width)*1.5)] overflow-hidden p-0",
+        // The columns are sized by resolveColumnWidths() relative to the
+        // trigger width. Height is not capped by a fixed value: the columns
+        // are capped to the space the floating layer found inside the viewport.
+        "overflow-hidden p-0",
       )}
       sideOffset={4}
       // Right edge aligned with the trigger, like the dt=select popup
@@ -220,7 +256,7 @@
       onkeydown={onContentKeydown}
     >
       {#if groups.length > 0}
-        <div class="grid grid-cols-[0.5fr_1fr] text-sm">
+        <div class="grid text-sm" style={`grid-template-columns: ${columnWidths.group}fr ${columnWidths.option}fr;`}>
           <ScrollArea
             class="border-r border-border"
             viewportClasses="max-h-(--bits-floating-available-height) overscroll-contain"
