@@ -217,7 +217,7 @@ def report_removal(workspace, entries, dry_run=False):
 
     The line is the one the publication writes for the keys it retires, so a
     run and its plan read the same way, and the local removal reads like the
-    remote one: `DELETE 3/12  1.20MB c1/stale.zip`, `WOULD DELETE` for a plan.
+    remote one: `DEL     3/12      1.20MB c1/stale.zip`, `WOULD DEL` for a plan.
     A folder is the removal of the whole subtree, and carries no size: the size
     of a subtree is the sum of its files, which this line does not walk.
 
@@ -227,7 +227,7 @@ def report_removal(workspace, entries, dry_run=False):
             order WorkspaceCleanup answers
         dry_run (bool): Report the removal without doing it. Defaults to False
     """
-    action = 'WOULD DELETE' if dry_run else 'DELETE'
+    action = 'WOULD DEL' if dry_run else 'DEL'
     entries = list(entries)
     total = len(entries)
     for index, (path, is_dir) in enumerate(entries, start=1):

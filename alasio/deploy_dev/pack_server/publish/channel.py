@@ -30,7 +30,7 @@ whose answer carries none is asked to verify() the stored object. Nothing is
 ever downloaded to find out whether it is the right file, and a store that
 cannot prove it is refused rather than published to.
 
-Every request carries a numbered line, `PUT 3/12 wheel/x.whl 1.18MB`, so a long
+Every request carries a numbered line, `PUT     3/12      1.18MB wheel/x.whl`, so a long
 run reads as a progress report instead of a silence that ends in a summary.
 """
 
@@ -256,7 +256,7 @@ class ChannelUpload:
 
         Args:
             action (str): 'SAME', 'PUT', 'WOULD PUT', 'VARI', 'LIST', 'GET',
-                'DELETE', 'WOULD DELETE', 'RMDIR' or 'WOULD RMDIR'
+                'DEL', 'WOULD DEL', 'RMDIR' or 'WOULD RMDIR'
             relative (str): Key of the object
             size (int): Size of the object in bytes, None for a line whose key
                 is not the object the report measures. Defaults to None
@@ -947,12 +947,12 @@ class ChannelUpload:
         async def one(relative):
             size = listing.objects[relative].size
             if dry_run:
-                self._step('WOULD DELETE', relative, size, number=next(counter))
+                self._step('WOULD DEL', relative, size, number=next(counter))
                 return relative
             try:
                 def on_progress():
                     """Print the DELETE line right before the request starts."""
-                    self._step('DELETE', relative, size, number=next(counter))
+                    self._step('DEL', relative, size, number=next(counter))
 
                 async with self.write_limit:
                     # printed by the store when the delete limiter admits the

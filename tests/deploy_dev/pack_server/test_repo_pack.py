@@ -628,10 +628,10 @@ INFO | [3/3] Packing update pack from c1
 INFO | Writing update pack: c1 -> c4, "{join_path(packs, 'c4', 'update_c1.pack')}"
 INFO | Packs of "Author_Repo_master" generated, latest=c4
 INFO | Writing latest info: version=c4, "{join_path(packs, 'latest.pack')}"
-INFO |   DELETE 1/4  779.00B packrepo/c3/full.pack
-INFO |   DELETE 2/4  774.00B packrepo/c3/update_c1.pack
-INFO |   DELETE 3/4  729.00B packrepo/c3/update_c2.pack
-INFO |   DELETE 4/4          packrepo/c3  folder
+INFO |   DEL     1/4      779.00B packrepo/c3/full.pack
+INFO |   DEL     2/4      774.00B packrepo/c3/update_c1.pack
+INFO |   DEL     3/4      729.00B packrepo/c3/update_c2.pack
+INFO |   DEL     4/4              packrepo/c3  folder
 WARNING | Failed to remove stale folder "packrepo/c3"
 INFO | Cleaned up "Author_Repo_master": 5 files kept, 3 removed, 1 left to the next run
 """

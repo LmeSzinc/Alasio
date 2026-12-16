@@ -413,7 +413,7 @@ INFO | GENERATE
 ------------------------------------------- UPDATE PACKS -------------------------------------------
 INFO | UPDATE PACKS
 INFO | Generating update packs of "{CHANNEL}": 1 versions, latest=c1
-INFO |   BUILD 1/1          c1/c0.zip
+INFO |   BUILD    1/1              c1/c0.zip
 INFO | Writing update pack: c0 -> c1, "{workspace}/c1/c0.zip"
 INFO | Update packs of "{CHANNEL}" generated: 1 versions, 0 kept, 1 built, latest=c1
 ------------------------------------------ RELEASE EXPORT ------------------------------------------
@@ -459,7 +459,7 @@ INFO | Config "{config.file}": the generation is planned, nothing is written
 ------------------------------------------- UPDATE PACKS -------------------------------------------
 INFO | UPDATE PACKS
 INFO | Plan of update packs for "{CHANNEL}": 1 versions, latest=c1
-INFO |   BUILD 1/1          c1/c0.zip
+INFO |   BUILD    1/1              c1/c0.zip
 INFO | Plan of update packs for "{CHANNEL}": 0 kept, 1 to build
 ------------------------------------------ RELEASE EXPORT ------------------------------------------
 INFO | RELEASE EXPORT
@@ -467,10 +467,10 @@ INFO | Would export the working tree of c1 to "{workspace}/.repo": 0 files
 INFO | The version has no config/deploy.template.yaml, no deploy config is exported
 --------------------------------------------- RECORDS ----------------------------------------------
 INFO | RECORDS
-INFO |   WOULD WRITE 1/4          c1/info.json
-INFO |   WOULD WRITE 2/4          .manifest.json  local
-INFO |   WOULD WRITE 3/4          manifest.json
-INFO |   WOULD WRITE 4/4          latest.json  barrier
+INFO |   WOULD WRITE    1/4              c1/info.json
+INFO |   WOULD WRITE    2/4              .manifest.json  local
+INFO |   WOULD WRITE    3/4              manifest.json
+INFO |   WOULD WRITE    4/4              latest.json  barrier
 ------------------------------------------- STALE FILES --------------------------------------------
 INFO | STALE FILES
 INFO | Plan of stale files for "{CHANNEL}": nothing to remove
@@ -489,12 +489,12 @@ def upload_log():
 INFO | UPLOAD
 ---------------------- PUBLISH LMESZINC_AZURLANEAUTOSCRIPT_MASTER -> COS-MAIN ----------------------
 INFO | PUBLISH LMESZINC_AZURLANEAUTOSCRIPT_MASTER -> COS-MAIN
-INFO |   LIST 1/1          {CHANNEL}
-INFO |   PUT 1/4  341.00B c1/c0.zip
-INFO |   PUT 2/4  114.00B c1/info.json
+INFO |   LIST    1/1              {CHANNEL}
+INFO |   PUT     1/4      341.00B c1/c0.zip
+INFO |   PUT     2/4      114.00B c1/info.json
 INFO | [cos-main] {CHANNEL}: version=c1 4 to upload (747.00B), 0 unchanged, 0 to retire (0.00B)
-INFO |   PUT 3/4   44.00B latest.json  barrier
-INFO |   PUT 4/4  248.00B manifest.json  manifest
+INFO |   PUT     3/4       44.00B latest.json  barrier
+INFO |   PUT     4/4      248.00B manifest.json  manifest
 """
 
 
@@ -510,12 +510,12 @@ def upload_plan_log():
 INFO | UPLOAD
 ---------------------- PUBLISH LMESZINC_AZURLANEAUTOSCRIPT_MASTER -> COS-MAIN ----------------------
 INFO | PUBLISH LMESZINC_AZURLANEAUTOSCRIPT_MASTER -> COS-MAIN
-INFO |   LIST 1/1          {CHANNEL}
-INFO |   WOULD PUT 1/4  341.00B c1/c0.zip
-INFO |   WOULD PUT 2/4  114.00B c1/info.json
+INFO |   LIST    1/1              {CHANNEL}
+INFO |   WOULD PUT    1/4      341.00B c1/c0.zip
+INFO |   WOULD PUT    2/4      114.00B c1/info.json
 INFO | [cos-main] {CHANNEL}: version=c1 4 to upload (747.00B), 0 unchanged, 0 to retire (0.00B)
-INFO |   WOULD PUT 3/4   44.00B latest.json  barrier
-INFO |   WOULD PUT 4/4  248.00B manifest.json  manifest
+INFO |   WOULD PUT    3/4       44.00B latest.json  barrier
+INFO |   WOULD PUT    4/4      248.00B manifest.json  manifest
 """
 
 

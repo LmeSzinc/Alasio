@@ -371,7 +371,7 @@ class TestPlan:
 ------------------------------------------- UPDATE PACKS -------------------------------------------
 INFO | UPDATE PACKS
 INFO | Plan of update packs for "{CHANNEL}": 1 versions, latest={third}
-INFO |   BUILD 1/1          {third}/{second}.zip
+INFO |   BUILD    1/1              {third}/{second}.zip
 INFO | Plan of update packs for "{CHANNEL}": 0 kept, 1 to build
 ------------------------------------------ RELEASE EXPORT ------------------------------------------
 INFO | RELEASE EXPORT
@@ -379,10 +379,10 @@ INFO | Would export the working tree of {third} to "{root}": 2 files
 INFO | The version has no config/deploy.template.yaml, no deploy config is exported
 --------------------------------------------- RECORDS ----------------------------------------------
 INFO | RECORDS
-INFO |   WOULD WRITE 1/4          {third}/info.json
-INFO |   WOULD WRITE 2/4          .manifest.json  local
-INFO |   WOULD WRITE 3/4          manifest.json
-INFO |   WOULD WRITE 4/4          latest.json  barrier
+INFO |   WOULD WRITE    1/4              {third}/info.json
+INFO |   WOULD WRITE    2/4              .manifest.json  local
+INFO |   WOULD WRITE    3/4              manifest.json
+INFO |   WOULD WRITE    4/4              latest.json  barrier
 ------------------------------------------- STALE FILES --------------------------------------------
 INFO | STALE FILES
 INFO | Plan of stale files for "{CHANNEL}": nothing to remove
@@ -411,7 +411,7 @@ INFO | Plan of stale files for "{CHANNEL}": nothing to remove
 ------------------------------------------- UPDATE PACKS -------------------------------------------
 INFO | UPDATE PACKS
 INFO | Plan of update packs for "{CHANNEL}": 1 versions, latest={third}
-INFO |   SAME 1/1 {zip_size} {third}/{second}.zip
+INFO |   SAME    1/1    {zip_size} {third}/{second}.zip
 INFO | Plan of update packs for "{CHANNEL}": 1 kept, 0 to build
 ------------------------------------------ RELEASE EXPORT ------------------------------------------
 INFO | RELEASE EXPORT
@@ -419,10 +419,10 @@ INFO | Would export the working tree of {third} to "{root}": 2 files
 INFO | The version has no config/deploy.template.yaml, no deploy config is exported
 --------------------------------------------- RECORDS ----------------------------------------------
 INFO | RECORDS
-INFO |   SAME 1/4 {sizes[f'{third}/info.json']} {third}/info.json
-INFO |   SAME 2/4 {sizes['.manifest.json']} .manifest.json  local
-INFO |   SAME 3/4 {sizes['manifest.json']} manifest.json
-INFO |   SAME 4/4 {sizes['latest.json']} latest.json  barrier
+INFO |   SAME    1/4    {sizes[f'{third}/info.json']} {third}/info.json
+INFO |   SAME    2/4    {sizes['.manifest.json']} .manifest.json  local
+INFO |   SAME    3/4    {sizes['manifest.json']} manifest.json
+INFO |   SAME    4/4    {sizes['latest.json']} latest.json  barrier
 ------------------------------------------- STALE FILES --------------------------------------------
 INFO | STALE FILES
 INFO | Plan of stale files for "{CHANNEL}": nothing to remove
@@ -452,7 +452,7 @@ INFO | Plan of stale files for "{CHANNEL}": nothing to remove
 ------------------------------------------- UPDATE PACKS -------------------------------------------
 INFO | UPDATE PACKS
 INFO | Plan of update packs for "{CHANNEL}": 1 versions, latest={fourth}
-INFO |   BUILD 1/1          {fourth}/{third}.zip
+INFO |   BUILD    1/1              {fourth}/{third}.zip
 INFO | Plan of update packs for "{CHANNEL}": 0 kept, 1 to build
 ------------------------------------------ RELEASE EXPORT ------------------------------------------
 INFO | RELEASE EXPORT
@@ -460,16 +460,16 @@ INFO | Would export the working tree of {fourth} to "{root}": 1 files
 INFO | The version has no config/deploy.template.yaml, no deploy config is exported
 --------------------------------------------- RECORDS ----------------------------------------------
 INFO | RECORDS
-INFO |   WOULD WRITE 1/4          {fourth}/info.json
-INFO |   WOULD WRITE 2/4          .manifest.json  local
-INFO |   WOULD WRITE 3/4          manifest.json
-INFO |   WOULD WRITE 4/4          latest.json  barrier
+INFO |   WOULD WRITE    1/4              {fourth}/info.json
+INFO |   WOULD WRITE    2/4              .manifest.json  local
+INFO |   WOULD WRITE    3/4              manifest.json
+INFO |   WOULD WRITE    4/4              latest.json  barrier
 ------------------------------------------- STALE FILES --------------------------------------------
 INFO | STALE FILES
-INFO |   WOULD DELETE 1/4 {stale_size} .repo/b.txt
-INFO |   WOULD DELETE 2/4 {zip_size} {third}/{second}.zip
-INFO |   WOULD DELETE 3/4 {info_size} {third}/info.json
-INFO |   WOULD DELETE 4/4          {third}  folder
+INFO |   WOULD DEL    1/4    {stale_size} .repo/b.txt
+INFO |   WOULD DEL    2/4    {zip_size} {third}/{second}.zip
+INFO |   WOULD DEL    3/4    {info_size} {third}/info.json
+INFO |   WOULD DEL    4/4              {third}  folder
 INFO | Plan of stale files for "{CHANNEL}": 4 to remove
 """
 

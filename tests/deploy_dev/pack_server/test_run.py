@@ -483,13 +483,13 @@ def upload_log():
 INFO | UPLOAD
 ----------------------------- PUBLISH LMESZINC_REPO_MASTER -> COS-MAIN -----------------------------
 INFO | PUBLISH LMESZINC_REPO_MASTER -> COS-MAIN
-INFO |   LIST 1/1          {CHANNEL}
-INFO |   PUT 1/5  892.00B packdep/alasio/2.0.3/full.pack
-INFO |   PUT 2/5   1.09KB packdep/httpx/0.28.1/full.pack
-INFO |   PUT 3/5  761.00B packrepo/{VERSION}/full.pack
+INFO |   LIST    1/1              {CHANNEL}
+INFO |   PUT     1/5      892.00B packdep/alasio/2.0.3/full.pack
+INFO |   PUT     2/5       1.09KB packdep/httpx/0.28.1/full.pack
+INFO |   PUT     3/5      761.00B packrepo/{VERSION}/full.pack
 INFO | [cos-main] {CHANNEL}: version={VERSION} 5 to upload (3.03KB), 0 unchanged, 0 to retire (0.00B)
-INFO |   PUT 4/5   22.00B packrepo/latest.pack  barrier
-INFO |   PUT 5/5  311.00B manifest.json  manifest
+INFO |   PUT     4/5       22.00B packrepo/latest.pack  barrier
+INFO |   PUT     5/5      311.00B manifest.json  manifest
 """
 
 
@@ -505,13 +505,13 @@ def upload_plan_log():
 INFO | UPLOAD
 ----------------------------- PUBLISH LMESZINC_REPO_MASTER -> COS-MAIN -----------------------------
 INFO | PUBLISH LMESZINC_REPO_MASTER -> COS-MAIN
-INFO |   LIST 1/1          {CHANNEL}
-INFO |   WOULD PUT 1/5  892.00B packdep/alasio/2.0.3/full.pack
-INFO |   WOULD PUT 2/5   1.09KB packdep/httpx/0.28.1/full.pack
-INFO |   WOULD PUT 3/5  761.00B packrepo/{VERSION}/full.pack
+INFO |   LIST    1/1              {CHANNEL}
+INFO |   WOULD PUT    1/5      892.00B packdep/alasio/2.0.3/full.pack
+INFO |   WOULD PUT    2/5       1.09KB packdep/httpx/0.28.1/full.pack
+INFO |   WOULD PUT    3/5      761.00B packrepo/{VERSION}/full.pack
 INFO | [cos-main] {CHANNEL}: version={VERSION} 5 to upload (3.03KB), 0 unchanged, 0 to retire (0.00B)
-INFO |   WOULD PUT 4/5   22.00B packrepo/latest.pack  barrier
-INFO |   WOULD PUT 5/5  311.00B manifest.json  manifest
+INFO |   WOULD PUT    4/5       22.00B packrepo/latest.pack  barrier
+INFO |   WOULD PUT    5/5      311.00B manifest.json  manifest
 """
 
 
@@ -678,7 +678,7 @@ def put_lines(log):
         list[str]: The sorted PUT lines, with `PUT n/total` reduced to `PUT`
     """
     return sorted(
-        re.sub(r'^(INFO \|   PUT )\d+/\d+ ', r'\1', line)
+        re.sub(r'^(INFO \|   PUT)\s+\d+/\d+\s+', r'\1 ', line)
         for line in log.splitlines()
         if line.startswith('INFO |   PUT '))
 
@@ -691,11 +691,11 @@ def expected_put_lines():
         list[str]: The sorted expected PUT lines of the workspace
     """
     return sorted([
-        'INFO |   PUT  892.00B packdep/alasio/2.0.3/full.pack',
-        'INFO |   PUT   1.09KB packdep/httpx/0.28.1/full.pack',
-        f'INFO |   PUT  761.00B packrepo/{VERSION}/full.pack',
-        'INFO |   PUT   22.00B packrepo/latest.pack  barrier',
-        'INFO |   PUT  311.00B manifest.json  manifest',
+        'INFO |   PUT 892.00B packdep/alasio/2.0.3/full.pack',
+        'INFO |   PUT 1.09KB packdep/httpx/0.28.1/full.pack',
+        f'INFO |   PUT 761.00B packrepo/{VERSION}/full.pack',
+        'INFO |   PUT 22.00B packrepo/latest.pack  barrier',
+        'INFO |   PUT 311.00B manifest.json  manifest',
     ])
 
 
@@ -720,14 +720,14 @@ def webdav_upload_log(fake_pan123):
 INFO | UPLOAD
 {header}
 INFO | PUBLISH LMESZINC_REPO_MASTER -> PAN123
-INFO |   LIST 1/1          {CHANNEL}
+INFO |   LIST    1/1              {CHANNEL}
 WARNING | Request to "{missing}" failed (attempt 1/3): HTTPStatusError: Client error '404 Not Found' for url '{missing}'
-INFO |   PUT 1/5  892.00B packdep/alasio/2.0.3/full.pack
-INFO |   PUT 2/5   1.09KB packdep/httpx/0.28.1/full.pack
-INFO |   PUT 3/5  761.00B packrepo/{VERSION}/full.pack
+INFO |   PUT     1/5      892.00B packdep/alasio/2.0.3/full.pack
+INFO |   PUT     2/5       1.09KB packdep/httpx/0.28.1/full.pack
+INFO |   PUT     3/5      761.00B packrepo/{VERSION}/full.pack
 INFO | [pan123] {CHANNEL}: version={VERSION} 5 to upload (3.03KB), 0 unchanged, 0 to retire (0.00B)
-INFO |   PUT 4/5   22.00B packrepo/latest.pack  barrier
-INFO |   PUT 5/5  311.00B manifest.json  manifest
+INFO |   PUT     4/5       22.00B packrepo/latest.pack  barrier
+INFO |   PUT     5/5      311.00B manifest.json  manifest
 """
 
 
@@ -802,13 +802,13 @@ class TestWebDavWholeRun:
                         await trio.sleep(0)
                     # alasio is proven first; release the blocked WebDAV digest
                     # of httpx, then the direct link of pack
-                    while 'SAME 1/5' not in capture.concat():
+                    while 'SAME    1/5' not in capture.concat():
                         await trio.sleep(0)
                     fake_pan123.get_gate.set()
-                    while 'SAME 2/5' not in capture.concat():
+                    while 'SAME    2/5' not in capture.concat():
                         await trio.sleep(0)
                     fake_pan123.direct_gates[pack].set()
-                    while 'SAME 3/5' not in capture.concat():
+                    while 'SAME    3/5' not in capture.concat():
                         await trio.sleep(0)
         assert without_list_progress(capture.concat()) == f"""\
 INFO | Config "{config.file}": the generation is skipped
@@ -816,18 +816,18 @@ INFO | Config "{config.file}": the generation is skipped
 INFO | UPLOAD
 ------------------------------ PUBLISH LMESZINC_REPO_MASTER -> PAN123 ------------------------------
 INFO | PUBLISH LMESZINC_REPO_MASTER -> PAN123
-INFO |   VARI          packrepo/latest.pack  the stored object
-INFO |   VARI          manifest.json  the stored object
-INFO |   VARI          packdep/httpx/0.28.1/full.pack  the stored object
-INFO |   VARI          packdep/alasio/2.0.3/full.pack  the stored object
-INFO |   VARI          packrepo/{VERSION}/full.pack  the stored object
-INFO |   SAME 1/5  892.00B packdep/alasio/2.0.3/full.pack  via webdav
-INFO |   SAME 2/5   1.09KB packdep/httpx/0.28.1/full.pack  via webdav
-INFO |   SAME 3/5  761.00B packrepo/{VERSION}/full.pack  via cdn
+INFO |   VARI                     packrepo/latest.pack  the stored object
+INFO |   VARI                     manifest.json  the stored object
+INFO |   VARI                     packdep/httpx/0.28.1/full.pack  the stored object
+INFO |   VARI                     packdep/alasio/2.0.3/full.pack  the stored object
+INFO |   VARI                     packrepo/{VERSION}/full.pack  the stored object
+INFO |   SAME    1/5      892.00B packdep/alasio/2.0.3/full.pack  via webdav
+INFO |   SAME    2/5       1.09KB packdep/httpx/0.28.1/full.pack  via webdav
+INFO |   SAME    3/5      761.00B packrepo/{VERSION}/full.pack  via cdn
 INFO | readback: 1 files, 0.0 MiB; digest: 2 files
 INFO | [pan123] {CHANNEL}: version={VERSION} 0 to upload (0.00B), 5 unchanged, 0 to retire (0.00B)
-INFO |   SAME 4/5   22.00B packrepo/latest.pack  barrier
-INFO |   SAME 5/5  311.00B manifest.json  manifest
+INFO |   SAME    4/5       22.00B packrepo/latest.pack  barrier
+INFO |   SAME    5/5      311.00B manifest.json  manifest
 """
         [second] = results
         assert second.status == 'ok'
@@ -881,13 +881,13 @@ INFO |   SAME 5/5  311.00B manifest.json  manifest
                             and seen(f'{fake_pan123.base_path}/{alasio}')
                             and seen(f'{fake_pan123.base_path}/{httpx}')):
                         await trio.sleep(0)
-                    while 'SAME 1/5' not in capture.concat():
+                    while 'SAME    1/5' not in capture.concat():
                         await trio.sleep(0)
                     fake_pan123.get_gate.set()
-                    while 'SAME 2/5' not in capture.concat():
+                    while 'SAME    2/5' not in capture.concat():
                         await trio.sleep(0)
                     fake_pan123.direct_gates[pack].set()
-                    while 'SAME 3/5' not in capture.concat():
+                    while 'SAME    3/5' not in capture.concat():
                         await trio.sleep(0)
         assert without_list_progress(capture.concat()) == f"""\
 INFO | Config "{config.file}": the generation is skipped
@@ -895,18 +895,18 @@ INFO | Config "{config.file}": the generation is skipped
 INFO | UPLOAD
 ------------------------------ PUBLISH LMESZINC_REPO_MASTER -> PAN123 ------------------------------
 INFO | PUBLISH LMESZINC_REPO_MASTER -> PAN123
-INFO |   VARI          packrepo/latest.pack  the stored object
-INFO |   VARI          manifest.json  the stored object
-INFO |   VARI          packdep/httpx/0.28.1/full.pack  the stored object
-INFO |   VARI          packdep/alasio/2.0.3/full.pack  the stored object
-INFO |   VARI          packrepo/{VERSION}/full.pack  the stored object
-INFO |   SAME 1/5  892.00B packdep/alasio/2.0.3/full.pack  via webdav
-INFO |   SAME 2/5   1.09KB packdep/httpx/0.28.1/full.pack  via webdav
-INFO |   SAME 3/5  761.00B packrepo/{VERSION}/full.pack  via webdav
+INFO |   VARI                     packrepo/latest.pack  the stored object
+INFO |   VARI                     manifest.json  the stored object
+INFO |   VARI                     packdep/httpx/0.28.1/full.pack  the stored object
+INFO |   VARI                     packdep/alasio/2.0.3/full.pack  the stored object
+INFO |   VARI                     packrepo/{VERSION}/full.pack  the stored object
+INFO |   SAME    1/5      892.00B packdep/alasio/2.0.3/full.pack  via webdav
+INFO |   SAME    2/5       1.09KB packdep/httpx/0.28.1/full.pack  via webdav
+INFO |   SAME    3/5      761.00B packrepo/{VERSION}/full.pack  via webdav
 INFO | readback: 0 files, 0.0 MiB; digest: 3 files
 INFO | [pan123] {CHANNEL}: version={VERSION} 0 to upload (0.00B), 5 unchanged, 0 to retire (0.00B)
-INFO |   SAME 4/5   22.00B packrepo/latest.pack  barrier
-INFO |   SAME 5/5  311.00B manifest.json  manifest
+INFO |   SAME    4/5       22.00B packrepo/latest.pack  barrier
+INFO |   SAME    5/5      311.00B manifest.json  manifest
 """
         [second] = results
         assert second.status == 'ok'

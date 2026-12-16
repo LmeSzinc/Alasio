@@ -140,10 +140,10 @@ class TestRun:
         # the removal is a progress report: one numbered line per entry, the key
         # relative to the workspace, the size of a file and the folder mark
         assert capture.concat() == """\
-INFO |   DELETE 1/4    1.00B c0/old.zip
-INFO |   DELETE 2/4    1.00B c1/stale.zip
-INFO |   DELETE 3/4          c0  folder
-INFO |   DELETE 4/4    1.00B notes.txt
+INFO |   DEL     1/4        1.00B c0/old.zip
+INFO |   DEL     2/4        1.00B c1/stale.zip
+INFO |   DEL     3/4              c0  folder
+INFO |   DEL     4/4        1.00B notes.txt
 INFO | Cleaned up "workspace": 2 files kept, 4 removed
 """
 
@@ -159,13 +159,13 @@ INFO | Cleaned up "workspace": 2 files kept, 4 removed
         assert not workspace.joinpath('c1').exists()
         assert not workspace.joinpath('notes.txt').exists()
         assert capture.concat() == """\
-INFO |   DELETE 1/7    1.00B c0/old.zip
-INFO |   DELETE 2/7    1.00B c1/keep.zip
-INFO |   DELETE 3/7    1.00B c1/stale.zip
-INFO |   DELETE 4/7          c0  folder
-INFO |   DELETE 5/7          c1  folder
-INFO |   DELETE 6/7    1.00B latest.json
-INFO |   DELETE 7/7    1.00B notes.txt
+INFO |   DEL     1/7        1.00B c0/old.zip
+INFO |   DEL     2/7        1.00B c1/keep.zip
+INFO |   DEL     3/7        1.00B c1/stale.zip
+INFO |   DEL     4/7              c0  folder
+INFO |   DEL     5/7              c1  folder
+INFO |   DEL     6/7        1.00B latest.json
+INFO |   DEL     7/7        1.00B notes.txt
 INFO | Cleaned up "workspace": 0 files kept, 7 removed
 """
 
@@ -199,13 +199,13 @@ INFO | Cleaned up "workspace": 0 files kept, 7 removed
         # removal walked them, then the one it could not remove, named by its key
         # of the workspace and left to the next run
         assert log == """\
-INFO |   DELETE 1/7    1.00B c0/old.zip
-INFO |   DELETE 2/7    1.00B c1/keep.zip
-INFO |   DELETE 3/7    1.00B c1/stale.zip
-INFO |   DELETE 4/7          c0  folder
-INFO |   DELETE 5/7          c1  folder
-INFO |   DELETE 6/7    1.00B latest.json
-INFO |   DELETE 7/7    1.00B notes.txt
+INFO |   DEL     1/7        1.00B c0/old.zip
+INFO |   DEL     2/7        1.00B c1/keep.zip
+INFO |   DEL     3/7        1.00B c1/stale.zip
+INFO |   DEL     4/7              c0  folder
+INFO |   DEL     5/7              c1  folder
+INFO |   DEL     6/7        1.00B latest.json
+INFO |   DEL     7/7        1.00B notes.txt
 WARNING | Failed to remove stale file "notes.txt"
 INFO | Cleaned up "workspace": 0 files kept, 6 removed, 1 left to the next run
 """

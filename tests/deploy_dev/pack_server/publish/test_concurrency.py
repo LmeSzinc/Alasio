@@ -165,7 +165,7 @@ class TestUploadConcurrency:
             if '|   PUT ' in line]
         assert len(lines) == 5, capture.concat()
         entries = [
-            int(number) for number in re.findall(r'\bPUT (\d+)/5\b', capture.concat())]
+            int(number) for number in re.findall(r'\bPUT\s+(\d+)/5\b', capture.concat())]
         assert entries == [1, 2, 3, 4, 5]
 
     @pytest.mark.trio
@@ -250,7 +250,7 @@ class TestRetireConcurrency:
             await store.aclose()
         assert result.status == STATUS_OK
         entries = [int(m.group(1)) for m in re.finditer(
-            r'(?:SAME|PUT) (\d+)/', capture.concat())]
+            r'(?:SAME|PUT)\s+(\d+)/', capture.concat())]
         assert entries == list(range(1, len(entries) + 1))
         assert len(entries) == result.uploaded + result.skipped
 
@@ -294,7 +294,7 @@ class TestRetireConcurrency:
                         await trio.testing.wait_all_tasks_blocked()
                         lines = [
                             line for line in capture.concat().splitlines()
-                            if '|   DELETE ' in line]
+                            if '|   DEL ' in line]
                         assert lines == [], capture.concat()
                         release.set()
         finally:
@@ -303,10 +303,10 @@ class TestRetireConcurrency:
         assert results[0].deleted == FILE_COUNT
         lines = [
             line for line in capture.concat().splitlines()
-            if '|   DELETE ' in line]
+            if '|   DEL ' in line]
         assert len(lines) == FILE_COUNT, capture.concat()
         entries = [
-            int(number) for number in re.findall(r'\bDELETE (\d+)/', capture.concat())]
+            int(number) for number in re.findall(r'\bDEL\s+(\d+)/', capture.concat())]
         assert entries == list(range(first_number, first_number + FILE_COUNT))
 
     @pytest.mark.trio

@@ -284,8 +284,8 @@ class TestPlan:
         assert (kept, missing) == ([], [second, first])
         assert capture.concat() == f"""\
 INFO | Plan of update packs for "LmeSzinc_AzurLaneAutoScript_master": 2 versions, latest={third}
-INFO |   BUILD 1/2          {third}/{second}.zip
-INFO |   BUILD 2/2          {third}/{first}.zip
+INFO |   BUILD    1/2              {third}/{second}.zip
+INFO |   BUILD    2/2              {third}/{first}.zip
 INFO | Plan of update packs for "LmeSzinc_AzurLaneAutoScript_master": 0 kept, 2 to build
 """
         assert base.touched() == set()
@@ -304,8 +304,8 @@ INFO | Plan of update packs for "LmeSzinc_AzurLaneAutoScript_master": 0 kept, 2 
         assert (kept, missing) == ([second, first], [])
         assert capture.concat() == f"""\
 INFO | Plan of update packs for "LmeSzinc_AzurLaneAutoScript_master": 2 versions, latest={third}
-INFO |   SAME 1/2 {sizes[0]} {third}/{second}.zip
-INFO |   SAME 2/2 {sizes[1]} {third}/{first}.zip
+INFO |   SAME    1/2    {sizes[0]} {third}/{second}.zip
+INFO |   SAME    2/2    {sizes[1]} {third}/{first}.zip
 INFO | Plan of update packs for "LmeSzinc_AzurLaneAutoScript_master": 2 kept, 0 to build
 """
         # a zip the plan keeps is a file of the generation the run would leave
@@ -324,8 +324,8 @@ INFO | Plan of update packs for "LmeSzinc_AzurLaneAutoScript_master": 2 kept, 0 
         assert (kept, missing) == ([second], [first])
         assert capture.concat() == f"""\
 INFO | Plan of update packs for "LmeSzinc_AzurLaneAutoScript_master": 2 versions, latest={third}
-INFO |   SAME 1/2 {size} {third}/{second}.zip
-INFO |   BUILD 2/2          {third}/{first}.zip
+INFO |   SAME    1/2    {size} {third}/{second}.zip
+INFO |   BUILD    2/2              {third}/{first}.zip
 INFO | Plan of update packs for "LmeSzinc_AzurLaneAutoScript_master": 1 kept, 1 to build
 """
 
@@ -341,8 +341,8 @@ INFO | Plan of update packs for "LmeSzinc_AzurLaneAutoScript_master": 1 kept, 1 
 
         assert capture.concat() == f"""\
 INFO | Generating update packs of "LmeSzinc_AzurLaneAutoScript_master": 2 versions, latest={third}
-INFO |   SAME 1/2 {size} {third}/{second}.zip
-INFO |   BUILD 2/2          {third}/{first}.zip
+INFO |   SAME    1/2    {size} {third}/{second}.zip
+INFO |   BUILD    2/2              {third}/{first}.zip
 INFO | Writing update pack: {first} -> {third}, "{base.zip_file(first)}"
 INFO | Update packs of "LmeSzinc_AzurLaneAutoScript_master" generated: 2 versions, 1 kept, 1 built, latest={third}
 """

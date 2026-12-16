@@ -977,13 +977,13 @@ class TestProgress:
         assert result.uploaded == 5
         assert upload.total == 5
         assert capture.concat() == f"""\
-INFO |   LIST 1/1          {CHANNEL}
-INFO |   PUT 1/5   21.00B packrepo/aaaaaaaa/full.pack
-INFO |   PUT 2/5   11.00B packrepo/aaaaaaaa/update_00000001.pack
-INFO |   PUT 3/5   11.00B wheel/msgspec/0.22.0/msgspec-0.22.0-py3-none-any.whl
+INFO |   LIST    1/1              {CHANNEL}
+INFO |   PUT     1/5       21.00B packrepo/aaaaaaaa/full.pack
+INFO |   PUT     2/5       11.00B packrepo/aaaaaaaa/update_00000001.pack
+INFO |   PUT     3/5       11.00B wheel/msgspec/0.22.0/msgspec-0.22.0-py3-none-any.whl
 INFO | [cos-main] {CHANNEL}: version=aaaaaaaa 5 to upload (424.00B), 0 unchanged, 0 to retire (0.00B)
-INFO |   PUT 4/5   28.00B packrepo/latest.pack  barrier
-INFO |   PUT 5/5 {pretty_size(manifest_size).rjust(SIZE_COLUMN)} manifest.json  manifest
+INFO |   PUT     4/5       28.00B packrepo/latest.pack  barrier
+INFO |   PUT     5/5    {pretty_size(manifest_size).rjust(SIZE_COLUMN)} manifest.json  manifest
 """
 
     @pytest.mark.trio
@@ -1001,13 +1001,13 @@ INFO |   PUT 5/5 {pretty_size(manifest_size).rjust(SIZE_COLUMN)} manifest.json  
         assert result.uploaded == 0
         assert upload.total == 5
         assert capture.concat() == f"""\
-INFO |   LIST 1/1          {CHANNEL}
-INFO |   SAME 1/5   21.00B packrepo/aaaaaaaa/full.pack
-INFO |   SAME 2/5   11.00B packrepo/aaaaaaaa/update_00000001.pack
-INFO |   SAME 3/5   11.00B wheel/msgspec/0.22.0/msgspec-0.22.0-py3-none-any.whl
+INFO |   LIST    1/1              {CHANNEL}
+INFO |   SAME    1/5       21.00B packrepo/aaaaaaaa/full.pack
+INFO |   SAME    2/5       11.00B packrepo/aaaaaaaa/update_00000001.pack
+INFO |   SAME    3/5       11.00B wheel/msgspec/0.22.0/msgspec-0.22.0-py3-none-any.whl
 INFO | [cos-main] {CHANNEL}: version=aaaaaaaa 0 to upload (0.00B), 5 unchanged, 0 to retire (0.00B)
-INFO |   SAME 4/5   28.00B packrepo/latest.pack  barrier
-INFO |   SAME 5/5 {pretty_size(manifest_size).rjust(SIZE_COLUMN)} manifest.json  manifest
+INFO |   SAME    4/5       28.00B packrepo/latest.pack  barrier
+INFO |   SAME    5/5    {pretty_size(manifest_size).rjust(SIZE_COLUMN)} manifest.json  manifest
 """
 
     @pytest.mark.trio
@@ -1024,13 +1024,13 @@ INFO |   SAME 5/5 {pretty_size(manifest_size).rjust(SIZE_COLUMN)} manifest.json 
         assert result.status == STATUS_DRY_RUN
         assert upload.total == 5
         assert capture.concat() == f"""\
-INFO |   LIST 1/1          {CHANNEL}
-INFO |   WOULD PUT 1/5   21.00B packrepo/aaaaaaaa/full.pack
-INFO |   WOULD PUT 2/5   11.00B packrepo/aaaaaaaa/update_00000001.pack
-INFO |   WOULD PUT 3/5   11.00B wheel/msgspec/0.22.0/msgspec-0.22.0-py3-none-any.whl
+INFO |   LIST    1/1              {CHANNEL}
+INFO |   WOULD PUT    1/5       21.00B packrepo/aaaaaaaa/full.pack
+INFO |   WOULD PUT    2/5       11.00B packrepo/aaaaaaaa/update_00000001.pack
+INFO |   WOULD PUT    3/5       11.00B wheel/msgspec/0.22.0/msgspec-0.22.0-py3-none-any.whl
 INFO | [cos-main] {CHANNEL}: version=aaaaaaaa 5 to upload (424.00B), 0 unchanged, 0 to retire (0.00B)
-INFO |   WOULD PUT 4/5   28.00B packrepo/latest.pack  barrier
-INFO |   WOULD PUT 5/5 {pretty_size(manifest_size).rjust(SIZE_COLUMN)} manifest.json  manifest
+INFO |   WOULD PUT    4/5       28.00B packrepo/latest.pack  barrier
+INFO |   WOULD PUT    5/5    {pretty_size(manifest_size).rjust(SIZE_COLUMN)} manifest.json  manifest
 """
         assert [r for r in credentials_env.requests if r[0] == 'PUT'] == []
 
@@ -1062,7 +1062,7 @@ class TestRetire:
         lines = capture.concat().splitlines()
         headers = [index for index, line in enumerate(lines)
                    if 'CLEANUP LMESZINC_REPO_MASTER' in line]
-        deletes = [index for index, line in enumerate(lines) if ' DELETE ' in line]
+        deletes = [index for index, line in enumerate(lines) if ' DEL ' in line]
         assert headers and headers[0] < deletes[0]
         assert f'{PREFIX}packrepo/aaaaaaaa/full.pack' not in credentials_env.objects
         assert f'{PREFIX}packrepo/aaaaaaaa/update_00000001.pack' not in credentials_env.objects
@@ -1359,8 +1359,8 @@ class TestRetire:
         # the deletes are a section of their own, under the channel they are of
         header = ' CLEANUP LMESZINC_REPO_MASTER '.center(100, '-')
         assert header in text
-        assert 'WOULD DELETE 5/6   21.00B packrepo/aaaaaaaa/full.pack' in text
-        assert 'WOULD DELETE 6/6   11.00B packrepo/aaaaaaaa/update_00000001.pack' in text
+        assert 'WOULD DEL    5/6       21.00B packrepo/aaaaaaaa/full.pack' in text
+        assert 'WOULD DEL    6/6       11.00B packrepo/aaaaaaaa/update_00000001.pack' in text
         assert f'{PREFIX}packrepo/aaaaaaaa/full.pack' in credentials_env.objects
 
 
@@ -1739,23 +1739,23 @@ class TestPan123ListProgress:
             await store.aclose()
         assert result.status == STATUS_OK
         assert capture.concat() == f"""\
-INFO |   LIST 1/1          {CHANNEL}
-INFO |   LIST 2/3          packrepo
-INFO |   LIST 3/4          wheel
-INFO |   LIST 4/5          packrepo/aaaaaaaa
-INFO |   LIST 5/5          wheel/msgspec
-INFO |   LIST 6/6          wheel/msgspec/0.22.0
-INFO |   VARI          packrepo/latest.pack  the stored object
-INFO |   VARI          manifest.json  the stored object
-INFO |   VARI 1/5          packrepo/aaaaaaaa/full.pack  the stored object
-INFO |   SAME 1/5   21.00B packrepo/aaaaaaaa/full.pack
-INFO |   VARI 2/5          packrepo/aaaaaaaa/update_00000001.pack  the stored object
-INFO |   SAME 2/5   11.00B packrepo/aaaaaaaa/update_00000001.pack
-INFO |   VARI 3/5          wheel/msgspec/0.22.0/msgspec-0.22.0-py3-none-any.whl  the stored object
-INFO |   SAME 3/5   11.00B wheel/msgspec/0.22.0/msgspec-0.22.0-py3-none-any.whl
+INFO |   LIST    1/1              {CHANNEL}
+INFO |   LIST    2/3              packrepo
+INFO |   LIST    3/4              wheel
+INFO |   LIST    4/5              packrepo/aaaaaaaa
+INFO |   LIST    5/5              wheel/msgspec
+INFO |   LIST    6/6              wheel/msgspec/0.22.0
+INFO |   VARI                     packrepo/latest.pack  the stored object
+INFO |   VARI                     manifest.json  the stored object
+INFO |   VARI    1/5              packrepo/aaaaaaaa/full.pack  the stored object
+INFO |   SAME    1/5       21.00B packrepo/aaaaaaaa/full.pack
+INFO |   VARI    2/5              packrepo/aaaaaaaa/update_00000001.pack  the stored object
+INFO |   SAME    2/5       11.00B packrepo/aaaaaaaa/update_00000001.pack
+INFO |   VARI    3/5              wheel/msgspec/0.22.0/msgspec-0.22.0-py3-none-any.whl  the stored object
+INFO |   SAME    3/5       11.00B wheel/msgspec/0.22.0/msgspec-0.22.0-py3-none-any.whl
 INFO | [pan123] {CHANNEL}: version=aaaaaaaa 0 to upload (0.00B), 5 unchanged, 0 to retire (0.00B)
-INFO |   SAME 4/5   28.00B packrepo/latest.pack  barrier
-INFO |   SAME 5/5  353.00B manifest.json  manifest
+INFO |   SAME    4/5       28.00B packrepo/latest.pack  barrier
+INFO |   SAME    5/5      353.00B manifest.json  manifest
 """
 
 
@@ -1777,15 +1777,15 @@ class TestCosListProgress:
             await store.aclose()
         assert result.status == STATUS_OK
         assert capture.concat() == f"""\
-INFO |   LIST 1/1          {CHANNEL}
-INFO |   LIST 2/2          {CHANNEL}
-INFO |   LIST 3/3          {CHANNEL}
-INFO |   SAME 1/5   21.00B packrepo/aaaaaaaa/full.pack
-INFO |   SAME 2/5   11.00B packrepo/aaaaaaaa/update_00000001.pack
-INFO |   SAME 3/5   11.00B wheel/msgspec/0.22.0/msgspec-0.22.0-py3-none-any.whl
+INFO |   LIST    1/1              {CHANNEL}
+INFO |   LIST    2/2              {CHANNEL}
+INFO |   LIST    3/3              {CHANNEL}
+INFO |   SAME    1/5       21.00B packrepo/aaaaaaaa/full.pack
+INFO |   SAME    2/5       11.00B packrepo/aaaaaaaa/update_00000001.pack
+INFO |   SAME    3/5       11.00B wheel/msgspec/0.22.0/msgspec-0.22.0-py3-none-any.whl
 INFO | [cos-main] {CHANNEL}: version=aaaaaaaa 0 to upload (0.00B), 5 unchanged, 0 to retire (0.00B)
-INFO |   SAME 4/5   28.00B packrepo/latest.pack  barrier
-INFO |   SAME 5/5  353.00B manifest.json  manifest
+INFO |   SAME    4/5       28.00B packrepo/latest.pack  barrier
+INFO |   SAME    5/5      353.00B manifest.json  manifest
 """
 
 
@@ -1900,10 +1900,10 @@ class TestConcurrentSync:
                     async with trio.open_nursery() as nursery:
                         nursery.start_soon(run)
                         while len(re.findall(
-                                r'\bSAME \d+/5\b', capture.concat())) < 2:
+                                r'\bSAME\s+\d+/5\b', capture.concat())) < 2:
                             await trio.sleep(0)
                         early = re.findall(
-                            r'SAME (\d+)/5\s+\S+\s+(\S+)', capture.concat())
+                            r'SAME\s+(\d+)/5\s+\S+\s+(\S+)', capture.concat())
                         assert [number for number, _key in early] == ['1', '2']
                         assert full not in [key for _number, key in early]
                         gate.set()
@@ -1913,9 +1913,9 @@ class TestConcurrentSync:
         assert runs[0].uploaded == 0
         assert runs[0].skipped == len(workspace.files) + 2
         text = capture.concat()
-        assert 'VARI 1/5' not in text
-        assert f'VARI          {full}' in text
-        same = re.findall(r'SAME (\d+)/5\s+\S+\s+(\S+)', text)
+        assert 'VARI    1/5' not in text
+        assert f'VARI                     {full}' in text
+        same = re.findall(r'SAME\s+(\d+)/5\s+\S+\s+(\S+)', text)
         assert [number for number, _key in same] == ['1', '2', '3', '4', '5']
         assert same[2][1] == full
 
@@ -1943,7 +1943,7 @@ class TestConcurrentSync:
                 with trio.fail_after(5):
                     async with trio.open_nursery() as nursery:
                         nursery.start_soon(run)
-                        while f'VARI          {full}' not in capture.concat():
+                        while f'VARI                     {full}' not in capture.concat():
                             await trio.sleep(0)
                         await trio.testing.wait_all_tasks_blocked()
                         candidates = [
@@ -1964,7 +1964,7 @@ class TestConcurrentSync:
             if '|   VARI ' in line
             and ('packrepo/aaaaaaaa/' in line or 'wheel/' in line)]
         assert len(vari_candidates) == 3, text
-        assert re.findall(r'\bSAME (\d+)/5\b', text) == ['1', '2', '3', '4', '5']
+        assert re.findall(r'\bSAME\s+(\d+)/5\b', text) == ['1', '2', '3', '4', '5']
 
     @pytest.mark.trio
     async def test_put_lines_wait_for_the_upload_request(
@@ -2006,7 +2006,7 @@ class TestConcurrentSync:
         assert results[0].status == STATUS_OK
         assert results[0].uploaded == len(workspace.files) + 2
         entries = [
-            int(number) for number in re.findall(r'\bPUT (\d+)/5\b', capture.concat())]
+            int(number) for number in re.findall(r'\bPUT\s+(\d+)/5\b', capture.concat())]
         assert entries == [1, 2, 3, 4, 5]
 
     @pytest.mark.trio
@@ -2091,7 +2091,7 @@ class TestConcurrentSync:
         lines = capture.concat().splitlines()
         entries = sorted(
             int(number) for line in lines
-            for number, _total in re.findall(r'\bSAME (\d+)/(\d+)\b', line))
+            for number, _total in re.findall(r'\bSAME\s+(\d+)/(\d+)\b', line))
         assert entries == list(range(1, len(workspace.files) + 3))
 
     @pytest.mark.trio
@@ -2120,7 +2120,7 @@ class TestConcurrentSync:
         text = capture.concat()
         assert '|   PUT ' not in text
         would_puts = re.findall(
-            r'\|   WOULD PUT (\d+)/(\d+)\s+\S+\s+(\S+)', text)
+            r'\|   WOULD PUT\s+(\d+)/(\d+)\s+\S+\s+(\S+)', text)
         assert len(would_puts) == upload.total == len(workspace.files) + 2
         assert [int(number) for number, _total, _key in would_puts] == list(
             range(1, upload.total + 1))
@@ -2155,7 +2155,7 @@ class TestConcurrentSync:
         lines = capture.concat().splitlines()
         result_entries = sorted(
             int(number) for line in lines
-            for number in re.findall(r'\b(?:SAME|PUT) (\d+)/6\b', line))
+            for number in re.findall(r'\b(?:SAME|PUT)\s+(\d+)/6\b', line))
         assert result_entries == list(range(1, 7))
         # the three candidates fit the free WebDAV slots: they are proven by
         # the 302 digest and the direct link is never asked
@@ -2494,11 +2494,11 @@ class TestWebDavUpload:
         assert f'{CHANNEL}/packrepo/aaaaaaaa' not in fake_pan123.dirs
         assert f'{CHANNEL}/packrepo/bbbbbbbb' in fake_pan123.dirs
         lines = capture.concat().splitlines()
-        deletes = [line for line in lines if '|   DELETE ' in line]
+        deletes = [line for line in lines if '|   DEL ' in line]
         rmdirs = [line for line in lines if '|   RMDIR ' in line]
         assert len(deletes) == 2, capture.concat()
         assert len(rmdirs) == 1, capture.concat()
-        assert 'RMDIR 7/7          packrepo/aaaaaaaa' in rmdirs[0]
+        assert 'RMDIR    7/7              packrepo/aaaaaaaa' in rmdirs[0]
         assert lines.index(deletes[-1]) < lines.index(rmdirs[0])
 
     @pytest.mark.trio
@@ -2524,13 +2524,13 @@ class TestWebDavUpload:
         assert result.deleted == 2
         text = capture.concat()
         deleted = re.findall(
-            r'\|   WOULD DELETE (\d+)/7\s+\S+\s+(\S+)', text)
+            r'\|   WOULD DEL\s+(\d+)/7\s+\S+\s+(\S+)', text)
         assert [number for number, _key in deleted] == ['5', '6']
         assert sorted(key for _number, key in deleted) == [
             'packrepo/aaaaaaaa/full.pack',
             'packrepo/aaaaaaaa/update_00000001.pack',
         ]
-        assert 'WOULD RMDIR 7/7          packrepo/aaaaaaaa' in text
+        assert 'WOULD RMDIR    7/7              packrepo/aaaaaaaa' in text
         assert f'{CHANNEL}/packrepo/aaaaaaaa/full.pack' in fake_pan123.files
         assert f'{CHANNEL}/packrepo/aaaaaaaa' in fake_pan123.dirs
         assert not [
