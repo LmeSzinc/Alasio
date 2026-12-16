@@ -498,6 +498,27 @@ INFO |   PUT 4/4  248.00B manifest.json  manifest
 """
 
 
+def upload_plan_log():
+    """
+    The log of one planned publication: the same entries, nothing written.
+
+    Returns:
+        str: The log, one WOULD PUT line per key the mirror would receive
+    """
+    return f"""\
+============================================== UPLOAD ==============================================
+INFO | UPLOAD
+---------------------- PUBLISH LMESZINC_AZURLANEAUTOSCRIPT_MASTER -> COS-MAIN ----------------------
+INFO | PUBLISH LMESZINC_AZURLANEAUTOSCRIPT_MASTER -> COS-MAIN
+INFO |   LIST 1/1          {CHANNEL}
+INFO |   WOULD PUT 1/4  341.00B c1/c0.zip
+INFO |   WOULD PUT 2/4  114.00B c1/info.json
+INFO | [cos-main] {CHANNEL}: version=c1 4 to upload (747.00B), 0 unchanged, 0 to retire (0.00B)
+INFO |   WOULD PUT 3/4   44.00B latest.json  barrier
+INFO |   WOULD PUT 4/4  248.00B manifest.json  manifest
+"""
+
+
 class TestTheFiveRuns:
     """The five things one call can be, each with the whole log it writes.
 
@@ -575,6 +596,6 @@ class TestTheFiveRuns:
         assert capture.concat() == (
             f'INFO | Config "{config.file}": the generation is skipped\n'
             f'INFO | Config "{config.file}": the upload is planned, nothing is written\n'
-            + upload_log())
+            + upload_plan_log())
         assert result.commit == 'c1'
         assert credentials_env.objects == {}

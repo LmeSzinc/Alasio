@@ -255,8 +255,8 @@ class ChannelUpload:
         run announced, so the last entry of a run reads `n/n`.
 
         Args:
-            action (str): 'SAME', 'PUT', 'VARI', 'LIST', 'GET', 'DELETE' or
-                'RMDIR'
+            action (str): 'SAME', 'PUT', 'WOULD PUT', 'VARI', 'LIST', 'GET',
+                'DELETE', 'WOULD DELETE', 'RMDIR' or 'WOULD RMDIR'
             relative (str): Key of the object
             size (int): Size of the object in bytes, None for a line whose key
                 is not the object the report measures. Defaults to None
@@ -516,7 +516,7 @@ class ChannelUpload:
                 if outcome == COMPARE_SAME:
                     self._step('SAME', item.relative, item.size, number=entry.claim())
                 elif dry_run:
-                    self._step('PUT', item.relative, item.size, number=entry.claim())
+                    self._step('WOULD PUT', item.relative, item.size, number=entry.claim())
                 else:
                     await self._put(item, KIND_CONTENT, entry)
                 found[relative] = (outcome, item)
@@ -543,7 +543,7 @@ class ChannelUpload:
                         return
                     if dry_run:
                         self._step(
-                            'PUT', item.relative, item.size, number=entry.claim())
+                            'WOULD PUT', item.relative, item.size, number=entry.claim())
                     else:
                         await self._put(item, KIND_CONTENT, entry)
                     found[item.relative] = (COMPARE_UPLOAD, item)
@@ -578,7 +578,7 @@ class ChannelUpload:
                         found[item.relative] = (COMPARE_SAME, item)
                     elif dry_run:
                         self._step(
-                            'PUT', item.relative, item.size, note=note,
+                            'WOULD PUT', item.relative, item.size, note=note,
                             number=entry.claim())
                         found[item.relative] = (COMPARE_UPLOAD, item)
                     else:
@@ -779,7 +779,7 @@ class ChannelUpload:
                 if outcome == COMPARE_SAME:
                     self._step('SAME', item.relative, item.size, note=kind, number=number)
                 elif dry_run:
-                    self._step('PUT', item.relative, item.size, note=kind, number=number)
+                    self._step('WOULD PUT', item.relative, item.size, note=kind, number=number)
                 else:
                     await self._put(item, kind, _Entry.single(number))
 

@@ -493,6 +493,28 @@ INFO |   PUT 5/5  311.00B manifest.json  manifest
 """
 
 
+def upload_plan_log():
+    """
+    The log of one planned publication: the same entries, nothing written.
+
+    Returns:
+        str: The log, one WOULD PUT line per key the mirror would receive
+    """
+    return f"""\
+============================================== UPLOAD ==============================================
+INFO | UPLOAD
+----------------------------- PUBLISH LMESZINC_REPO_MASTER -> COS-MAIN -----------------------------
+INFO | PUBLISH LMESZINC_REPO_MASTER -> COS-MAIN
+INFO |   LIST 1/1          {CHANNEL}
+INFO |   WOULD PUT 1/5  892.00B packdep/alasio/2.0.3/full.pack
+INFO |   WOULD PUT 2/5   1.09KB packdep/httpx/0.28.1/full.pack
+INFO |   WOULD PUT 3/5  761.00B packrepo/{VERSION}/full.pack
+INFO | [cos-main] {CHANNEL}: version={VERSION} 5 to upload (3.03KB), 0 unchanged, 0 to retire (0.00B)
+INFO |   WOULD PUT 4/5   22.00B packrepo/latest.pack  barrier
+INFO |   WOULD PUT 5/5  311.00B manifest.json  manifest
+"""
+
+
 class TestTheFiveRuns:
     """The five things one call can be, each with the whole log it writes.
 
@@ -575,7 +597,7 @@ class TestTheFiveRuns:
         assert capture.concat() == (
             f'INFO | Config "{config.file}": the generation is skipped\n'
             f'INFO | Config "{config.file}": the upload is planned, nothing is written\n'
-            + upload_log())
+            + upload_plan_log())
         assert [result.status for result in results] == ['dry-run']
         assert credentials_env.objects == {}
 

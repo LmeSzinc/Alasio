@@ -1025,12 +1025,12 @@ INFO |   SAME 5/5 {pretty_size(manifest_size).rjust(SIZE_COLUMN)} manifest.json 
         assert upload.total == 5
         assert capture.concat() == f"""\
 INFO |   LIST 1/1          {CHANNEL}
-INFO |   PUT 1/5   21.00B packrepo/aaaaaaaa/full.pack
-INFO |   PUT 2/5   11.00B packrepo/aaaaaaaa/update_00000001.pack
-INFO |   PUT 3/5   11.00B wheel/msgspec/0.22.0/msgspec-0.22.0-py3-none-any.whl
+INFO |   WOULD PUT 1/5   21.00B packrepo/aaaaaaaa/full.pack
+INFO |   WOULD PUT 2/5   11.00B packrepo/aaaaaaaa/update_00000001.pack
+INFO |   WOULD PUT 3/5   11.00B wheel/msgspec/0.22.0/msgspec-0.22.0-py3-none-any.whl
 INFO | [cos-main] {CHANNEL}: version=aaaaaaaa 5 to upload (424.00B), 0 unchanged, 0 to retire (0.00B)
-INFO |   PUT 4/5   28.00B packrepo/latest.pack  barrier
-INFO |   PUT 5/5 {pretty_size(manifest_size).rjust(SIZE_COLUMN)} manifest.json  manifest
+INFO |   WOULD PUT 4/5   28.00B packrepo/latest.pack  barrier
+INFO |   WOULD PUT 5/5 {pretty_size(manifest_size).rjust(SIZE_COLUMN)} manifest.json  manifest
 """
         assert [r for r in credentials_env.requests if r[0] == 'PUT'] == []
 
@@ -2093,6 +2093,40 @@ class TestConcurrentSync:
             int(number) for line in lines
             for number, _total in re.findall(r'\bSAME (\d+)/(\d+)\b', line))
         assert entries == list(range(1, len(workspace.files) + 3))
+
+    @pytest.mark.trio
+    async def test_a_concurrent_dry_run_reports_would_put_lines(
+            self, workspace, fake_pan123):
+        """A dry run that would write prints WOULD PUT for both paths."""
+        store = fake_pan123.store(prefix=CHANNEL)
+        try:
+            await make_upload(
+                workspace, store, remote_name='pan123', concurrency=1).run()
+            workspace.write('bbbbbbbb', {
+                'packrepo/bbbbbbbb/full.pack': b'full pack of bbbbbbbb',
+                'wheel/msgspec/0.22.0/msgspec-0.22.0-py3-none-any.whl': b'other wheel bytes',
+            })
+            before = len(fake_pan123.requests)
+            upload = make_upload(
+                workspace, store, remote_name='pan123', concurrency=MAX_CONCURRENCY)
+            with logger.mock_capture_writer() as capture:
+                result = await upload.run(dry_run=True)
+        finally:
+            await store.aclose()
+        assert result.status == STATUS_DRY_RUN
+        assert result.uploaded == len(workspace.files) + 2
+        requests = fake_pan123.requests[before:]
+        assert not [request for request in requests if request[0] == 'PUT']
+        text = capture.concat()
+        assert '|   PUT ' not in text
+        would_puts = re.findall(
+            r'\|   WOULD PUT (\d+)/(\d+)\s+\S+\s+(\S+)', text)
+        assert len(would_puts) == upload.total == len(workspace.files) + 2
+        assert [int(number) for number, _total, _key in would_puts] == list(
+            range(1, upload.total + 1))
+        keys = [key for _number, _total, key in would_puts]
+        for relative in list(workspace.files) + ['packrepo/latest.pack', 'manifest.json']:
+            assert relative in keys, text
 
     @pytest.mark.trio
     async def test_progress_entries_stay_continuous_with_same_and_put(
