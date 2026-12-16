@@ -626,7 +626,9 @@ class FakeFilesystem:
                 self._require_parent_dir(file)
                 entry = self.create_file(file, st_mode=0o666)
             else:
-                entry.content = b''
+                if entry.content:
+                    entry.content = b''
+                    entry.mark_modified()
         elif action == 'a':
             if entry is None:
                 self._require_parent_dir(file)
@@ -1256,7 +1258,9 @@ class FakeFilesystem:
             if flags & os.O_CREAT and flags & os.O_EXCL:
                 raise FileExistsError(errno.EEXIST, 'File exists', path)
             if flags & os.O_TRUNC:
-                entry.content = b''
+                if entry.content:
+                    entry.content = b''
+                    entry.mark_modified()
         elif path in self._dirs:
             raise IsADirectoryError(errno.EISDIR, 'Is a directory', path)
         else:

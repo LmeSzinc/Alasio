@@ -6,6 +6,7 @@ lock helper.
 """
 import os
 import stat
+import time
 from functools import wraps
 
 import msgspec
@@ -198,6 +199,18 @@ class FakeFile(msgspec.Struct):
             stat.S_IFREG | self.mode, self.ino, self.dev, self.nlink,
             self.uid, self.gid, len(self.content), self.atime, self.mtime, self.ctime,
         )
+
+    def mark_modified(self):
+        """
+        Mark the file as modified: set mtime and ctime to the current time.
+
+        Returns:
+            float: The new timestamp
+        """
+        now = time.time()
+        self.mtime = now
+        self.ctime = now
+        return now
 
 
 class FakeDir(msgspec.Struct):

@@ -317,18 +317,26 @@ class FakeFileObject:
             data = bytes(data)
             content = self._entry.content
             if self._append:
+                if not data:
+                    return 0
                 self._entry.content = content + data
+                self._entry.mark_modified()
             else:
                 pos = self._pos
+                changed = bool(data) or pos > len(content)
                 if pos > len(content):
                     # writing beyond the end pads with zeros
                     content = content + b'\x00' * (pos - len(content))
                 self._entry.content = content[:pos] + data + content[pos + len(data):]
                 self._pos = pos + len(data)
+                if changed:
+                    self._entry.mark_modified()
             return len(data)
         else:
             if not isinstance(data, str):
                 raise TypeError(f'write() argument must be str, not {type(data).__name__}')
+            if not data:
+                return 0
             if self._newline is None:
                 # translate "\n" to the platform line separator
                 written = data.replace('\n', os.linesep)
@@ -342,6 +350,7 @@ class FakeFileObject:
             # overwrite len(data) characters at the position
             view = view[:pos] + written + view[pos + len(data):]
             self._flush_view(view)
+            self._entry.mark_modified()
             self._pos = pos + len(data)
             return len(data)
 
@@ -374,19 +383,23 @@ class FakeFileObject:
             size = self._pos
         if self._binary:
             content = self._entry.content
-            if size < len(content):
-                content = content[:size]
-            elif size > len(content):
-                # growing truncate pads with zeros
-                content = content + b'\x00' * (size - len(content))
-            self._entry.content = content
+            if size != len(content):
+                if size < len(content):
+                    content = content[:size]
+                else:
+                    # growing truncate pads with zeros
+                    content = content + b'\x00' * (size - len(content))
+                self._entry.content = content
+                self._entry.mark_modified()
         else:
             view = self._get_view()
-            if size < len(view):
-                view = view[:size]
-            elif size > len(view):
-                view = view + '\x00' * (size - len(view))
-            self._flush_view(view)
+            if size != len(view):
+                if size < len(view):
+                    view = view[:size]
+                else:
+                    view = view + '\x00' * (size - len(view))
+                self._flush_view(view)
+                self._entry.mark_modified()
         return size
 
     def flush(self):

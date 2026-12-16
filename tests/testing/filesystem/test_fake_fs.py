@@ -197,6 +197,30 @@ class TestOpenModes:
             f.write('new')
         assert open(join(fs, 'a.txt')).read() == 'new'
 
+    def test_write_truncates_updates_mtime(self, fs):
+        """Write mode truncating a non-empty file should update mtime."""
+        fs.create_file(join(fs, 'a.txt'), contents='old')
+        os.utime(join(fs, 'a.txt'), (111.0, 222.0))
+        with open(join(fs, 'a.txt'), 'w') as f:
+            pass
+        assert os.stat(join(fs, 'a.txt')).st_mtime > 222.0
+
+    def test_write_truncates_empty_file_keeps_mtime(self, fs):
+        """Write mode on an already empty file should leave mtime unchanged."""
+        fs.create_file(join(fs, 'a.txt'), contents='')
+        os.utime(join(fs, 'a.txt'), (111.0, 222.0))
+        with open(join(fs, 'a.txt'), 'w') as f:
+            pass
+        assert os.stat(join(fs, 'a.txt')).st_mtime == 222.0
+
+    def test_append_does_not_update_mtime_on_open(self, fs):
+        """Opening an existing file in append mode should not update mtime."""
+        fs.create_file(join(fs, 'a.txt'), contents='old')
+        os.utime(join(fs, 'a.txt'), (111.0, 222.0))
+        with open(join(fs, 'a.txt'), 'a'):
+            pass
+        assert os.stat(join(fs, 'a.txt')).st_mtime == 222.0
+
     def test_append(self, fs):
         """Append mode should write at the end."""
         fs.create_file(join(fs, 'a.txt'), contents='line1\n')
@@ -878,6 +902,33 @@ class TestOsFd:
         fd = os.open(join(fs, 'a.bin'), os.O_WRONLY | os.O_TRUNC)
         os.close(fd)
         assert os.path.getsize(join(fs, 'a.bin')) == 0
+
+    def test_os_open_trunc_updates_mtime(self, fs):
+        """os.open() with O_TRUNC should update mtime of a non-empty file."""
+        fs.create_file(join(fs, 'a.bin'), contents=b'old')
+        os.utime(join(fs, 'a.bin'), (111.0, 222.0))
+        fd = os.open(join(fs, 'a.bin'), os.O_WRONLY | os.O_TRUNC)
+        os.close(fd)
+        assert os.stat(join(fs, 'a.bin')).st_mtime > 222.0
+
+    def test_os_open_trunc_empty_file_keeps_mtime(self, fs):
+        """os.open() with O_TRUNC on an empty file should leave mtime unchanged."""
+        fs.create_file(join(fs, 'a.bin'), contents=b'')
+        os.utime(join(fs, 'a.bin'), (111.0, 222.0))
+        fd = os.open(join(fs, 'a.bin'), os.O_WRONLY | os.O_TRUNC)
+        os.close(fd)
+        assert os.stat(join(fs, 'a.bin')).st_mtime == 222.0
+
+    def test_os_write_updates_mtime(self, fs):
+        """os.write() should update mtime."""
+        fs.create_file(join(fs, 'a.bin'), contents=b'old')
+        os.utime(join(fs, 'a.bin'), (111.0, 222.0))
+        fd = os.open(join(fs, 'a.bin'), os.O_WRONLY)
+        try:
+            os.write(fd, b'new')
+        finally:
+            os.close(fd)
+        assert os.stat(join(fs, 'a.bin')).st_mtime > 222.0
 
     def test_os_write(self, fs):
         """os.write() should write to the fd."""

@@ -195,6 +195,18 @@ class TestFakeFileRecord:
         assert file.mtime > 0
         assert file.ctime > 0
 
+    def test_mark_modified(self, fs):
+        """mark_modified() should set mtime and ctime, keeping atime."""
+        file = fs.create_file(join(fs, 'a.txt'))
+        file.atime = 111.0
+        file.mtime = 111.0
+        file.ctime = 222.0
+        now = file.mark_modified()
+        assert now > 222.0
+        assert file.atime == 111.0
+        assert file.mtime == now
+        assert file.ctime == now
+
 
 class TestFakeSymlinkRecord:
     """FakeSymlink record, msgspec Struct of a symbolic link."""

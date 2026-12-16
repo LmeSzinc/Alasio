@@ -292,3 +292,122 @@ class TestTextMode:
             f.write('hello\nworld\n')
             f.seek(0)
             assert f.read() == 'hello\nworld\n'
+
+
+class TestFileObjectTimestamps:
+    """Writing and truncating should update the modification time."""
+
+    def test_binary_write_updates_mtime(self, fs):
+        """write() in binary mode should update mtime."""
+        fs.create_file(join(fs, 'a.bin'), contents=b'data')
+        os.utime(join(fs, 'a.bin'), (111.0, 222.0))
+        with open(join(fs, 'a.bin'), 'r+b') as f:
+            f.write(b'X')
+        assert os.stat(join(fs, 'a.bin')).st_mtime > 222.0
+
+    def test_binary_append_updates_mtime(self, fs):
+        """write() in binary append mode should update mtime."""
+        fs.create_file(join(fs, 'a.bin'), contents=b'data')
+        os.utime(join(fs, 'a.bin'), (111.0, 222.0))
+        with open(join(fs, 'a.bin'), 'ab') as f:
+            f.write(b'!')
+        assert os.stat(join(fs, 'a.bin')).st_mtime > 222.0
+
+    def test_binary_write_beyond_end_updates_mtime(self, fs):
+        """write() beyond the end should update mtime with the padding."""
+        fs.create_file(join(fs, 'a.bin'), contents=b'data')
+        os.utime(join(fs, 'a.bin'), (111.0, 222.0))
+        with open(join(fs, 'a.bin'), 'r+b') as f:
+            f.seek(8)
+            f.write(b'X')
+        assert os.stat(join(fs, 'a.bin')).st_mtime > 222.0
+
+    def test_text_write_updates_mtime(self, fs):
+        """write() in text mode should update mtime."""
+        fs.create_file(join(fs, 'a.txt'), contents='data')
+        os.utime(join(fs, 'a.txt'), (111.0, 222.0))
+        with open(join(fs, 'a.txt'), 'r+') as f:
+            f.write('X')
+        assert os.stat(join(fs, 'a.txt')).st_mtime > 222.0
+
+    def test_text_append_updates_mtime(self, fs):
+        """write() in text append mode should update mtime."""
+        fs.create_file(join(fs, 'a.txt'), contents='data')
+        os.utime(join(fs, 'a.txt'), (111.0, 222.0))
+        with open(join(fs, 'a.txt'), 'a') as f:
+            f.write('!')
+        assert os.stat(join(fs, 'a.txt')).st_mtime > 222.0
+
+    def test_write_updates_ctime(self, fs):
+        """Writing should update the change time together with mtime."""
+        fs.create_file(join(fs, 'a.txt'), contents='old')
+        record = fs.get_file(join(fs, 'a.txt'))
+        record.mtime = 111.0
+        record.ctime = 222.0
+        with open(join(fs, 'a.txt'), 'r+') as f:
+            f.write('X')
+        st = os.stat(join(fs, 'a.txt'))
+        assert st.st_mtime > 111.0
+        assert st.st_ctime > 222.0
+
+    def test_write_empty_does_not_update_mtime(self, fs):
+        """Writing zero bytes should not change mtime."""
+        fs.create_file(join(fs, 'a.bin'), contents=b'data')
+        fs.create_file(join(fs, 'a.txt'), contents='data')
+        os.utime(join(fs, 'a.bin'), (111.0, 222.0))
+        os.utime(join(fs, 'a.txt'), (111.0, 222.0))
+        with open(join(fs, 'a.bin'), 'r+b') as f:
+            assert f.write(b'') == 0
+        with open(join(fs, 'a.txt'), 'r+') as f:
+            assert f.write('') == 0
+        assert os.stat(join(fs, 'a.bin')).st_mtime == 222.0
+        assert os.stat(join(fs, 'a.txt')).st_mtime == 222.0
+
+    def test_failed_write_does_not_update_mtime(self, fs):
+        """A write to a read-only handle should leave mtime unchanged."""
+        fs.create_file(join(fs, 'a.txt'), contents='data')
+        os.utime(join(fs, 'a.txt'), (111.0, 222.0))
+        with open(join(fs, 'a.txt')) as f:
+            with pytest.raises(io.UnsupportedOperation):
+                f.write('X')
+        assert os.stat(join(fs, 'a.txt')).st_mtime == 222.0
+
+    def test_binary_truncate_updates_mtime(self, fs):
+        """truncate() changing the size should update mtime."""
+        fs.create_file(join(fs, 'a.bin'), contents=b'hello')
+        os.utime(join(fs, 'a.bin'), (111.0, 222.0))
+        with open(join(fs, 'a.bin'), 'r+b') as f:
+            f.truncate(2)
+        assert os.stat(join(fs, 'a.bin')).st_mtime > 222.0
+
+    def test_binary_truncate_grow_updates_mtime(self, fs):
+        """Growing truncate() should update mtime."""
+        fs.create_file(join(fs, 'a.bin'), contents=b'hello')
+        os.utime(join(fs, 'a.bin'), (111.0, 222.0))
+        with open(join(fs, 'a.bin'), 'r+b') as f:
+            f.truncate(8)
+        assert os.stat(join(fs, 'a.bin')).st_mtime > 222.0
+
+    def test_binary_truncate_same_size_keeps_mtime(self, fs):
+        """truncate() to the current size should leave mtime unchanged."""
+        fs.create_file(join(fs, 'a.bin'), contents=b'hello')
+        os.utime(join(fs, 'a.bin'), (111.0, 222.0))
+        with open(join(fs, 'a.bin'), 'r+b') as f:
+            f.truncate(5)
+        assert os.stat(join(fs, 'a.bin')).st_mtime == 222.0
+
+    def test_text_truncate_updates_mtime(self, fs):
+        """truncate() in text mode changing the size should update mtime."""
+        fs.create_file(join(fs, 'a.txt'), contents='hello')
+        os.utime(join(fs, 'a.txt'), (111.0, 222.0))
+        with open(join(fs, 'a.txt'), 'r+') as f:
+            f.truncate(2)
+        assert os.stat(join(fs, 'a.txt')).st_mtime > 222.0
+
+    def test_text_truncate_same_size_keeps_mtime(self, fs):
+        """truncate() in text mode to the current size should leave mtime unchanged."""
+        fs.create_file(join(fs, 'a.txt'), contents='hello')
+        os.utime(join(fs, 'a.txt'), (111.0, 222.0))
+        with open(join(fs, 'a.txt'), 'r+') as f:
+            f.truncate(5)
+        assert os.stat(join(fs, 'a.txt')).st_mtime == 222.0
