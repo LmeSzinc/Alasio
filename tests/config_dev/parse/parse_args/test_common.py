@@ -268,6 +268,35 @@ advanced: 3
         assert 'Invalid enum value' in str(e.value)
 
 
+class TestWidth:
+    """Only dt="secondary-select" validates width, others pass it through."""
+
+    def test_width_is_unset_by_default(self):
+        arg = parse_arg("""\
+dt: input
+value: some text
+""")
+        assert arg.width is UNSET
+        assert 'width' not in arg.to_dict()
+
+    @pytest.mark.parametrize('width_yaml, expected', [
+        ('2', 2),
+        ('1.5', 1.5),
+        ('wide', 'wide'),
+        ('{foo: 1}', {'foo': 1}),
+        ('[1, 2]', [1, 2]),
+        ('null', None),
+    ], ids=['int', 'float', 'str', 'dict', 'list', 'null'])
+    def test_width_is_passed_through_for_other_datatypes(self, width_yaml, expected):
+        arg = parse_arg(f"""\
+dt: input
+value: some text
+width: {width_yaml}
+""")
+        assert arg.width == expected
+        assert arg.to_dict()['width'] == expected
+
+
 class TestArgDataHelpers:
     """The ArgData fields used by the code generator and the GUI payload."""
 

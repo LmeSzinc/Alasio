@@ -1,5 +1,4 @@
 from datetime import datetime, timezone
-from math import isfinite
 from typing import Any, Dict, List, Literal, Union
 
 import msgspec
@@ -15,6 +14,7 @@ from alasio.config_dev.parse.parse_filter_utils import (
     validate_filter_order_item, validate_filter_order_pair, validate_filter_regex
 )
 from alasio.config_dev.parse.parse_range import parse_range
+from alasio.config_dev.parse.parse_select_utils import SECONDARY_SELECT_DEFAULT_WIDTH, validate_secondary_select_width
 
 """
 The following dicts require manual maintain
@@ -166,62 +166,6 @@ def populate_input(dt: str, value):
         except (TypeError, ValueError):
             raise DefinitionError(f'Value of "input-float" datatype must be float')
     return dt, value
-
-
-SECONDARY_SELECT_WIDTH_KEYS = ('group', 'option')
-SECONDARY_SELECT_DEFAULT_WIDTH = {'group': 0.65, 'option': 1}
-
-
-def _validate_width_number(value, label):
-    """
-    Validate a single width value.
-
-    Args:
-        value (Any): The width value to validate
-        label (str): Field description used in error messages
-
-    Raises:
-        DefinitionError: Value is not a finite positive int/float
-    """
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        raise DefinitionError(f'{label} must be an int or float, got {value!r}')
-    if not isfinite(value):
-        raise DefinitionError(f'{label} must be a finite number, got {value!r}')
-    if value <= 0:
-        raise DefinitionError(f'{label} must be greater than 0, got {value!r}')
-
-
-def validate_width(width, dt):
-    """
-    Validate the "width" field of an arg definition.
-
-    Widths are relative to one input box width (1 = one input box). A scalar
-    sets the width of a single input, a dict names the widths of the parts of a
-    composite input, the allowed keys depend on the datatype.
-
-    Args:
-        width (Any): Width as written in yaml
-        dt (str): Datatype of the arg
-
-    Raises:
-        DefinitionError: Width is not a number or a dict of numbers, a width is
-            not positive, or the dict has a key unknown to the datatype
-    """
-    if not isinstance(width, dict):
-        _validate_width_number(width, '"width"')
-        return
-    if not width:
-        raise DefinitionError('"width" must not be an empty dict')
-    if dt == 'secondary-select':
-        for key in width:
-            if key not in SECONDARY_SELECT_WIDTH_KEYS:
-                raise DefinitionError(
-                    f'"width" of dt="secondary-select" has unknown key "{key}", '
-                    f'expected "group" or "option"')
-    for key, value in width.items():
-        if not isinstance(key, str):
-            raise DefinitionError(f'"width" key must be a str, got {key!r}')
-        _validate_width_number(value, f'"width" of "{key}"')
 
 
 def preprocess_arg(arg: dict) -> dict:
@@ -417,12 +361,13 @@ def preprocess_arg(arg: dict) -> dict:
         if dt in ['input-line', 'textarea', 'filter', 'filter-order',
                   'filter-order-item', 'filter-order-pair', 'filter-regex']:
             arg['layout'] = 'vert'
-    # "width" is relative to one input box width, secondary-select defaults to
-    # its columns: group 0.65 and option 1
-    if 'width' in arg:
-        validate_width(arg['width'], dt)
-    elif dt == 'secondary-select':
-        arg['width'] = dict(SECONDARY_SELECT_DEFAULT_WIDTH)
+    # Only dt="secondary-select" validates its width; other datatypes pass
+    # "width" through untouched to the frontend.
+    if dt == 'secondary-select':
+        if 'width' in arg:
+            arg['width'] = validate_secondary_select_width(arg['width'])
+        else:
+            arg['width'] = dict(SECONDARY_SELECT_DEFAULT_WIDTH)
 
     return arg
 
@@ -492,10 +437,9 @@ class ArgData(Struct, omit_defaults=True, forbid_unknown_fields=True):
     # help is ignored, input follows name instead of right aligned
     layout: Union[Literal['hori', 'vert', 'vert-rev', 'desc'], UnsetType] = UNSET
     # Width of the frontend input, relative to one input box width (1 = one
-    # input box). A number is a single width, a dict names the parts of a
-    # composite input: dt="secondary-select" uses {"group": 0.65, "option": 1}
-    # by default
-    width: Union[int, float, Dict[str, Union[int, float]], UnsetType] = UNSET
+    # input box). Only dt="secondary-select" validates it (see
+    # parse_select_utils.py); other datatypes pass it through untouched.
+    width: Any = UNSET
 
     # Msgspec constraints
     # https://jcristharif.com/msgspec/constraints.html

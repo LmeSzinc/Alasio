@@ -199,13 +199,14 @@ option_dict:
         assert arg.width == {'group': 0.65, 'option': 1}
         assert arg.to_dict()['width'] == {'group': 0.65, 'option': 1}
 
-    @pytest.mark.parametrize('width', [
-        {'group': 0.65, 'option': 1},
-        {'group': 1, 'option': 2},
-        {'group': 1.5},
-        {'option': 2.5},
-    ])
-    def test_width_dict(self, width):
+    @pytest.mark.parametrize('width, expected', [
+        ({'group': 0.65, 'option': 1}, {'group': 0.65, 'option': 1}),
+        ({'group': 1, 'option': 2}, {'group': 1, 'option': 2}),
+        ({'group': 1.5}, {'group': 1.5, 'option': 1}),
+        ({'option': 2.5}, {'group': 0.65, 'option': 2.5}),
+        ({'group': 0, 'option': 5}, {'group': 0, 'option': 5}),
+    ], ids=['default', 'int', 'group-only', 'option-only', 'min-max'])
+    def test_width_dict(self, width, expected):
         lines = '\n'.join(f'  {key}: {value}' for key, value in width.items())
         arg = parse_arg(f"""\
 dt: secondary-select
@@ -215,9 +216,9 @@ option_dict:
 width:
 {lines}
 """)
-        assert arg.width == width
+        assert arg.width == expected
 
-    @pytest.mark.parametrize('width', [1, 0.5, 1.5, 2.0])
+    @pytest.mark.parametrize('width', [0, 1, 0.5, 1.5, 2.0, 5])
     def test_width_scalar(self, width):
         arg = parse_arg(f"""\
 dt: secondary-select
@@ -228,8 +229,14 @@ width: {width}
 """)
         assert arg.width == width
 
-    @pytest.mark.parametrize('width', ['0', '-1', '-0.5'])
-    def test_width_must_be_positive(self, width):
+    @pytest.mark.parametrize('width, message', [
+        ('-1', '"width" is invalid, Expected `int` >= 0'),
+        ('6', '"width" is invalid, Expected `int` <= 5'),
+        ('"wide"', '"width" is invalid, Expected `int | float | object`, got `str`'),
+        ('true', '"width" is invalid, Expected `int | float | object`, got `bool`'),
+        ('[1, 2]', '"width" is invalid, Expected `int | float | object`, got `array`'),
+    ], ids=['int-low', 'int-high', 'str', 'bool', 'list'])
+    def test_invalid_width_is_reported_through_the_pipeline(self, width, message):
         with pytest.raises(DefinitionError) as e:
             parse_arg(f"""\
 dt: secondary-select
@@ -238,65 +245,4 @@ option_dict:
   chapter1: [1-1, 1-2]
 width: {width}
 """)
-        assert 'must be greater than 0' in str(e.value)
-
-    @pytest.mark.parametrize('width', ['"wide"', 'true', '[1, 2]'])
-    def test_width_must_be_a_number_or_dict(self, width):
-        with pytest.raises(DefinitionError) as e:
-            parse_arg(f"""\
-dt: secondary-select
-value: 1-1
-option_dict:
-  chapter1: [1-1, 1-2]
-width: {width}
-""")
-        assert 'must be an int or float' in str(e.value)
-
-    @pytest.mark.parametrize('width', ['.nan', '.inf', '-.inf'])
-    def test_width_must_be_finite(self, width):
-        with pytest.raises(DefinitionError) as e:
-            parse_arg(f"""\
-dt: secondary-select
-value: 1-1
-option_dict:
-  chapter1: [1-1, 1-2]
-width: {width}
-""")
-        assert 'must be a finite number' in str(e.value)
-
-    def test_width_dict_must_not_be_empty(self):
-        with pytest.raises(DefinitionError) as e:
-            parse_arg("""\
-dt: secondary-select
-value: 1-1
-option_dict:
-  chapter1: [1-1, 1-2]
-width: {}
-""")
-        assert 'must not be an empty dict' in str(e.value)
-
-    @pytest.mark.parametrize('key', ['groups', 'options', 'value'])
-    def test_width_unknown_key(self, key):
-        with pytest.raises(DefinitionError) as e:
-            parse_arg(f"""\
-dt: secondary-select
-value: 1-1
-option_dict:
-  chapter1: [1-1, 1-2]
-width:
-  {key}: 1
-""")
-        assert f'unknown key "{key}"' in str(e.value)
-
-    @pytest.mark.parametrize('width', ['0', '-1', '"wide"', 'true'])
-    def test_width_dict_value_invalid(self, width):
-        with pytest.raises(DefinitionError) as e:
-            parse_arg(f"""\
-dt: secondary-select
-value: 1-1
-option_dict:
-  chapter1: [1-1, 1-2]
-width:
-  group: {width}
-""")
-        assert 'must' in str(e.value)
+        assert e.value.msg == message

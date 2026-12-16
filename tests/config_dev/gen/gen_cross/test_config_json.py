@@ -228,6 +228,43 @@ Task:
   }
 }"""
 
+    def test_width_of_other_datatypes_is_passed_through(self, fs):
+        """An unvalidated width of another datatype reaches the frontend as is."""
+        gen = make_cross(fs, {
+            'main': """\
+Group:
+  args:
+    Text:
+      dt: input
+      value: some text
+      width: wide
+""",
+        }, {
+            'main': """\
+Task:
+  groups:
+    Group:
+  displays:
+    - [{info: Group}, Group]
+""",
+        })
+        assert nav_config_json(gen, 'main') == """\
+{
+  "card-Task-Group": {
+    "_info": {"group": "Group", "arg": "_info", "card": "card-Task-Group"},
+    "Group": {
+      "Text": {
+        "task": "Task",
+        "group": "Group",
+        "arg": "Text",
+        "dt": "input",
+        "value": "some text",
+        "width": "wide"
+      }
+    }
+  }
+}"""
+
     def test_filter_order_secondary_payload(self, fs):
         """A two level filter-order keeps its secondary options in the payload."""
         gen = make_cross(fs, {
