@@ -136,6 +136,30 @@ class TestCreateFile:
         fs.rmtree(join(fs, 'a.txt'))
         assert not fs.exists(join(fs, 'a.txt'))
 
+    def test_rmtree_removes_symlinks(self, fs):
+        """rmtree() should remove the symlinks under the directory."""
+        fs.create_file(join(fs, 'target.txt'), contents='data')
+        fs.create_file(join(fs, 'folder', 'a.txt'))
+        fs.create_symlink(join(fs, 'folder', 'link'), join(fs, 'target.txt'))
+        fs.create_symlink(join(fs, 'folder', 'dangling'), join(fs, 'missing.txt'))
+        fs.create_symlink(join(fs, 'folder', 'sub', 'link'), join(fs, 'target.txt'))
+        fs.rmtree(join(fs, 'folder'))
+        assert not fs.exists(join(fs, 'folder'))
+        assert not os.path.lexists(join(fs, 'folder', 'link'))
+        assert not os.path.lexists(join(fs, 'folder', 'dangling'))
+        assert not os.path.lexists(join(fs, 'folder', 'sub', 'link'))
+        assert list(fs._symlinks) == []
+        # the link targets outside the folder are untouched
+        assert open(join(fs, 'target.txt')).read() == 'data'
+
+    def test_rmtree_does_not_remove_links_outside(self, fs):
+        """rmtree() should keep a symlink to the removed folder."""
+        fs.create_file(join(fs, 'folder', 'a.txt'))
+        fs.create_symlink(join(fs, 'link'), join(fs, 'folder'))
+        fs.rmtree(join(fs, 'folder'))
+        assert os.path.islink(join(fs, 'link'))
+        assert os.readlink(join(fs, 'link')) == join(fs, 'folder')
+
 
 class TestOpenModes:
     """The open() mode handling."""

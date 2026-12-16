@@ -548,6 +548,8 @@ class FakeFilesystem:
             del self._files[key]
         for key in [key for key in self._dirs if key.startswith(prefix)]:
             del self._dirs[key]
+        for key in [key for key in self._symlinks if key.startswith(prefix)]:
+            del self._symlinks[key]
         del self._dirs[path]
 
     """
