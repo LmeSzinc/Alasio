@@ -1087,10 +1087,13 @@ class FakeFilesystem:
         if src in self._files:
             if dst in self._dirs:
                 raise IsADirectoryError(errno.EISDIR, 'Is a directory', dst)
-            if dst in self._files:
+            if dst in self._files or dst in self._symlinks:
                 if not overwrite:
                     raise FileExistsError(errno.EEXIST, 'File exists', dst)
-                del self._files[dst]
+                if dst in self._files:
+                    del self._files[dst]
+                else:
+                    del self._symlinks[dst]
             file = self._files.pop(src)
             file.path = dst
             self._files[dst] = file
@@ -1112,7 +1115,7 @@ class FakeFilesystem:
         if src in self._dirs:
             if src == self.root_dir.path:
                 raise OSError(errno.EBUSY, 'Cannot move the root directory', src)
-            if dst in self._files:
+            if dst in self._files or dst in self._symlinks:
                 raise NotADirectoryError(errno.ENOTDIR, 'Not a directory', dst)
             if dst in self._dirs:
                 if not overwrite:

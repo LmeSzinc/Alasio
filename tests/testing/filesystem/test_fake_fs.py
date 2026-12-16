@@ -573,6 +573,67 @@ class TestSymlink:
         assert os.readlink(join(fs, 'link2')) == join(fs, 'a.txt')
         assert not os.path.exists(join(fs, 'link'))
 
+    def test_rename_file_over_symlink(self, fs):
+        """rename() of a file over a symlink should replace the link."""
+        fs.create_file(join(fs, 'a.txt'), contents='data')
+        fs.create_file(join(fs, 'src.txt'), contents='new')
+        os.symlink(join(fs, 'a.txt'), join(fs, 'dst.txt'))
+        os.rename(join(fs, 'src.txt'), join(fs, 'dst.txt'))
+        assert not os.path.islink(join(fs, 'dst.txt'))
+        assert os.path.isfile(join(fs, 'dst.txt'))
+        assert open(join(fs, 'dst.txt')).read() == 'new'
+        assert not os.path.exists(join(fs, 'src.txt'))
+        # the old link target is untouched
+        assert open(join(fs, 'a.txt')).read() == 'data'
+
+    def test_replace_file_over_symlink(self, fs):
+        """replace() of a file over a symlink should replace the link."""
+        fs.create_file(join(fs, 'a.txt'), contents='data')
+        fs.create_file(join(fs, 'src.txt'), contents='new')
+        os.symlink(join(fs, 'a.txt'), join(fs, 'dst.txt'))
+        os.replace(join(fs, 'src.txt'), join(fs, 'dst.txt'))
+        assert not os.path.islink(join(fs, 'dst.txt'))
+        assert os.path.isfile(join(fs, 'dst.txt'))
+        assert open(join(fs, 'dst.txt')).read() == 'new'
+        # the old link target is untouched
+        assert open(join(fs, 'a.txt')).read() == 'data'
+
+    def test_rename_file_over_dangling_symlink(self, fs):
+        """rename() of a file over a dangling link should replace the link."""
+        fs.create_file(join(fs, 'src.txt'), contents='new')
+        os.symlink(join(fs, 'missing.txt'), join(fs, 'dst.txt'))
+        os.rename(join(fs, 'src.txt'), join(fs, 'dst.txt'))
+        assert not os.path.islink(join(fs, 'dst.txt'))
+        assert open(join(fs, 'dst.txt')).read() == 'new'
+
+    def test_rename_symlink_over_symlink(self, fs):
+        """rename() of a symlink over another symlink should replace the target entry."""
+        fs.create_file(join(fs, 'a.txt'), contents='data')
+        os.symlink(join(fs, 'a.txt'), join(fs, 'src_link'))
+        os.symlink(join(fs, 'missing.txt'), join(fs, 'dst_link'))
+        os.rename(join(fs, 'src_link'), join(fs, 'dst_link'))
+        assert os.path.islink(join(fs, 'dst_link'))
+        assert os.readlink(join(fs, 'dst_link')) == join(fs, 'a.txt')
+        assert not os.path.lexists(join(fs, 'src_link'))
+
+    def test_rename_dir_over_symlink(self, fs):
+        """A folder never replaces a symlink, POSIX says ENOTDIR."""
+        fs.create_file(join(fs, 'srcdir', 'a.txt'), contents='x')
+        os.symlink(join(fs, 'srcdir'), join(fs, 'dst'))
+        with pytest.raises(NotADirectoryError):
+            os.rename(join(fs, 'srcdir'), join(fs, 'dst'))
+        assert os.path.islink(join(fs, 'dst'))
+        assert os.path.isdir(join(fs, 'srcdir'))
+
+    def test_replace_dir_over_symlink(self, fs):
+        """replace() of a folder over a symlink should raise ENOTDIR."""
+        fs.create_file(join(fs, 'srcdir', 'a.txt'), contents='x')
+        os.symlink(join(fs, 'srcdir'), join(fs, 'dst'))
+        with pytest.raises(NotADirectoryError):
+            os.replace(join(fs, 'srcdir'), join(fs, 'dst'))
+        assert os.path.islink(join(fs, 'dst'))
+        assert os.path.isdir(join(fs, 'srcdir'))
+
     def test_listdir_includes_links(self, fs):
         """listdir() should include symlink names."""
         fs.create_file(join(fs, 'a.txt'), contents='data')
