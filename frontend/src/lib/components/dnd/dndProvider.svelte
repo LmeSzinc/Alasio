@@ -14,6 +14,7 @@
     useSensor,
     useSensors,
   } from "@dnd-kit-svelte/core";
+  import { Portal } from "bits-ui";
   import type { Snippet } from "svelte";
   import {
     type CollisionWithEdge,
@@ -189,7 +190,13 @@
 >
   {@render children({ dropIndicator })}
 
-  <DragOverlay {dropAnimation}>
-    {@render dragOverlay({ active })}
-  </DragOverlay>
+  <!-- The overlay is fixed positioned and has to paint above modal overlays.
+       The page area a provider is declared in may sit in a stacking context of
+       its own, which would trap the overlay below a dialog portaled to the
+       document root, so the overlay is portaled to the root instead -->
+  <Portal>
+    <DragOverlay {dropAnimation}>
+      {@render dragOverlay({ active })}
+    </DragOverlay>
+  </Portal>
 </DndContext>

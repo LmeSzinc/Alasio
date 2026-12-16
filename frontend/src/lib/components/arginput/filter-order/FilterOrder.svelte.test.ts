@@ -6,9 +6,9 @@
  * the transfer-like dialog. Every edit only touches the dialog draft: save
  * commits the order through handleEdit, a cancel discards it with an "edits
  * discarded" toast, the footer reset button is the single-arg reset through
- * handleReset and closes the dialog. The dnd gestures themselves cannot be
+ * handleReset and closes the dialog. The drop gestures themselves cannot be
  * driven in jsdom (see doc/2026-10-03_filter-order.md §10), the tests cover the
- * button paths.
+ * button paths and the drag start that mounts the drag overlay.
  *
  * The pills are cut to five lines, measured on a hidden probe of the whole order
  * (jsdom lays nothing out, the tests fake that geometry, see fakeLayout).
@@ -2276,5 +2276,38 @@ describe("TestFilterImportExportPage", () => {
 
     // The order view keeps its margin: its footer is a sibling of the body
     expect(bodyClasses()).toContain("mb-3");
+  });
+});
+
+describe("TestFilterOrderDragOverlay", () => {
+  it("portals the drag overlay to the document root so a modal cannot cover it", async () => {
+    const { target } = await mountArg(makeArg());
+    await openDialog(target);
+
+    const row = selectedRows()[0];
+    const grip = row.querySelector<HTMLElement>(`[aria-label^="${t.Input.FilterOrderDrag()}"]`);
+    expect(grip, "no drag grip in the first row").not.toBeNull();
+
+    // MouseSensor starts the drag on mousedown, the overlay is filled once
+    // dnd-kit has measured the dragged row
+    grip!.dispatchEvent(
+      new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 0, clientX: 10, clientY: 10 }),
+    );
+    await flushEffects();
+    await flushEffects();
+
+    expect(row.getAttribute("data-dragging")).toBe("true");
+
+    const overlay = document.body.querySelector<HTMLElement>('[data-slot="filter-drag-overlay"]');
+    expect(overlay, "no drag overlay rendered").not.toBeNull();
+    expect(overlay!.textContent?.trim()).toBe("Fleet-1");
+    // The dialog and the page column sit in stacking contexts of their own: an
+    // overlay left inside them would be painted below the dialog overlay
+    expect(dialog()!.contains(overlay)).toBe(false);
+    expect(target.contains(overlay)).toBe(false);
+    expect(overlay!.parentElement?.parentElement).toBe(document.body);
+
+    grip!.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+    await flushEffects();
   });
 });

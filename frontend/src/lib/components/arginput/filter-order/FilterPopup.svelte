@@ -117,9 +117,9 @@
 
 <Dialog bind:open {onOpenChange}>
   <!-- The dnd provider sits OUTSIDE the dialog content on purpose: the content
-       is a fixed, transform-centered box, and a fixed positioned drag overlay
-       inside it would be positioned against that box instead of the viewport,
-       offsetting the overlay and the drop math by the dialog position -->
+       is a fixed, transform-centered box, and the drag overlay of the provider
+       is portaled to the document root, so neither the overlay nor the drop
+       math is positioned against that box -->
   <DndProvider orientation="vertical" {dndRules} {onDndEnd}>
     {#snippet children({ dropIndicator }: { dropIndicator: DropIndicatorState })}
       <!-- The base class centres the dialog in the viewport; `top` and
@@ -185,7 +185,10 @@
 
     {#snippet dragOverlay({ active }: { active: Active | null })}
       {#if active}
-        <div class="flex w-64 items-center gap-x-1.5 rounded-md border bg-popover px-2 py-1.5 text-sm shadow-xl">
+        <div
+          data-slot="filter-drag-overlay"
+          class="flex w-64 items-center gap-x-1.5 rounded-md border bg-popover px-2 py-1.5 text-sm shadow-xl"
+        >
           <GripVertical class="size-4 text-muted-foreground" />
           <span class="truncate">
             {overlayLabel(String((active.data as { item?: string } | undefined)?.item ?? ""))}
