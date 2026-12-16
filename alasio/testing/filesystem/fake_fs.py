@@ -1138,6 +1138,10 @@ class FakeFilesystem:
                 new_key = dst + key[len(src):]
                 self._dirs[new_key] = self._dirs.pop(key)
                 self._dirs[new_key].path = new_key
+            for key in [key for key in self._symlinks if key.startswith(prefix)]:
+                new_key = dst + key[len(src):]
+                self._symlinks[new_key] = self._symlinks.pop(key)
+                self._symlinks[new_key].path = new_key
             return
         raise FileNotFoundError(errno.ENOENT, 'No such file or directory', src)
 

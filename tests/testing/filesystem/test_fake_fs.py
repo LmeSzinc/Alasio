@@ -597,6 +597,38 @@ class TestSymlink:
         assert os.readlink(join(fs, 'link2')) == join(fs, 'a.txt')
         assert not os.path.exists(join(fs, 'link'))
 
+    def test_rename_dir_moves_links(self, fs):
+        """rename() of a directory should move the links under it."""
+        fs.create_file(join(fs, 'outside', 'target.txt'), contents='data')
+        fs.create_file(join(fs, 'd1', 'a.txt'), contents='local')
+        os.symlink('a.txt', join(fs, 'd1', 'rel_link'))
+        os.symlink(join(fs, 'outside', 'target.txt'), join(fs, 'd1', 'abs_link'))
+        fs.create_file(join(fs, 'd1', 'sub', 'b.txt'), contents='nested')
+        os.symlink('b.txt', join(fs, 'd1', 'sub', 'nested_link'))
+        os.rename(join(fs, 'd1'), join(fs, 'd2'))
+        assert not os.path.lexists(join(fs, 'd1'))
+        assert os.path.islink(join(fs, 'd2', 'rel_link'))
+        assert os.readlink(join(fs, 'd2', 'rel_link')) == 'a.txt'
+        assert open(join(fs, 'd2', 'rel_link')).read() == 'local'
+        assert os.path.islink(join(fs, 'd2', 'abs_link'))
+        assert os.readlink(join(fs, 'd2', 'abs_link')) == join(fs, 'outside', 'target.txt')
+        assert open(join(fs, 'd2', 'abs_link')).read() == 'data'
+        assert os.path.islink(join(fs, 'd2', 'sub', 'nested_link'))
+        assert os.readlink(join(fs, 'd2', 'sub', 'nested_link')) == 'b.txt'
+        assert open(join(fs, 'd2', 'sub', 'nested_link')).read() == 'nested'
+        assert 'rel_link' in os.listdir(join(fs, 'd2'))
+        assert 'nested_link' in os.listdir(join(fs, 'd2', 'sub'))
+        assert [key for key in fs._symlinks if key.startswith(join(fs, 'd1'))] == []
+
+    def test_replace_dir_moves_links(self, fs):
+        """replace() of a directory should move the links under it."""
+        fs.create_file(join(fs, 'd1', 'a.txt'), contents='local')
+        os.symlink('a.txt', join(fs, 'd1', 'link'))
+        os.replace(join(fs, 'd1'), join(fs, 'd2'))
+        assert os.path.islink(join(fs, 'd2', 'link'))
+        assert open(join(fs, 'd2', 'link')).read() == 'local'
+        assert [key for key in fs._symlinks if key.startswith(join(fs, 'd1'))] == []
+
     def test_rename_file_over_symlink(self, fs):
         """rename() of a file over a symlink should replace the link."""
         fs.create_file(join(fs, 'a.txt'), contents='data')
