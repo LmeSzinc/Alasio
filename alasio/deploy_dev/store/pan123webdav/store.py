@@ -40,6 +40,8 @@ stops reporting a digest raises IncompleteStore.
 import itertools
 import time
 
+import trio
+
 try:
     BaseExceptionGroup
 except NameError:  # python 3.8 / 3.9
@@ -288,9 +290,6 @@ class Pan123WebDavStore(ObjectStore):
             Pan123WebDavError: If a collection fails to list or its answer does
                 not parse
         """
-        # local import: the base package is importable without the async stack
-        import trio
-
         objects = {}
         server_date = None
         base_date = None
@@ -531,9 +530,6 @@ class Pan123WebDavStore(ObjectStore):
         requests = list(requests)
         if not requests:
             return
-
-        # local import: the base package is importable without the async stack
-        import trio
 
         queue = VerifyQueue(
             requests,
@@ -831,9 +827,6 @@ class Pan123WebDavStore(ObjectStore):
                 key of each candidate right before its check and delete start,
                 after the removal slot is acquired. Defaults to None
         """
-        # local import: the base package is importable without the async stack
-        import trio
-
         candidates = list(dict.fromkeys(relatives))
         if not candidates:
             return
@@ -1152,9 +1145,6 @@ class Pan123WebDavStore(ObjectStore):
             BucketNotFound: If the base collection cannot be created
             Pan123WebDavError: If MKCOL fails
         """
-        # local import: the base package is importable without the async stack
-        import trio
-
         lock = self._dir_locks.get(key)
         if lock is None:
             lock = self._dir_locks[key] = trio.Lock()

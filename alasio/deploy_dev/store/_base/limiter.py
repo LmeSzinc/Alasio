@@ -18,6 +18,8 @@ Every channel defines the default concurrency as a dictionary with a required
 'default' entry holding the channel-wide limit and optional operation entries.
 """
 
+import trio
+
 
 class _OperationLimit:
     """
@@ -106,9 +108,6 @@ class Limiter:
             ValueError: If limits is not a mapping, the 'default' entry is
                 missing, or any limit is not a positive integer
         """
-        # local import: the base package is importable without the async stack
-        import trio
-
         if not isinstance(limits, dict):
             raise ValueError(
                 f'concurrency must be a mapping of operation to a limit: {limits!r}')

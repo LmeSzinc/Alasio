@@ -24,6 +24,8 @@ the API layer; this module implements no retry or backoff of its own.
 import itertools
 import time
 
+import trio
+
 try:
     BaseExceptionGroup
 except NameError:  # python 3.8 / 3.9
@@ -202,9 +204,6 @@ class CosStore(ObjectStore):
             BucketNotFound: If the bucket does not exist
             CosError: If a page fails or does not parse
         """
-        # local import: the base package is importable without the async stack
-        import trio
-
         objects = {}
         server_date = None
         limiter = trio.CapacityLimiter(self.api.concurrency)

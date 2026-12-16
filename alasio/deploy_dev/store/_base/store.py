@@ -37,6 +37,7 @@ read in a worker thread, the requests are awaited.
 from typing import Dict
 
 import msgspec
+import trio
 
 try:
     BaseExceptionGroup
@@ -461,8 +462,6 @@ async def stat_local(path):
     """
     import os
 
-    import trio
-
     return await trio.to_thread.run_sync(os.stat, path)
 
 
@@ -486,8 +485,6 @@ async def md5_local(path, chunk_size=1 << 20):
         OSError: If the file cannot be read
     """
     import hashlib
-
-    import trio
 
     def digest():
         hasher = hashlib.md5()
