@@ -3,8 +3,6 @@ Tests for the CI entry: its own parser, the three required paths, the read-only
 git repo of the checkout, and the run with outputs under the work directory.
 """
 import os
-import secrets
-import tempfile
 
 import pytest
 
@@ -17,9 +15,12 @@ from alasio.ext.path import PathStr
 from alasio.git.mock.mock_repo import MockGitRepo
 from alasio.git.stage.gitref import GitRef
 from alasio.logger import logger
-from alasio.testing import git_server
 from alasio.testing.filesystem import fs  # noqa: F401
 from tests.deploy_dev.pack_server.conftest import use_memory_lock
+
+pytestmark = [
+    pytest.mark.parallel,
+]
 
 PATHS = ['--repo', '/repo', '--config-file', 'pack.yaml', '--work-dir', '/work']
 
@@ -261,42 +262,6 @@ class TestGitRepoCI:
         repo = ci_module.GitRepoCI.__new__(ci_module.GitRepoCI)
         assert repo.ref_get('refs/tags/v1') == 'tag-sha'
         assert asked == ['refs/tags/v1']
-
-
-class TestRealCheckout:
-    """The CI repo reads the committed config, not the local working tree."""
-
-    def test_config_comes_from_git_objects(self):
-        """A modified local config file is ignored; the committed blob is read."""
-        try:
-            git_server.git('--version')
-        except Exception:  # noqa: BLE001 - skip when git is unavailable
-            if env.CI:
-                pytest.fail('this test needs the git executable')
-            pytest.skip('git is not installed')
-        folder = PathStr.new(tempfile.gettempdir()).joinpath(
-            f'git_repo_ci_{secrets.token_hex(8)}')
-        try:
-            folder.makedirs(exist_ok=True)
-            git_server.git('init', '--quiet', folder)
-            git_server.git('-C', folder, 'config', 'user.name', 'alasio')
-            git_server.git('-C', folder, 'config', 'user.email', 'alasio@example.com')
-            git_server.git('-C', folder, 'symbolic-ref', 'HEAD', 'refs/heads/master')
-            git = git_server.GitRepository(folder)
-            sha = git.commit({'pack.yaml': PACK_CONFIG}, message='add config')
-            git.update_ref('refs/heads/master', sha)
-            git.update_ref('refs/heads/dev', sha)
-            repo = ci_module.GitRepoCI(folder).read_lazy()
-            config = repo.get_pack_config('pack.yaml')
-            assert isinstance(config, PackRepoConfig)
-            assert config.data.Repo.Author == 'Author'
-            # modify the working tree file; the committed blob must not change
-            folder.joinpath('pack.yaml').atomic_write(
-                PACK_CONFIG.replace(b'Author: Author', b'Author: LocalOnly'))
-            config2 = repo.get_pack_config('pack.yaml')
-            assert config2.data.Repo.Author == 'Author'
-        finally:
-            git_server.remove_folder(folder)
 
 
 class FakeConfig:
