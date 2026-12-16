@@ -93,7 +93,7 @@
         "task": "GuildShop",
         "group": "GuildShop",
         "arg": "BuyOrder",
-        "dt": "filter-order-item",
+        "dt": "filter-order-select",
         "value": ["PlateT4-gun", "BookT3-red", "PR-neptune", "CatT3", "Chip", "BookT2-red", "Retrofit-cl", "FoodT6", "FoodT5", "CatT2", "BoxT4-ironblood"],
         "option": ["PlateT4", "PlateT3", "PlateT2", "BookT3", "BookT2", "PR", "CatT3", "CatT2", "Chip", "Retrofit", "FoodT6", "FoodT5", "BoxT4", "BoxT3"],
         "option_dict": {
@@ -137,7 +137,7 @@
         "task": "MedalShop",
         "group": "MedalShop",
         "arg": "BuyOrder",
-        "dt": "filter-order-pair",
+        "dt": "filter-order-group",
         "value": ["DR", "PR", "BookT3-red", "BookT3-yellow", "BookT3-blue", "BookT2-red", "BookT2-yellow", "BookT2-blue", "RetrofitT3-cl", "FoodT6", "FoodT5", "PlateT3-general"],
         "option": ["DR", "PR", "BookT3", "BookT2", "RetrofitT1", "RetrofitT2", "RetrofitT3", "FoodT6", "FoodT5", "PlateT1", "PlateT2", "PlateT3"],
         "option_dict": {

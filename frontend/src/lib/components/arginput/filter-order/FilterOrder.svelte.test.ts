@@ -942,10 +942,10 @@ describe("TestFilterOrderPair", () => {
   });
 });
 
-/** The arg of dt="filter-order-item", as the backend sends it */
+/** The arg of dt="filter-order-select", as the backend sends it */
 function makeSecondaryArg(overrides: Partial<ArgData> = {}): ArgData {
   return makeArg({
-    dt: "filter-order-item",
+    dt: "filter-order-select",
     value: ["PlateT4-gun", "Chip"],
     option: ["PlateT4", "BookT3", "Chip"],
     option_dict: { PlateT4: ["gun", "general"], BookT3: ["red", "blue"] },
@@ -953,10 +953,10 @@ function makeSecondaryArg(overrides: Partial<ArgData> = {}): ArgData {
   });
 }
 
-/** The arg of dt="filter-order-pair", as the backend sends it */
+/** The arg of dt="filter-order-group", as the backend sends it */
 function makePairArg(overrides: Partial<ArgData> = {}): ArgData {
   return makeArg({
-    dt: "filter-order-pair",
+    dt: "filter-order-group",
     value: ["UrgentCube-1:30", "UrgentCube-3", "Major", "shortest"],
     option: ["UrgentCube", "ExtraCube", "Major"],
     option_dict: { UrgentCube: ["1:30", "1:45", "3"], ExtraCube: ["0:30", "1:30"] },

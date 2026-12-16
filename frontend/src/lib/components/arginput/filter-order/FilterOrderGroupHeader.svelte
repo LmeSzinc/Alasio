@@ -1,6 +1,6 @@
 <script lang="ts">
   /**
-   * The header of one group of the unused column of a filter-order-pair.
+   * The header of one group of the unused column of a filter-order-group.
    *
    * It is not draggable and not droppable on purpose: the header is a label of
    * the rows below it, not an entry of the value. A drop on it lands on the

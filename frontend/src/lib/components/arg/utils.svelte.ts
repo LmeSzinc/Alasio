@@ -96,15 +96,15 @@ export type ArgData = {
    * The group is only a navigation aid of the frontend, the value stores the
    * option only
    *
-   * Secondary options of an item if arg is `dt=filter-order-item` or
-   * `dt=filter-order-pair`, might be
+   * Secondary options of an item if arg is `dt=filter-order-select` or
+   * `dt=filter-order-group`, might be
    * `{PlateT4: [gun, general], BookT3: [red, blue]}`. An item of the value then
    * carries one of its own secondary options as `item-option` (`PlateT4-gun`),
    * an item without an entry here is stored as itself (`Chip`)
    */
   option_dict?: Record<string, any[]>;
   /**
-   * Built-in commands of a `dt=filter-order-pair` value: entries that carry no
+   * Built-in commands of a `dt=filter-order-group` value: entries that carry no
    * item at all and turn into a concrete behaviour at runtime, like the
    * `shortest` of a commission filter
    */

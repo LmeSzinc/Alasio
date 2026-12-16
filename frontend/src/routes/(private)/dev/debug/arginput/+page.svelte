@@ -296,10 +296,10 @@
           ),
         },
         FilterOrderItem: {
-          // dt=filter-order-item: every primary item of the value carries one of
+          // dt=filter-order-select: every primary item of the value carries one of
           // its own options as "item-option", the primary item is used once
-          Item: arg("FilterOrder", "Item", "filter-order-item", ["PlateT4-gun", "BookT3-red", "Chip"], {
-            name: "filter-order-item",
+          Item: arg("FilterOrder", "Item", "filter-order-select", ["PlateT4-gun", "BookT3-red", "Chip"], {
+            name: "filter-order-select",
             help: "PlateT4 and BookT3 pick a type, Chip has none; the editor changes it in place",
             option: ["PlateT4", "BookT3", "Chip", "PR"],
             option_dict: {
@@ -315,7 +315,7 @@
           ItemEdge: arg(
             "FilterOrder",
             "ItemEdge",
-            "filter-order-item",
+            "filter-order-select",
             [
               "PlateT4-gun",
               "BookT3-red",
@@ -340,7 +340,7 @@
               "BookT2-red",
             ],
             {
-              name: "filter-order-item (edge)",
+              name: "filter-order-select (edge)",
               help: "PlateT4-gun repeats, Gone and RemovedItem are not in option, BookT2-gold is not declared, the last names are long",
               option: [
                 "PlateT4",
@@ -373,7 +373,7 @@
           ),
         },
         FilterOrderPair: {
-          // dt=filter-order-pair: the whole "item-option" is the identity, so
+          // dt=filter-order-group: the whole "item-option" is the identity, so
           // several types of one item may be selected at once. The unused column
           // groups the unselected pairs under their item, the optionCommand are its last
           // group. ExtraDrill is fully selected, so its header stays at 0/3 with
@@ -381,7 +381,7 @@
           Pair: arg(
             "FilterOrder",
             "Pair",
-            "filter-order-pair",
+            "filter-order-group",
             [
               "UrgentCube-1:30",
               "UrgentCube-3",
@@ -394,7 +394,7 @@
               "shortest",
             ],
             {
-              name: "filter-order-pair",
+              name: "filter-order-group",
               help: "Several types of one item coexist; ExtraDrill is fully selected and keeps its 0/3 header",
               option: ["UrgentCube", "ExtraCube", "ExtraDrill", "BookT3", "Major", "DailyChip"],
               option_dict: {
@@ -413,7 +413,7 @@
           PairEdge: arg(
             "FilterOrder",
             "PairEdge",
-            "filter-order-pair",
+            "filter-order-group",
             [
               "UrgentCube-1:30",
               "UrgentCube-1:30",
@@ -428,7 +428,7 @@
               "GearDesignPlanT3-DevelopmentMaterialT3",
             ],
             {
-              name: "filter-order-pair (edge)",
+              name: "filter-order-group (edge)",
               help: "UrgentCube-1:30 and ExtraCube-1:30 repeat, Gone-1:30 is not in option, reset is not a declared command, the last names are long",
               option: ["UrgentCube", "ExtraCube", "BookT3", "Major", "GearDesignPlanT3", "DailyChip"],
               option_dict: {

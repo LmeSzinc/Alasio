@@ -272,7 +272,7 @@ Task:
 Group:
   args:
     Order:
-      dt: filter-order-item
+      dt: filter-order-select
       value: PlateT4-gun > Chip
       option: [PlateT4, BookT3, Chip]
       option_dict:
@@ -297,7 +297,7 @@ Task:
         "task": "Task",
         "group": "Group",
         "arg": "Order",
-        "dt": "filter-order-item",
+        "dt": "filter-order-select",
         "value": ["PlateT4-gun", "Chip"],
         "option": ["PlateT4", "BookT3", "Chip"],
         "option_dict": {

@@ -11,7 +11,7 @@ from alasio.config_dev.parse.base import DefinitionError
 from alasio.config_dev.parse.parse_arg_utils import TYPE_ARG_LITERAL, validate_option, validate_range_default
 from alasio.config_dev.parse.parse_filter_utils import (
     TYPE_ARG_FILTER_ORDER, TYPE_ARG_FILTER_REGEX, expand_filter_order_items, filter_item_pattern, validate_filter_order,
-    validate_filter_order_item, validate_filter_order_pair, validate_filter_regex
+    validate_filter_order_group, validate_filter_order_select, validate_filter_regex
 )
 from alasio.config_dev.parse.parse_range import parse_range
 from alasio.config_dev.parse.parse_select_utils import SECONDARY_SELECT_DEFAULT_WIDTH, validate_secondary_select_width
@@ -76,12 +76,12 @@ TYPE_DT_TO_PYTHON = {
     # with a transfer-like dialog (see parse_arg_utils.validate_filter_order)
     # the real annotation is Tuple[Literal[option...], ...], see get_python_type()
     'filter-order': 't.Tuple[str, ...]',
-    # filter-order-item is a two level filter-order: the primary item is the
+    # filter-order-select is a two level filter-order: the primary item is the
     # identity, it is used once and carries one of its own secondary options
-    'filter-order-item': 't.Tuple[str, ...]',
-    # filter-order-pair is a two level filter-order: the whole "item-option" is
+    'filter-order-select': 't.Tuple[str, ...]',
+    # filter-order-group is a two level filter-order: the whole "item-option" is
     # the identity, several options of one item may coexist
-    'filter-order-pair': 't.Tuple[str, ...]',
+    'filter-order-group': 't.Tuple[str, ...]',
     # filter-regex is a multi level filter: "levels" declares one candidate
     # table per level, "pattern" decodes a stored item back into one value per
     # level (see parse_arg_utils.validate_filter_regex)
@@ -284,31 +284,31 @@ def preprocess_arg(arg: dict) -> dict:
             if 'option_dict' in arg:
                 raise DefinitionError(
                     'datatype "filter-order" must not have "option_dict" defined, '
-                    'use "filter-order-item" or "filter-order-pair"')
+                    'use "filter-order-select" or "filter-order-group"')
             if 'option_command' in arg:
                 raise DefinitionError(
                     'datatype "filter-order" must not have "option_command" defined, '
-                    'use "filter-order-pair"')
+                    'use "filter-order-group"')
             validate_filter_order(arg['option'], value)
-        elif dt == 'filter-order-item':
+        elif dt == 'filter-order-select':
             # two levels: "option_dict" is {item: [secondary option, ...]}, the
             # primary item is the identity, it is used once
             option_dict = arg.get('option_dict', None)
             if not option_dict:
-                raise DefinitionError('datatype "filter-order-item" must have "option_dict" defined')
+                raise DefinitionError('datatype "filter-order-select" must have "option_dict" defined')
             if 'option_command' in arg:
                 raise DefinitionError(
-                    'datatype "filter-order-item" must not have "option_command" defined, '
-                    'use "filter-order-pair"')
-            validate_filter_order_item(arg['option'], value, option_dict)
+                    'datatype "filter-order-select" must not have "option_command" defined, '
+                    'use "filter-order-group"')
+            validate_filter_order_select(arg['option'], value, option_dict)
         else:
             # two levels, the whole "item-option" is the identity, and "option_command"
             # are entries that carry no item at all ("shortest")
             option_dict = arg.get('option_dict', None)
             if not option_dict:
-                raise DefinitionError('datatype "filter-order-pair" must have "option_dict" defined')
+                raise DefinitionError('datatype "filter-order-group" must have "option_dict" defined')
             option_command = arg.get('option_command', None)
-            validate_filter_order_pair(arg['option'], value, option_dict, option_command=option_command)
+            validate_filter_order_group(arg['option'], value, option_dict, option_command=option_command)
             if not option_command:
                 arg.pop('option_command', None)
     elif dt == 'filter-regex':
@@ -359,7 +359,7 @@ def preprocess_arg(arg: dict) -> dict:
     # textarea-like inputs take the whole width, they are default to vert layout
     if 'layout' not in arg:
         if dt in ['input-line', 'textarea', 'filter', 'filter-order',
-                  'filter-order-item', 'filter-order-pair', 'filter-regex']:
+                  'filter-order-select', 'filter-order-group', 'filter-regex']:
             arg['layout'] = 'vert'
     # Only dt="secondary-select" validates its width; other datatypes pass
     # "width" through untouched to the frontend.
@@ -386,11 +386,11 @@ class ArgData(Struct, omit_defaults=True, forbid_unknown_fields=True):
     value: Any
     option: Union[list, UnsetType] = UNSET
     # {group: [option1, option2, ...]} in secondary-select
-    # {item: [secondary option, ...]} in filter-order-item and
-    # filter-order-pair, an item of the value then carries its secondary option
+    # {item: [secondary option, ...]} in filter-order-select and
+    # filter-order-group, an item of the value then carries its secondary option
     # as "item-option"
     option_dict: Union[Dict[str, list], UnsetType] = UNSET
-    # Items of a filter-order-pair value that carry no "item-option" pair, e.g.
+    # Items of a filter-order-group value that carry no "item-option" pair, e.g.
     # the "shortest" of a commission filter
     option_command: Union[List[str], UnsetType] = UNSET
     # Candidate tables of a dt="filter-regex", one entry per level, normalized
@@ -541,16 +541,16 @@ class ArgData(Struct, omit_defaults=True, forbid_unknown_fields=True):
 
         A two level filter-order is a flat group of composite items, so the
         generated literal rejects a secondary option that does not belong to its
-        primary item. The "option_command" of a filter-order-pair are entries of their
+        primary item. The "option_command" of a filter-order-group are entries of their
         own, they are part of the literal too.
 
         Returns:
             list[list]: Literal items of each group, e.g. [['a', 'b'], ['c']]
         """
         if self.option_dict:
-            if self.dt in ('filter-order-item', 'filter-order-pair'):
+            if self.dt in ('filter-order-select', 'filter-order-group'):
                 items = expand_filter_order_items(self.option, self.option_dict)
-                if self.dt == 'filter-order-pair' and self.option_command:
+                if self.dt == 'filter-order-group' and self.option_command:
                     items.extend(self.option_command)
                 return [items]
             return [options for options in self.option_dict.values()]

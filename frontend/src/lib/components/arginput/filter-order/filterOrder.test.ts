@@ -303,7 +303,7 @@ describe("TestValidItems", () => {
         PlateT4: ["gun", "general"],
         BookT3: ["red"],
       },
-      "filter-order-item",
+      "filter-order-select",
       null,
     );
 
@@ -313,21 +313,21 @@ describe("TestValidItems", () => {
     expect(valid.has("Chip-gun")).toBe(false);
   });
 
-  it("expands the pairs of a filter-order-pair the same way", () => {
-    const valid = validItems(["BookT3"], { BookT3: ["red", "blue"] }, "filter-order-pair", null);
+  it("expands the pairs of a filter-order-group the same way", () => {
+    const valid = validItems(["BookT3"], { BookT3: ["red", "blue"] }, "filter-order-group", null);
 
     expect([...valid]).toEqual(["BookT3-red", "BookT3-blue"]);
   });
 
-  it("includes the optionCommand of a filter-order-pair", () => {
+  it("includes the optionCommand of a filter-order-group", () => {
     // A command is stored as itself, so a value holding it is not invalid
-    const valid = validItems(["Major"], null, "filter-order-pair", ["shortest"]);
+    const valid = validItems(["Major"], null, "filter-order-group", ["shortest"]);
 
     expect([...valid]).toEqual(["Major", "shortest"]);
   });
 
   it("leaves an undeclared command out", () => {
-    const valid = validItems(["Major"], null, "filter-order-pair", []);
+    const valid = validItems(["Major"], null, "filter-order-group", []);
 
     expect(valid.has("shortest")).toBe(false);
   });
@@ -339,7 +339,7 @@ describe("TestValidItems", () => {
   });
 
   it("requires the secondary option of a primary that declares one", () => {
-    const valid = validItems(["PlateT4"], { PlateT4: ["gun"] }, "filter-order-item", null);
+    const valid = validItems(["PlateT4"], { PlateT4: ["gun"] }, "filter-order-select", null);
 
     expect(valid.has("PlateT4")).toBe(false);
   });

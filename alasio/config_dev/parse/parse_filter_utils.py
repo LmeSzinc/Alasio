@@ -21,7 +21,7 @@ from alasio.config_dev.parse.parse_arg_utils import _literal_key, validate_liter
 
 # Define which "dt" is an ordered list of items, see validate_filter_order()
 TYPE_ARG_FILTER_ORDER = frozenset((
-    'filter-order', 'filter-order-item', 'filter-order-pair',
+    'filter-order', 'filter-order-select', 'filter-order-group',
 ))
 
 # Define which "dt" decodes its items with a "pattern", see validate_filter_regex()
@@ -71,7 +71,7 @@ def _validate_filter_order_item_chars(item, where, check_separator=True):
 def expand_filter_order_items(option, option_dict=None):
     """
     Expand "option" and "option_dict" into the legal items of a two level
-    dt="filter-order-item" or dt="filter-order-pair"
+    dt="filter-order-select" or dt="filter-order-group"
 
     An item without a secondary option stays itself, an item with one becomes
     every "{item}-{option}" combination. The expanded items are the literal of
@@ -334,14 +334,14 @@ def validate_filter_order(option: list, value: Any) -> None:
             raise DefinitionError(f'Default value has duplicate value "{item}"')
 
 
-def validate_filter_order_item(option: list, value: Any, option_dict: Any) -> None:
+def validate_filter_order_select(option: list, value: Any, option_dict: Any) -> None:
     """
-    Validate dt="filter-order-item", a two level filter-order
+    Validate dt="filter-order-select", a two level filter-order
 
     The primary item is the identity: it is used once, carrying one of its own
     secondary options as "{item}-{option}", or without one when it declares
     none. Two rows can not hold the same primary item, see
-    validate_filter_order_pair() for the datatype that allows it.
+    validate_filter_order_group() for the datatype that allows it.
 
     Args:
         option (list): Primary items of the arg
@@ -354,12 +354,12 @@ def validate_filter_order_item(option: list, value: Any, option_dict: Any) -> No
     _validate_filter_order_option(option, secondary=True)
     _validate_filter_order_option_dict(option, option_dict)
     _validate_filter_order_levels(
-        value, option, option_dict, dt='filter-order-item', unique='item')
+        value, option, option_dict, dt='filter-order-select', unique='item')
 
 
-def validate_filter_order_pair(option: list, value: Any, option_dict: Any, option_command: Any = None) -> None:
+def validate_filter_order_group(option: list, value: Any, option_dict: Any, option_command: Any = None) -> None:
     """
-    Validate dt="filter-order-pair", a two level filter-order
+    Validate dt="filter-order-group", a two level filter-order
 
     The whole "{item}-{option}" is the identity: several options of one primary
     item may coexist ("UrgentCube-1:30" and "UrgentCube-3" of the same shop
@@ -379,7 +379,7 @@ def validate_filter_order_pair(option: list, value: Any, option_dict: Any, optio
     _validate_filter_order_option_dict(option, option_dict)
     option_command = _validate_filter_order_option_command(option_command, option)
     _validate_filter_order_levels(
-        value, option, option_dict, dt='filter-order-pair', unique='pair', option_command=option_command)
+        value, option, option_dict, dt='filter-order-group', unique='pair', option_command=option_command)
 
 
 # A javascript named group "(?<name>" is "(?P<name>" in python. A lookbehind

@@ -122,7 +122,7 @@ option_dict:
 """)
         assert e.value.msg == (
             'datatype "filter-order" must not have "option_dict" defined, '
-            'use "filter-order-item" or "filter-order-pair"')
+            'use "filter-order-select" or "filter-order-group"')
 
     def test_option_command_is_rejected(self):
         with pytest.raises(DefinitionError) as e:
@@ -133,7 +133,7 @@ option: [Fleet-1]
 option_command: [shortest]
 """)
         assert e.value.msg == (
-            'datatype "filter-order" must not have "option_command" defined, use "filter-order-pair"')
+            'datatype "filter-order" must not have "option_command" defined, use "filter-order-group"')
 
     def test_level_separator_is_legal_without_secondary_options(self):
         """An arg without secondary options never splits an item, its names may
@@ -155,16 +155,16 @@ option: [Fleet-1]
         assert arg.layout == 'vert'
 
 
-class TestFilterOrderItem:
+class TestFilterOrderSelect:
     """
-    dt="filter-order-item" with "option_dict": every item of the value carries
+    dt="filter-order-select" with "option_dict": every item of the value carries
     one of its own secondary options as "item-option", a primary item is used
     once.
     """
 
     def test_composite_items(self):
         arg = parse_arg("""\
-dt: filter-order-item
+dt: filter-order-select
 value: PlateT4-gun > BookT3-red > Chip
 option: [PlateT4, BookT3, Chip, PR]
 option_dict:
@@ -179,7 +179,7 @@ option_dict:
         """The literal holds the pairs, a secondary option of another item is
         not a legal item of the value."""
         arg = parse_arg("""\
-dt: filter-order-item
+dt: filter-order-select
 value: PlateT4-gun
 option: [PlateT4, BookT3, Chip]
 option_dict:
@@ -194,7 +194,7 @@ option_dict:
 
     def test_literal_ref(self):
         arg = parse_arg("""\
-dt: filter-order-item
+dt: filter-order-select
 value: PlateT4-gun
 option: [PlateT4]
 option_dict:
@@ -204,7 +204,7 @@ option_dict:
 
     def test_list_value(self):
         arg = parse_arg("""\
-dt: filter-order-item
+dt: filter-order-select
 value: [PlateT4-general, Chip]
 option: [PlateT4, Chip]
 option_dict:
@@ -214,7 +214,7 @@ option_dict:
 
     def test_empty_value(self):
         arg = parse_arg("""\
-dt: filter-order-item
+dt: filter-order-select
 value: []
 option: [PlateT4]
 option_dict:
@@ -225,7 +225,7 @@ option_dict:
     def test_primary_without_secondary(self):
         """An item without an entry in "option_dict" is stored as itself."""
         arg = parse_arg("""\
-dt: filter-order-item
+dt: filter-order-select
 value: Chip
 option: [PlateT4, Chip]
 option_dict:
@@ -236,7 +236,7 @@ option_dict:
     def test_primary_must_specify_secondary(self):
         with pytest.raises(DefinitionError) as e:
             parse_arg("""\
-dt: filter-order-item
+dt: filter-order-select
 value: PlateT4
 option: [PlateT4]
 option_dict:
@@ -247,7 +247,7 @@ option_dict:
     def test_secondary_must_belong_to_the_primary(self):
         with pytest.raises(DefinitionError) as e:
             parse_arg("""\
-dt: filter-order-item
+dt: filter-order-select
 value: PlateT4-red
 option: [PlateT4, BookT3]
 option_dict:
@@ -259,7 +259,7 @@ option_dict:
     def test_primary_without_secondary_must_not_carry_one(self):
         with pytest.raises(DefinitionError) as e:
             parse_arg("""\
-dt: filter-order-item
+dt: filter-order-select
 value: Chip-gun
 option: [Chip]
 option_dict:
@@ -271,7 +271,7 @@ option_dict:
     def test_primary_without_secondary_must_not_carry_one_with_valid_dict(self):
         with pytest.raises(DefinitionError) as e:
             parse_arg("""\
-dt: filter-order-item
+dt: filter-order-select
 value: Chip-gun
 option: [PlateT4, Chip]
 option_dict:
@@ -282,7 +282,7 @@ option_dict:
     def test_primary_must_be_in_option(self):
         with pytest.raises(DefinitionError) as e:
             parse_arg("""\
-dt: filter-order-item
+dt: filter-order-select
 value: PlateT5-gun
 option: [PlateT4]
 option_dict:
@@ -294,7 +294,7 @@ option_dict:
         """A primary item is used once, the editor shows one row per primary."""
         with pytest.raises(DefinitionError) as e:
             parse_arg("""\
-dt: filter-order-item
+dt: filter-order-select
 value: PlateT4-gun > PlateT4-general
 option: [PlateT4]
 option_dict:
@@ -305,7 +305,7 @@ option_dict:
     def test_empty_item(self):
         with pytest.raises(DefinitionError) as e:
             parse_arg("""\
-dt: filter-order-item
+dt: filter-order-select
 value: PlateT4-gun > > Chip
 option: [PlateT4, Chip]
 option_dict:
@@ -316,7 +316,7 @@ option_dict:
     def test_empty_secondary(self):
         with pytest.raises(DefinitionError) as e:
             parse_arg("""\
-dt: filter-order-item
+dt: filter-order-select
 value: 'PlateT4-'
 option: [PlateT4]
 option_dict:
@@ -327,7 +327,7 @@ option_dict:
     def test_value_item_must_be_str(self):
         with pytest.raises(DefinitionError) as e:
             parse_arg("""\
-dt: filter-order-item
+dt: filter-order-select
 value: [1]
 option: [PlateT4]
 option_dict:
@@ -338,7 +338,7 @@ option_dict:
     def test_option_items_must_be_str(self):
         with pytest.raises(DefinitionError) as e:
             parse_arg("""\
-dt: filter-order-item
+dt: filter-order-select
 value: ['1-gun']
 option: [1]
 option_dict:
@@ -349,7 +349,7 @@ option_dict:
     def test_option_dict_key_not_in_option(self):
         with pytest.raises(DefinitionError) as e:
             parse_arg("""\
-dt: filter-order-item
+dt: filter-order-select
 value: PlateT4-gun
 option: [PlateT4]
 option_dict:
@@ -363,7 +363,7 @@ option_dict:
     def test_option_dict_must_be_a_dict(self, option_dict, message):
         with pytest.raises(DefinitionError) as e:
             parse_arg(f"""\
-dt: filter-order-item
+dt: filter-order-select
 value: []
 option: [PlateT4]
 option_dict: {option_dict}
@@ -373,7 +373,7 @@ option_dict: {option_dict}
     def test_option_dict_value_must_be_a_list(self):
         with pytest.raises(DefinitionError) as e:
             parse_arg("""\
-dt: filter-order-item
+dt: filter-order-select
 value: []
 option: [PlateT4]
 option_dict:
@@ -384,7 +384,7 @@ option_dict:
     def test_option_dict_value_must_not_be_empty(self):
         with pytest.raises(DefinitionError) as e:
             parse_arg("""\
-dt: filter-order-item
+dt: filter-order-select
 value: []
 option: [PlateT4]
 option_dict:
@@ -395,7 +395,7 @@ option_dict:
     def test_option_dict_item_must_be_str(self):
         with pytest.raises(DefinitionError) as e:
             parse_arg("""\
-dt: filter-order-item
+dt: filter-order-select
 value: []
 option: [PlateT4]
 option_dict:
@@ -406,7 +406,7 @@ option_dict:
     def test_option_dict_duplicate_item(self):
         with pytest.raises(DefinitionError) as e:
             parse_arg("""\
-dt: filter-order-item
+dt: filter-order-select
 value: []
 option: [PlateT4]
 option_dict:
@@ -418,7 +418,7 @@ option_dict:
         """A primary item can not hold the item-option separator."""
         with pytest.raises(DefinitionError) as e:
             parse_arg("""\
-dt: filter-order-item
+dt: filter-order-select
 value: []
 option: ['Plate-T4']
 option_dict:
@@ -429,7 +429,7 @@ option_dict:
     def test_separator_in_secondary(self):
         """A secondary option may hold the separator, the split takes the first one."""
         arg = parse_arg("""\
-dt: filter-order-item
+dt: filter-order-select
 value: PlateT4-gun-x
 option: [PlateT4]
 option_dict:
@@ -452,7 +452,7 @@ option: ['Plate>T4']
     def test_list_separator_in_secondary(self):
         with pytest.raises(DefinitionError) as e:
             parse_arg("""\
-dt: filter-order-item
+dt: filter-order-select
 value: []
 option: [PlateT4]
 option_dict:
@@ -476,7 +476,7 @@ option: ['PlateT4>x']
         """A value item holding a list separator is not a legal item either."""
         with pytest.raises(DefinitionError) as e:
             parse_arg("""\
-dt: filter-order-item
+dt: filter-order-select
 value: ['PlateT4-gun>x']
 option: [PlateT4]
 option_dict:
@@ -487,13 +487,13 @@ option_dict:
     def test_value_must_be_list(self):
         with pytest.raises(DefinitionError) as e:
             parse_arg("""\
-dt: filter-order-item
+dt: filter-order-select
 value: 1
 option: [PlateT4]
 option_dict:
   PlateT4: [gun]
 """)
-        assert 'Value of "filter-order-item" datatype must be a list' in str(e.value)
+        assert 'Value of "filter-order-select" datatype must be a list' in str(e.value)
 
 
 class TestFilterOrderValidate:
@@ -609,16 +609,16 @@ option: [Fleet-1]
         """The two level datatypes are explicit about their second level."""
         with pytest.raises(DefinitionError) as e:
             parse_arg("""\
-dt: filter-order-item
+dt: filter-order-select
 value: []
 option: [PlateT4]
 """)
-        assert e.value.msg == 'datatype "filter-order-item" must have "option_dict" defined'
+        assert e.value.msg == 'datatype "filter-order-select" must have "option_dict" defined'
 
     def test_option_command_is_rejected(self):
         with pytest.raises(DefinitionError) as e:
             parse_arg("""\
-dt: filter-order-item
+dt: filter-order-select
 value: []
 option: [PlateT4]
 option_dict:
@@ -626,19 +626,19 @@ option_dict:
 option_command: [shortest]
 """)
         assert e.value.msg == (
-            'datatype "filter-order-item" must not have "option_command" defined, '
-            'use "filter-order-pair"')
+            'datatype "filter-order-select" must not have "option_command" defined, '
+            'use "filter-order-group"')
 
 
-class TestFilterOrderPair:
+class TestFilterOrderGroup:
     """
-    dt="filter-order-pair": the whole "item-option" is the identity, so several
+    dt="filter-order-group": the whole "item-option" is the identity, so several
     options of one item may coexist.
     """
 
     def test_pairs_of_one_item_coexist(self):
         arg = parse_arg("""\
-dt: filter-order-pair
+dt: filter-order-group
 value: UrgentCube-1:30 > UrgentCube-3 > ExtraCube-0:30
 option: [UrgentCube, ExtraCube, Major]
 option_dict:
@@ -650,7 +650,7 @@ option_dict:
 
     def test_literal_is_the_expanded_items(self):
         arg = parse_arg("""\
-dt: filter-order-pair
+dt: filter-order-group
 value: UrgentCube-1:30
 option: [UrgentCube, Major]
 option_dict:
@@ -663,7 +663,7 @@ option_dict:
     def test_duplicate_pair(self):
         with pytest.raises(DefinitionError) as e:
             parse_arg("""\
-dt: filter-order-pair
+dt: filter-order-group
 value: UrgentCube-1:30 > UrgentCube-1:30
 option: [UrgentCube]
 option_dict:
@@ -675,7 +675,7 @@ option_dict:
         """An item that declares options is written with one of them."""
         with pytest.raises(DefinitionError) as e:
             parse_arg("""\
-dt: filter-order-pair
+dt: filter-order-group
 value: UrgentCube > Major
 option: [UrgentCube, Major]
 option_dict:
@@ -685,7 +685,7 @@ option_dict:
 
     def test_bare_primary_without_options(self):
         arg = parse_arg("""\
-dt: filter-order-pair
+dt: filter-order-group
 value: Major > DailyChip
 option: [Major, DailyChip, UrgentCube]
 option_dict:
@@ -695,7 +695,7 @@ option_dict:
 
     def test_option_command(self):
         arg = parse_arg("""\
-dt: filter-order-pair
+dt: filter-order-group
 value: UrgentCube-1:30 > shortest
 option: [UrgentCube]
 option_dict:
@@ -707,7 +707,7 @@ option_command: [shortest]
 
     def test_empty_option_command_is_dropped(self):
         arg = parse_arg("""\
-dt: filter-order-pair
+dt: filter-order-group
 value: []
 option: [UrgentCube]
 option_dict:
@@ -720,7 +720,7 @@ option_command: []
         """An entry that is neither a pair nor a declared command is rejected."""
         with pytest.raises(DefinitionError) as e:
             parse_arg("""\
-dt: filter-order-pair
+dt: filter-order-group
 value: shortest
 option: [UrgentCube]
 option_dict:
@@ -732,7 +732,7 @@ option_command: [reset]
     def test_duplicate_command(self):
         with pytest.raises(DefinitionError) as e:
             parse_arg("""\
-dt: filter-order-pair
+dt: filter-order-group
 value: shortest > shortest
 option: [UrgentCube]
 option_dict:
@@ -748,7 +748,7 @@ option_command: [shortest]
     ], ids=['not-list', 'not-str', 'empty'])
     def test_option_command_shape(self, option_command, message):
         yaml = f"""\
-dt: filter-order-pair
+dt: filter-order-group
 value: []
 option: [UrgentCube]
 option_dict:
@@ -765,7 +765,7 @@ option_command: {option_command}
     def test_command_can_not_be_an_option(self):
         with pytest.raises(DefinitionError) as e:
             parse_arg("""\
-dt: filter-order-pair
+dt: filter-order-group
 value: []
 option: [Major, UrgentCube]
 option_dict:
@@ -777,7 +777,7 @@ option_command: [Major]
     def test_command_can_not_hold_a_separator(self):
         with pytest.raises(DefinitionError) as e:
             parse_arg("""\
-dt: filter-order-pair
+dt: filter-order-group
 value: []
 option: [UrgentCube]
 option_dict:
@@ -789,17 +789,17 @@ option_command: ['some-token']
     def test_option_dict_required(self):
         with pytest.raises(DefinitionError) as e:
             parse_arg("""\
-dt: filter-order-pair
+dt: filter-order-group
 value: []
 option: [UrgentCube]
 """)
-        assert e.value.msg == 'datatype "filter-order-pair" must have "option_dict" defined'
+        assert e.value.msg == 'datatype "filter-order-group" must have "option_dict" defined'
 
     def test_custom_separator_is_not_a_level_separator(self):
         """The level is "item-option", a value in the secondary option may hold
         the level separator only after the first one."""
         arg = parse_arg("""\
-dt: filter-order-pair
+dt: filter-order-group
 value: BookT3-1:30
 option: [BookT3]
 option_dict:

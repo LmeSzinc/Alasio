@@ -2,10 +2,10 @@
 # and the default values follow that config, the datatype is the new one:
 #
 # - filter-order:      a plain order, every entry is bought once
-# - filter-order-item: an order of shelves, the shelf is bought once and the
-#                      entry carries the type the selection dialog offers
-# - filter-order-pair: an order of (item, type) pairs, several types of one item
-#                      may be bought
+# - filter-order-select: an order of shelves, the shelf is bought once and the
+#                        entry carries the type the selection dialog offers
+# - filter-order-group: an order of (item, type) pairs, several types of one item
+#                       may be bought
 #
 # Alas2026 keeps the order in "Filter" (an unconstrained filter) and the type of
 # every shelf in a separate arg (BoxT4, PlateT4, PR1..3, ...). The one and two
@@ -38,7 +38,7 @@ GuildShop:
     # over one arg each, so the tiers are merged into one shelf here: the type
     # list is the union of them and the default is the one of the top tier.
     BuyOrder:
-      dt: filter-order-item
+      dt: filter-order-select
       value: >-
         PlateT4-gun > BookT3-red > PR-neptune > CatT3 > Chip > BookT2-red
         > Retrofit-cl > FoodT6 > FoodT5 > CatT2 > BoxT4-ironblood
@@ -61,7 +61,7 @@ MedalShop:
     # one group in the editor, so its colors are the options of "BookT3" /
     # "BookT2" instead of three separate items.
     BuyOrder:
-      dt: filter-order-pair
+      dt: filter-order-group
       value: >-
         DR > PR > BookT3-red > BookT3-yellow > BookT3-blue > BookT2-red
         > BookT2-yellow > BookT2-blue > RetrofitT3-cl > FoodT6 > FoodT5 > PlateT3-general

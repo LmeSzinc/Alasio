@@ -1,10 +1,10 @@
 # The daily rewards of the game, ported from the Alas2026 reward nav. The
 # allowed values follow that config, the datatype is the new one:
 #
-# - Commission / Tactical: an order of (item, option) pairs (dt=filter-order-pair),
+# - Commission / Tactical: an order of (item, option) pairs (dt=filter-order-group),
 #   several options of one item may coexist ("UrgentCube-1:30" and "UrgentCube-3").
 #   The Alas2026 config keeps this order in an unconstrained filter, so nothing
-#   tells the user which pairs exist; the pair datatype does.
+#   tells the user which pairs exist; the group datatype does.
 # - Research: a multi level filter (dt=filter-regex) decoded by "pattern", the
 #   Alas2026 config keeps it in an unconstrained filter as well.
 #
@@ -17,7 +17,7 @@ Commission:
       value: cube
       option: [ cube, cube_24h, chip, chip_24h, oil, custom ]
     CustomFilter:
-      dt: filter-order-pair
+      dt: filter-order-group
       value: >-
         DailyEvent > Gem-4 > Gem-2 > Gem-8
         > ExtraCube-0:30 > UrgentCube-1:30 > UrgentCube-1:45 > UrgentCube-3
@@ -56,7 +56,7 @@ Tactical:
     # A tier group holds its four kinds, the order of the value is the
     # priority of the training.
     TacticalFilter:
-      dt: filter-order-pair
+      dt: filter-order-group
       value: >-
         BookT4-same > BookT3-same > BookT2-same > BookT1-same
         > BookT2-blue > BookT2-yellow > BookT2-red

@@ -91,9 +91,9 @@
   // The dt alone tells the editor what an item is, the shape of the option
   // fields is not a hint any more
   const dt = $derived(data.dt);
-  const twoLevel = $derived(dt === "filter-order-item" || dt === "filter-order-pair");
-  const hasSecondary = $derived(dt === "filter-order-item");
-  const grouped = $derived(dt === "filter-order-pair");
+  const twoLevel = $derived(dt === "filter-order-select" || dt === "filter-order-group");
+  const hasSecondary = $derived(dt === "filter-order-select");
+  const grouped = $derived(dt === "filter-order-group");
   const optionCommand = $derived(Array.isArray(data.option_command) ? data.option_command.map(String) : []);
   const valid = $derived(validItems(options, optionDict, dt, optionCommand));
 
@@ -111,7 +111,7 @@
   const unused = $derived(options.filter((item) => !usedPrimaries.has(String(item))));
 
   /**
-   * One block of the unused column of a filter-order-pair: a bare item, or a
+   * One block of the unused column of a filter-order-group: a bare item, or a
    * group of the pairs of one primary item. The group header carries how many
    * of its pairs are already selected, and stays when all of them are (the
    * count reads "3/3") so the column never loses an item it once showed.
@@ -129,7 +129,7 @@
       };
 
   /**
-   * The unused column of a filter-order-pair, in the option order: an item
+   * The unused column of a filter-order-group, in the option order: an item
    * without secondary options is a bare row, an item with them is a group.
    * The commands are the last group, they are entries of their own.
    *
@@ -247,8 +247,8 @@
   let selectedViewport = $state<HTMLElement | null>(null);
 
   function labelOf(item: FilterOrderItemValue): string {
-    // A row of a filter-order-item shows its primary item, the secondary option
-    // has its own selector. A row of a filter-order-pair shows the whole entry.
+    // A row of a filter-order-select shows its primary item, the secondary option
+    // has its own selector. A row of a filter-order-group shows the whole entry.
     if (grouped) return fullLabelOf(item);
     return arg.getLabel(hasSecondary ? primaryOf(String(item)) : item);
   }
@@ -271,7 +271,7 @@
   }
 
   /**
-   * The value a row of the unused column adds: a filter-order-item completes its
+   * The value a row of the unused column adds: a filter-order-select completes its
    * primary item with the first secondary option, the other datatypes add the
    * row as it is.
    */
@@ -300,7 +300,7 @@
    * A drop addresses rows by index, never by value: a stored value may repeat
    * an item, and dragging one of two equal rows has to move only that row.
    *
-   * A row of the unused column of a filter-order-item carries its primary item
+   * A row of the unused column of a filter-order-select carries its primary item
    * only, so it is completed with its first secondary option before the drop,
    * the same as adding it with the plus button.
    */
