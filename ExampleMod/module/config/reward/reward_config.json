@@ -33,7 +33,7 @@
         "task": "Commission",
         "group": "Commission",
         "arg": "CustomFilter",
-        "dt": "filter-order-group",
+        "dt": "filter-order-pair",
         "value": ["DailyEvent", "Gem-4", "Gem-2", "Gem-8", "ExtraCube-0:30", "UrgentCube-1:30", "UrgentCube-1:45", "UrgentCube-3", "ExtraDrill-5:20", "ExtraDrill-2", "ExtraDrill-3:20", "UrgentCube-2:15", "UrgentCube-4", "ExtraDrill-1", "UrgentCube-6", "ExtraCube-1:30", "ExtraDrill-2:40", "ExtraDrill-0:20", "Major", "DailyChip", "DailyResource", "ExtraPart-0:30", "ExtraOil-1", "UrgentBox-6", "ExtraCube-3", "ExtraPart-1", "UrgentBox-3", "ExtraCube-4", "ExtraPart-1:30", "ExtraOil-4", "UrgentBox-1", "ExtraCube-5", "ExtraCube-8", "ExtraOil-8", "UrgentDrill-4", "UrgentDrill-2:40", "UrgentDrill-2", "UrgentDrill-1", "UrgentDrill-1:30", "UrgentDrill-1:10", "Extra-0:20", "Extra-0:30", "Extra-1:00", "Extra-1:30", "Extra-2:00", "shortest"],
         "option": ["DailyEvent", "Gem", "ExtraCube", "UrgentCube", "ExtraDrill", "Major", "DailyChip", "DailyResource", "ExtraPart", "ExtraOil", "UrgentBox", "Extra", "UrgentDrill"],
         "option_dict": {
@@ -88,13 +88,13 @@
         "group": "Tactical",
         "arg": "TacticalFilter",
         "dt": "filter-order-group",
-        "value": ["BookT4-same", "BookT3-same", "BookT2-same", "BookT1-same", "BookT2-blue", "BookT2-yellow", "BookT2-red", "BookT3-blue", "BookT3-yellow", "BookT3-red", "BookT4-blue", "BookT4-yellow", "BookT4-red", "BookT1-blue", "BookT1-yellow", "BookT1-red", "first"],
+        "value": ["SameT4", "SameT3", "SameT2", "SameT1", "BlueT2", "YellowT2", "RedT2", "BlueT3", "YellowT3", "RedT3", "BlueT4", "YellowT4", "RedT4", "BlueT1", "YellowT1", "RedT1", "first"],
         "option": ["BookT4", "BookT3", "BookT2", "BookT1"],
         "option_dict": {
-          "BookT4": ["same", "red", "blue", "yellow"],
-          "BookT3": ["same", "red", "blue", "yellow"],
-          "BookT2": ["same", "red", "blue", "yellow"],
-          "BookT1": ["same", "red", "blue", "yellow"]
+          "BookT4": ["SameT4", "RedT4", "BlueT4", "YellowT4"],
+          "BookT3": ["SameT3", "RedT3", "BlueT3", "YellowT3"],
+          "BookT2": ["SameT2", "RedT2", "BlueT2", "YellowT2"],
+          "BookT1": ["SameT1", "RedT1", "BlueT1", "YellowT1"]
         },
         "option_command": [
           "first"

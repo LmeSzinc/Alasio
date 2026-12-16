@@ -35,18 +35,16 @@ class Commission(a.GroupBase):
 
 
 LITERAL_Tactical_TacticalFilter = t.Literal[
-    'BookT4-same', 'BookT4-red', 'BookT4-blue', 'BookT4-yellow', 'BookT3-same', 'BookT3-red', 'BookT3-blue',
-    'BookT3-yellow', 'BookT2-same', 'BookT2-red', 'BookT2-blue', 'BookT2-yellow', 'BookT1-same', 'BookT1-red',
-    'BookT1-blue', 'BookT1-yellow', 'first',
+    'SameT4', 'RedT4', 'BlueT4', 'YellowT4', 'SameT3', 'RedT3', 'BlueT3', 'YellowT3', 'SameT2', 'RedT2', 'BlueT2',
+    'YellowT2', 'SameT1', 'RedT1', 'BlueT1', 'YellowT1', 'first',
 ]
 LITERAL_Tactical_RapidTrainingSlot = t.Literal['do_not_use', 'slot_1', 'slot_2', 'slot_3', 'slot_4']
 
 
 class Tactical(a.GroupBase):
     TacticalFilter: t.Tuple[LITERAL_Tactical_TacticalFilter, ...] = (
-        'BookT4-same', 'BookT3-same', 'BookT2-same', 'BookT1-same', 'BookT2-blue', 'BookT2-yellow', 'BookT2-red',
-        'BookT3-blue', 'BookT3-yellow', 'BookT3-red', 'BookT4-blue', 'BookT4-yellow', 'BookT4-red', 'BookT1-blue',
-        'BookT1-yellow', 'BookT1-red', 'first',
+        'SameT4', 'SameT3', 'SameT2', 'SameT1', 'BlueT2', 'YellowT2', 'RedT2', 'BlueT3', 'YellowT3', 'RedT3', 'BlueT4',
+        'YellowT4', 'RedT4', 'BlueT1', 'YellowT1', 'RedT1', 'first',
     )
     RapidTrainingSlot: LITERAL_Tactical_RapidTrainingSlot = 'do_not_use'
 

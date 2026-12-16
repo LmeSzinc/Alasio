@@ -2,7 +2,7 @@
 Validators of the dt="filter-order" and dt="filter-regex" families
 
 Kept apart from parse_arg_utils.py, which holds the literal items, the "option"
-list and the range constraints of an arg: the three ordered filter datatypes and
+list and the range constraints of an arg: the four ordered filter datatypes and
 the pattern decoded one share the separators, the item characters and the level
 tables below, and nothing of that is used by the other datatypes.
 """
@@ -21,7 +21,7 @@ from alasio.config_dev.parse.parse_arg_utils import _literal_key, validate_liter
 
 # Define which "dt" is an ordered list of items, see validate_filter_order()
 TYPE_ARG_FILTER_ORDER = frozenset((
-    'filter-order', 'filter-order-select', 'filter-order-group',
+    'filter-order', 'filter-order-select', 'filter-order-pair', 'filter-order-group',
 ))
 
 # Define which "dt" decodes its items with a "pattern", see validate_filter_regex()
@@ -71,7 +71,7 @@ def _validate_filter_order_item_chars(item, where, check_separator=True):
 def expand_filter_order_items(option, option_dict=None):
     """
     Expand "option" and "option_dict" into the legal items of a two level
-    dt="filter-order-select" or dt="filter-order-group"
+    dt="filter-order-select" or dt="filter-order-pair"
 
     An item without a secondary option stays itself, an item with one becomes
     every "{item}-{option}" combination. The expanded items are the literal of
@@ -93,6 +93,35 @@ def expand_filter_order_items(option, option_dict=None):
         options = option_dict.get(item, None)
         if options:
             items.extend(f'{item}{FILTER_ORDER_SEPARATOR}{o}' for o in options)
+        else:
+            items.append(item)
+    return items
+
+
+def expand_filter_order_group_items(option, option_dict=None):
+    """
+    Expand "option" and "option_dict" into the legal values of dt="filter-order-group"
+
+    The value of a dt="filter-order-group" holds the option itself, without
+    its group, so a primary item that declares options does not appear as a
+    legal value, every one of its options does. A primary item without an entry
+    in "option_dict" stays itself.
+
+    Args:
+        option (list): Primary items (groups) of the arg
+        option_dict (dict): Options of each primary item, None or an empty dict
+            means no item has options
+
+    Returns:
+        list[str]: Legal options, in "option" order, the options of an item
+            following it
+    """
+    option_dict = option_dict or {}
+    items = []
+    for item in option:
+        options = option_dict.get(item, None)
+        if options:
+            items.extend(options)
         else:
             items.append(item)
     return items
@@ -341,7 +370,7 @@ def validate_filter_order_select(option: list, value: Any, option_dict: Any) -> 
     The primary item is the identity: it is used once, carrying one of its own
     secondary options as "{item}-{option}", or without one when it declares
     none. Two rows can not hold the same primary item, see
-    validate_filter_order_group() for the datatype that allows it.
+    validate_filter_order_pair() for the datatype that allows it.
 
     Args:
         option (list): Primary items of the arg
@@ -357,9 +386,80 @@ def validate_filter_order_select(option: list, value: Any, option_dict: Any) -> 
         value, option, option_dict, dt='filter-order-select', unique='item')
 
 
-def validate_filter_order_group(option: list, value: Any, option_dict: Any, option_command: Any = None) -> None:
+def _validate_filter_order_group_unique(option, option_dict):
     """
-    Validate dt="filter-order-group", a two level filter-order
+    Validate that the options of a dt="filter-order-group" are unique across groups
+
+    The value holds the option itself, so an option has to map back to exactly
+    one group (or to one plain primary item). A duplicate option is ambiguous:
+    the editor could not tell which group a stored option belongs to.
+
+    Args:
+        option (list): Primary items of the arg, already validated
+        option_dict (dict): Options of each primary item, already validated
+
+    Raises:
+        DefinitionError:
+    """
+    seen = {}
+    for primary in option:
+        options = option_dict.get(primary, None)
+        if options:
+            for item in options:
+                if item in seen:
+                    raise DefinitionError(
+                        f'Option "{item}" of "{primary}" is duplicated with {seen[item]}, '
+                        'options of "filter-order-group" must be unique across groups')
+                seen[item] = f'group "{primary}"'
+        else:
+            if primary in seen:
+                raise DefinitionError(
+                    f'Option "{primary}" is duplicated with {seen[primary]}, '
+                    'options of "filter-order-group" must be unique across groups')
+            seen[primary] = '"option"'
+
+
+def _validate_filter_order_group_levels(value, option, option_dict, dt, option_command=()):
+    """
+    Validate the default value of dt="filter-order-group"
+
+    Every entry of the value is an option itself, without its group, or one
+    of "option_command". An option appears at most once.
+
+    Args:
+        value (Any): Default value of the arg
+        option (list): Primary items of the arg, already validated
+        option_dict (dict): Options of each primary item, already validated
+        dt (str): Datatype, for the error message
+        option_command (tuple): Entries that carry no option, see
+            _validate_filter_order_option_command()
+
+    Raises:
+        DefinitionError:
+    """
+    value = _normalize_filter_order_value(value, dt)
+    legal_items = set(expand_filter_order_group_items(option, option_dict))
+    command_items = set(option_command)
+    used = Counter()
+    for item in value:
+        if type(item) is not str:
+            raise DefinitionError(
+                f'Value of "{dt}" datatype must be a str if "option_dict" is defined, '
+                f'got "{item}"')
+        if item in command_items:
+            used[item] += 1
+            continue
+        if item not in legal_items:
+            raise DefinitionError(f'Default value "{item}" is not a valid option')
+        used[item] += 1
+    for key, count in used.items():
+        if count > 1:
+            raise DefinitionError(f'Default value has duplicate value "{key}"')
+
+
+def validate_filter_order_pair(option: list, value: Any, option_dict: Any, option_command: Any = None) -> None:
+    """
+    Validate dt="filter-order-pair", a two level filter-order
 
     The whole "{item}-{option}" is the identity: several options of one primary
     item may coexist ("UrgentCube-1:30" and "UrgentCube-3" of the same shop
@@ -379,7 +479,39 @@ def validate_filter_order_group(option: list, value: Any, option_dict: Any, opti
     _validate_filter_order_option_dict(option, option_dict)
     option_command = _validate_filter_order_option_command(option_command, option)
     _validate_filter_order_levels(
-        value, option, option_dict, dt='filter-order-group', unique='pair', option_command=option_command)
+        value, option, option_dict, dt='filter-order-pair', unique='pair', option_command=option_command)
+
+
+def validate_filter_order_group(option: list, value: Any, option_dict: Any, option_command: Any = None) -> None:
+    """
+    Validate dt="filter-order-group", an option order grouped for display
+
+    The value holds the option itself instead of the composite "{item}-{option}":
+    "red" rather than "BookT3-red". Options must be unique across groups, so a
+    stored option maps back to one group; see validate_filter_order_pair() for
+    the composite datatype that allows the same option in several groups.
+    Entries of "option_command" are written as themselves and take part in the
+    uniqueness check.
+
+    Args:
+        option (list): Primary items (groups) of the arg
+        value (Any): Default value of the arg
+        option_dict (Any): Options of each primary item
+        option_command (Any): Entries that carry no option, None for none
+
+    Raises:
+        DefinitionError:
+    """
+    _validate_filter_order_option(option, secondary=False)
+    _validate_filter_order_option_dict(option, option_dict)
+    _validate_filter_order_group_unique(option, option_dict)
+    option_command = _validate_filter_order_option_command(option_command, option)
+    legal_items = set(expand_filter_order_group_items(option, option_dict))
+    for command in option_command:
+        if command in legal_items:
+            raise DefinitionError(f'"option_command" item "{command}" is in "option_dict"')
+    _validate_filter_order_group_levels(
+        value, option, option_dict, dt='filter-order-group', option_command=option_command)
 
 
 # A javascript named group "(?<name>" is "(?P<name>" in python. A lookbehind

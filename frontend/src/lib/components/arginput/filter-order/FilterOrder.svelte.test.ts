@@ -942,6 +942,106 @@ describe("TestFilterOrderPair", () => {
   });
 });
 
+describe("TestFilterOrderGroup", () => {
+  it("shows the option itself on the settings page", async () => {
+    const { target } = await mountArg(makeGroupArg());
+
+    expect(pillText(target)).toEqual(["RedT4", "BlueT4", "Major", "first"]);
+  });
+
+  it("shows the translated option name, one label per option", async () => {
+    const { target } = await mountArg(makeGroupArg({ option_i18n: { RedT4: "T4 attack book", BookT4: "T4 book" } }));
+
+    expect(pillText(target)).toEqual(["T4 attack book", "BlueT4", "Major", "first"]);
+  });
+
+  it("edits no secondary option in a selected row", async () => {
+    // The option is the entry itself: changing it means adding another one
+    const { target } = await mountArg(makeGroupArg());
+    await openDialog(target);
+
+    expect(column("selected").querySelectorAll('[data-slot="select-trigger"]')).toHaveLength(0);
+  });
+
+  it("groups the unused options under their group and counts the unused ones", async () => {
+    const { target } = await mountArg(makeGroupArg({ value: ["RedT4", "BlueT3"] }));
+    await openDialog(target);
+
+    expect(groupHeaders()).toEqual(["BookT4 2/3", "BookT3 1/2", `${t.Input.FilterOrderCommands()} 1/1`]);
+    // The selected option is not offered again, the bare item comes before the
+    // optionCommand; a row of a group is the option itself, like the selected row
+    expect(columnLabels("unused")).toEqual(["SameT4", "BlueT4", "SameT3", "Major", "first"]);
+  });
+
+  it("translates an unused option through option_i18n directly", async () => {
+    const { target } = await mountArg(
+      makeGroupArg({ value: [], option_i18n: { SameT4: "Same type T4", BookT4: "T4 book" } }),
+    );
+    await openDialog(target);
+
+    expect(columnLabels("unused")).toEqual(["Same type T4", "RedT4", "BlueT4", "SameT3", "BlueT3", "Major", "first"]);
+  });
+
+  it("keeps the header of a group whose options are all selected", async () => {
+    const { target } = await mountArg(makeGroupArg({ value: ["SameT4", "RedT4", "BlueT4", "BlueT3"] }));
+    await openDialog(target);
+
+    expect(groupHeaders()).toEqual(["BookT4 0/3", "BookT3 1/2", `${t.Input.FilterOrderCommands()} 1/1`]);
+    expect(columnLabels("unused")).toEqual(["SameT3", "Major", "first"]);
+  });
+
+  it("adds an option of a group at the end of the order", async () => {
+    const { target, arg } = await mountArg(makeGroupArg({ value: [] }));
+    await openDialog(target);
+
+    rowButton("unused", t.Input.FilterOrderAdd(), "BlueT4").click();
+    await settle();
+    footerButton(t.Input.Save()).click();
+    await settle();
+
+    expect(arg.value).toEqual(["BlueT4"]);
+  });
+
+  it("adds a command as it is", async () => {
+    const { target, arg } = await mountArg(makeGroupArg({ value: [] }));
+    await openDialog(target);
+
+    rowButton("unused", t.Input.FilterOrderAdd(), "first").click();
+    await settle();
+    footerButton(t.Input.Save()).click();
+    await settle();
+
+    expect(arg.value).toEqual(["first"]);
+  });
+
+  it("keeps an unknown option and blocks saving", async () => {
+    const { target } = await mountArg(makeGroupArg({ value: ["Gone"] }));
+    await openDialog(target);
+
+    expect(columnLabels("selected")).toEqual(["Gone"]);
+    const label = selectedRows()[0].querySelector<HTMLElement>('[data-slot="filter-order-label"]')!;
+    expect(label.className).toContain("text-red");
+    expect(footerButton(t.Input.Save()).disabled).toBe(true);
+  });
+
+  it("accepts the optionCommand of the arg as legal items", async () => {
+    const { target } = await mountArg(makeGroupArg({ value: ["first"] }));
+    await openDialog(target);
+
+    expect(footerButton(t.Input.Save()).disabled).toBe(false);
+  });
+
+  it("marks a stored pair as invalid: the value holds the option itself", async () => {
+    // A value written for filter-order-pair ("UrgentCube-1:30") is not an
+    // option of the group datatype
+    const { target } = await mountArg(makeGroupArg({ value: ["BookT4-RedT4"] }));
+
+    expect(pills(target).querySelector(`[aria-label="${t.Input.FilterOrderInvalid()}"]`)).not.toBeNull();
+    await openDialog(target);
+    expect(footerButton(t.Input.Save()).disabled).toBe(true);
+  });
+});
+
 /** The arg of dt="filter-order-select", as the backend sends it */
 function makeSecondaryArg(overrides: Partial<ArgData> = {}): ArgData {
   return makeArg({
@@ -953,14 +1053,29 @@ function makeSecondaryArg(overrides: Partial<ArgData> = {}): ArgData {
   });
 }
 
-/** The arg of dt="filter-order-group", as the backend sends it */
+/** The arg of dt="filter-order-pair", as the backend sends it */
 function makePairArg(overrides: Partial<ArgData> = {}): ArgData {
   return makeArg({
-    dt: "filter-order-group",
+    dt: "filter-order-pair",
     value: ["UrgentCube-1:30", "UrgentCube-3", "Major", "shortest"],
     option: ["UrgentCube", "ExtraCube", "Major"],
     option_dict: { UrgentCube: ["1:30", "1:45", "3"], ExtraCube: ["0:30", "1:30"] },
     option_command: ["shortest"],
+    ...overrides,
+  });
+}
+
+/** The arg of dt="filter-order-group", as the backend sends it */
+function makeGroupArg(overrides: Partial<ArgData> = {}): ArgData {
+  return makeArg({
+    dt: "filter-order-group",
+    value: ["RedT4", "BlueT4", "Major", "first"],
+    option: ["BookT4", "BookT3", "Major"],
+    option_dict: {
+      BookT4: ["SameT4", "RedT4", "BlueT4"],
+      BookT3: ["SameT3", "BlueT3"],
+    },
+    option_command: ["first"],
     ...overrides,
   });
 }

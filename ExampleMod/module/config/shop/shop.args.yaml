@@ -4,8 +4,8 @@
 # - filter-order:      a plain order, every entry is bought once
 # - filter-order-select: an order of shelves, the shelf is bought once and the
 #                        entry carries the type the selection dialog offers
-# - filter-order-group: an order of (item, type) pairs, several types of one item
-#                       may be bought
+# - filter-order-pair: an order of (item, type) pairs, several types of one item
+#                      may be bought
 #
 # Alas2026 keeps the order in "Filter" (an unconstrained filter) and the type of
 # every shelf in a separate arg (BoxT4, PlateT4, PR1..3, ...). The one and two
@@ -61,7 +61,7 @@ MedalShop:
     # one group in the editor, so its colors are the options of "BookT3" /
     # "BookT2" instead of three separate items.
     BuyOrder:
-      dt: filter-order-group
+      dt: filter-order-pair
       value: >-
         DR > PR > BookT3-red > BookT3-yellow > BookT3-blue > BookT2-red
         > BookT2-yellow > BookT2-blue > RetrofitT3-cl > FoodT6 > FoodT5 > PlateT3-general

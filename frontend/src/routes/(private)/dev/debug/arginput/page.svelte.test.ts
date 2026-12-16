@@ -179,3 +179,28 @@ describe("TestAdvancedDemo", () => {
     expect(advancedToggle(card(target, "Input"))).toBeUndefined();
   });
 });
+
+describe("TestFilterOrderDemo", () => {
+  /** The pills rows of the FilterOrder card, in display order */
+  function pillRows(target: HTMLElement): HTMLElement[] {
+    return [...card(target, "FilterOrder").querySelectorAll<HTMLElement>('[data-slot="filter-order-pills"]')];
+  }
+
+  it("keeps every normal filter-order demo valid and every edge demo showing errors", async () => {
+    const target = await mountPage();
+    const invalid = `[aria-label="${t.Input.FilterOrderInvalid()}"]`;
+    const rows = pillRows(target);
+    // Order, OrderEdge, Item, ItemEdge, Pair, PairEdge, Group, GroupEdge
+    expect(rows).toHaveLength(8);
+    expect(rows.map((row) => row.querySelectorAll(invalid).length > 0)).toEqual([
+      false,
+      true,
+      false,
+      true,
+      false,
+      true,
+      false,
+      true,
+    ]);
+  });
+});

@@ -24,7 +24,12 @@ import {
   encodeRegex,
   formatFilterText,
   formatTokenList,
+  hasSecondary,
+  hasTokens,
   insertRow,
+  isGrouped,
+  isOptionGroup,
+  isTwoLevel,
   moveItem,
   moveRow,
   primaryOf,
@@ -313,21 +318,41 @@ describe("TestValidItems", () => {
     expect(valid.has("Chip-gun")).toBe(false);
   });
 
-  it("expands the pairs of a filter-order-group the same way", () => {
-    const valid = validItems(["BookT3"], { BookT3: ["red", "blue"] }, "filter-order-group", null);
+  it("expands the pairs of a filter-order-pair the same way", () => {
+    const valid = validItems(["BookT3"], { BookT3: ["red", "blue"] }, "filter-order-pair", null);
 
     expect([...valid]).toEqual(["BookT3-red", "BookT3-blue"]);
   });
 
-  it("includes the optionCommand of a filter-order-group", () => {
+  it("lists the options themselves for a filter-order-group", () => {
+    // The value of a filter-order-group stores the option, not "item-option"
+    const valid = validItems(["BookT3"], { BookT3: ["RedT3", "BlueT3"] }, "filter-order-group", null);
+
+    expect([...valid]).toEqual(["RedT3", "BlueT3"]);
+    expect(valid.has("BookT3-RedT3")).toBe(false);
+  });
+
+  it("keeps a primary without options as itself in a filter-order-group", () => {
+    const valid = validItems(["Major", "BookT3"], { BookT3: ["RedT3"] }, "filter-order-group", null);
+
+    expect([...valid]).toEqual(["Major", "RedT3"]);
+  });
+
+  it("includes the optionCommand of a filter-order-pair", () => {
     // A command is stored as itself, so a value holding it is not invalid
+    const valid = validItems(["Major"], null, "filter-order-pair", ["shortest"]);
+
+    expect([...valid]).toEqual(["Major", "shortest"]);
+  });
+
+  it("includes the optionCommand of a filter-order-group", () => {
     const valid = validItems(["Major"], null, "filter-order-group", ["shortest"]);
 
     expect([...valid]).toEqual(["Major", "shortest"]);
   });
 
   it("leaves an undeclared command out", () => {
-    const valid = validItems(["Major"], null, "filter-order-group", []);
+    const valid = validItems(["Major"], null, "filter-order-pair", []);
 
     expect(valid.has("shortest")).toBe(false);
   });
@@ -346,6 +371,21 @@ describe("TestValidItems", () => {
 
   it("accepts the items of the legacy filter-order as str", () => {
     expect([...validItems([1, 2], null, "filter-order", null)]).toEqual(["1", "2"]);
+  });
+});
+
+describe("TestDtPredicates", () => {
+  it.each([
+    ["filter-order", false, false, false, false, false],
+    ["filter-order-select", true, true, false, false, false],
+    ["filter-order-pair", true, false, true, false, true],
+    ["filter-order-group", false, false, true, true, true],
+  ])("classifies %s", (dt, twoLevel, secondary, grouped, optionGroup, tokens) => {
+    expect(isTwoLevel(dt)).toBe(twoLevel);
+    expect(hasSecondary(dt)).toBe(secondary);
+    expect(isGrouped(dt)).toBe(grouped);
+    expect(isOptionGroup(dt)).toBe(optionGroup);
+    expect(hasTokens(dt)).toBe(tokens);
   });
 });
 

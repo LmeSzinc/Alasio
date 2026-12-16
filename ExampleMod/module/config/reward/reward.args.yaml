@@ -1,10 +1,12 @@
 # The daily rewards of the game, ported from the Alas2026 reward nav. The
 # allowed values follow that config, the datatype is the new one:
 #
-# - Commission / Tactical: an order of (item, option) pairs (dt=filter-order-group),
+# - Commission: an order of (item, option) pairs (dt=filter-order-pair),
 #   several options of one item may coexist ("UrgentCube-1:30" and "UrgentCube-3").
 #   The Alas2026 config keeps this order in an unconstrained filter, so nothing
-#   tells the user which pairs exist; the group datatype does.
+#   tells the user which pairs exist; the pair datatype does.
+# - Tactical: skill books grouped by tier (dt=filter-order-group), the value is
+#   the option itself; options are unique across groups ("RedT4").
 # - Research: a multi level filter (dt=filter-regex) decoded by "pattern", the
 #   Alas2026 config keeps it in an unconstrained filter as well.
 #
@@ -17,7 +19,7 @@ Commission:
       value: cube
       option: [ cube, cube_24h, chip, chip_24h, oil, custom ]
     CustomFilter:
-      dt: filter-order-group
+      dt: filter-order-pair
       value: >-
         DailyEvent > Gem-4 > Gem-2 > Gem-8
         > ExtraCube-0:30 > UrgentCube-1:30 > UrgentCube-1:45 > UrgentCube-3
@@ -53,23 +55,24 @@ Tactical:
     # The groups are the tiers of the skill books, the options are the kinds:
     # a red book trains attack, a blue book trains defence, a yellow book
     # trains support, "same" is the book matching the type of the student.
-    # A tier group holds its four kinds, the order of the value is the
-    # priority of the training.
+    # An option carries its tier in its name (RedT4), so every option of the
+    # value identifies its group; the order of the value is the priority of the
+    # training.
     TacticalFilter:
       dt: filter-order-group
       value: >-
-        BookT4-same > BookT3-same > BookT2-same > BookT1-same
-        > BookT2-blue > BookT2-yellow > BookT2-red
-        > BookT3-blue > BookT3-yellow > BookT3-red
-        > BookT4-blue > BookT4-yellow > BookT4-red
-        > BookT1-blue > BookT1-yellow > BookT1-red
+        SameT4 > SameT3 > SameT2 > SameT1
+        > BlueT2 > YellowT2 > RedT2
+        > BlueT3 > YellowT3 > RedT3
+        > BlueT4 > YellowT4 > RedT4
+        > BlueT1 > YellowT1 > RedT1
         > first
       option: [ BookT4, BookT3, BookT2, BookT1 ]
       option_dict:
-        BookT4: [ same, red, blue, yellow ]
-        BookT3: [ same, red, blue, yellow ]
-        BookT2: [ same, red, blue, yellow ]
-        BookT1: [ same, red, blue, yellow ]
+        BookT4: [ SameT4, RedT4, BlueT4, YellowT4 ]
+        BookT3: [ SameT3, RedT3, BlueT3, YellowT3 ]
+        BookT2: [ SameT2, RedT2, BlueT2, YellowT2 ]
+        BookT1: [ SameT1, RedT1, BlueT1, YellowT1 ]
       option_command: [ first ]
     RapidTrainingSlot:
       value: do_not_use

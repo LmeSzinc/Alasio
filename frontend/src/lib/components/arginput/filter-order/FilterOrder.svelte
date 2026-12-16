@@ -14,6 +14,7 @@
     cutPills,
     decodeRegex,
     duplicateIndexes,
+    isOptionGroup,
     isRegex,
     isTwoLevel,
     regexOutOfTable,
@@ -90,7 +91,7 @@
    */
   function isInvalid(item: any): boolean {
     if (regex) return !isCommand(item) && regexValues(item) === null;
-    if (twoLevel) return !valid.has(String(item));
+    if (twoLevel || isOptionGroup(dt)) return !valid.has(String(item));
     return options.length > 0 && !options.includes(item);
   }
 

@@ -137,7 +137,7 @@
         "task": "MedalShop",
         "group": "MedalShop",
         "arg": "BuyOrder",
-        "dt": "filter-order-group",
+        "dt": "filter-order-pair",
         "value": ["DR", "PR", "BookT3-red", "BookT3-yellow", "BookT3-blue", "BookT2-red", "BookT2-yellow", "BookT2-blue", "RetrofitT3-cl", "FoodT6", "FoodT5", "PlateT3-general"],
         "option": ["DR", "PR", "BookT3", "BookT2", "RetrofitT1", "RetrofitT2", "RetrofitT3", "FoodT6", "FoodT5", "PlateT1", "PlateT2", "PlateT3"],
         "option_dict": {

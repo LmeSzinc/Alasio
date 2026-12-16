@@ -30,6 +30,7 @@
     static: Static,
     "filter-order": FilterOrder,
     "filter-order-select": FilterOrder,
+    "filter-order-pair": FilterOrder,
     "filter-order-group": FilterOrder,
     "filter-regex": FilterOrder,
   };
@@ -38,6 +39,7 @@
   const actionMap: Record<string, Component<InputProps>> = {
     "filter-order": FilterOrderAction,
     "filter-order-select": FilterOrderAction,
+    "filter-order-pair": FilterOrderAction,
     "filter-order-group": FilterOrderAction,
     "filter-regex": FilterOrderAction,
   };

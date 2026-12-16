@@ -91,9 +91,10 @@
   // The dt alone tells the editor what an item is, the shape of the option
   // fields is not a hint any more
   const dt = $derived(data.dt);
-  const twoLevel = $derived(dt === "filter-order-select" || dt === "filter-order-group");
+  const twoLevel = $derived(dt === "filter-order-select" || dt === "filter-order-pair");
   const hasSecondary = $derived(dt === "filter-order-select");
-  const grouped = $derived(dt === "filter-order-group");
+  const grouped = $derived(dt === "filter-order-pair" || dt === "filter-order-group");
+  const optionGroup = $derived(dt === "filter-order-group");
   const optionCommand = $derived(Array.isArray(data.option_command) ? data.option_command.map(String) : []);
   const valid = $derived(validItems(options, optionDict, dt, optionCommand));
 
@@ -111,10 +112,11 @@
   const unused = $derived(options.filter((item) => !usedPrimaries.has(String(item))));
 
   /**
-   * One block of the unused column of a filter-order-group: a bare item, or a
-   * group of the pairs of one primary item. The group header carries how many
-   * of its pairs are already selected, and stays when all of them are (the
-   * count reads "3/3") so the column never loses an item it once showed.
+   * One block of the unused column of a filter-order-pair or filter-order-group:
+   * a bare item, or a group of the entries of one primary item. The group
+   * header carries how many of its entries are already selected, and stays when
+   * all of them are (the count reads "0/n") so the column never loses an item
+   * it once showed.
    */
   type UnusedBlock =
     | { kind: "item"; key: string; value: string; label: string }
@@ -129,8 +131,9 @@
       };
 
   /**
-   * The unused column of a filter-order-group, in the option order: an item
-   * without secondary options is a bare row, an item with them is a group.
+   * The unused column of a filter-order-pair or filter-order-group, in the
+   * option order: an item without secondary options is a bare row, an item
+   * with them is a group.
    * The commands are the last group, they are entries of their own.
    *
    * Every row shows the whole entry ("RetrofitT1-dd"), not just its secondary
@@ -151,9 +154,9 @@
       const secondaries = optionDict[primary];
       if (secondaries && secondaries.length > 0) {
         const rows = secondaries
-          .map((secondary) => composeOption(primary, String(secondary)))
+          .map((secondary) => (optionGroup ? String(secondary) : composeOption(primary, String(secondary))))
           .filter((value) => !used.has(value))
-          .map((value) => ({ value, label: fullLabelOf(value) }));
+          .map((value) => ({ value, label: optionGroup ? arg.getLabel(value) : fullLabelOf(value) }));
         blocks.push({
           kind: "group",
           key: primary,
@@ -190,7 +193,7 @@
    * primary that declares secondary options is stored bare.
    */
   function isInvalid(item: FilterOrderItemValue): boolean {
-    if (twoLevel) return !valid.has(String(item));
+    if (twoLevel || optionGroup) return !valid.has(String(item));
     return options.length > 0 && !options.includes(item);
   }
 
@@ -248,9 +251,11 @@
 
   function labelOf(item: FilterOrderItemValue): string {
     // A row of a filter-order-select shows its primary item, the secondary option
-    // has its own selector. A row of a filter-order-group shows the whole entry.
+    // has its own selector. A row of a filter-order-pair shows the whole entry,
+    // a row of a filter-order-group shows the option itself.
+    if (hasSecondary) return arg.getLabel(primaryOf(String(item)));
     if (grouped) return fullLabelOf(item);
-    return arg.getLabel(hasSecondary ? primaryOf(String(item)) : item);
+    return arg.getLabel(item);
   }
 
   /**

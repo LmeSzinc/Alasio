@@ -1,6 +1,7 @@
 <script lang="ts">
   /**
-   * The header of one group of the unused column of a filter-order-group.
+   * The header of one group of the unused column of a filter-order-pair or
+   * filter-order-group.
    *
    * It is not draggable and not droppable on purpose: the header is a label of
    * the rows below it, not an entry of the value. A drop on it lands on the
@@ -9,9 +10,9 @@
   type Props = {
     /** Label of the primary item, already translated by the caller */
     label: string;
-    /** How many pairs of this item are still unused, the rows below the header */
+    /** How many entries of this item are still unused, the rows below the header */
     remaining: number;
-    /** How many pairs the item declares */
+    /** How many entries the item declares */
     total: number;
   };
   let { label, remaining, total }: Props = $props();
