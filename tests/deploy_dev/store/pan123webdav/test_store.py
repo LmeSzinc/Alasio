@@ -603,7 +603,7 @@ class TestVerification:
         with pytest.raises(Pan123WebDavError, match='declared 10 bytes'):
             await store.put(
                 'v1/short.bin', '/short.bin', 10, hashlib.md5(data).hexdigest(),
-                on_upload=lambda: calls.append(True))
+                on_progress=lambda: calls.append(True))
         # the callback runs before the local file is opened and checked
         assert calls == [True]
         assert [request for request in fake_webdav.requests if request[0] == 'PUT'] == []
@@ -611,13 +611,13 @@ class TestVerification:
     @pytest.mark.trio
     async def test_put_reports_the_upload_once_before_the_first_request(
             self, fs, store, uploader, fake_webdav):
-        """on_upload runs once before the first PUT across a re-upload cycle."""
+        """on_progress runs once before the first PUT across a re-upload cycle."""
         fake_webdav.wrong_digest_checks = 1
         data = b'the bytes that were sent'
         calls = []
         info = await uploader.put(
             fs, store, 'v1/data.bin', data,
-            on_upload=lambda: calls.append(len(fake_webdav.requests)))
+            on_progress=lambda: calls.append(len(fake_webdav.requests)))
         assert info.md5 == hashlib.md5(data).hexdigest()
         puts = [request for request in fake_webdav.requests if request[0] == 'PUT']
         assert len(puts) == 2
@@ -1025,6 +1025,26 @@ class TestVerify:
         assert await store.verify('v1/data.bin', written.md5, listed) is True
 
     @pytest.mark.trio
+    async def test_verify_reports_the_digest_request(self, fs, store, uploader, fake_webdav):
+        """on_progress fires once right before the digest GET and not for an MD5 answer."""
+        data = b'verify me'
+        written = await uploader.put(fs, store, 'v1/data.bin', data)
+        listed = (await store.list()).objects['v1/data.bin']
+        start = len(fake_webdav.requests)
+        calls = []
+        assert await store.verify(
+            'v1/data.bin', written.md5, listed,
+            on_progress=lambda: calls.append(len(fake_webdav.requests))) is True
+        assert calls == [start]
+        assert fake_webdav.requests[start][0] == 'GET'
+        calls = []
+        info = ObjectInfo(size=len(data), last_modified=0.0, md5=written.md5)
+        assert await store.verify(
+            'v1/data.bin', written.md5, info,
+            on_progress=lambda: calls.append(True)) is True
+        assert calls == []
+
+    @pytest.mark.trio
     async def test_verify_reports_another_content(self, fs, store, uploader):
         """A server MD5 that differs from the local one is a proven difference."""
         await uploader.put(fs, store, 'v1/data.bin', b'first')
@@ -1116,6 +1136,17 @@ class TestDelete:
         await uploader.put(fs, store, 'v1/data.bin', b'data')
         await store.delete('v1/data.bin')
         assert fake_webdav.file(full('v1/data.bin')) is None
+
+    @pytest.mark.trio
+    async def test_delete_reports_the_request(self, fs, store, uploader, fake_webdav):
+        """on_progress fires once right before the DELETE request."""
+        await uploader.put(fs, store, 'v1/data.bin', b'data')
+        start = len(fake_webdav.requests)
+        calls = []
+        await store.delete(
+            'v1/data.bin', on_progress=lambda: calls.append(len(fake_webdav.requests)))
+        assert calls == [start]
+        assert fake_webdav.requests[start][0] == 'DELETE'
 
     @pytest.mark.trio
     async def test_delete_is_idempotent(self, fs, store, uploader):
@@ -1585,6 +1616,47 @@ class TestVerifyCdn:
 
 class TestVerifyManyScheduling:
     """The two-sided scheduler of verify_many() over WebDAV and the direct link."""
+
+    @pytest.mark.trio
+    async def test_on_progress_reports_each_proof_when_admitted(self, fake_webdav):
+        """A proof reports its event only when admitted, not for the whole batch."""
+        store = fake_webdav.store(
+            prefix=PREFIX, readback_max_bytes=0, concurrency={'get': 1})
+        requests = []
+        for name, size in (('a', 10), ('b', 20), ('c', 30)):
+            data = bytes([65 + (size // 10)]) * size
+            fake_webdav.store_file(full(f'v1/{name}.bin'), data)
+            requests.append(verify_request(f'v1/{name}.bin', data))
+        events = []
+        results = []
+        all_done = trio.Event()
+        fake_webdav.get_gate = trio.Event()
+
+        async def consume():
+            generator = store.verify_many(requests, on_progress=events.append)
+            try:
+                async for result in generator:
+                    results.append(result)
+            finally:
+                await generator.aclose()
+                all_done.set()
+
+        try:
+            async with trio.open_nursery() as nursery:
+                nursery.start_soon(consume)
+                with trio.fail_after(5):
+                    while not digest_relative_keys(fake_webdav):
+                        await trio.sleep(0)
+                assert [event.relative for event in events] == ['v1/c.bin']
+                fake_webdav.get_gate.set()
+                with trio.fail_after(5):
+                    await all_done.wait()
+            assert [event.relative for event in events] == [
+                'v1/c.bin', 'v1/b.bin', 'v1/a.bin']
+            assert sorted(result.relative for result in results) == [
+                'v1/a.bin', 'v1/b.bin', 'v1/c.bin']
+        finally:
+            await store.aclose()
 
     @pytest.mark.trio
     async def test_cdn_takes_smallest_eligible_and_waits_for_webdav(self, fake_webdav):

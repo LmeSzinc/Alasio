@@ -46,7 +46,7 @@ except NameError:  # python 3.8 / 3.9
 
 from alasio.deploy_dev.store._base import (
     BucketNotFound, Capabilities, ListProgress, ObjectInfo, ObjectListing, ObjectNotFound, ObjectStore, StoreError,
-    VerifyResult
+    VerifyProgress, VerifyResult
 )
 from alasio.deploy_dev.store._base.store import _first_failure
 from alasio.deploy_dev.store.pan123webdav.api import (
@@ -386,7 +386,7 @@ class Pan123WebDavStore(ObjectStore):
                 raise ObjectNotFound(f'Object "{describe}" does not exist') from None
             raise
 
-    async def verify(self, relative, md5, info):
+    async def verify(self, relative, md5, info, on_progress=None):
         """
         Prove that the stored bytes of one object are the content with this MD5.
 
@@ -401,6 +401,10 @@ class Pan123WebDavStore(ObjectStore):
             md5 (str): Lowercase hex MD5 of the local file
             info (ObjectInfo): What the mirror reported about the key, e.g. the
                 entry of a listing
+            on_progress (Callable[[], None]): Called once right before the
+                digest GET request is sent, after the get limiter is acquired;
+                not called when the answer carries the MD5 already. Defaults to
+                None
 
         Returns:
             bool: True when the stored bytes have this MD5, False when the
@@ -413,7 +417,7 @@ class Pan123WebDavStore(ObjectStore):
         expected = md5.lower()
         if info is not None and info.md5:
             return info.md5 == expected
-        checksum = await self._digest(relative)
+        checksum = await self._digest(relative, on_progress=on_progress)
         return checksum == expected
 
     async def verify_cdn(self, relative, info):
@@ -452,7 +456,7 @@ class Pan123WebDavStore(ObjectStore):
             raise CdnVerifyUnavailable(
                 f'CDN readback of "{describe}" is unavailable: {e}') from None
 
-    async def verify_many(self, requests):
+    async def verify_many(self, requests, on_progress=None):
         """
         Prove a batch of stored objects over both channels at once.
 
@@ -472,6 +476,10 @@ class Pan123WebDavStore(ObjectStore):
 
         Args:
             requests (Iterable[VerifyRequest]): The objects to prove
+            on_progress (Callable[[VerifyProgress], None]): Called once right
+                before each proof request starts, when the request is admitted
+                to its channel and handed to a worker; None when the caller
+                needs no progress. Defaults to None
 
         Yields:
             VerifyResult: The stored MD5 of each request, in completion order;
@@ -602,6 +610,8 @@ class Pan123WebDavStore(ObjectStore):
                 if request is None:
                     webdav_free.release()
                     return
+                if on_progress is not None:
+                    on_progress(VerifyProgress(relative=request.relative))
                 workers.start_soon(webdav_task, request)
             if state.circuit_open:
                 return
@@ -614,6 +624,8 @@ class Pan123WebDavStore(ObjectStore):
                 if request is None:
                     cdn_free.release()
                     return
+                if on_progress is not None:
+                    on_progress(VerifyProgress(relative=request.relative))
                 workers.start_soon(cdn_task, request)
 
         def refill():
@@ -640,7 +652,7 @@ class Pan123WebDavStore(ObjectStore):
 
     async def put(
             self, relative, file, size, md5, content_type=None, cache_control=None,
-            on_upload=None):
+            on_progress=None):
         """
         Write one object and prove the stored bytes, re-uploading on mismatch.
 
@@ -668,7 +680,7 @@ class Pan123WebDavStore(ObjectStore):
                 when None. Defaults to None
             cache_control (str): Cache-Control of the object, unset when None.
                 Defaults to None
-            on_upload (Callable[[], None]): Called once immediately before the
+            on_progress (Callable[[], None]): Called once immediately before the
                 first upload request of this call is sent, after directory
                 preparation and the upload limiter are acquired, before the
                 local file is opened; retries and re-upload cycles do not call
@@ -696,8 +708,8 @@ class Pan123WebDavStore(ObjectStore):
             if upload_started:
                 return
             upload_started = True
-            if on_upload is not None:
-                on_upload()
+            if on_progress is not None:
+                on_progress()
 
         last_reason = ''
         for attempt in range(1, self.VERIFY_ATTEMPTS + 1):
@@ -705,7 +717,7 @@ class Pan123WebDavStore(ObjectStore):
             await self.api.upload(
                 key, file, size, expected_md5,
                 content_type=content_type, cache_control=cache_control,
-                on_upload=report_upload)
+                on_progress=report_upload)
             try:
                 server_md5 = await self._digest(relative)
             except ObjectNotFound as e:
@@ -737,7 +749,7 @@ class Pan123WebDavStore(ObjectStore):
         raise Pan123WebDavError(
             f'{last_reason} (after {self.VERIFY_ATTEMPTS} upload attempts)')
 
-    async def delete(self, relative):
+    async def delete(self, relative, on_progress=None):
         """
         Delete one object, idempotently.
 
@@ -749,13 +761,16 @@ class Pan123WebDavStore(ObjectStore):
 
         Args:
             relative (str): Relative key of the object
+            on_progress (Callable[[], None]): Called once right before the first
+                DELETE request is sent, after the delete limiter is acquired.
+                Defaults to None
 
         Raises:
             Pan123WebDavError: If the delete fails for another reason
         """
         key = self._object_key(relative)
         try:
-            await self.api.delete(key)
+            await self.api.delete(key, on_progress=on_progress)
         except Pan123WebDavError as e:
             if e.status == 404:
                 return
@@ -938,12 +953,14 @@ class Pan123WebDavStore(ObjectStore):
         raise Pan123WebDavError(
             f'PROPFIND of "{describe}" returned no entry for the requested key')
 
-    async def _digest(self, relative):
+    async def _digest(self, relative, on_progress=None):
         """
         Read the server MD5 of a stored object without downloading it.
 
         Args:
             relative (str): Relative key of the object
+            on_progress (Callable[[], None]): Passed to the digest request.
+                Defaults to None
 
         Returns:
             str: Lowercase hex MD5 reported by the server
@@ -955,7 +972,8 @@ class Pan123WebDavStore(ObjectStore):
         """
         describe = self._describe(relative)
         try:
-            return await self.api.digest(self._object_key(relative))
+            return await self.api.digest(
+                self._object_key(relative), on_progress=on_progress)
         except DigestUnavailable as e:
             # imported lazily: the store package does not depend on the publish
             # flow at import time

@@ -11,7 +11,7 @@ import hashlib
 import pytest
 
 from alasio.deploy_dev.pack_server.publish.common import IncompleteStore
-from alasio.deploy_dev.store import ObjectInfo, ObjectStore, VerifyRequest, VerifyResult
+from alasio.deploy_dev.store import ObjectInfo, ObjectStore, VerifyProgress, VerifyRequest, VerifyResult
 
 pytestmark = [
     pytest.mark.parallel,
@@ -91,6 +91,29 @@ class TestVerifyManyDefault:
         with pytest.raises(IncompleteStore, match='missing') as caught:
             await collect(store, requests)
         assert 'no MD5 of its content' in str(caught.value)
+
+    @pytest.mark.trio
+    async def test_on_progress_reports_each_proof_before_its_result(self):
+        """Every proven entry is reported through on_progress right before yield."""
+        store = ObjectStore()
+        requests = [make_request('a'), make_request('b')]
+        order = []
+
+        def on_progress(event):
+            order.append(('progress', event))
+
+        results_generator = store.verify_many(requests, on_progress=on_progress)
+        try:
+            async for result in results_generator:
+                order.append(('result', result.relative))
+        finally:
+            await results_generator.aclose()
+        assert order == [
+            ('progress', VerifyProgress(relative='a')),
+            ('result', 'a'),
+            ('progress', VerifyProgress(relative='b')),
+            ('result', 'b'),
+        ]
 
     @pytest.mark.trio
     async def test_results_before_the_incomplete_entry_were_yielded(self):

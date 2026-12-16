@@ -671,7 +671,7 @@ WARNING | Request to "http://fake-pan123.local/webdav/blocked.bin" failed (attem
 """
 
     @pytest.mark.trio
-    async def test_on_upload_runs_once_before_the_first_put(
+    async def test_on_progress_runs_once_before_the_first_put(
             self, fs, api, uploader, fake_webdav, autojump_clock):
         """A retried PUT reports the upload once, right before the first request."""
         fake_webdav.fail_next_puts = 1
@@ -679,14 +679,14 @@ WARNING | Request to "http://fake-pan123.local/webdav/blocked.bin" failed (attem
         calls = []
         status = await uploader.upload(
             fs, api, 'v1/data.bin', data,
-            on_upload=lambda: calls.append(len(fake_webdav.requests)))
+            on_progress=lambda: calls.append(len(fake_webdav.requests)))
         assert status == 201
         puts = [request for request in fake_webdav.requests if request[0] == 'PUT']
         assert len(puts) == 2
         assert calls == [0]
 
     @pytest.mark.trio
-    async def test_on_upload_waits_for_the_upload_limiter(self, fs, uploader):
+    async def test_on_progress_waits_for_the_upload_limiter(self, fs, uploader):
         """The callback runs only after the upload limiter admits the request."""
         started = trio.Event()
         release = trio.Event()
@@ -705,7 +705,7 @@ WARNING | Request to "http://fake-pan123.local/webdav/blocked.bin" failed (attem
         async def upload(name, data):
             await uploader.upload(
                 fs, api, 'v1/%s.bin' % name, data,
-                on_upload=lambda: reports.append(name))
+                on_progress=lambda: reports.append(name))
 
         try:
             async with trio.open_nursery() as nursery:
@@ -722,7 +722,7 @@ WARNING | Request to "http://fake-pan123.local/webdav/blocked.bin" failed (attem
         assert reports == ['a', 'b']
 
     @pytest.mark.trio
-    async def test_on_upload_runs_before_the_local_file_is_checked(
+    async def test_on_progress_runs_before_the_local_file_is_checked(
             self, fs, api, fake_webdav):
         """The callback fires before the local file is opened and checked."""
         data = b'x' * 100
@@ -731,7 +731,7 @@ WARNING | Request to "http://fake-pan123.local/webdav/blocked.bin" failed (attem
         with pytest.raises(Pan123WebDavError, match='declared 10 bytes'):
             await api.upload(
                 'v1/short.bin', '/short.bin', 10, hashlib.md5(data).hexdigest(),
-                on_upload=lambda: calls.append(True))
+                on_progress=lambda: calls.append(True))
         assert calls == [True]
         assert fake_webdav.requests == []
 
@@ -780,6 +780,19 @@ WARNING | Request to "http://fake-pan123.local/webdav/data.bin" failed (attempt 
 
 class TestDigest:
     """The digest read: the MD5 in the 302 Location, headers only."""
+
+    @pytest.mark.trio
+    async def test_on_progress_runs_once_before_a_retried_digest(
+            self, api, fake_webdav, autojump_clock):
+        """A retried digest GET reports the request once, before the first try."""
+        fake_webdav.store_file('v1/data.bin', b'data')
+        fake_webdav.fail_next_requests = 1
+        calls = []
+        digest = await api.digest(
+            'v1/data.bin', on_progress=lambda: calls.append(len(fake_webdav.requests)))
+        assert digest == hashlib.md5(b'data').hexdigest()
+        assert [request[0] for request in fake_webdav.requests] == ['GET', 'GET']
+        assert calls == [0]
 
     @pytest.mark.trio
     async def test_digest_reads_the_md5_from_the_location_without_following(
@@ -1026,6 +1039,54 @@ WARNING | Request to "http://fake-pan123.local/webdav/data.bin" failed (attempt 
 
 class TestDelete:
     """DELETE of a file or a collection."""
+
+    @pytest.mark.trio
+    async def test_on_progress_runs_once_before_a_retried_delete(
+            self, api, fake_webdav, autojump_clock):
+        """A retried DELETE reports the request once, before the first attempt."""
+        fake_webdav.store_file('v1/data.bin', b'data')
+        fake_webdav.fail_next_requests = 1
+        calls = []
+        status = await api.delete(
+            'v1/data.bin', on_progress=lambda: calls.append(len(fake_webdav.requests)))
+        assert status == 204
+        assert [request[0] for request in fake_webdav.requests] == ['DELETE', 'DELETE']
+        assert calls == [0]
+
+    @pytest.mark.trio
+    async def test_on_progress_waits_for_the_delete_limiter(self):
+        """The callback runs only after the delete limiter admits the request."""
+        started = trio.Event()
+        release = trio.Event()
+        reports = []
+
+        async def handler(request):
+            started.set()
+            await release.wait()
+            return httpx2.Response(204)
+
+        raw = httpx2.AsyncClient(transport=httpx2.MockTransport(handler))
+        api = Pan123WebDavApi(
+            base_url='http://fake-pan123.local/webdav', username='u', password='p',
+            client=raw, concurrency={'delete': 1})
+
+        async def remove(name):
+            await api.delete(
+                'v1/%s.bin' % name, on_progress=lambda: reports.append(name))
+
+        try:
+            async with trio.open_nursery() as nursery:
+                nursery.start_soon(remove, 'a')
+                await started.wait()
+                assert reports == ['a']
+                nursery.start_soon(remove, 'b')
+                await trio.testing.wait_all_tasks_blocked()
+                assert reports == ['a']
+                release.set()
+        finally:
+            await api.aclose()
+            await raw.aclose()
+        assert reports == ['a', 'b']
 
     @pytest.mark.trio
     async def test_delete_returns_204_and_removes_the_file(self, api, fake_webdav):

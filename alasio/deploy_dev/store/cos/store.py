@@ -282,7 +282,7 @@ class CosStore(ObjectStore):
 
     async def put(
             self, relative, file, size, md5, content_type=None, cache_control=None,
-            on_upload=None):
+            on_progress=None):
         """
         Write one object with a single PUT.
 
@@ -301,7 +301,7 @@ class CosStore(ObjectStore):
                 when None. Defaults to None
             cache_control (str): Cache-Control of the object, unset when None.
                 Defaults to None
-            on_upload (Callable[[], None]): Called once immediately before the
+            on_progress (Callable[[], None]): Called once immediately before the
                 first upload request of this call is sent, after the channel
                 limiter is acquired and before the local file is opened.
                 Defaults to None
@@ -328,16 +328,19 @@ class CosStore(ObjectStore):
             return await self.api.put(
                 key, file, size, md5,
                 content_type=content_type, cache_control=cache_control,
-                on_upload=on_upload)
+                on_progress=on_progress)
         except CosError as e:
             raise self._translate(relative, e) from None
 
-    async def delete(self, relative):
+    async def delete(self, relative, on_progress=None):
         """
         Delete one object, a missing key is a success.
 
         Args:
             relative (str): Relative key of the object
+            on_progress (Callable[[], None]): Called once right before the first
+                DELETE request is sent, after the channel limiter is acquired.
+                Defaults to None
 
         Raises:
             BucketNotFound: If the bucket does not exist
@@ -345,7 +348,7 @@ class CosStore(ObjectStore):
         """
         key = self._object_key(relative)
         try:
-            await self.api.delete(key)
+            await self.api.delete(key, on_progress=on_progress)
         except CosError as e:
             translated = self._translate(relative, e)
             if isinstance(translated, ObjectNotFound):
@@ -374,7 +377,7 @@ class CosStore(ObjectStore):
     # proving one object
     # ------------------------------------------------------------------
 
-    async def verify(self, relative, md5, info):
+    async def verify(self, relative, md5, info, on_progress=None):
         """
         Prove that the stored object is the content with this MD5.
 
@@ -392,6 +395,9 @@ class CosStore(ObjectStore):
             md5 (str): Lowercase hex MD5 of the local file
             info (ObjectInfo): What the mirror reported about the key, e.g. the
                 entry of a listing or the answer of a PUT
+            on_progress (Callable[[], None]): Called once right before the HEAD
+                request is sent, after the channel limiter is acquired; not
+                called when the answer carries the MD5 already. Defaults to None
 
         Returns:
             bool: True when the stored object is proven to be this content,
@@ -415,7 +421,7 @@ class CosStore(ObjectStore):
                 f'store cannot prove which of the two is the current one')
         key = self._object_key(relative)
         try:
-            head = await self.api.head(key)
+            head = await self.api.head(key, on_progress=on_progress)
         except CosError as e:
             raise self._translate(relative, e) from None
         if not head.checksum:

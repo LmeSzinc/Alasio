@@ -9,7 +9,7 @@ from this package without depending on where the base is laid out.
 
 from alasio.deploy_dev.store._base import (
     BucketNotFound, Capabilities, ListProgress, ObjectInfo, ObjectListing, ObjectNotFound, ObjectStore, StoreError,
-    VerifyRequest, VerifyResult, md5_local, stat_local
+    VerifyProgress, VerifyRequest, VerifyResult, md5_local, stat_local
 )
 
 __all__ = [
@@ -21,6 +21,7 @@ __all__ = [
     'ObjectNotFound',
     'ObjectStore',
     'StoreError',
+    'VerifyProgress',
     'VerifyRequest',
     'VerifyResult',
     'md5_local',

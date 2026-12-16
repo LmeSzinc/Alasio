@@ -796,8 +796,8 @@ INFO | UPLOAD
 INFO | PUBLISH LMESZINC_REPO_MASTER -> PAN123
 INFO |   VARI          packrepo/latest.pack  the stored object
 INFO |   VARI          manifest.json  the stored object
-INFO |   VARI          packdep/alasio/2.0.3/full.pack  the stored object
 INFO |   VARI          packdep/httpx/0.28.1/full.pack  the stored object
+INFO |   VARI          packdep/alasio/2.0.3/full.pack  the stored object
 INFO |   VARI          packrepo/{VERSION}/full.pack  the stored object
 INFO |   SAME 1/5  892.00B packdep/alasio/2.0.3/full.pack  via webdav
 INFO |   SAME 2/5   1.09KB packdep/httpx/0.28.1/full.pack  via webdav
@@ -875,8 +875,8 @@ INFO | UPLOAD
 INFO | PUBLISH LMESZINC_REPO_MASTER -> PAN123
 INFO |   VARI          packrepo/latest.pack  the stored object
 INFO |   VARI          manifest.json  the stored object
-INFO |   VARI          packdep/alasio/2.0.3/full.pack  the stored object
 INFO |   VARI          packdep/httpx/0.28.1/full.pack  the stored object
+INFO |   VARI          packdep/alasio/2.0.3/full.pack  the stored object
 INFO |   VARI          packrepo/{VERSION}/full.pack  the stored object
 INFO |   SAME 1/5  892.00B packdep/alasio/2.0.3/full.pack  via webdav
 INFO |   SAME 2/5   1.09KB packdep/httpx/0.28.1/full.pack  via webdav

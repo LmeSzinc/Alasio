@@ -159,6 +159,23 @@ class VerifyResult(msgspec.Struct):
     via: str = ''
 
 
+class VerifyProgress(msgspec.Struct):
+    """
+    One proof request of verify_many(), reported right before it starts.
+
+    A store with several proof channels reports every request through the
+    callback of verify_many() when the request is admitted to its channel and
+    about to be sent, so a caller can show which objects are in flight while
+    the batch runs. The same store proves one object through verify() instead,
+    which reports the request through its own on_progress callback.
+
+    Attributes:
+        relative (str): Relative key of the object about to be proven
+    """
+
+    relative: str
+
+
 class ListProgress(msgspec.Struct):
     """
     One listing request, reported right before it starts.
@@ -264,7 +281,7 @@ class ObjectStore:
         """
         raise NotImplementedError
 
-    async def verify(self, relative, md5, info):
+    async def verify(self, relative, md5, info, on_progress=None):
         """
         Prove that the stored bytes of one object are the content with this MD5.
 
@@ -280,6 +297,11 @@ class ObjectStore:
             md5 (str): Lowercase hex MD5 of the local file
             info (ObjectInfo): What the mirror reported about the key, e.g. the
                 entry of a listing or the answer of a PUT
+            on_progress (Callable[[], None]): Called once right before the first
+                verification request of this call is sent, after every local
+                wait (the channel limiter); not called when the answer proves
+                the object without a request or the call is refused before one.
+                None when the caller needs no progress. Defaults to None
 
         Returns:
             bool: True when the stored object is proven to be this content,
@@ -292,7 +314,7 @@ class ObjectStore:
         """
         raise NotImplementedError
 
-    async def verify_many(self, requests):
+    async def verify_many(self, requests, on_progress=None):
         """
         Prove a batch of stored objects, yielding each result as it is ready.
 
@@ -306,6 +328,9 @@ class ObjectStore:
         Args:
             requests (Iterable[VerifyRequest]): The objects to prove, built
                 from the listing
+            on_progress (Callable[[VerifyProgress], None]): Called once right
+                before each proof request starts, with the key about to be
+                proven; None when the caller needs no progress. Defaults to None
 
         Yields:
             VerifyResult: The stored MD5 of each request, at most once and in
@@ -327,6 +352,8 @@ class ObjectStore:
         for request in requests:
             info = request.info
             if info is not None and info.md5:
+                if on_progress is not None:
+                    on_progress(VerifyProgress(relative=request.relative))
                 yield VerifyResult(relative=request.relative, md5=info.md5)
                 continue
             raise IncompleteStore(
@@ -336,7 +363,7 @@ class ObjectStore:
 
     async def put(
             self, relative, file, size, md5, content_type=None, cache_control=None,
-            on_upload=None):
+            on_progress=None):
         """
         Write one object with a single request.
 
@@ -356,7 +383,7 @@ class ObjectStore:
                 when None. Defaults to None
             cache_control (str): Cache-Control of the object, unset when None.
                 Defaults to None
-            on_upload (Callable[[], None]): Called once immediately before the
+            on_progress (Callable[[], None]): Called once immediately before the
                 first upload request of this call is sent, after every local wait
                 (directory preparation, the upload limiter) and before the local
                 file is opened; retries and re-upload cycles do not call it
@@ -370,7 +397,7 @@ class ObjectStore:
         """
         raise NotImplementedError
 
-    async def delete(self, relative):
+    async def delete(self, relative, on_progress=None):
         """
         Delete one object, idempotently.
 
@@ -380,6 +407,10 @@ class ObjectStore:
 
         Args:
             relative (str): Relative key of the object
+            on_progress (Callable[[], None]): Called once immediately before the
+                first delete request of this call is sent, after every local
+                wait (the channel limiter); retries do not call it again. None
+                when the caller needs no progress. Defaults to None
 
         Raises:
             StoreError: If the delete fails for another reason

@@ -284,7 +284,7 @@ class CosApi:
             server_date=date,
         )
 
-    async def list(self, prefix='', page_size=None, on_page=None):
+    async def list(self, prefix='', page_size=None, on_progress=None):
         """
         Every object of a bucket prefix, following the pages of ListObjectsV2.
 
@@ -297,7 +297,7 @@ class CosApi:
             prefix (str): Key prefix to list, '' for the whole bucket. Defaults
                 to ''
             page_size (int): Keys per page, PAGE_SIZE when None. Defaults to None
-            on_page (Callable[[], None]): Called right before every page
+            on_progress (Callable[[], None]): Called right before every page
                 request. None when the caller needs no progress. Defaults to
                 None
 
@@ -313,8 +313,8 @@ class CosApi:
         server_date = None
         token = None
         while True:
-            if on_page is not None:
-                on_page()
+            if on_progress is not None:
+                on_progress()
             page = await self.list_page(
                 prefix, page_size=page_size, continuation_token=token)
             if server_date is None:
@@ -350,7 +350,7 @@ class CosApi:
             raise ValueError(f'COS page size must be positive: {page_size}')
         return page_size
 
-    async def head(self, key):
+    async def head(self, key, on_progress=None):
         """
         Read the metadata of one object with a single HEAD.
 
@@ -362,6 +362,9 @@ class CosApi:
 
         Args:
             key (str): Key of the object relative to the bucket root
+            on_progress (Callable[[], None]): Called once right before the first
+                HEAD request is sent, after the channel limiter is acquired.
+                Defaults to None
 
         Returns:
             ObjectInfo: Size, MD5, Last-Modified and the CRC64 of the object
@@ -371,9 +374,19 @@ class CosApi:
             CosError: If the request fails or the answer is unusable
         """
         validate_relative(key)
+        started = False
+
+        def report_request():
+            nonlocal started
+            if started:
+                return
+            started = True
+            if on_progress is not None:
+                on_progress()
 
         async def attempt():
             async with self._limiter.get_default():
+                report_request()
                 return await self._request('HEAD', key)
 
         response = await self._retry_request('HEAD', key, attempt)
@@ -402,7 +415,7 @@ class CosApi:
         response = await self._retry_request('GET', key, attempt)
         return response.content
 
-    async def put(self, key, file, size, md5, content_type=None, cache_control=None, on_upload=None):
+    async def put(self, key, file, size, md5, content_type=None, cache_control=None, on_progress=None):
         """
         Write one object with a single PUT.
 
@@ -425,7 +438,7 @@ class CosApi:
                 when None. Defaults to None
             cache_control (str): Cache-Control of the object, unset when None.
                 Defaults to None
-            on_upload (Callable[[], None]): Called once right before the local
+            on_progress (Callable[[], None]): Called once right before the local
                 file of the first attempt is opened, after the channel limiter
                 is acquired. Defaults to None
 
@@ -469,8 +482,8 @@ class CosApi:
             if upload_started:
                 return
             upload_started = True
-            if on_upload is not None:
-                on_upload()
+            if on_progress is not None:
+                on_progress()
 
         async def attempt():
             async with self._limiter.get_default():
@@ -487,7 +500,7 @@ class CosApi:
                 f'{stringify_event(e)}') from None
         return await self._put_result(response, key, size)
 
-    async def delete(self, key):
+    async def delete(self, key, on_progress=None):
         """
         Delete one object.
 
@@ -498,6 +511,9 @@ class CosApi:
 
         Args:
             key (str): Key of the object relative to the bucket root
+            on_progress (Callable[[], None]): Called once right before the first
+                DELETE request is sent, after the channel limiter is acquired.
+                Defaults to None
 
         Returns:
             int: The success status of the DELETE (200 or 204)
@@ -507,9 +523,19 @@ class CosApi:
             CosError: If the delete fails
         """
         validate_relative(key)
+        started = False
+
+        def report_delete():
+            nonlocal started
+            if started:
+                return
+            started = True
+            if on_progress is not None:
+                on_progress()
 
         async def attempt():
             async with self._limiter.get_default():
+                report_delete()
                 return await self._request('DELETE', key)
 
         response = await self._retry_request('DELETE', key, attempt)

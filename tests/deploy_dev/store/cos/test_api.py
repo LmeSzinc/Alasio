@@ -275,10 +275,10 @@ class TestList:
         start = len(fake_cos.requests)
         events = []
 
-        def on_page():
+        def on_progress():
             events.append(len(fake_cos.requests) - start)
 
-        listing = await api.list(PREFIX, page_size=2, on_page=on_page)
+        listing = await api.list(PREFIX, page_size=2, on_progress=on_progress)
         assert len(listing.entries) == 5
         # one callback before each of the three pages, none after a request sent
         assert events == [0, 1, 2]
@@ -614,7 +614,7 @@ class TestPutProgress:
     """The upload progress callback of a PUT."""
 
     @pytest.mark.trio
-    async def test_on_upload_runs_once_before_the_first_put(
+    async def test_on_progress_runs_once_before_the_first_put(
             self, fs, api, uploader, fake_cos, autojump_clock):
         """A retried PUT reports the upload once, right before the first request."""
         fake_cos.fail_next_puts = 1
@@ -622,14 +622,14 @@ class TestPutProgress:
         calls = []
         info = await uploader.put(
             fs, api, PREFIX + 'v1/data.bin', data,
-            on_upload=lambda: calls.append(len(fake_cos.requests)))
+            on_progress=lambda: calls.append(len(fake_cos.requests)))
         assert info.md5 == hashlib.md5(data).hexdigest()
         puts = [request for request in fake_cos.requests if request[0] == 'PUT']
         assert len(puts) == 2
         assert calls == [0]
 
     @pytest.mark.trio
-    async def test_on_upload_waits_for_the_channel_limiter(self, fs):
+    async def test_on_progress_waits_for_the_channel_limiter(self, fs):
         """The callback runs after the limiter admits the request."""
         data = b'payload'
         md5 = hashlib.md5(data).hexdigest()
@@ -652,7 +652,7 @@ class TestPutProgress:
         async def put(name):
             await api.put(
                 'v1/%s.bin' % name, '/%s.bin' % name, len(data), md5,
-                on_upload=lambda: reports.append(name))
+                on_progress=lambda: reports.append(name))
 
         try:
             async with trio.open_nursery() as nursery:
@@ -669,7 +669,7 @@ class TestPutProgress:
         assert reports == ['a', 'b']
 
     @pytest.mark.trio
-    async def test_on_upload_runs_before_the_local_file_is_checked(self, fs, api, fake_cos):
+    async def test_on_progress_runs_before_the_local_file_is_checked(self, fs, api, fake_cos):
         """The callback fires before the local file is opened and checked."""
         data = b'x' * 100
         fs.create_file('/short.bin', contents=data)
@@ -677,9 +677,46 @@ class TestPutProgress:
         with pytest.raises(CosError, match='declared 10 bytes'):
             await api.put(
                 PREFIX + 'v1/short.bin', '/short.bin', 10, hashlib.md5(data).hexdigest(),
-                on_upload=lambda: calls.append(True))
+                on_progress=lambda: calls.append(True))
         assert calls == [True]
         assert fake_cos.requests == []
+
+
+class TestRequestProgress:
+    """The request progress callbacks of HEAD and DELETE."""
+
+    @pytest.mark.trio
+    async def test_on_progress_runs_before_the_head(self, fs, api, uploader, fake_cos):
+        """The HEAD callback fires right before the request reaches the service."""
+        key = PREFIX + 'v1/data.bin'
+        await uploader.put(fs, api, key, b'data')
+        start = len(fake_cos.requests)
+        calls = []
+        await api.head(key, on_progress=lambda: calls.append(len(fake_cos.requests)))
+        assert calls == [start]
+        assert fake_cos.requests[start][0] == 'HEAD'
+
+    @pytest.mark.trio
+    async def test_on_progress_runs_once_before_a_retried_delete(
+            self, api, fake_cos, autojump_clock, monkeypatch):
+        """A retried DELETE reports the request once, before the first attempt."""
+        original = api._client.request_once
+        attempts = []
+
+        async def flaky(method, url, **kwargs):
+            attempts.append(method)
+            if len(attempts) == 1:
+                raise httpx2.ConnectError('dropped')
+            return await original(method, url, **kwargs)
+
+        monkeypatch.setattr(api._client, 'request_once', flaky)
+        calls = []
+        assert await api.delete(
+            PREFIX + 'v1/data.bin',
+            on_progress=lambda: calls.append(len(fake_cos.requests))) == 204
+        assert attempts == ['DELETE', 'DELETE']
+        assert calls == [0]
+        assert fake_cos.requests[0][0] == 'DELETE'
 
 
 class TestRequestConcurrency:

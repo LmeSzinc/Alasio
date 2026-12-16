@@ -282,6 +282,20 @@ class ChannelUpload:
         progress.step(
             'LIST', event.key or self.channel, number=event.index, total=event.total)
 
+    def _verify_progress(self, event):
+        """
+        Log one batch proof request before it starts.
+
+        The batch reports each proof when the store admits it to a proof
+        channel and is about to send the request, so the lines of a large
+        batch follow the proofs in flight instead of listing every candidate
+        up front.
+
+        Args:
+            event (VerifyProgress): What the store's verify_many() reported
+        """
+        self._step('VARI', event.relative, note='the stored object')
+
     @cached_property_async_trio_lock
     async def snapshot(self):
         """
@@ -359,9 +373,13 @@ class ChannelUpload:
             # claimed right before the line: the number of a line is its
             # position in the report, not the position of its key in the
             # queue, so the report of a concurrent run stays in order
-            number = None if entry is None else entry.claim()
-            self._step('VARI', item.relative, note='the stored object', number=number)
-            same = await self.store.verify(item.relative, item.md5, info)
+            def on_progress():
+                """Print the VARI line right before the proof request starts."""
+                number = None if entry is None else entry.claim()
+                self._step('VARI', item.relative, note='the stored object', number=number)
+
+            same = await self.store.verify(
+                item.relative, item.md5, info, on_progress=on_progress)
         except ObjectNotFound:
             # the key went away between the listing and the lookup, or the
             # listing named an object the store no longer holds
@@ -401,8 +419,13 @@ class ChannelUpload:
         """
         if info.md5:
             return info.md5 == item.md5
-        self._step('VARI', item.relative, note='the checksum of the stored object', number=number)
-        return await self.store.verify(item.relative, item.md5, info)
+
+        def on_progress():
+            """Print the VARI line right before the checksum request starts."""
+            self._step(
+                'VARI', item.relative, note='the checksum of the stored object', number=number)
+
+        return await self.store.verify(item.relative, item.md5, info, on_progress=on_progress)
 
     async def _put(self, item, kind, entry, via=''):
         """
@@ -424,7 +447,7 @@ class ChannelUpload:
         if via:
             note = f'{note} via {via}' if note else f'via {via}'
 
-        def on_upload():
+        def on_progress():
             """Print the PUT line right before the store sends the request."""
             number = entry.claim()
             self._step('PUT', item.relative, item.size, note=note, number=number)
@@ -436,7 +459,7 @@ class ChannelUpload:
             info = await self.store.put(
                 item.relative, item.file, item.size, item.md5,
                 content_type=content_type(item.relative),
-                on_upload=on_upload,
+                on_progress=on_progress,
             )
         # the callback has claimed the entry; asking again is a no-op when it
         # ran and keeps the number valid for a store that did not use it
@@ -531,11 +554,8 @@ class ChannelUpload:
                         # MD5 of the content: decided without a proof request
                         nursery.start_soon(resolve_local, relative, info)
                         continue
-                    # the verification line is outside the report count: the
-                    # entry of the file is claimed when its decision line is
-                    # written, so the numbers follow the lines in the order
-                    # the concurrent proofs complete
-                    self._step('VARI', relative, note='the stored object')
+                    # the verification line is reported by verify_many() when
+                    # the proof request starts, not here for the whole batch
                     requests.append(VerifyRequest(relative=relative, info=info))
 
                 async def handle_result(result):
@@ -566,7 +586,8 @@ class ChannelUpload:
                         found[item.relative] = (COMPARE_UPLOAD, item)
 
                 if requests:
-                    results = self.store.verify_many(requests)
+                    results = self.store.verify_many(
+                        requests, on_progress=self._verify_progress)
                     try:
                         async for result in results:
                             # each result waits for its own local file in a task
@@ -927,11 +948,15 @@ class ChannelUpload:
                 self._step('WOULD DELETE', relative, size, number=next(counter))
                 return relative
             try:
-                async with self.write_limit:
-                    # taken inside the limit: a task that is still queued has
-                    # no line yet, so it must not take an entry
+                def on_progress():
+                    """Print the DELETE line right before the request starts."""
                     self._step('DELETE', relative, size, number=next(counter))
-                    await self.store.delete(relative)
+
+                async with self.write_limit:
+                    # printed by the store when the delete limiter admits the
+                    # request, so a queued delete holds no entry and prints no
+                    # line until it is allowed to start
+                    await self.store.delete(relative, on_progress=on_progress)
             except Exception as e:  # noqa: BLE001 - one key must not stop the rest
                 logger.warning(f'{self._where()}: cannot delete "{relative}": {e}')
                 return None

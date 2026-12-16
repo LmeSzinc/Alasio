@@ -238,7 +238,7 @@ class TestResolve:
         self.listing(monkeypatch, store, {relative: listed})
         calls = []
 
-        async def verify(key, md5, info):
+        async def verify(key, md5, info, on_progress=None):
             calls.append((key, md5, info))
             return True
 
@@ -262,7 +262,7 @@ class TestResolve:
         self.listing(monkeypatch, store, {
             relative: ObjectInfo(size=len(data), last_modified=0.0)})
 
-        async def verify(key, md5, info):
+        async def verify(key, md5, info, on_progress=None):
             return False
 
         monkeypatch.setattr(store, 'verify', verify)
@@ -284,7 +284,7 @@ class TestResolve:
         self.listing(monkeypatch, store, {
             relative: ObjectInfo(size=len(data), last_modified=0.0)})
 
-        async def verify(key, md5, info):
+        async def verify(key, md5, info, on_progress=None):
             raise ObjectNotFound('gone')
 
         monkeypatch.setattr(store, 'verify', verify)
@@ -408,7 +408,7 @@ class TestCapabilities:
                 size=found.size, last_modified=found.last_modified,
                 checksum=found.checksum)
 
-        async def head(key):
+        async def head(key, on_progress=None):
             return ObjectInfo(size=1, last_modified=0.0, checksum='0000')
 
         monkeypatch.setattr(inner, 'put', put)
@@ -907,11 +907,11 @@ class TestCosNoReadback:
         store = make_store(make_remote(), CHANNEL, credentials_env)
         calls = []
 
-        async def verify(relative, md5, info):
+        async def verify(relative, md5, info, on_progress=None):
             calls.append(('verify', relative))
             raise AssertionError(f'verify() must not be called for COS: {relative}')
 
-        async def verify_many(requests):
+        async def verify_many(requests, on_progress=None):
             calls.append(('verify_many', [request.relative for request in requests]))
             raise AssertionError('verify_many() must not be called for COS')
             yield  # pragma: no cover
@@ -1708,9 +1708,9 @@ def spy_verify_many(store):
     calls = []
     original = store.verify_many
 
-    async def spy(requests):
+    async def spy(requests, on_progress=None):
         calls.append([request.relative for request in requests])
-        inner = original(requests)
+        inner = original(requests, on_progress=on_progress)
         try:
             async for result in inner:
                 yield result
@@ -1918,6 +1918,53 @@ class TestConcurrentSync:
         same = re.findall(r'SAME (\d+)/5\s+\S+\s+(\S+)', text)
         assert [number for number, _key in same] == ['1', '2', '3', '4', '5']
         assert same[2][1] == full
+
+    @pytest.mark.trio
+    async def test_vari_lines_follow_the_proofs_in_flight(self, workspace, fake_pan123):
+        """Candidate VARI lines print when their proof starts, not for the batch."""
+        store = fake_pan123.store(
+            prefix=CHANNEL, readback_max_bytes=0, concurrency={'get': 1})
+        try:
+            first = await make_upload(
+                workspace, store, remote_name='pan123', concurrency=MAX_CONCURRENCY).run()
+            assert first.status == STATUS_OK
+            full = 'packrepo/aaaaaaaa/full.pack'
+            gate = trio.Event()
+            fake_pan123.get_gate = gate
+            fake_pan123.get_gate_keys = {f'{CHANNEL}/{full}'}
+            runs = []
+
+            async def run():
+                runs.append(await make_upload(
+                    workspace, store, remote_name='pan123',
+                    concurrency=MAX_CONCURRENCY).run())
+
+            with logger.mock_capture_writer() as capture:
+                with trio.fail_after(5):
+                    async with trio.open_nursery() as nursery:
+                        nursery.start_soon(run)
+                        while f'VARI          {full}' not in capture.concat():
+                            await trio.sleep(0)
+                        await trio.testing.wait_all_tasks_blocked()
+                        candidates = [
+                            line for line in capture.concat().splitlines()
+                            if '|   VARI ' in line
+                            and ('packrepo/aaaaaaaa/' in line or 'wheel/' in line)]
+                        assert len(candidates) == 1, capture.concat()
+                        assert full in candidates[0]
+                        gate.set()
+        finally:
+            await store.aclose()
+        assert runs[0].status == STATUS_OK
+        assert runs[0].uploaded == 0
+        assert runs[0].skipped == len(workspace.files) + 2
+        text = capture.concat()
+        vari_candidates = [
+            line for line in text.splitlines()
+            if '|   VARI ' in line
+            and ('packrepo/aaaaaaaa/' in line or 'wheel/' in line)]
+        assert len(vari_candidates) == 3, text
+        assert re.findall(r'\bSAME (\d+)/5\b', text) == ['1', '2', '3', '4', '5']
 
     @pytest.mark.trio
     async def test_put_lines_wait_for_the_upload_request(

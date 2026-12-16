@@ -195,11 +195,11 @@ class TestPutGet:
     @pytest.mark.trio
     async def test_put_reports_the_upload_before_the_request(
             self, fs, store, uploader, fake_cos):
-        """on_upload runs once right before the PUT request is sent."""
+        """on_progress runs once right before the PUT request is sent."""
         calls = []
         await uploader.put(
             fs, store, 'v1/data.bin', b'data',
-            on_upload=lambda: calls.append(len(fake_cos.requests)))
+            on_progress=lambda: calls.append(len(fake_cos.requests)))
         assert len(calls) == 1
         assert fake_cos.requests[calls[0]][0] == 'PUT'
 
@@ -564,6 +564,26 @@ class TestVerify:
         assert await store.verify('v1/data.bin', info.md5, changed) is False
 
     @pytest.mark.trio
+    async def test_verify_reports_the_head_request(self, fs, store, uploader, fake_cos):
+        """on_progress fires once right before the HEAD and not for an MD5 answer."""
+        data = b'checksum me'
+        info = await uploader.put(fs, store, 'v1/data.bin', data)
+        fallback = ObjectInfo(
+            size=info.size, last_modified=info.last_modified, checksum=info.checksum)
+        start = len(fake_cos.requests)
+        calls = []
+        assert await store.verify(
+            'v1/data.bin', info.md5, fallback,
+            on_progress=lambda: calls.append(len(fake_cos.requests))) is True
+        assert calls == [start]
+        assert fake_cos.requests[start][0] == 'HEAD'
+        calls = []
+        assert await store.verify(
+            'v1/data.bin', info.md5, info,
+            on_progress=lambda: calls.append(True)) is True
+        assert calls == []
+
+    @pytest.mark.trio
     async def test_a_listing_without_md5_cannot_prove_an_object(self, fs, store, uploader):
         """A listing carries no checksum: an answer without an md5 is incomplete."""
         from alasio.deploy_dev.pack_server.publish.common import IncompleteStore
@@ -600,7 +620,7 @@ class TestVerify:
         data = b'vanished checksum'
         info = await uploader.put(fs, store, 'v1/data.bin', data)
 
-        async def head(key):
+        async def head(key, on_progress=None):
             return ObjectInfo(size=len(data), last_modified=0.0)
 
         monkeypatch.setattr(store.api, 'head', head)
@@ -621,6 +641,17 @@ class TestDelete:
         assert fake_cos.get(PREFIX + 'v1/data.bin') is None
 
     @pytest.mark.trio
+    async def test_delete_reports_the_request(self, fs, store, uploader, fake_cos):
+        """on_progress fires once right before the DELETE request."""
+        await uploader.put(fs, store, 'v1/data.bin', b'data')
+        start = len(fake_cos.requests)
+        calls = []
+        await store.delete(
+            'v1/data.bin', on_progress=lambda: calls.append(len(fake_cos.requests)))
+        assert calls == [start]
+        assert fake_cos.requests[start][0] == 'DELETE'
+
+    @pytest.mark.trio
     async def test_delete_is_idempotent(self, fs, store, uploader):
         """A second delete of the same key is a success."""
         await uploader.put(fs, store, 'v1/data.bin', b'data')
@@ -637,7 +668,7 @@ class TestDelete:
         """A S3-compatible endpoint that answers 404 to DELETE stays idempotent."""
         await uploader.put(fs, store, 'v1/data.bin', b'data')
 
-        async def delete(key):
+        async def delete(key, on_progress=None):
             raise CosError('Object does not exist', status=404, code='NoSuchKey')
 
         monkeypatch.setattr(store.api, 'delete', delete)

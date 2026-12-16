@@ -64,7 +64,7 @@ store 层测试使用真实 store 与真实 api 访问 fake，不在 fake 上模
 alasio/deploy_dev/store/
 ├── __init__.py                 # 重导出 _base 契约名
 ├── _base/
-│   ├── store.py                # ObjectStore / ObjectInfo / ObjectListing / ListProgress / Capabilities / 错误
+│   ├── store.py                # ObjectStore / ObjectInfo / ObjectListing / ListProgress / VerifyProgress / Capabilities / 错误
 │   └── limiter.py              # Limiter：每操作 + 全通道 CapacityLimiter
 ├── cos/
 │   ├── __init__.py             # 公共导出
@@ -135,6 +135,10 @@ tests/deploy_dev/pack_server/publish/conftest.py   # 业务测试复用 FakeCos
     `index` 是该请求在本次列举序列中的序号（1 起，连续递增），
     `total` 是发起该请求时已知的列举请求总数（始终 `>= index`，随子集合或下一页的发现而增长）。
   - 一次请求就返回的列举也会在请求前报告那一次；回调只承载进度事实，不包含日志格式或发布业务。
+- `VerifyProgress(relative)`
+  - `verify_many()` 的每个证明请求在**被通道接纳、即将交给 worker 发出之前**通过 `on_progress` 回调报告一次；
+    `relative` 是即将证明的对象相对 key。它让大批量的 `VARI` 行跟着在途证明推进，而不是开批时
+    一次性列出全部候选。回调只承载进度事实，不包含日志格式或发布业务。
 - `Capabilities(dirs=False)`
   - 只放 flow 真正读取的能力。目前只有 `dirs`：store 是否有需要回收的空集合。
   - **不要声明没人读取的 flag**；store 不能服务某个 workspace 由 driver 的配置检查拒绝，
@@ -152,10 +156,10 @@ tests/deploy_dev/pack_server/publish/conftest.py   # 业务测试复用 FakeCos
 | --- | --- |
 | `list()` | 返回 workspace 前缀下全部对象，相对 key；缺失 workspace 返回空 listing，不是错误；可选的 `on_progress` 回调在每个列举请求发起前收到 `ListProgress`（`list()` 签名为 `list(on_progress=None)`） |
 | `get(relative)` | 返回 `bytes`；缺失抛 `ObjectNotFound`；空对象返回 `b''` |
-| `verify(relative, md5, info)` | 证明存储字节与本地 MD5 是否一致；`info` 已带 `md5` 时零请求比较；否则向服务端取证（COS HEAD CRC64 / 123pan 302 摘要）；无法证明抛 `IncompleteStore` |
-| `verify_many(requests)` | async 生成器：批量证明 `VerifyRequest`（`relative / info`，不携带本地 md5/size）；按完成顺序 yield `VerifyResult(relative, md5, via)`（存储内容的 MD5，`''` 表示对象消失或无法证明；`via` 为 `'webdav'` / `'cdn'`，基类默认实现为 `''`）；默认实现：`info.md5` 非空则产出该 MD5，否则抛 `IncompleteStore`；异常原样传播。消费到结束或在同任务内用 `aclose()` 关闭（生成器内部拥有后台请求任务） |
-| `put(relative, file, size, md5, content_type=None, cache_control=None, on_upload=None)` | 单次 PUT 写入整个文件，返回服务端 `ObjectInfo`；每次重试重新打开本地文件；`on_upload` 在目录创建与上传限流之后、打开本地文件之前调用一次，重试与重传循环不重复调用 |
-| `delete(relative)` | 幂等删除，缺失视为成功 |
+| `verify(relative, md5, info, on_progress=None)` | 证明存储字节与本地 MD5 是否一致；`info` 已带 `md5` 时零请求比较；否则向服务端取证（COS HEAD CRC64 / 123pan 302 摘要）；`on_progress` 在第一个真实取证请求发出前（进入 limiter 之后）调用一次；无法证明抛 `IncompleteStore` |
+| `verify_many(requests, on_progress=None)` | async 生成器：批量证明 `VerifyRequest`（`relative / info`，不携带本地 md5/size）；每个请求在通道接纳、即将启动 worker 前通过 `on_progress(VerifyProgress)` 报告一次；按完成顺序 yield `VerifyResult(relative, md5, via)`（存储内容的 MD5，`''` 表示对象消失或无法证明；`via` 为 `'webdav'` / `'cdn'`，基类默认实现为 `''`）；默认实现：`info.md5` 非空则产出该 MD5，否则抛 `IncompleteStore`；异常原样传播。消费到结束或在同任务内用 `aclose()` 关闭（生成器内部拥有后台请求任务） |
+| `put(relative, file, size, md5, content_type=None, cache_control=None, on_progress=None)` | 单次 PUT 写入整个文件，返回服务端 `ObjectInfo`；每次重试重新打开本地文件；`on_progress` 在进入 limiter 之后、打开本地文件之前调用一次，重试与重传循环不重复调用 |
+| `delete(relative, on_progress=None)` | 幂等删除，缺失视为成功；`on_progress` 在第一个 DELETE 请求发出前（进入 limiter 之后）调用一次，重试不重复调用 |
 | `remove_dirs(relatives)` | 只删除确认空的集合；扁平 key 空间是 no-op；绝不递归删非空集合 |
 | `aclose()` | 只关闭自建 client，注入的 client 不关闭 |
 
@@ -201,12 +205,12 @@ API 层只做一件事：**一个方法对应服务商的一个 API / 一个 HTT
 | | COS (`CosApi`) | 123pan WebDAV (`Pan123WebDavApi`) |
 | --- | --- | --- |
 | 构造 | `(bucket, region, secret_id, secret_key, token=None, endpoint=None, client=None, clock=time.time, concurrency=None)` | `(base_url, username, password, client=None, timeout=120.0, concurrency=None)` |
-| 列举 | `list_page(prefix='', page_size=None, continuation_token=None)` → `CosPage(entries, truncated, next_token, server_date)`（单页请求）；`list(prefix='', page_size=None, on_page=None)` → `CosListing(entries, server_date)`（跟随 token 翻完所有页） | `propfind(key, depth=0, collection=False)` → `DavPropfind(entries, server_date)` |
-| 单对象状态 | `head(key)` | 不提供 HEAD；内部 `_propfind_info` 用 PROPFIND Depth 0 |
-| 写 | `put(key, file, size, md5, content_type=None, cache_control=None, on_upload=None)` | `upload(key, file, size, md5, content_type=None, cache_control=None, on_upload=None)` |
-| 内容证明 | ETag=MD5（PUT/list）；`head()` 的 CRC64 | `digest(key)`：不跟随重定向、不读正文，从 302 `Location` 取 32 位 MD5 |
+| 列举 | `list_page(prefix='', page_size=None, continuation_token=None)` → `CosPage(entries, truncated, next_token, server_date)`（单页请求）；`list(prefix='', page_size=None, on_progress=None)` → `CosListing(entries, server_date)`（跟随 token 翻完所有页） | `propfind(key, depth=0, collection=False)` → `DavPropfind(entries, server_date)` |
+| 单对象状态 | `head(key, on_progress=None)` | 不提供 HEAD；内部 `_propfind_info` 用 PROPFIND Depth 0 |
+| 写 | `put(key, file, size, md5, content_type=None, cache_control=None, on_progress=None)` | `upload(key, file, size, md5, content_type=None, cache_control=None, on_progress=None)` |
+| 内容证明 | ETag=MD5（PUT/list）；`head()` 的 CRC64 | `digest(key, on_progress=None)`：不跟随重定向、不读正文，从 302 `Location` 取 32 位 MD5 |
 | 读 | `get(key)` | `get(key)`：手动逐跳跟随，跨 origin 不带 Basic |
-| 删 | `delete(key)` | `delete(key, collection=False)` |
+| 删 | `delete(key, on_progress=None)` | `delete(key, collection=False, on_progress=None)` |
 | 错误 | `CosError(message, status, code)` | `Pan123WebDavError(message, status)`；`DigestUnavailable` 子类 |
 | 限流 | `DEFAULT_CONCURRENCY = {'default': 8}` | `{'default': 8, 'propfind': 5, 'mkcol': 2, 'upload': 2, 'get': 5, 'delete': 5}` |
 
@@ -283,7 +287,7 @@ store 层把 API 聚合为 `ObjectStore`，并绑定 workspace 前缀。
     若该页 `truncated` 则 `discovered += 1` 并通过 `nursery.start()` 把下一页任务挂到同一个 nursery。
     延续 token 使页之间必须顺序进行，但结构一致：nursery 自己等待到最后一页，没有 `pending`
     列表或 channel；单页也报告一次，下一页只有在上页回答后才发现，所以 `total` 等于 `index`；
-    `api.list(...)` 保留为 API 层便利方法（跟随 token 翻完所有页，可选 `on_page` 回调）。
+    `api.list(...)` 保留为 API 层便利方法（跟随 token 翻完所有页，可选 `on_progress` 回调）。
   - 123pan：逐集合 `PROPFIND Depth 1`，`list()` 只打开一个 `async with trio.open_nursery() as nursery:`：
     根集合任务先由 `nursery.start()` 启动，每个任务在自己的 `async with limiter:` 内（普通
     `trio.CapacityLimiter`，名额 = `min(propfind, default)`）调用 `on_progress(ListProgress(key=folder, index=index, total=discovered))`
@@ -299,16 +303,19 @@ store 层把 API 聚合为 `ObjectStore`，并绑定 workspace 前缀。
   - `info.md5` 非空 → 直接与本地 MD5 比较（零请求）；
   - COS：`info.checksum` 非空 → `api.head()` 取 CRC64 比较；都没有 → `IncompleteStore`；
   - 123pan：`api.digest()` 取服务端 MD5；`DigestUnavailable` → `IncompleteStore`；404 →
-    `ObjectNotFound`。
+    `ObjectNotFound`；
+  - `on_progress` 在进入 API limiter 后、第一个 HEAD / digest GET 发出前触发一次，重试不重复触发；
+    零请求路径或请求前就拒绝的路径（`info.md5`、`IncompleteStore`）不触发。
 - **`put()`**：
-  - COS：校验 `size >= 0` 与 `MAX_PUT_SIZE`，委托 `api.put()`；`on_upload` 在通道 limiter 之后、打开并校验本地文件之前触发一次；
+  - COS：校验 `size >= 0` 与 `MAX_PUT_SIZE`，委托 `api.put()`；`on_progress` 在通道 limiter 之后、打开并校验本地文件之前触发一次；
   - 123pan：`VERIFY_ATTEMPTS = 3` 循环：先 `_ensure_dirs()`（逐级 MKCOL，缓存
     `_known_dirs`；每个集合一个 `trio.Lock`，并发 put 共享一次 MKCOL，避免
     同一集合并发 MKCOL 触发 423 Locked；首级 404/409 → `BucketNotFound`）→ `api.upload()` →
     `_digest()` 与本地 MD5 比较 → 一致再 `_propfind_info()` 核对 size；不一致记原因并
-    重新上传；耗尽后抛 `Pan123WebDavError` 并**保留对象**（下一轮靠摘要重新上传）；`on_upload` 在目录创建与上传 limiter 之后、打开本地文件之前触发一次，验证失败后的重传循环不重复触发。
+    重新上传；耗尽后抛 `Pan123WebDavError` 并**保留对象**（下一轮靠摘要重新上传）；`on_progress` 在目录创建与上传 limiter 之后、打开本地文件之前触发一次，验证失败后的重传循环不重复触发。
 - **`get()`**：API 404 → `ObjectNotFound`；其它错误原样传播。
-- **`delete()`**：吞掉 404（幂等）；`BucketNotFound` 必须继续抛出。
+- **`delete()`**：吞掉 404（幂等）；`BucketNotFound` 必须继续抛出；`on_progress` 在进入 API limiter 后、
+  第一个 DELETE 请求发出前触发一次，重试不重复触发。
 - **`remove_dirs()`**：123pan 删除前必须 `PROPFIND Depth 1` 确认只剩集合自身；看不到集合
   自身条目或还有其它条目都保留；单个失败只记 warning，不影响剩余候选。
 - **`CAPABILITIES`**：类常量，描述 `dirs`；`channel.py` 用
@@ -330,7 +337,10 @@ store 层把 API 聚合为 `ObjectStore`，并绑定 workspace 前缀。
   - 200 正文读取完整 → 返回正文的小写 hex MD5（不在 store 内与本地 MD5 比较，比较由流程侧 `compare()` 完成）；
   - `Pan123CdnError`（含 403+1023、超时、5xx 耗尽、416 空对象、超限、长度不符）→
     `CdnVerifyUnavailable`；非法 key 请求前 `ValueError`。
-- `verify_many(requests)` async 生成器双向调度（调度原语 `VerifyQueue` / `BatchState` 在 `verify_queue.py`，生成器本身在 `store.py`）：
+- `verify_many(requests, on_progress=None)` async 生成器双向调度（调度原语 `VerifyQueue` / `BatchState` 在 `verify_queue.py`，生成器本身在 `store.py`）：
+  - `on_progress(VerifyProgress)` 在 `fill()` 把请求分配给空闲通道槽位并 `start_soon` 对应 worker 之前同步调用一次，
+    因此批量开始时最多先报满在途槽位（WebDAV + CDN）的 `VARI` 行，后续随槽位释放逐条推进；
+    重试与回退不重复回调。
   - 输入为从 listing 构造的完整候选列表；候选条件：`req.info.size <= readback_max_bytes`、
     键不含 `%`/`#`、`cdn_api` 已配置。其它请求为 WebDAV-only；不根据 key 的路径或内容类型做判断；
   - 所有请求按 `info.size` 排序，构造时一次性预切分为 `VerifyQueue` 的两个列表：`high`（全部请求，`get_webdav()` 取最大端）与 `low`（只含 eligible 请求，`get_cdn()` 取最小端）；eligible 判断（`max_bytes` 上限、键不含 `%`/`#`）只在构造时做一次；
@@ -384,19 +394,23 @@ store 层把 API 聚合为 `ObjectStore`，并绑定 workspace 前缀。
   哪些候选走直链由 store 的大小上限与调度决定。
 - `ChannelUpload._sync()` 并发路径（`concurrency > 1`）：从 listing 直接分类（缺失与 listing 带 MD5
   的键走 `resolve_local` 任务；其余直接从 listing 构造 `VerifyRequest`，不等待本地 item）；
-  一次性交给 `store.verify_many(requests)` async 生成器消费，`try/finally: await results.aclose()`；
+  一次性交给 `store.verify_many(requests, on_progress=self._verify_progress)` async 生成器消费，`try/finally: await results.aclose()`；
   每个结果只 `nursery.start_soon(handle_result, result)`，handler 内 `await local.item()` 后比较，
   SAME 记录或 `_put`（PUT、本地读取与其他证明并发）；SAME/PUT 行带 `via webdav` / `via cdn`；
   `concurrency == 1` 保留串行 `_resolve()`；
   barrier / `manifest.json` 始终走单键 `_resolve()` → `store.verify()`；
   `dry_run=True` 不写对象；进度编号由 `_Entry` 在行写出时领取：并发候选的 `VARI` 行不计入编号，
   决定行（SAME/PUT）按实际打印顺序连续领取编号，因此证明按完成顺序返回时编号仍与行顺序一致（`concurrency == 1` 与写后证明的 VARI 行继续复用同一 entry 编号）。
+  并发候选的 `VARI` 行由 `verify_many(on_progress=...)` 在证明请求被通道接纳时报告，不在分类循环里一次性打印；
+  串行 / barrier / manifest 的 `VARI` 行由 `store.verify(..., on_progress=...)` 在真实取证请求发出前触发；
+  写后证明的 `VARI` 行同样由 `on_progress` 触发。
   `snapshot` 调用 `store.list(on_progress=self._list_progress)`，每个列举请求真实调用前打印一行
   `LIST <index>/<total> <key>`（前缀本身的 key 显示 workspace 名）；
   与其他进度行一样先打印再发请求；行格式在 publish 层，store 负责报告列举进度，API 层只负责调用。
   并发写入（PUT / DELETE）另受 `ChannelUpload.write_limit`（容量为 `concurrency` 的信号量）约束；
-  PUT 行由 `store.put(..., on_upload=...)` 在真实上传请求发出前触发（等待目录创建或上传 limiter 时还不打印），
-  排队中的任务不占编号也不提前打行，日志反映实际在途的写入而非全部待写键；DELETE 行仍在拿到写槽位后打印。
+  PUT 行由 `store.put(..., on_progress=...)` 在进入上传 limiter 后、打开本地文件前触发，
+  DELETE 行由 `store.delete(relative, on_progress=...)` 在进入删除 limiter 后、发出请求前触发；
+  排队中的任务不占编号也不提前打行，日志反映实际在途的写入而非全部待写键。
 
 ---
 
@@ -482,7 +496,7 @@ store 层把 API 聚合为 `ObjectStore`，并绑定 workspace 前缀。
 - `test_verify_queue.py`：`VerifyQueue` 构造时预切分、`get_webdav` / `get_cdn`、边界与 `%`/`#`
   排除、两端共享领取；`BatchState` 默认值与实例隔离。
 - `tests/deploy_dev/store/_base/test_store.py`：基类默认 `verify_many()` 按 `info.md5` 产出 /
-  无摘要抛 `IncompleteStore`、异常传播、空批次。
+  无摘要抛 `IncompleteStore`、`on_progress` 在每次产出前报告 `VerifyProgress`、异常传播、空批次。
 - 上传的本地文件走 `fs` fixture；store / API 通过注入的 `AsyncHttpClient(fake.client())`
   运行。
 

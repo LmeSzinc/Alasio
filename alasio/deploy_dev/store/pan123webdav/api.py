@@ -364,7 +364,7 @@ class Pan123WebDavApi:
 
     async def upload(
             self, key, file, size, md5, content_type=None, cache_control=None,
-            on_upload=None):
+            on_progress=None):
         """
         Upload one object with a single PUT, re-opening the file on every try.
 
@@ -398,7 +398,7 @@ class Pan123WebDavApi:
                 when None. Defaults to None
             cache_control (str): Cache-Control of the object, unset when None.
                 Defaults to None
-            on_upload (Callable[[], None]): Called once right before the local
+            on_progress (Callable[[], None]): Called once right before the local
                 file of the first attempt is opened, after the upload limiter
                 is acquired. Defaults to None
 
@@ -432,8 +432,8 @@ class Pan123WebDavApi:
             if upload_started:
                 return
             upload_started = True
-            if on_upload is not None:
-                on_upload()
+            if on_progress is not None:
+                on_progress()
 
         async def attempt():
             async with self._limiter.get('upload'):
@@ -452,7 +452,7 @@ class Pan123WebDavApi:
             return response.status_code
         raise self._status_error('PUT', describe, response)
 
-    async def digest(self, key):
+    async def digest(self, key, on_progress=None):
         """
         Read the server MD5 of a stored object without downloading it.
 
@@ -478,6 +478,9 @@ class Pan123WebDavApi:
 
         Args:
             key (str): Key of the object relative to the base URL
+            on_progress (Callable[[], None]): Called once right before the first
+                GET request is sent, after the get limiter is acquired.
+                Defaults to None
 
         Returns:
             str: Lowercase hex MD5 reported by the server
@@ -510,9 +513,19 @@ class Pan123WebDavApi:
 
         attempts = self._client.REQUEST_ATTEMPTS
         url = self.url_for_key(key)
+        started = False
+
+        def report_request():
+            nonlocal started
+            if started:
+                return
+            started = True
+            if on_progress is not None:
+                on_progress()
 
         async def attempt():
             async with self._limiter.get('get'):
+                report_request()
                 await self._client.stream_once(
                     url, consume, headers=headers,
                     timeout=self._request_timeout(), follow_redirects=False)
@@ -586,7 +599,7 @@ class Pan123WebDavApi:
             return response.content
         raise self._status_error('GET', describe, response)
 
-    async def delete(self, key, collection=False):
+    async def delete(self, key, collection=False, on_progress=None):
         """
         Delete one object or collection.
 
@@ -604,6 +617,9 @@ class Pan123WebDavApi:
             key (str): Key relative to the base URL
             collection (bool): Send the trailing slash of a collection path.
                 Defaults to False
+            on_progress (Callable[[], None]): Called once right before the first
+                DELETE request is sent, after the delete limiter is acquired.
+                Defaults to None
 
         Returns:
             int: The success status of the DELETE (200 or 204)
@@ -615,9 +631,19 @@ class Pan123WebDavApi:
         describe = self._describe(key)
         url = self.url_for_key(key, collection=collection)
         describe_request = f'DELETE "{describe}"'
+        started = False
+
+        def report_delete():
+            nonlocal started
+            if started:
+                return
+            started = True
+            if on_progress is not None:
+                on_progress()
 
         async def attempt():
             async with self._limiter.get('delete'):
+                report_delete()
                 return await self._request('DELETE', url, headers=self._headers())
 
         response = await self._retry_request(url, describe_request, attempt)

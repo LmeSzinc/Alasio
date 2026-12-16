@@ -257,7 +257,7 @@ class TestRetireConcurrency:
     @pytest.mark.trio
     async def test_delete_lines_follow_the_deletes_in_flight(
             self, workspace, credentials_env, monkeypatch):
-        """A queued DELETE prints its line only once a write slot is free."""
+        """A queued DELETE prints its line only once the delete request starts."""
         await fill(workspace, credentials_env)
         for index in range(FILE_COUNT):
             credentials_env.store_object(
@@ -272,12 +272,12 @@ class TestRetireConcurrency:
         both_started = trio.Event()
         release = trio.Event()
 
-        async def gated_delete(relative):
+        async def gated_delete(relative, *args, **kwargs):
             started.append(relative)
             if len(started) == 2:
                 both_started.set()
             await release.wait()
-            return await original_delete(relative)
+            return await original_delete(relative, *args, **kwargs)
 
         monkeypatch.setattr(store, 'delete', gated_delete)
         results = []
@@ -295,17 +295,18 @@ class TestRetireConcurrency:
                         lines = [
                             line for line in capture.concat().splitlines()
                             if '|   DELETE ' in line]
-                        assert len(lines) == 2, capture.concat()
-                        assert [
-                            int(number) for number in re.findall(r'DELETE (\d+)/', capture.concat())
-                        ] == [first_number, first_number + 1]
+                        assert lines == [], capture.concat()
                         release.set()
         finally:
             await store.aclose()
         assert results[0].status == STATUS_OK
         assert results[0].deleted == FILE_COUNT
-        entries = sorted(
-            int(number) for number in re.findall(r'\bDELETE (\d+)/', capture.concat()))
+        lines = [
+            line for line in capture.concat().splitlines()
+            if '|   DELETE ' in line]
+        assert len(lines) == FILE_COUNT, capture.concat()
+        entries = [
+            int(number) for number in re.findall(r'\bDELETE (\d+)/', capture.concat())]
         assert entries == list(range(first_number, first_number + FILE_COUNT))
 
     @pytest.mark.trio
