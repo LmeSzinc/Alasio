@@ -201,7 +201,7 @@ API 层只做一件事：**一个方法对应服务商的一个 API / 一个 HTT
 | | COS (`CosApi`) | 123pan WebDAV (`Pan123WebDavApi`) |
 | --- | --- | --- |
 | 构造 | `(bucket, region, secret_id, secret_key, token=None, endpoint=None, client=None, clock=time.time, concurrency=None)` | `(base_url, username, password, client=None, timeout=120.0, concurrency=None)` |
-| 列举 | `list(prefix='', page_size=None, on_page=None)` → `CosListing(entries, server_date)` | `propfind(key, depth=0, collection=False)` → `DavPropfind(entries, server_date)` |
+| 列举 | `list_page(prefix='', page_size=None, continuation_token=None)` → `CosPage(entries, truncated, next_token, server_date)`（单页请求）；`list(prefix='', page_size=None, on_page=None)` → `CosListing(entries, server_date)`（跟随 token 翻完所有页） | `propfind(key, depth=0, collection=False)` → `DavPropfind(entries, server_date)` |
 | 单对象状态 | `head(key)` | 不提供 HEAD；内部 `_propfind_info` 用 PROPFIND Depth 0 |
 | 写 | `put(key, file, size, md5, content_type=None, cache_control=None)` | `upload(key, file, size, md5, content_type=None, cache_control=None)` |
 | 内容证明 | ETag=MD5（PUT/list）；`head()` 的 CRC64 | `digest(key)`：不跟随重定向、不读正文，从 302 `Location` 取 32 位 MD5 |
@@ -276,9 +276,14 @@ store 层把 API 聚合为 `ObjectStore`，并绑定 workspace 前缀。
 - **前缀绑定**：构造时 `normalize_prefix(prefix)`，保证以 `/` 结尾（防止 `Repo` 列出 `Repo2`）；
   `_object_key(relative)` 校验并拼前缀；listing 结果转回相对 key，过滤前缀外 key 与目录占位符。
 - **`list()`**：
-  - COS：`api.list(prefix, page_size=None, on_page=None)` 一页 1000 个，跟随 continuation token；
-    每页请求发起前 `on_page()` 触发 `on_progress(ListProgress(key='', index=page, total=page))`
-    （单页也报告一次；下一页只有在上一页截断回答后才被发现，所以 `total` 等于 `index`）；
+  - COS：`list()` 只打开一个 `async with trio.open_nursery() as nursery:`：第一页任务由
+    `nursery.start()` 启动，任务在普通 `trio.CapacityLimiter`（名额 = `api.concurrency`）内
+    调用 `on_progress(ListProgress(key='', index=index, total=discovered))` 后立刻调用
+    `api.list_page(prefix, page_size=PAGE_SIZE, continuation_token=token)`；请求完成后释放名额，
+    若该页 `truncated` 则 `discovered += 1` 并通过 `nursery.start()` 把下一页任务挂到同一个 nursery。
+    延续 token 使页之间必须顺序进行，但结构一致：nursery 自己等待到最后一页，没有 `pending`
+    列表或 channel；单页也报告一次，下一页只有在上页回答后才发现，所以 `total` 等于 `index`；
+    `api.list(...)` 保留为 API 层便利方法（跟随 token 翻完所有页，可选 `on_page` 回调）。
   - 123pan：逐集合 `PROPFIND Depth 1`，`list()` 只打开一个 `async with trio.open_nursery() as nursery:`：
     根集合任务先由 `nursery.start()` 启动，每个任务在自己的 `async with limiter:` 内（普通
     `trio.CapacityLimiter`，名额 = `min(propfind, default)`）调用 `on_progress(ListProgress(key=folder, index=index, total=discovered))`

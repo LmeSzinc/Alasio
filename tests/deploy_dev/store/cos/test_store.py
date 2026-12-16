@@ -417,6 +417,27 @@ class TestList:
         ]
 
     @pytest.mark.trio
+    async def test_progress_precedes_each_page_request(
+            self, fs, store, uploader, monkeypatch):
+        """When a page request starts, its event has already been delivered."""
+        store.PAGE_SIZE = 2
+        for index in range(5):
+            await uploader.put(fs, store, 'v1/f%d.bin' % index, b'x' * (index + 1))
+        events = []
+        seen = []
+        original = store.api.list_page
+
+        async def recording(prefix='', page_size=None, continuation_token=None):
+            seen.append([event.index for event in events])
+            return await original(
+                prefix, page_size=page_size, continuation_token=continuation_token)
+
+        monkeypatch.setattr(store.api, 'list_page', recording)
+        listing = await store.list(on_progress=events.append)
+        assert sorted(listing.objects) == ['v1/f%d.bin' % index for index in range(5)]
+        assert seen == [[1], [1, 2], [1, 2, 3]]
+
+    @pytest.mark.trio
     async def test_list_reports_the_single_page_before_its_request(self, store):
         """A listing answered by one page reports that page before the request."""
         events = []

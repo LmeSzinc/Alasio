@@ -15,13 +15,14 @@ The package has these modules:
 - sign.py: the q-sign-algorithm=sha1 signature of a request;
 - utils.py: pure helpers (dates, paths, key encoding and validation, endpoint
   parsing);
-- api.py: CosApi, one method per COS bucket operation (list, head, get, put,
-  delete), and CosError carrying the status and code of a refused answer;
+- api.py: CosApi, one method per COS bucket operation (list_page, list, head,
+  get, put, delete), and CosError carrying the status and code of a refused
+  answer;
 - store.py: CosStore, which binds the API to a workspace prefix and maps its
   answers to the ObjectStore interface.
 """
 
-from alasio.deploy_dev.store.cos.api import DEFAULT_CONCURRENCY, CosApi, CosEntry, CosError, CosListing
+from alasio.deploy_dev.store.cos.api import DEFAULT_CONCURRENCY, CosApi, CosEntry, CosError, CosListing, CosPage
 from alasio.deploy_dev.store.cos.sign import CosSigner, canonical_string
 from alasio.deploy_dev.store.cos.store import CosStore
 from alasio.deploy_dev.store.cos.utils import (
@@ -35,6 +36,7 @@ __all__ = [
     'CosEntry',
     'CosError',
     'CosListing',
+    'CosPage',
     'CosSigner',
     'CosStore',
     'DEFAULT_CONCURRENCY',

@@ -236,6 +236,36 @@ class TestList:
     """ListObjectsV2 and its pagination."""
 
     @pytest.mark.trio
+    async def test_list_page_returns_one_page(self, fs, api, uploader):
+        """A single request answers one page with its truncation and token."""
+        for index in range(5):
+            await uploader.put(fs, api, PREFIX + 'v1/f%d.bin' % index, b'x' * (index + 1))
+        first = await api.list_page(PREFIX, page_size=2)
+        assert [entry.key for entry in first.entries] == [
+            PREFIX + 'v1/f0.bin', PREFIX + 'v1/f1.bin']
+        assert first.truncated is True
+        assert first.next_token
+        assert abs(first.server_date - time.time()) < 60
+        second = await api.list_page(
+            PREFIX, page_size=2, continuation_token=first.next_token)
+        assert [entry.key for entry in second.entries] == [
+            PREFIX + 'v1/f2.bin', PREFIX + 'v1/f3.bin']
+        assert second.truncated is True
+        assert second.next_token and second.next_token != first.next_token
+        third = await api.list_page(
+            PREFIX, page_size=2, continuation_token=second.next_token)
+        assert [entry.key for entry in third.entries] == [PREFIX + 'v1/f4.bin']
+        assert third.truncated is False
+        assert third.next_token == ''
+
+    @pytest.mark.trio
+    @pytest.mark.parametrize('bad', [0, -1, 'many'])
+    async def test_list_page_rejects_an_unusable_page_size(self, api, bad):
+        """A page size must be a positive integer."""
+        with pytest.raises(ValueError, match='page size'):
+            await api.list_page(PREFIX, page_size=bad)
+
+    @pytest.mark.trio
     async def test_list_reports_progress_before_each_page(
             self, fs, api, uploader, fake_cos):
         """The callback runs right before each page request."""

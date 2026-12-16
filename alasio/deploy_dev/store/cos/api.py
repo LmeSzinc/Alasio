@@ -123,6 +123,25 @@ class CosListing(msgspec.Struct):
     server_date: float = 0.0
 
 
+class CosPage(msgspec.Struct):
+    """
+    The parsed answer of one page of a ListObjectsV2 request.
+
+    Attributes:
+        entries (List[CosEntry]): The objects of the page, in answer order
+        truncated (bool): True when another page follows
+        next_token (str): Continuation token of the next page, '' when the
+            page is the last one
+        server_date (float): Unix time of the Date header of the answer, 0.0
+            when the answer carried no usable Date
+    """
+
+    entries: List[CosEntry]
+    truncated: bool = False
+    next_token: str = ''
+    server_date: float = 0.0
+
+
 class CosApi:
     """
     The COS bucket API of one credential, over AsyncHttpClient.
@@ -211,6 +230,60 @@ class CosApi:
     # the operations of the COS API
     # ------------------------------------------------------------------
 
+    async def list_page(self, prefix='', page_size=None, continuation_token=None):
+        """
+        One page of ListObjectsV2.
+
+        A single HTTP request for at most page_size keys, with the
+        continuation token of the previous page when one was given. The caller
+        follows the token when truncated is True; keys outside the prefix and
+        folder placeholders are reported as they arrived.
+
+        Args:
+            prefix (str): Key prefix to list, '' for the whole bucket. Defaults
+                to ''
+            page_size (int): Keys per page, PAGE_SIZE when None. Defaults to
+                None
+            continuation_token (str): Token of the previous page, None or ''
+                for the first page. Defaults to None
+
+        Returns:
+            CosPage: The entries, truncation flag, next token and Date of the
+                answer
+
+        Raises:
+            CosError: If the request fails or answers an unusable page, or
+                echoes the continuation token it was given
+            ValueError: If the page size is not a positive integer
+        """
+        page_size = self._resolve_page_size(page_size)
+        params = {'list-type': '2', 'max-keys': str(page_size)}
+        if prefix:
+            params['prefix'] = prefix
+        sent = continuation_token or None
+        if sent:
+            params['continuation-token'] = sent
+
+        async def attempt():
+            async with self._limiter.get_default():
+                return await self._request('GET', '', params=params)
+
+        response = await self._retry_request('GET', '', attempt, params=params)
+        entries, truncated, token, date = self._parse_listing(response)
+        if truncated and token == sent:
+            # the page names the token it was asked with: the next request
+            # would return the same page again, forever. A caller that keeps
+            # walking would grow the result until the process is killed
+            raise CosError(
+                f'LIST answered the continuation token it was given '
+                f'("{sent}") again, so the pages would never end')
+        return CosPage(
+            entries=entries,
+            truncated=truncated,
+            next_token=token or '',
+            server_date=date,
+        )
+
     async def list(self, prefix='', page_size=None, on_page=None):
         """
         Every object of a bucket prefix, following the pages of ListObjectsV2.
@@ -235,6 +308,39 @@ class CosApi:
             CosError: If a page fails or does not parse, or a continuation token
                 does not advance
         """
+        page_size = self._resolve_page_size(page_size)
+        entries = []
+        server_date = None
+        token = None
+        while True:
+            if on_page is not None:
+                on_page()
+            page = await self.list_page(
+                prefix, page_size=page_size, continuation_token=token)
+            if server_date is None:
+                server_date = page.server_date
+            entries.extend(page.entries)
+            if not page.truncated:
+                break
+            token = page.next_token
+        return CosListing(
+            entries=entries,
+            server_date=server_date if server_date is not None else 0.0,
+        )
+
+    def _resolve_page_size(self, page_size):
+        """
+        Validate the page size of a ListObjectsV2 request.
+
+        Args:
+            page_size (int): Keys per page, PAGE_SIZE when None
+
+        Returns:
+            int: Positive number of keys per page
+
+        Raises:
+            ValueError: If the value is not a positive integer
+        """
         page_size = self.PAGE_SIZE if page_size is None else page_size
         try:
             page_size = int(page_size)
@@ -242,43 +348,7 @@ class CosApi:
             raise ValueError(f'COS page size is not an integer: "{page_size}"') from None
         if page_size < 1:
             raise ValueError(f'COS page size must be positive: {page_size}')
-        entries = []
-        server_date = None
-        token = None
-        while True:
-            if on_page is not None:
-                on_page()
-            params = {'list-type': '2', 'max-keys': str(page_size)}
-            if prefix:
-                params['prefix'] = prefix
-            sent = token
-            if sent:
-                params['continuation-token'] = sent
-
-            async def attempt(query=params):
-                async with self._limiter.get_default():
-                    return await self._request('GET', '', params=query)
-
-            response = await self._retry_request('GET', '', attempt, params=params)
-            page, truncated, token, date = self._parse_listing(response)
-            if truncated and token == sent:
-                # the page names the token it was asked with: the next request
-                # would return the same page again, forever. A store that keeps
-                # walking would grow the result until the process is killed,
-                # and the flow would never reach its first write
-                raise CosError(
-                    f'LIST answered the continuation token it was given '
-                    f'("{sent}") again after {len(entries)} object(s), so the '
-                    f'pages would never end')
-            if server_date is None:
-                server_date = date
-            entries.extend(page)
-            if not truncated:
-                break
-        return CosListing(
-            entries=entries,
-            server_date=server_date if server_date is not None else 0.0,
-        )
+        return page_size
 
     async def head(self, key):
         """

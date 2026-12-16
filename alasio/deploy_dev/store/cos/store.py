@@ -24,9 +24,15 @@ the API layer; this module implements no retry or backoff of its own.
 import itertools
 import time
 
+try:
+    BaseExceptionGroup
+except NameError:  # python 3.8 / 3.9
+    from exceptiongroup import BaseExceptionGroup
+
 from alasio.deploy_dev.store._base import (
     BucketNotFound, Capabilities, ListProgress, ObjectInfo, ObjectListing, ObjectNotFound, ObjectStore
 )
+from alasio.deploy_dev.store._base.store import _first_failure
 from alasio.deploy_dev.store.cos.api import CosApi, CosError
 from alasio.deploy_dev.store.cos.utils import (
     MAX_PUT_SIZE, PAGE_SIZE, md5_from_etag, normalize_etag, normalize_prefix, parse_endpoint, parse_http_date,
@@ -170,13 +176,20 @@ class CosStore(ObjectStore):
         """
         Every object under the prefix of this store.
 
-        The API walks the pages of ListObjectsV2; this method filters the keys
-        to the workspace prefix and drops the placeholder of a folder a console
-        created (a key that ends with '/'), because a mirror serves files. Each
-        page request is reported through on_progress before it starts: the key
-        is '' (the prefix itself) for every page, the index is the page number,
-        and the total is the pages known so far (the page itself; the next page
-        is only discovered after this answer).
+        The pages of ListObjectsV2 are followed one at a time on one shared
+        nursery: a page task acquires a place of one trio.CapacityLimiter only
+        around its own request, reports the page through on_progress right
+        before the API call, releases the place and mounts the task of the next
+        page on the same nursery. The nursery is the completion barrier, so no
+        pending list is kept. This method filters the keys to the workspace
+        prefix and drops the placeholder of a folder a console created (a key
+        that ends with '/'), because a mirror serves files.
+
+        Before each page request starts, on_progress is called inside the task,
+        immediately before the API request, with the key '' (the prefix
+        itself), its 1-based index in the listing sequence and the number of
+        page requests known so far. The next page is only discovered after this
+        answer, so total equals index on every page.
 
         Args:
             on_progress (Callable[[ListProgress], None]): Called once before
@@ -189,31 +202,61 @@ class CosStore(ObjectStore):
             BucketNotFound: If the bucket does not exist
             CosError: If a page fails or does not parse
         """
-        on_page = None
-        if on_progress is not None:
-            pages = itertools.count(1)
+        # local import: the base package is importable without the async stack
+        import trio
 
-            def on_page():
-                page = next(pages)
-                on_progress(ListProgress(key='', index=page, total=page))
-        try:
-            listing = await self.api.list(
-                self.prefix, page_size=self.PAGE_SIZE, on_page=on_page)
-        except CosError as e:
-            raise self._translate('', e) from None
         objects = {}
-        for entry in listing.entries:
-            relative = self._relative(entry.key)
-            if relative is None:
-                continue
-            objects[relative] = ObjectInfo(
-                size=entry.size,
-                last_modified=entry.last_modified,
-                md5=md5_from_etag(entry.etag),
-            )
+        server_date = None
+        limiter = trio.CapacityLimiter(self.api.concurrency)
+        requests = itertools.count(1)
+        discovered = 1
+
+        async def process_page(token, nursery, task_status=trio.TASK_STATUS_IGNORED):
+            """
+            List one page and mount the next page on the nursery.
+
+            Args:
+                token (str): Continuation token of the page, None for the first
+                nursery (trio.Nursery): Shared nursery of the listing
+                task_status (TaskStatus): Startup status of nursery.start(),
+                    so the caller waits until the page has been reported
+            """
+            nonlocal server_date, discovered
+            # only the request holds a limiter place; filtering and mounting
+            # the next page happen after the place is released
+            async with limiter:
+                index = next(requests)
+                if on_progress is not None:
+                    on_progress(ListProgress(key='', index=index, total=discovered))
+                task_status.started()
+                try:
+                    page = await self.api.list_page(
+                        self.prefix, page_size=self.PAGE_SIZE, continuation_token=token)
+                except CosError as e:
+                    raise self._translate('', e) from None
+            if server_date is None:
+                server_date = page.server_date
+            for entry in page.entries:
+                relative = self._relative(entry.key)
+                if relative is None:
+                    continue
+                objects[relative] = ObjectInfo(
+                    size=entry.size,
+                    last_modified=entry.last_modified,
+                    md5=md5_from_etag(entry.etag),
+                )
+            if page.truncated:
+                discovered += 1
+                await nursery.start(process_page, page.next_token, nursery)
+
+        try:
+            async with trio.open_nursery() as nursery:
+                await nursery.start(process_page, None, nursery)
+        except BaseExceptionGroup as group:
+            raise _first_failure(group) from None
         return ObjectListing(
             objects=objects,
-            server_date=listing.server_date if listing.server_date else time.time(),
+            server_date=server_date if server_date else time.time(),
         )
 
     async def get(self, relative):
