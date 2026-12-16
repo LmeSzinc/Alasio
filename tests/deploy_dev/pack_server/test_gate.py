@@ -11,7 +11,7 @@ and TestCheckRunDirOnce tests the decorator on the decorated one.
 """
 import pytest
 
-from alasio.deploy_dev.pack_server.gate import RunDirError, check_run_dir, is_library_dir
+from alasio.deploy_dev.pack_server.gate import RunDirError, check_run_dir, check_work_dir, is_library_dir
 from alasio.ext import env
 from alasio.ext.path import PathStr
 from alasio.testing.filesystem import fs  # noqa: F401
@@ -144,3 +144,55 @@ class TestIsLibraryDir:
         assert is_library_dir(env.ALASIO_ROOT.joinpath('deploy_dev')) is True
         # a folder with the same name prefix is not inside the library
         assert is_library_dir(env.ALASIO_ROOT + '_backup') is False
+
+
+class TestCheckWorkDir:
+    """The work directory of the CI entry must not overlap the source repo."""
+
+    def test_ok(self, fs, root):
+        """A separate folder, even one that does not exist yet, is accepted."""
+        repo = root.joinpath('repo')
+        fs.create_dir(repo)
+        assert check_work_dir(root.joinpath('work'), repo) is None
+
+    def test_not_a_folder(self, fs, root):
+        """A file as work directory is refused."""
+        fs.create_file(root.joinpath('file'))
+        with pytest.raises(RunDirError, match='not a folder'):
+            check_work_dir(root.joinpath('file'))
+
+    def test_library(self, fs, root):
+        """The alasio library and its subfolders are refused."""
+        with pytest.raises(RunDirError, match='alasio library'):
+            check_work_dir(env.ALASIO_ROOT)
+        inside = env.ALASIO_ROOT.joinpath('work')
+        fs.create_dir(inside)
+        with pytest.raises(RunDirError, match='alasio library'):
+            check_work_dir(inside)
+
+    def test_mod(self, fs, root):
+        """A mod folder is refused as work directory."""
+        fs.create_file(root.joinpath('module/config/_index/mod_entry.yaml'), contents='name: m\n')
+        with pytest.raises(RunDirError, match='a mod as work directory'):
+            check_work_dir(root)
+
+    @pytest.mark.parametrize('work, repo', [
+        # equal
+        ('repo', 'repo'),
+        # work directory inside the source repo
+        ('repo/work', 'repo'),
+        # source repo inside the work directory
+        ('work', 'work/repo'),
+    ])
+    def test_overlap(self, fs, root, work, repo):
+        """A work directory overlapping the source checkout is refused."""
+        fs.create_dir(root.joinpath('repo'))
+        fs.create_dir(root.joinpath('work'))
+        with pytest.raises(RunDirError, match='overlaps the source repository'):
+            check_work_dir(root.joinpath(work), root.joinpath(repo))
+
+    def test_source_repo_may_be_a_mod(self, fs, root):
+        """The source checkout may be a mod; only the work directory is restricted."""
+        repo = root.joinpath('repo')
+        fs.create_file(repo.joinpath('module/config/_index/mod_entry.yaml'), contents='name: m\n')
+        assert check_work_dir(root.joinpath('work'), repo) is None

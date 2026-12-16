@@ -158,10 +158,12 @@ def fake_run(calls, fail=()):
     """
 
     class FakeRun:
-        def __init__(self, client=None):
+        def __init__(self, config, client=None):
+            self.config = config
             self.client = client
 
-        async def run_config(self, config, steps=None):
+        async def run_config(self, steps=None):
+            config = self.config
             name = config.data.Repo.Repo
             if name in fail:
                 raise RuntimeError(f'fake failure of "{name}"')
@@ -398,10 +400,10 @@ class TestRunConfig:
         held = []
 
         class LockedRun:
-            def __init__(self, client=None):
+            def __init__(self, config, client=None):
                 pass
 
-            async def run_config(self, config, steps=None):
+            async def run_config(self, steps=None):
                 held.append(ChannelLock('LmeSzinc_AzurLaneAutoScript_master').is_locked)
                 return 'done'
 
@@ -514,8 +516,8 @@ class TestRun:
     def test_a_new_run_object_per_config(self, fs, run_dir, monkeypatch):
         """Every config gets a run object of its own: nothing is kept between them.
 
-        The run class holds the client of the caller and nothing else, so an
-        instance per config is the whole of its state: a later config cannot
+        The run class holds the config of one call and the client of the caller,
+        so an instance per config is the whole of its state: a later config cannot
         see what an earlier one did through the entry.
         """
         make_pack(run_dir, name='a.yaml', repo='Alasio')
@@ -524,11 +526,12 @@ class TestRun:
         served = []
 
         class RecordingRun:
-            def __init__(self, client=None):
+            def __init__(self, config, client=None):
+                self.config = config
                 self.client = client
                 built.append(self)
 
-            async def run_config(self, config, steps=None):
+            async def run_config(self, steps=None):
                 served.append(self)
                 return 'done'
 
@@ -559,10 +562,10 @@ class TestRun:
         make_git(run_dir, name='b.yaml')
 
         class Broken:
-            def __init__(self, client=None):
+            def __init__(self, config, client=None):
                 pass
 
-            async def run_config(self, config, steps=None):
+            async def run_config(self, steps=None):
                 raise ConfigError('Empty Author')
 
         monkeypatch.setitem(main_module.SERVERS, 'pack', (PackRepoConfig, Broken))
@@ -744,10 +747,10 @@ class TestSingleEntry:
         for run_class in (PackRun, GitOverCdnRun):
             assert not hasattr(run_class, 'iter_config'), run_class.__name__
             assert not hasattr(run_class, 'run'), run_class.__name__
-            # one method: run_config(config), the work of one config
-            assert [
+            # one method run_config(), and the cached repo property
+            assert sorted(
                 name for name in vars(run_class)
-                if not name.startswith('_')] == ['run_config'], run_class.__name__
+                if not name.startswith('_')) == ['repo', 'run_config'], run_class.__name__
 
     def test_no_server_class_is_left(self):
         """Each server is one run class: the ...Server classes are gone."""

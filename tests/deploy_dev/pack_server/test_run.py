@@ -135,8 +135,8 @@ def stub_generation(monkeypatch, calls=None, fail=()):
     """
     calls = [] if calls is None else calls
 
-    def generate(config):
-        name = config.data.workspace_name
+    def generate(self):
+        name = self.config.data.workspace_name
         if name in fail:
             raise ValueError(f'cannot pack {name}')
         # the generator writes pack/{workspace}; the name of the fixture channel
@@ -151,12 +151,12 @@ def stub_generation(monkeypatch, calls=None, fail=()):
         # wrote: the flow answers the record of the file, not a summary of it
         return SimpleNamespace(latest=RepoLatest(generation.path(f'packrepo/{LATEST_FILE}')))
 
-    def plan(config):
-        calls.append(('plan', config.data.workspace_name))
+    def plan(self):
+        calls.append(('plan', self.config.data.workspace_name))
         return {'latest': '', 'window': 0, 'present': 0, 'barrier': ''}
 
-    monkeypatch.setattr(run_module, '_generate', generate)
-    monkeypatch.setattr(run_module, '_plan', plan)
+    monkeypatch.setattr(PackRun, '_generate', generate)
+    monkeypatch.setattr(PackRun, '_plan', plan)
     return calls
 
 
@@ -164,16 +164,17 @@ class TestTheClone:
     """The clone is built from the config reader, whose file names its folder."""
 
     def test_the_config_reader_reaches_the_clone(self, run_dir, monkeypatch):
-        """The generation hands the reader to the clone of its repo, and so does the plan."""
+        """The generation hands the reader to the clone of its repo, once per run."""
         write_config(run_dir)
         seen = []
+        repo = object()
 
         class FakePackRepo:
             def __init__(self, config):
                 seen.append(config)
 
             def run(self):
-                return None
+                return repo
 
         class FakeRepo:
             def __init__(self, repo, config):
@@ -191,9 +192,43 @@ class TestTheClone:
         monkeypatch.setattr(run_module, 'PackRepo', FakePackRepo)
         monkeypatch.setattr(run_module, 'Repo', FakeRepo)
         config = read_config(run_dir)
-        run_module._generate(config)
-        run_module._plan(config)
-        assert seen == [config, config]
+        runner = PackRun(config)
+        runner._generate()
+        runner._plan()
+        assert seen == [config]
+        assert runner.repo is repo
+
+    def test_the_repo_cache_is_used_when_set(self, run_dir, monkeypatch):
+        """A repo set on the run, the way CI sets its checkout, skips the clone."""
+        write_config(run_dir)
+        repo = object()
+        seen = []
+
+        class FakePackRepo:
+            def __init__(self, config):
+                raise AssertionError('PackRepo must not be built when repo is set')
+
+        class FakeRepo:
+            def __init__(self, repo, config):
+                seen.append(repo)
+
+            def run(self):
+                pass
+
+            def plan(self):
+                return {}
+
+            def commit(self):
+                pass
+
+        monkeypatch.setattr(run_module, 'PackRepo', FakePackRepo)
+        monkeypatch.setattr(run_module, 'Repo', FakeRepo)
+        config = read_config(run_dir)
+        runner = PackRun(config)
+        runner.repo = repo
+        runner._generate()
+        runner._plan()
+        assert seen == [repo, repo]
 
 
 class TestPackRun:
@@ -210,11 +245,11 @@ class TestPackRun:
         write_config(run_dir)
         stub_generation(monkeypatch)
         seen = []
-        generate = run_module._generate
+        generate = PackRun._generate
 
-        def checked_generate(config):
-            seen.append(config)
-            return generate(config)
+        def checked_generate(self):
+            seen.append(self.config)
+            return generate(self)
 
         original = ChannelUpload.run
 
@@ -222,10 +257,10 @@ class TestPackRun:
             seen.append(self.local.workspace)
             return await original(self, dry_run)
 
-        monkeypatch.setattr(run_module, '_generate', checked_generate)
+        monkeypatch.setattr(PackRun, '_generate', checked_generate)
         monkeypatch.setattr(ChannelUpload, 'run', checked_upload)
         config = read_config(run_dir)
-        await PackRun(client=credentials_env.client()).run_config(config)
+        await PackRun(config, client=credentials_env.client()).run_config()
         # the generation gets the object, the publication the folder of the same
         # workspace: one file, one read
         assert seen[0] is config
@@ -239,7 +274,7 @@ class TestPackRun:
         write_config(run_dir)
         stub_generation(monkeypatch, fail=(CHANNEL,))
         with pytest.raises(ValueError, match=f'cannot pack {CHANNEL}'):
-            await PackRun(client=credentials_env.client()).run_config(read_config(run_dir))
+            await PackRun(read_config(run_dir), client=credentials_env.client()).run_config()
         assert credentials_env.objects == {}
 
     @pytest.mark.trio
@@ -252,7 +287,7 @@ class TestPackRun:
         """
         write_text_config(run_dir, BROKEN_VALUE_CONFIG, FILE)
         with pytest.raises(ConfigError, match='Concurrency'):
-            await PackRun(client=credentials_env.client()).run_config(read_config(run_dir))
+            await PackRun(read_config(run_dir), client=credentials_env.client()).run_config()
         assert credentials_env.objects == {}
 
     @pytest.mark.trio
@@ -323,17 +358,17 @@ def real_generation(monkeypatch, mirror):
         mirror (MockMirror): The mirror the wheels of the flow are fetched from
     """
 
-    def generate(config):
-        gen = Repo(make_repo(), config.data, client=mirror.client)
+    def generate(self):
+        gen = Repo(make_repo(), self.config.data, client=mirror.client)
         gen.run()
         gen.commit()
         return gen
 
-    def plan(config):
-        return Repo(make_repo(), config.data, client=mirror.client).plan()
+    def plan(self):
+        return Repo(make_repo(), self.config.data, client=mirror.client).plan()
 
-    monkeypatch.setattr(run_module, '_generate', generate)
-    monkeypatch.setattr(run_module, '_plan', plan)
+    monkeypatch.setattr(PackRun, '_generate', generate)
+    monkeypatch.setattr(PackRun, '_plan', plan)
 
 
 def generate_workspace(config, mirror):
@@ -530,7 +565,7 @@ class TestTheFiveRuns:
         config = read_config(run_dir)
         real_generation(monkeypatch, mirror)
         with logger.mock_capture_writer() as capture:
-            results = await PackRun(client=credentials_env.client()).run_config(config)
+            results = await PackRun(config, client=credentials_env.client()).run_config()
         assert capture.concat() == generation_log(config, workspace_of()) + upload_log()
         assert [result.status for result in results] == ['ok']
         assert results[0].uploaded == 5
@@ -544,8 +579,8 @@ class TestTheFiveRuns:
         config = read_config(run_dir)
         real_generation(monkeypatch, mirror)
         with logger.mock_capture_writer() as capture:
-            results = await PackRun(client=credentials_env.client()).run_config(
-                config, steps=RunSteps(action=STEP_GENERATE))
+            results = await PackRun(config, client=credentials_env.client()).run_config(
+                steps=RunSteps(action=STEP_GENERATE))
         assert capture.concat() == (
             generation_log(config, workspace_of())
             + f'INFO | Config "{config.file}": the upload is skipped\n')
@@ -561,8 +596,8 @@ class TestTheFiveRuns:
         await trio.to_thread.run_sync(generate_workspace, config, mirror)
         real_generation(monkeypatch, mirror)
         with logger.mock_capture_writer() as capture:
-            results = await PackRun(client=credentials_env.client()).run_config(
-                config, steps=RunSteps(action=STEP_UPLOAD))
+            results = await PackRun(config, client=credentials_env.client()).run_config(
+                steps=RunSteps(action=STEP_UPLOAD))
         assert capture.concat() == (
             f'INFO | Config "{config.file}": the generation is skipped\n' + upload_log())
         assert [result.status for result in results] == ['ok']
@@ -575,8 +610,8 @@ class TestTheFiveRuns:
         config = read_config(run_dir)
         real_generation(monkeypatch, mirror)
         with logger.mock_capture_writer() as capture:
-            results = await PackRun(client=credentials_env.client()).run_config(
-                config, steps=RunSteps(dry_run=STEP_GENERATE))
+            results = await PackRun(config, client=credentials_env.client()).run_config(
+                steps=RunSteps(dry_run=STEP_GENERATE))
         assert capture.concat() == (
             generation_plan_log(config, workspace_of())
             + f'INFO | Config "{config.file}": the upload is skipped\n')
@@ -592,8 +627,8 @@ class TestTheFiveRuns:
         await trio.to_thread.run_sync(generate_workspace, config, mirror)
         real_generation(monkeypatch, mirror)
         with logger.mock_capture_writer() as capture:
-            results = await PackRun(client=credentials_env.client()).run_config(
-                config, steps=RunSteps(dry_run=STEP_UPLOAD))
+            results = await PackRun(config, client=credentials_env.client()).run_config(
+                steps=RunSteps(dry_run=STEP_UPLOAD))
         assert capture.concat() == (
             f'INFO | Config "{config.file}": the generation is skipped\n'
             f'INFO | Config "{config.file}": the upload is planned, nothing is written\n'
@@ -744,7 +779,7 @@ class TestWebDavWholeRun:
         config = read_config(run_dir)
         real_generation(monkeypatch, mirror)
         with logger.mock_capture_writer() as capture:
-            results = await PackRun(client=fake_pan123.client()).run_config(config)
+            results = await PackRun(config, client=fake_pan123.client()).run_config()
         assert capture.concat() == (
             generation_log(config, workspace_of()) + webdav_upload_log(fake_pan123))
         assert [result.status for result in results] == ['ok']
@@ -768,8 +803,8 @@ class TestWebDavWholeRun:
         config = read_config(run_dir)
         await trio.to_thread.run_sync(generate_workspace, config, mirror)
         with logger.mock_capture_writer() as first_capture:
-            [first] = await PackRun(client=fake_pan123.client()).run_config(
-                config, steps=RunSteps(action=STEP_UPLOAD))
+            [first] = await PackRun(config, client=fake_pan123.client()).run_config(
+                steps=RunSteps(action=STEP_UPLOAD))
         assert first.status == 'ok'
         assert first.uploaded == 5
         assert put_lines(first_capture.concat()) == expected_put_lines()
@@ -788,8 +823,8 @@ class TestWebDavWholeRun:
                 for _method, request_path, _headers, _body in fake_pan123.requests[before:])
 
         async def run():
-            results.extend(await PackRun(client=fake_pan123.client()).run_config(
-                config, steps=RunSteps(action=STEP_UPLOAD)))
+            results.extend(await PackRun(config, client=fake_pan123.client()).run_config(
+                steps=RunSteps(action=STEP_UPLOAD)))
 
         with logger.mock_capture_writer() as capture:
             with trio.fail_after(5):
@@ -846,8 +881,8 @@ INFO |   SAME    5/5      311.00B manifest.json  manifest
         config = read_config(run_dir)
         await trio.to_thread.run_sync(generate_workspace, config, mirror)
         with logger.mock_capture_writer() as first_capture:
-            [first] = await PackRun(client=fake_pan123.client()).run_config(
-                config, steps=RunSteps(action=STEP_UPLOAD))
+            [first] = await PackRun(config, client=fake_pan123.client()).run_config(
+                steps=RunSteps(action=STEP_UPLOAD))
         assert first.status == 'ok'
         assert first.uploaded == 5
         assert put_lines(first_capture.concat()) == expected_put_lines()
@@ -869,8 +904,8 @@ INFO |   SAME    5/5      311.00B manifest.json  manifest
                 for _method, request_path, _headers, _body in fake_pan123.requests[before:])
 
         async def run():
-            results.extend(await PackRun(client=fake_pan123.client()).run_config(
-                config, steps=RunSteps(action=STEP_UPLOAD)))
+            results.extend(await PackRun(config, client=fake_pan123.client()).run_config(
+                steps=RunSteps(action=STEP_UPLOAD)))
 
         with logger.mock_capture_writer() as capture:
             with trio.fail_after(5):

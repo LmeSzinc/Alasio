@@ -35,7 +35,8 @@ from typing_extensions import Annotated
 
 from alasio.deploy_dev.pack_server.gate import check_run_dir
 from alasio.deploy_dev.pack_server.model import (
-    CONFIG_FOLDER, ConfigError, ConfigTypeField, LookbackConfig, RemoteConfig, RepoConfig, check_config_type
+    CONFIG_FOLDER, ConfigError, ConfigTypeField, LookbackConfig, RemoteConfig, RepoConfig, check_config_type,
+    check_config_type_source
 )
 from alasio.ext import env
 from alasio.ext.file.yamlconfig import YamlConfig
@@ -170,6 +171,27 @@ class GitOverCdnConfig(YamlConfig):
         # and the values the two models do not share
         check_config_type(self.file, self.TYPE)
         self._check_repo()
+
+    @classmethod
+    def from_source(cls, source, source_name='<config>'):
+        """
+        Read a git-over-cdn config from raw yaml bytes, without touching a file.
+
+        Args:
+            source (bytes): Raw yaml content
+            source_name (str): Name of the config in messages, e.g. the path in
+                the repository. Defaults to '<config>'
+
+        Returns:
+            GitOverCdnConfig: The reader of the config
+
+        Raises:
+            ConfigError: If the Type, Author, Repo, Remote or Branch is not usable
+        """
+        check_config_type_source(source, cls.TYPE, source_name)
+        config = super().from_source(source, GitOverCdnModel, source_name)
+        config._check_repo()
+        return config
 
     @classmethod
     def write_template(cls):

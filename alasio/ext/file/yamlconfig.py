@@ -403,6 +403,37 @@ def insert_comments(text, help_map):
     return commented
 
 
+def parse_yaml_config(source, model):
+    """
+    Parse yaml bytes into a msgspec model, falling back to defaults on errors.
+
+    No file is read or written and no error is logged here: the caller decides
+    what to do with the returned errors, e.g. a file config writes the defaults
+    back while a config read from git only reports them.
+
+    Args:
+        source (bytes): Raw yaml content
+        model (type): Subclass of msgspec.Struct, default constructible
+
+    Returns:
+        tuple: (data, errors), data is a model instance and errors is a list of
+            ErrorInfo or Exception
+    """
+    try:
+        content = yaml_loads(source)
+    except yaml.YAMLError as e:
+        # Invalid yaml, use defaults
+        return model(), [e]
+    if content is None:
+        # Empty content or only comments, use defaults
+        content = {}
+    data, errors = load_msgpack_with_default(msgpack_encode(content), model)
+    if data is NODEFAULT:
+        # Shouldn't happen, model is checked default constructible
+        data = model()
+    return data, errors
+
+
 class YamlConfig(Generic[T_model]):
     """
     Yaml config reader/writer with msgspec validation and comment preservation.
@@ -433,6 +464,9 @@ class YamlConfig(Generic[T_model]):
         self.file = file
         self.model: Type[T_model] = model
         self.errors: "List[Union[ErrorInfo, Exception]]" = []
+        # True for a config built from raw bytes, e.g. a blob read from git:
+        # it has no file to write back, _write() refuses
+        self.read_only = False
         # Model must be a msgspec struct
         if not isinstance(model, type) or not issubclass(model, Struct):
             raise TypeError(f'Model must be a subclass of msgspec.Struct, got {model!r}')
@@ -444,6 +478,36 @@ class YamlConfig(Generic[T_model]):
                 f'Model {model.__name__} must be default constructible, '
                 f'all fields need default values: {e}'
             ) from e
+
+    @classmethod
+    def from_source(cls, source, model, name='<config>'):
+        """
+        Build a config from raw yaml bytes instead of a file.
+
+        The content is parsed once and cached as data; no file is read or
+        written and the returned config refuses write(). Errors fall back to
+        the model defaults, the same as a file read, and are logged the way
+        the class logs them.
+
+        Args:
+            source (bytes): Raw yaml content
+            model (type): Subclass of msgspec.Struct to validate the content
+            name (str): Name of the source in messages. Defaults to '<config>'
+
+        Returns:
+            YamlConfig: Config of the source, its file is the name
+        """
+        config = cls.__new__(cls)
+        config.file = name
+        config.model = model
+        config.errors = []
+        config.read_only = True
+        data, errors = parse_yaml_config(source, model)
+        config.errors = errors
+        if errors:
+            config._log_errors(errors)
+        cached_property.set(config, 'data', data)
+        return config
 
     @cached_property
     def data(self) -> T_model:
@@ -469,24 +533,10 @@ class YamlConfig(Generic[T_model]):
             self._log_errors(self.errors)
             data = self.model()
         else:
-            try:
-                content = yaml_loads(text)
-            except yaml.YAMLError as e:
-                # Invalid yaml, use defaults
-                self.errors = [e]
-                self._log_errors(self.errors)
-                data = self.model()
-            else:
-                if content is None:
-                    # Empty content or only comments, use defaults
-                    content = {}
-                data, errors = load_msgpack_with_default(msgpack_encode(content), self.model)
-                if data is NODEFAULT:
-                    # Shouldn't happen, model is checked default constructible in __init__
-                    data = self.model()
-                self.errors = errors
-                if errors:
-                    self._log_errors(errors)
+            data, errors = parse_yaml_config(text, self.model)
+            self.errors = errors
+            if errors:
+                self._log_errors(errors)
 
         if self.errors:
             # Auto fix: write the file back with the read data (the model
@@ -625,6 +675,8 @@ class YamlConfig(Generic[T_model]):
         Returns:
             bool: if write
         """
+        if self.read_only:
+            raise RuntimeError(f'Cannot write read-only config "{self.file}"')
         # yaml_dumps from yamlfile returns utf-8 bytes, decode into str
         text = yaml_dumps(msgspec.to_builtins(data)).decode('utf-8')
         # the help map describes the model, so the cost of it follows the model

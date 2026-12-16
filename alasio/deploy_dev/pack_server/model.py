@@ -176,6 +176,44 @@ def require_valid(config):
         raise ConfigError(f'Cannot read "{config.file}": {reasons}')
 
 
+def read_config_type_source(source, source_name='<config>'):
+    """
+    Read the Type of a config from raw yaml bytes, and nothing else.
+
+    Args:
+        source (bytes): Raw yaml content
+        source_name (str): Name of the config used in error messages. Defaults
+            to '<config>'
+
+    Returns:
+        str: 'pack' or 'git' for a config that declares one, '' for a config
+            that holds no Type key
+
+    Raises:
+        ConfigError: If the content is not a readable yaml mapping, or declares
+            a Type that is not one of CONFIG_TYPES
+    """
+    try:
+        content = yaml_loads(source)
+    except yaml.YAMLError as e:
+        raise ConfigError(
+            f'Cannot read the Type of "{source_name}", the file is not readable yaml: {e}') from None
+    if content is None:
+        # an empty file, or one that holds comments only
+        return ''
+    if not isinstance(content, dict):
+        raise ConfigError(
+            f'Cannot read the Type of "{source_name}", the file is not a yaml mapping')
+    value = content.get('Type')
+    if value is None or value == '':
+        return ''
+    if value not in CONFIG_TYPES:
+        raise ConfigError(
+            f'Unknown Type {value!r} in "{source_name}", '
+            f'expected one of {", ".join(CONFIG_TYPES)}')
+    return value
+
+
 def read_config_type(file):
     """
     Read the Type of a config file, from the raw yaml and nothing else.
@@ -207,24 +245,31 @@ def read_config_type(file):
         return None
     except OSError as e:
         raise ConfigError(f'Cannot read the Type of "{file}": {e}') from None
-    try:
-        content = yaml_loads(data)
-    except yaml.YAMLError as e:
+    return read_config_type_source(data, file)
+
+
+def _check_config_type_value(type_value, expected, file):
+    """
+    Refuse a config Type that does not belong to the expected server.
+
+    Args:
+        type_value (str): The Type of the file, '' when missing
+        expected (str): 'pack' or 'git', the TYPE of the reader
+        file (str): Name of the config, for the message
+
+    Raises:
+        ConfigError: If the config belongs to the other Type
+    """
+    if config_type_matches(type_value, expected):
+        return
+    if not type_value:
+        # only the git reader gets here: a missing Type is a pack config
         raise ConfigError(
-            f'Cannot read the Type of "{file}", the file is not readable yaml: {e}') from None
-    if content is None:
-        # an empty file, or one that holds comments only
-        return ''
-    if not isinstance(content, dict):
-        raise ConfigError(f'Cannot read the Type of "{file}", the file is not a yaml mapping')
-    value = content.get('Type')
-    if value is None or value == '':
-        return ''
-    if value not in CONFIG_TYPES:
-        raise ConfigError(
-            f'Unknown Type {value!r} in "{file}", '
-            f'expected one of {", ".join(CONFIG_TYPES)}')
-    return value
+            f'The config holds no Type, a "{expected}" config declares it, '
+            f'add "Type: {expected}" to the file, file="{file}"')
+    raise ConfigError(
+        f'The config declares Type "{type_value}", this server reads '
+        f'"{expected}" configs only, file="{file}"')
 
 
 def config_type_matches(type_value, expected):
@@ -267,16 +312,24 @@ def check_config_type(file, expected):
         # the file does not exist, the reader creates it from its own model and
         # the created file carries the Type of that model
         return
-    if config_type_matches(type_value, expected):
-        return
-    if not type_value:
-        # only the git reader gets here: a missing Type is a pack config
-        raise ConfigError(
-            f'The config holds no Type, a "{expected}" config declares it, '
-            f'add "Type: {expected}" to the file, file="{file}"')
-    raise ConfigError(
-        f'The config declares Type "{type_value}", this server reads '
-        f'"{expected}" configs only, file="{file}"')
+    _check_config_type_value(type_value, expected, file)
+
+
+def check_config_type_source(source, expected, source_name='<config>'):
+    """
+    Refuse config bytes that belong to the other server.
+
+    Args:
+        source (bytes): Raw yaml content
+        expected (str): 'pack' or 'git', the TYPE of the reader
+        source_name (str): Name of the config in error messages. Defaults to
+            '<config>'
+
+    Raises:
+        ConfigError: If the content declares the other Type or cannot be read
+    """
+    type_value = read_config_type_source(source, source_name)
+    _check_config_type_value(type_value, expected, source_name)
 
 
 class RepoConfig(Struct):
@@ -592,6 +645,37 @@ class PackRepoConfig(YamlConfig):
         check_config_type(self.file, self.TYPE)
         self._check_repo()
         self._check_env()
+
+    @classmethod
+    def from_source(cls, source, source_name='<config>'):
+        """
+        Read a pack config from raw yaml bytes, without touching a local file.
+
+        The config of the CI entry comes from a git blob, so it has no path on
+        the local working tree. The model, the Type check and the required
+        field checks are the same as the file reader, but the content is never
+        written back and no run directory is consulted.
+
+        Args:
+            source (bytes): Raw yaml content
+            source_name (str): Name of the config in messages, e.g. the path in
+                the repository. Defaults to '<config>'
+
+        Returns:
+            PackRepoConfig: The reader of the config
+
+        Raises:
+            ConfigError: If the Type, Author, Repo, Remote, Branch or Env.Proxy
+                is not usable
+        """
+        # before the first read of the data: the model would write the file
+        # back with its defaults, and this content may be the config of the
+        # other server, which shares Repo / Lookback / Publish with this one
+        check_config_type_source(source, cls.TYPE, source_name)
+        config = super().from_source(source, PackRepoModel, source_name)
+        config._check_repo()
+        config._check_env()
+        return config
 
     @classmethod
     def write_template(cls):

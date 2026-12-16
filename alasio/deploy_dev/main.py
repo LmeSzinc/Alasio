@@ -383,10 +383,10 @@ class DeployServer:
             ConfigError: If the run refuses a value the reader did not check
             RunDirError: If the run directory is not usable
         """
-        runner = self.runner_class(kind)(client=self.client)
+        runner = self.runner_class(kind)(config, client=self.client)
         workspace = config.data.workspace_name
         async with ChannelLock(workspace).alocked():
-            return await runner.run_config(config, steps=steps)
+            return await runner.run_config(steps=steps)
 
     @staticmethod
     def write_template():

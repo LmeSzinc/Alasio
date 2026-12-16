@@ -1,0 +1,432 @@
+"""
+Tests for the CI entry: its own parser, the three required paths, the read-only
+git repo of the checkout, and the run with outputs under the work directory.
+"""
+import os
+import secrets
+import tempfile
+
+import pytest
+
+import alasio.deploy_dev.main as main_module
+import alasio.deploy_dev.main_ci as ci_module
+from alasio.deploy_dev.git_over_cdn.model import GitOverCdnConfig
+from alasio.deploy_dev.pack_server.model import STEP_GENERATE, STEP_UPLOAD, ConfigError, PackRepoConfig, RunSteps
+from alasio.ext import env
+from alasio.ext.path import PathStr
+from alasio.git.mock.mock_repo import MockGitRepo
+from alasio.git.stage.gitref import GitRef
+from alasio.logger import logger
+from alasio.testing import git_server
+from alasio.testing.filesystem import fs  # noqa: F401
+from tests.deploy_dev.pack_server.conftest import use_memory_lock
+
+PATHS = ['--repo', '/repo', '--config-file', 'pack.yaml', '--work-dir', '/work']
+
+PACK_CONFIG = b"""\
+Type: pack
+Repo:
+  Remote: https://github.com/Author/Repo
+  Author: Author
+  Repo: Repo
+  Branch: master
+Lookback:
+  LookbackBranch:
+    - dev
+"""
+
+GIT_CONFIG = b"""\
+Type: git
+Repo:
+  Remote: https://github.com/Author/Repo
+  Author: Author
+  Repo: Repo
+  Branch: master
+"""
+
+
+def make_repo():
+    """
+    Build a mock repo with a pack config and a git config at HEAD.
+
+    Returns:
+        MockGitRepo: The repo
+    """
+    repo = MockGitRepo()
+    repo.register_commit('c1', parents=None, tree='tree', author_time=100)
+    repo.register_file('c1', '.github/pack.yaml', PACK_CONFIG)
+    repo.register_file('c1', '.github/git.yaml', GIT_CONFIG)
+    repo.register_branch('master', 'c1')
+    repo.register_branch('dev', 'c1')
+    repo.register_head('c1')
+    return repo
+
+
+def parse(argv):
+    """Parse arguments, assert a usage error of the CI parser."""
+    with pytest.raises(SystemExit) as e:
+        ci_module.parse_args(argv)
+    return e.value.code
+
+
+class TestParseArgs:
+    """The CI parser has three required path arguments and nothing of main.py."""
+
+    def test_three_paths_are_required(self):
+        """Omitting any one of --repo, --config-file, --work-dir is a usage error."""
+        for missing in ('--repo', '--config-file', '--work-dir'):
+            argv = []
+            skip = False
+            for item in PATHS:
+                if item == missing:
+                    skip = True
+                    continue
+                if skip:
+                    skip = False
+                    continue
+                argv.append(item)
+            assert parse(argv) == 2, missing
+
+    def test_all_paths(self):
+        """The three path arguments are parsed, with no step selected."""
+        args = ci_module.parse_args(PATHS)
+        assert args.repo == '/repo'
+        assert args.config_file == 'pack.yaml'
+        assert args.work_dir == '/work'
+        assert args.steps == RunSteps()
+
+    @pytest.mark.parametrize('flag', [
+        '--root', '--config', '--host', '--port', 'serve',
+    ])
+    def test_main_arguments_are_refused(self, flag):
+        """The arguments of main.py are not part of the CI parser."""
+        argv = PATHS + ([flag] if flag == 'serve' else [flag, 'x'])
+        assert parse(argv) == 2
+
+    def test_action_and_dry_run(self):
+        """The step switches have the RunSteps semantics, and are exclusive."""
+        args = ci_module.parse_args(PATHS + ['--action=generate'])
+        assert args.steps == RunSteps(action=STEP_GENERATE)
+        args = ci_module.parse_args(PATHS + ['--dry-run=upload'])
+        assert args.steps == RunSteps(dry_run=STEP_UPLOAD)
+        assert parse(PATHS + ['--action=generate', '--dry-run=upload']) == 2
+        assert parse(PATHS + ['--dry-run']) == 2
+
+    def test_empty_value_is_refused(self):
+        """An explicit empty path is not accepted as a missing default."""
+        argv = list(PATHS)
+        argv[1] = ''
+        with pytest.raises(SystemExit) as e:
+            ci_module.parse_args(argv)
+        assert e.value.code == 2
+
+    def test_main_rejects_ci_arguments(self):
+        """main.py does not accept the arguments of the CI entry."""
+        for argv in (
+            ['--repo', '/repo'],
+            ['--config-file', 'pack.yaml'],
+            ['--work-dir', '/work'],
+        ):
+            with pytest.raises(SystemExit) as e:
+                main_module.parse_args(argv)
+            assert e.value.code == 2
+
+
+class TestRepoRelativePath:
+    """The path of a config is resolved to a repo-relative posix path."""
+
+    @pytest.mark.parametrize('given, expected', [
+        ('pack.yaml', 'pack.yaml'),
+        ('.github/pack.yaml', '.github/pack.yaml'),
+        ('sub/../pack.yaml', 'pack.yaml'),
+        ('.github\\pack.yaml', '.github/pack.yaml'),
+    ])
+    def test_relative(self, given, expected):
+        """A relative path is normalized against the repo root."""
+        assert ci_module._repo_relative_path(given, '/repo') == expected
+
+    def test_absolute_inside(self):
+        """An absolute path inside the repo becomes the relative same path."""
+        repo = os.path.abspath('repo')
+        file = os.path.join(repo, 'config', 'pack.yaml')
+        assert ci_module._repo_relative_path(file, repo) == 'config/pack.yaml'
+
+    def test_escape_is_not_found_in_tree(self):
+        """A path escaping the repo is not resolved locally, the tree does not hold it."""
+        repo = make_repo()
+        with pytest.raises(ConfigError, match='does not exist at commit c1'):
+            ci_module._load_config_from_repo(repo, '../pack.yaml', '/repo')
+
+
+class TestLoadConfigFromRepo:
+    """The config is read from the git tree at HEAD."""
+
+    def test_pack_config(self):
+        """A pack config is classified and read from the blob, without a local file."""
+        repo = make_repo()
+        config = ci_module._load_config_from_repo(repo, '.github/pack.yaml', '/repo')
+        assert isinstance(config, PackRepoConfig)
+        assert config.file == '.github/pack.yaml'
+        assert config.read_only is True
+        assert config.data.Repo.Author == 'Author'
+        assert config.data.Lookback.LookbackBranch == ['dev']
+
+    def test_git_config(self):
+        """A git config is classified and read from the blob."""
+        repo = make_repo()
+        config = ci_module._load_config_from_repo(repo, '.github/git.yaml', '/repo')
+        assert isinstance(config, GitOverCdnConfig)
+        assert config.data.Repo.Repo == 'Repo'
+
+    def test_missing_type_is_pack(self):
+        """A config without Type is a pack config."""
+        repo = make_repo()
+        content = PACK_CONFIG.replace(b'Type: pack\n', b'')
+        repo.register_file('c1', 'pack.yaml', content)
+        config = ci_module._load_config_from_repo(repo, 'pack.yaml', '/repo')
+        assert isinstance(config, PackRepoConfig)
+        assert config.data.Type == 'pack'
+
+    def test_missing_file(self):
+        """A path that does not exist at HEAD is reported."""
+        repo = make_repo()
+        with pytest.raises(ConfigError, match='does not exist at commit c1'):
+            ci_module._load_config_from_repo(repo, '.github/none.yaml', '/repo')
+
+    def test_unknown_type(self):
+        """An unknown Type is refused with its file name."""
+        repo = make_repo()
+        repo.register_file('c1', 'bad.yaml', b'Type: wheel\n')
+        with pytest.raises(ConfigError, match="Unknown Type 'wheel'"):
+            ci_module._load_config_from_repo(repo, 'bad.yaml', '/repo')
+
+    def test_no_head(self):
+        """A repo without HEAD has no config to read."""
+        repo = make_repo()
+        repo.register_head('')
+        with pytest.raises(ConfigError, match='no HEAD'):
+            ci_module._load_config_from_repo(repo, '.github/pack.yaml', '/repo')
+
+    def test_not_a_git_checkout(self, fs):
+        """A folder without .git is answered by the git reader, not a stat check."""
+        fs.create_dir('/not_git')
+        repo = ci_module.GitRepoCI('/not_git').read_lazy()
+        with pytest.raises(ConfigError, match='no HEAD'):
+            repo.get_pack_config('pack.yaml')
+
+
+class TestGitRepoCI:
+    """GitRepoCI prefers remote-tracking branches without writing refs."""
+
+    def test_branch_ref_falls_back_to_origin(self, monkeypatch):
+        """A branch only present as refs/remotes/origin resolves for refs/heads."""
+        refs = {
+            'refs/remotes/origin/dev': 'remote-dev',
+            'refs/heads/dev': 'local-dev',
+        }
+        asked = []
+
+        def fake_ref_get(self, ref):
+            asked.append(ref)
+            return refs.get(ref, '')
+
+        monkeypatch.setattr(GitRef, 'ref_get', fake_ref_get)
+        repo = ci_module.GitRepoCI.__new__(ci_module.GitRepoCI)
+        assert repo.ref_get('refs/heads/dev') == 'remote-dev'
+        assert asked == ['refs/remotes/origin/dev']
+
+    def test_branch_ref_falls_back_to_local(self, monkeypatch):
+        """A local branch without an origin ref still resolves."""
+        refs = {'refs/heads/dev': 'local-dev'}
+        asked = []
+
+        def fake_ref_get(self, ref):
+            asked.append(ref)
+            return refs.get(ref, '')
+
+        monkeypatch.setattr(GitRef, 'ref_get', fake_ref_get)
+        repo = ci_module.GitRepoCI.__new__(ci_module.GitRepoCI)
+        assert repo.ref_get('refs/heads/dev') == 'local-dev'
+        assert asked == ['refs/remotes/origin/dev', 'refs/heads/dev']
+
+    def test_other_ref_is_not_changed(self, monkeypatch):
+        """A tag or another ref goes straight to the underlying reader."""
+        asked = []
+
+        def fake_ref_get(self, ref):
+            asked.append(ref)
+            return 'tag-sha'
+
+        monkeypatch.setattr(GitRef, 'ref_get', fake_ref_get)
+        repo = ci_module.GitRepoCI.__new__(ci_module.GitRepoCI)
+        assert repo.ref_get('refs/tags/v1') == 'tag-sha'
+        assert asked == ['refs/tags/v1']
+
+
+class TestRealCheckout:
+    """The CI repo reads the committed config, not the local working tree."""
+
+    def test_config_comes_from_git_objects(self):
+        """A modified local config file is ignored; the committed blob is read."""
+        try:
+            git_server.git('--version')
+        except Exception:  # noqa: BLE001 - skip when git is unavailable
+            if env.CI:
+                pytest.fail('this test needs the git executable')
+            pytest.skip('git is not installed')
+        folder = PathStr.new(tempfile.gettempdir()).joinpath(
+            f'git_repo_ci_{secrets.token_hex(8)}')
+        try:
+            folder.makedirs(exist_ok=True)
+            git_server.git('init', '--quiet', folder)
+            git_server.git('-C', folder, 'config', 'user.name', 'alasio')
+            git_server.git('-C', folder, 'config', 'user.email', 'alasio@example.com')
+            git_server.git('-C', folder, 'symbolic-ref', 'HEAD', 'refs/heads/master')
+            git = git_server.GitRepository(folder)
+            sha = git.commit({'pack.yaml': PACK_CONFIG}, message='add config')
+            git.update_ref('refs/heads/master', sha)
+            git.update_ref('refs/heads/dev', sha)
+            repo = ci_module.GitRepoCI(folder).read_lazy()
+            config = repo.get_pack_config('pack.yaml')
+            assert isinstance(config, PackRepoConfig)
+            assert config.data.Repo.Author == 'Author'
+            # modify the working tree file; the committed blob must not change
+            folder.joinpath('pack.yaml').atomic_write(
+                PACK_CONFIG.replace(b'Author: Author', b'Author: LocalOnly'))
+            config2 = repo.get_pack_config('pack.yaml')
+            assert config2.data.Repo.Author == 'Author'
+        finally:
+            git_server.remove_folder(folder)
+
+
+class FakeConfig:
+    """A minimal config object for the entry tests."""
+
+    TYPE = 'pack'
+    file = 'pack.yaml'
+    errors = []
+
+    class data:
+        workspace_name = 'Author_Repo_master'
+
+
+class FakeRepoCI:
+    """A fake checkout repo recording the config path it read."""
+
+    def __init__(self, path):
+        self.path = path
+        self.read = []
+
+    def read_lazy(self):
+        return self
+
+    def get_pack_config(self, config_file):
+        self.read.append(config_file)
+        return FakeConfig()
+
+
+class FakeRunner:
+    """A fake run class recording its config, repo cache and run."""
+
+    calls = []
+
+    def __init__(self, config, client=None):
+        self.config = config
+        self._repo = None
+        FakeRunner.calls.append(('init', config))
+
+    @property
+    def repo(self):
+        return self._repo
+
+    @repo.setter
+    def repo(self, value):
+        self._repo = value
+        FakeRunner.calls.append(('repo', value))
+
+    async def run_config(self, steps=None):
+        FakeRunner.calls.append(('run', self.config, steps, self.repo))
+        return []
+
+
+@pytest.fixture
+def ci_env(fs, monkeypatch):
+    """A fake filesystem with a repo, a work directory and the in-memory lock."""
+    fs.create_dir('/repo')
+    fs.create_dir('/work')
+    monkeypatch.setattr(env, 'PROJECT_ROOT', PathStr.new(''))
+    use_memory_lock(monkeypatch)
+    FakeRunner.calls = []
+    repo = FakeRepoCI('/repo')
+    monkeypatch.setattr(ci_module, 'GitRepoCI', lambda path: repo)
+    monkeypatch.setattr(ci_module, 'SERVERS', {'pack': (object, FakeRunner)})
+    return repo
+
+
+class TestMain:
+    """The CI entry sets the work root and runs the config from the git tree."""
+
+    def test_run_sets_project_root_to_work_dir(self, ci_env):
+        """Outputs and logs go under --work-dir, which becomes env.PROJECT_ROOT."""
+        with logger.mock_capture_writer():
+            ci_module.main(PATHS)
+        assert ci_module.env.PROJECT_ROOT == PathStr.new('/work')
+        assert ci_env.read == ['pack.yaml']
+        assert FakeRunner.calls[0][0] == 'init'
+        assert isinstance(FakeRunner.calls[0][1], FakeConfig)
+        assert FakeRunner.calls[1] == ('repo', ci_env)
+        assert FakeRunner.calls[2][0] == 'run'
+        assert FakeRunner.calls[2][3] is ci_env
+        assert isinstance(FakeRunner.calls[2][2], RunSteps)
+
+    def test_step_reaches_the_run(self, ci_env):
+        """The optional step switches are handed to run_config."""
+        with logger.mock_capture_writer():
+            ci_module.main(PATHS + ['--action=upload'])
+        assert FakeRunner.calls[2][2] == RunSteps(action=STEP_UPLOAD)
+
+    def test_work_dir_created(self, ci_env, fs):
+        """A work directory that does not exist yet is created."""
+        argv = list(PATHS)
+        argv[-1] = '/work/new'
+        with logger.mock_capture_writer():
+            ci_module.main(argv)
+        assert fs.exists('/work/new')
+        assert ci_module.env.PROJECT_ROOT == PathStr.new('/work/new')
+
+    def test_work_dir_overlaps_repo(self, ci_env, capsys):
+        """A work directory inside the source repo is refused before logging."""
+        argv = list(PATHS)
+        argv[-1] = '/repo/work'
+        with pytest.raises(SystemExit) as e:
+            ci_module.main(argv)
+        assert e.value.code == 2
+        assert 'overlaps the source repository' in capsys.readouterr().err
+        assert FakeRunner.calls == []
+
+    def test_config_error_exits_two(self, ci_env, monkeypatch):
+        """A config error stops the run with exit code 2."""
+
+        def fail(config_file):
+            raise ConfigError('bad config')
+
+        monkeypatch.setattr(ci_env, 'get_pack_config', fail)
+        with logger.mock_capture_writer() as capture:
+            with pytest.raises(SystemExit) as e:
+                ci_module.main(PATHS)
+        assert e.value.code == 2
+        assert capture.fd.any_contains('bad config')
+        assert FakeRunner.calls == []
+
+    def test_runtime_error_exits_one(self, ci_env, monkeypatch):
+        """A failure inside the run is a retryable failure, exit code 1."""
+
+        async def fail(self, steps=None):
+            raise RuntimeError('network down')
+
+        monkeypatch.setattr(FakeRunner, 'run_config', fail)
+        with logger.mock_capture_writer() as capture:
+            with pytest.raises(SystemExit) as e:
+                ci_module.main(PATHS)
+        assert e.value.code == 1
+        assert capture.fd.any_contains('network down')

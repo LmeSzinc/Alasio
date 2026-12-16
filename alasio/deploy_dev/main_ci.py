@@ -1,0 +1,337 @@
+"""
+The CI entry: generate and publish the packs of one config from a checkout.
+
+The run-directory entry (`alasio.deploy_dev.main`) lists a config folder, clones
+and fetches repositories into its run directory, and keeps the packs, locks and
+logs there. The CI entry runs in a CI job that already checked out the source
+repository, so none of those folders may be used as the source:
+
+    --repo PATH         existing git checkout, read only, never cloned/fetched
+    --config-file PATH  config file read from the git tree at HEAD, never from
+                        the local working tree
+    --work-dir PATH     output root for pack/, publish/ and log/
+
+All three path arguments are required and have no default. The CI entry has its
+own argument parser and does not accept the arguments of `main.py`.
+
+Usage:
+    python -m alasio.deploy_dev.main_ci \\
+        --repo . \\
+        --config-file .github/pack.yaml \\
+        --work-dir D:/AlasPackCI
+
+    python -m alasio.deploy_dev.main_ci \\
+        --repo . --config-file .github/pack.yaml --work-dir D:/AlasPackCI \\
+        --action=generate
+"""
+
+import argparse
+import functools
+import os
+import posixpath
+import sys
+
+import trio
+
+from alasio.deploy_dev.git_over_cdn.model import GitOverCdnConfig
+from alasio.deploy_dev.main import SERVERS
+from alasio.deploy_dev.pack_server.gate import RunDirError, check_work_dir
+from alasio.deploy_dev.pack_server.model import (
+    STEPS, ConfigError, PackRepoConfig, RunSteps, read_config_type_source, require_valid
+)
+from alasio.deploy_dev.pack_server.publish.lock import ChannelLock
+from alasio.deploy_dev.pack_server.run import config_log_name
+from alasio.ext import env
+from alasio.ext.path import PathStr
+from alasio.ext.path.calc import abspath
+from alasio.git.repo import GitRepo
+from alasio.logger import logger
+from alasio.logger.utils import stringify_event
+
+
+def _repo_relative_path(config_file, repo_path):
+    """
+    Resolve the path of a config to a repo-relative posix path.
+
+    A relative value is taken relative to the repository root. An absolute
+    value is made relative to the repository root. The local file does not
+    need to exist: the path only names a blob in the git tree.
+
+    Args:
+        config_file (str): Path of the config, repo-relative or absolute
+        repo_path (str): Root of the repository
+
+    Returns:
+        str: '/'-separated path relative to the repository root
+    """
+    raw = str(config_file or '')
+    if os.path.isabs(raw):
+        raw = os.path.relpath(raw, str(repo_path))
+    return posixpath.normpath(raw.replace('\\', '/'))
+
+
+def _read_blob(repo, commit, path):
+    """
+    Read a file blob from a commit.
+
+    Args:
+        repo (GitRepo): Read-only repo
+        commit (str): Commit sha1
+        path (str): '/'-separated path inside the repository
+
+    Returns:
+        bytes: Blob content
+
+    Raises:
+        ConfigError: If the path is not a file of the commit
+    """
+    entry = repo.get_file(commit, path)
+    if entry is None:
+        raise ConfigError(f'Config file "{path}" does not exist at commit {commit}')
+    return repo.cat(entry.sha1).decoded
+
+
+def _load_config_from_repo(repo, config_file, repo_path):
+    """
+    Read and classify a config from the git tree at HEAD.
+
+    Args:
+        repo (GitRepo): Read-only repo
+        config_file (str): Config path, repo-relative or absolute inside repo
+        repo_path (str): Root of the repository
+
+    Returns:
+        PackRepoConfig | GitOverCdnConfig: Config read from the git blob
+
+    Raises:
+        ConfigError: If HEAD, the path, the Type or a required field is not
+            usable
+    """
+    relative = _repo_relative_path(config_file, repo_path)
+    head = repo.head_get()
+    if not head:
+        raise ConfigError(f'Checkout has no HEAD commit: "{repo_path}"')
+    source = _read_blob(repo, head, relative)
+    type_value = read_config_type_source(source, relative)
+    if type_value == GitOverCdnConfig.TYPE:
+        return GitOverCdnConfig.from_source(source, relative)
+    return PackRepoConfig.from_source(source, relative)
+
+
+class GitRepoCI(GitRepo):
+    """
+    A GitRepo read from an existing CI checkout.
+
+    The checkout is read only: nothing is cloned, fetched or written. Local
+    branches may be missing while their remote-tracking branch exists, so a
+    lookup of ``refs/heads/{name}`` falls back to ``refs/remotes/origin/{name}``
+    without writing a ref.
+    """
+
+    def ref_get(self, ref):
+        """
+        Resolve a ref, preferring the remote branch for a local branch name.
+
+        Args:
+            ref (str): Ref to resolve, e.g. refs/heads/master
+
+        Returns:
+            str: Commit sha1, '' when the ref does not exist
+        """
+        prefix = 'refs/heads/'
+        if ref.startswith(prefix):
+            branch = ref[len(prefix):]
+            sha1 = super().ref_get(f'refs/remotes/origin/{branch}')
+            if sha1:
+                return sha1
+        return super().ref_get(ref)
+
+    def get_pack_config(self, config_file):
+        """
+        Read the pack config from the git tree at HEAD.
+
+        Args:
+            config_file (str): Config path, repo-relative or absolute inside
+                the repository
+
+        Returns:
+            PackRepoConfig | GitOverCdnConfig: Config read from the git blob
+
+        Raises:
+            ConfigError: If HEAD, the path, the Type or a required field is not
+                usable
+        """
+        return _load_config_from_repo(self, config_file, self.path)
+
+
+def _path_arg(value):
+    """
+    Resolve a command line path argument against the current directory.
+
+    Args:
+        value (str): Path argument
+
+    Returns:
+        PathStr: Absolute path
+    """
+    return PathStr.new(abspath(value))
+
+
+def build_parser():
+    """
+    Build the argument parser of the CI entry.
+
+    Returns:
+        argparse.ArgumentParser: Parser of the command line
+    """
+    parser = argparse.ArgumentParser(
+        prog='python -m alasio.deploy_dev.main_ci',
+        description='Generate and publish the packs of one config from an existing '
+                    'git checkout, using a separate work directory for outputs',
+        allow_abbrev=False,
+    )
+    parser.add_argument(
+        '--repo', required=True,
+        help='path of the existing git checkout, required (no default)',
+    )
+    parser.add_argument(
+        '--config-file', required=True,
+        help='path of the config inside the repository, read from the git tree at HEAD',
+    )
+    parser.add_argument(
+        '--work-dir', required=True,
+        help='output root for pack/, publish/ and log/, required (no default)',
+    )
+    parser.add_argument(
+        '--action', choices=STEPS, default='',
+        help="run one step alone: 'generate' writes the workspace, 'upload' publishes "
+             'the generation the workspace holds. Without it both steps run',
+    )
+    parser.add_argument(
+        '--dry-run', choices=STEPS, default='',
+        help="plan one step instead of running it: 'generate' reports what the workspace "
+             "would become, 'upload' what the mirror would receive from the workspace",
+    )
+    return parser
+
+
+def parse_args(argv=None):
+    """
+    Parse the command line of the CI entry.
+
+    Args:
+        argv (list[str]): Arguments of the call, sys.argv[1:] by default
+
+    Returns:
+        argparse.Namespace: repo, config_file, work_dir, action, dry_run and steps
+
+    Raises:
+        SystemExit: If the arguments are invalid
+    """
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    for name, flag in (
+        ('repo', '--repo'),
+        ('config_file', '--config-file'),
+        ('work_dir', '--work-dir'),
+    ):
+        if not getattr(args, name):
+            parser.error(f'{flag} must not be empty')
+    if args.action and args.dry_run:
+        parser.error(
+            f'--action {args.action} runs a step and --dry-run {args.dry_run} plans '
+            f'one: one run does one of the two')
+    try:
+        args.steps = RunSteps(action=args.action, dry_run=args.dry_run)
+    except ValueError as e:
+        parser.error(str(e))
+    return args
+
+
+async def run_config(kind, config, repo, steps=None):
+    """
+    Run one config under the lock of its channel, in its own log file.
+
+    Args:
+        kind (str): 'pack' or 'git', the Type of the config
+        config (PackRepoConfig | GitOverCdnConfig): Config read from the repo
+        repo (GitRepoCI): Read-only checkout repo, set as the repo cache of
+            the run
+        steps (RunSteps): Which steps run, which only plan. Defaults to None,
+            both steps run
+
+    Returns:
+        list[UploadResult] | LatestInfo | None: What the run returns
+
+    Raises:
+        ConfigError: If the config is refused
+        RunDirError: If the work directory is not usable
+        Exception: If the run fails at a retryable step
+    """
+    steps = steps or RunSteps()
+    runner_cls = SERVERS[kind][1]
+    runner = runner_cls(config)
+    runner.repo = repo
+    workspace = config.data.workspace_name
+    with logger.log_file(config_log_name(workspace)):
+        logger.hr(f'Running {kind} config "{config.file}"', level=0)
+        try:
+            async with ChannelLock(workspace).alocked():
+                result = await runner.run_config(steps=steps)
+        except ConfigError:
+            raise
+        except Exception:
+            logger.exception(f'Config "{config.file}" failed')
+            raise
+        logger.info(f'Config "{config.file}" done')
+        return result
+
+
+def main(argv=None):
+    """
+    Command line entry of the CI pack generation.
+
+    Args:
+        argv (list[str]): Arguments of the call, sys.argv[1:] by default
+
+    Raises:
+        SystemExit: 0 when the run succeeded, 1 when it failed at a retryable
+            step, 2 when the arguments, the work directory or the configuration
+            are not usable
+    """
+    args = parse_args(argv)
+    repo_path = _path_arg(args.repo)
+    work_dir = _path_arg(args.work_dir)
+    try:
+        check_work_dir(work_dir, repo_path)
+        work_dir.makedirs(exist_ok=True)
+    except RunDirError as e:
+        # no log yet: the log file would live under the work directory
+        print(f'error: {e}', file=sys.stderr)
+        raise SystemExit(2) from None
+    # the process root is the work directory: logs and any default path never
+    # point at the source checkout
+    env.set_project_root(work_dir)
+    logger.hr('Start', level=0)
+    try:
+        repo = GitRepoCI(repo_path).read_lazy()
+        config = repo.get_pack_config(args.config_file)
+        kind = config.TYPE
+        require_valid(config)
+        # validate the workspace name before taking a lock or writing anything
+        _ = config.data.workspace_name
+        trio.run(functools.partial(
+            run_config, kind, config, repo, args.steps))
+    except ConfigError as e:
+        logger.error(stringify_event(e))
+        raise SystemExit(2) from None
+    except RunDirError as e:
+        logger.error(stringify_event(e))
+        raise SystemExit(2) from None
+    except Exception as e:  # noqa: BLE001 - runtime failure is exit code 1
+        logger.error(stringify_event(e))
+        raise SystemExit(1) from None
+
+
+if __name__ == '__main__':
+    main()

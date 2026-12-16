@@ -41,7 +41,7 @@ Usage:
     from alasio.deploy_dev.git_over_cdn.run import GitOverCdnRun
 
     config = GitOverCdnConfig('LmeSzinc_AzurLaneAutoScript_master.yaml')
-    await GitOverCdnRun().run_config(config)
+    await GitOverCdnRun(config).run_config()
 
 The command line is the one of the run directory, `python -m alasio.deploy_dev.main`:
 it lists the config folder, dispatches by Type, and calls `run_config()` with
@@ -57,6 +57,7 @@ from alasio.deploy_dev.pack_server.pack_repo import PackRepo
 from alasio.deploy_dev.pack_server.publish.upload import GenerationRun
 from alasio.deploy_dev.pack_server.repo_base import PACK_FOLDER
 from alasio.ext import env
+from alasio.ext.cache import cached_property
 from alasio.logger import logger
 
 
@@ -70,28 +71,43 @@ class GitOverCdnRun:
     one definition.
 
     Usage:
-        await GitOverCdnRun().run_config(config)
+        await GitOverCdnRun(config).run_config()
     """
 
-    def __init__(self, client=None):
+    def __init__(self, config, client=None):
         """
         Args:
+            config (GitOverCdnConfig): The config of the repo, already read
             client (httpx2.AsyncClient): Client the publication will send its
                 requests with, e.g. the in-process client of a test. Its
                 lifetime belongs to the caller. Defaults to None: every store
                 creates its own
         """
+        self.config = config
         self.client = client
 
-    async def run_config(self, config, steps=None):
+    @cached_property
+    def repo(self):
+        """
+        The repository of the config, cloned once and cached on the run.
+
+        The CI entry sets this cached property to its read-only checkout before
+        calling run_config, so the generation uses the checkout and skips the
+        clone.
+
+        Returns:
+            GitRepo: The repo of the config, ready to be packed
+        """
+        return PackRepo(self.config).run()
+
+    async def run_config(self, steps=None):
         """
         Do the steps of one config that this call asks for.
 
-        The config is read by the caller. The lock of the channel is held by
-        the caller too, around this call.
+        The config is read by the caller and handed to the constructor. The
+        lock of the channel is held by the caller too, around this call.
 
         Args:
-            config (GitOverCdnConfig): The config of the repo, already read
             steps (RunSteps): Which steps run, which only plan. Defaults to
                 None, every step runs
 
@@ -106,43 +122,77 @@ class GitOverCdnRun:
             PublishRunError: If at least one remote failed
         """
         steps = steps or RunSteps()
-        gen = await self._generate(config, steps)
-        return await self._upload(config, steps, gen)
+        gen = await self._step_generate(steps)
+        return await self._step_upload(steps, gen)
 
-    async def _generate(self, config, steps):
+    async def _step_generate(self, steps):
         """
         Do the generate step of one config, or its plan.
 
         Args:
-            config (GitOverCdnConfig): The config of the repo
             steps (RunSteps): Which steps run, which only plan
 
         Returns:
             Repo | None: The generation this call made, None when the step did
                 not run
         """
+        config = self.config
         if steps.plans(STEP_GENERATE):
             logger.hr('Generate', level=1)
             logger.info(f'Config "{config.file}": the generation is planned, nothing is written')
-            await trio.to_thread.run_sync(_plan, config)
+            await trio.to_thread.run_sync(self._plan)
             return None
         if steps.skips(STEP_GENERATE):
             logger.info(f'Config "{config.file}": the generation is skipped')
             return None
         logger.hr('Generate', level=1)
-        gen = await trio.to_thread.run_sync(_generate, config)
+        gen = await trio.to_thread.run_sync(self._generate)
         # the one line the run adds about the step itself: the flow of the
         # generation logs its own sections (see repo), and a run that ends here
         # still says which version it published
         logger.info(f'Config "{config.file}": the generation is done, version={gen.latest.version}')
         return gen
 
-    async def _upload(self, config, steps, gen):
+    def _generate(self):
+        """
+        Generate one generation of the repo: the zips, the release tree, the info,
+        the manifest and the barrier.
+
+        Returns:
+            Repo: The generation, its latest is the record of the barrier
+
+        Raises:
+            RunDirError: If env.PROJECT_ROOT is not a run directory
+            GitPackError: If git fails on a pair
+            PackBroken: If the pack bytes are not a readable pack
+            KeyError: If an object of the version is not in the clone
+            OSError: If a file cannot be written
+        """
+        gen = Repo(self.repo, self.config.data)
+        gen.run()
+        gen.commit()
+        return gen
+
+    def _plan(self):
+        """
+        Report what the generation of one config would keep and build, and write
+        nothing.
+
+        Returns:
+            tuple[list[str], list[str]]: (kept, missing) old versions of the window
+
+        Raises:
+            RunDirError: If env.PROJECT_ROOT is not a run directory
+            GitPackError: If git fails on a pair
+            KeyError: If an object of the version is not in the clone, see repo
+        """
+        return Repo(self.repo, self.config.data).plan()
+
+    async def _step_upload(self, steps, gen):
         """
         Do the upload step of one config, or its plan.
 
         Args:
-            config (GitOverCdnConfig): The config of the repo
             steps (RunSteps): Which steps run, which only plan
             gen (Repo | None): The generation this call made, None when the
                 step did not run: the upload then reads the barrier the
@@ -152,6 +202,7 @@ class GitOverCdnRun:
             LatestInfo | None: The version the barrier names, None when the
                 generation did not run and the workspace holds no barrier
         """
+        config = self.config
         if steps.skips(STEP_UPLOAD):
             logger.info(f'Config "{config.file}": the upload is skipped')
             try:
@@ -202,7 +253,7 @@ def _record_of(gen, config):
 
 def _workspace_of(config):
     """
-    The workspace of one config: {run directory}/pack/{Author}_{Repo}_{Branch}
+    The workspace of one config: {root}/pack/{Author}_{Repo}_{Branch}
 
     Args:
         config (GitOverCdnConfig): The config of the repo
@@ -211,48 +262,3 @@ def _workspace_of(config):
         PathStr: Absolute path of the folder
     """
     return env.PROJECT_ROOT.joinpath(PACK_FOLDER).joinpath(config.data.workspace_name)
-
-
-def _generate(config):
-    """
-    Generate one generation of the repo: the zips, the release tree, the info,
-    the manifest and the barrier.
-
-    Args:
-        config (GitOverCdnConfig): The config of the repo
-
-    Returns:
-        Repo: The generation, its latest is the record of the barrier
-
-    Raises:
-        RunDirError: If env.PROJECT_ROOT is not a run directory
-        GitPackError: If git fails on a pair
-        PackBroken: If the pack bytes are not a readable pack
-        KeyError: If an object of the version is not in the clone
-        OSError: If a file cannot be written
-    """
-    repo = PackRepo(config).run()
-    gen = Repo(repo, config.data)
-    gen.run()
-    gen.commit()
-    return gen
-
-
-def _plan(config):
-    """
-    Report what the generation of one config would keep and build, and write
-    nothing.
-
-    Args:
-        config (GitOverCdnConfig): The config of the repo
-
-    Returns:
-        tuple[list[str], list[str]]: (kept, missing) old versions of the window
-
-    Raises:
-        RunDirError: If env.PROJECT_ROOT is not a run directory
-        GitPackError: If git fails on a pair
-        KeyError: If an object of the version is not in the clone, see repo
-    """
-    repo = PackRepo(config).run()
-    return Repo(repo, config.data).plan()

@@ -1358,3 +1358,35 @@ mapping:
 mapping:
   keep: 1
 """
+
+
+class TestYamlConfigFromSource:
+    """A config built from bytes never reads or writes a file."""
+
+    def test_read_values(self, fs):
+        config = YamlConfig.from_source(b'port: 9090\nname: custom\n', Config, '/config.yaml')
+        assert config.data == Config(port=9090, name='custom')
+        assert config.errors == []
+        assert config.file == '/config.yaml'
+        assert config.read_only is True
+        assert not fs.exists('/config.yaml')
+
+    def test_invalid_value_falls_back_to_default(self, fs):
+        config = YamlConfig.from_source(b'port: not-a-number\nname: custom\n', Config, '/config.yaml')
+        assert config.data == Config(port=8080, name='custom')
+        assert config.errors
+        assert not fs.exists('/config.yaml')
+
+    def test_invalid_yaml_falls_back_to_default(self, fs):
+        config = YamlConfig.from_source(b'port: [unclosed\n', Config, '/config.yaml')
+        assert config.data == Config()
+        assert config.errors
+        assert not fs.exists('/config.yaml')
+
+    def test_write_is_refused(self, fs):
+        config = YamlConfig.from_source(b'port: 9090\n', Config, '/config.yaml')
+        with pytest.raises(RuntimeError, match='read-only'):
+            config.write()
+        with pytest.raises(RuntimeError, match='read-only'):
+            config.write_data(Config())
+        assert not fs.exists('/config.yaml')
