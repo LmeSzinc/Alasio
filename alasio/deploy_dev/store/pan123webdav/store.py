@@ -35,6 +35,7 @@ ObjectNotFound, a missing base collection is BucketNotFound, and a server that
 stops reporting a digest raises IncompleteStore.
 """
 
+import itertools
 import time
 
 try:
@@ -43,7 +44,8 @@ except NameError:  # python 3.8 / 3.9
     from exceptiongroup import BaseExceptionGroup
 
 from alasio.deploy_dev.store._base import (
-    BucketNotFound, Capabilities, ObjectInfo, ObjectListing, ObjectNotFound, ObjectStore, StoreError, VerifyResult
+    BucketNotFound, Capabilities, ListProgress, ObjectInfo, ObjectListing, ObjectNotFound, ObjectStore, StoreError,
+    VerifyResult
 )
 from alasio.deploy_dev.store._base.store import _first_failure
 from alasio.deploy_dev.store.pan123webdav.api import (
@@ -212,19 +214,30 @@ class Pan123WebDavStore(ObjectStore):
     # the verbs of ObjectStore
     # ------------------------------------------------------------------
 
-    async def list(self):
+    async def list(self, on_progress=None):
         """
         Every object under the prefix of this store.
 
         The walk starts at the workspace collection and lists each collection
-        with PROPFIND Depth: 1. The collections of one level are listed
-        concurrently, bounded by the propfind / channel limiters of the API, so
-        a workspace of many collections costs one round trip per level instead
-        of one per collection. A Depth: infinity listing is avoided on purpose:
-        its truncation on a workspace of thousands of objects has not been
-        established, while one Depth: 1 per collection reports every entry. A
-        workspace collection that does not exist yet is the first publication:
-        the base collection is checked, and the listing is empty when it exists.
+        with PROPFIND Depth: 1 on one shared nursery: every task acquires a
+        place of one trio.CapacityLimiter only while its own request is in
+        flight, releases the place, and mounts its subcollections on the same
+        nursery, so the nursery itself is the completion barrier and the walk
+        cannot deadlock on a deep tree. A Depth: infinity listing is avoided on
+        purpose: its truncation on a workspace of thousands of objects has not
+        been established, while one Depth: 1 per collection reports every
+        entry. A workspace collection that does not exist yet is the first
+        publication: the base collection is checked, and the listing is empty
+        when it exists.
+
+        Before each PROPFIND starts, on_progress is called inside the request
+        task, immediately before the API request, with the collection about to
+        be listed, its 1-based index in the listing sequence and the number of
+        requests known so far.
+
+        Args:
+            on_progress (Callable[[ListProgress], None]): Called once before
+                each collection listing starts. Defaults to None
 
         Returns:
             ObjectListing: The objects and the Date of the first answer
@@ -239,55 +252,73 @@ class Pan123WebDavStore(ObjectStore):
         import trio
 
         objects = {}
-        try:
-            root = await self.api.propfind(self._folder_key(''), 1, collection=True)
-        except Pan123WebDavError as e:
-            if e.status != 404:
-                raise
-            # the workspace collection has not been created yet: an empty
-            # workspace, unless the base collection itself is missing
-            base_result = await self._check_base_collection()
-            return ObjectListing(
-                objects={},
-                server_date=base_result.server_date if base_result.server_date else time.time(),
-            )
-        server_date = root.server_date if root.server_date else time.time()
-        pending = self._collect_entries('', root, objects)
-        # one worker per available propfind place; the limiters of the API hold
+        server_date = None
+        base_date = None
+        root_missing = False
+        # one fetch per available propfind place; the limiters of the API hold
         # the real bound when another request type is sharing the channel
         workers = min(self.api.concurrency['propfind'], self.api.default_concurrency)
+        limiter = trio.CapacityLimiter(workers)
+        requests = itertools.count(1)
+        discovered = 1
+
+        async def process_dir(folder, nursery, task_status=trio.TASK_STATUS_IGNORED):
+            """
+            List one collection and mount its subcollections on the nursery.
+
+            Args:
+                folder (str): Relative collection key, '' for the workspace
+                nursery (trio.Nursery): Shared nursery of the walk
+                task_status (TaskStatus): Startup status of nursery.start(),
+                    so the parent mounts subcollections in sorted order
+            """
+            nonlocal server_date, base_date, root_missing, discovered
+            key = self._folder_key(folder)
+            describe = self._folder_describe(folder)
+            # only the request holds a limiter place; parsing and mounting
+            # children happen after the place is released, so a parent never
+            # blocks a descendant and the walk cannot deadlock
+            async with limiter:
+                index = next(requests)
+                if on_progress is not None:
+                    on_progress(ListProgress(key=folder, index=index, total=discovered))
+                task_status.started()
+                try:
+                    result = await self.api.propfind(key, 1, collection=True)
+                except Pan123WebDavError as e:
+                    if e.status != 404:
+                        raise
+                    result = None
+            if result is None:
+                if folder:
+                    raise ObjectNotFound(f'Object "{describe}" does not exist')
+                # the workspace collection has not been created yet: an empty
+                # workspace, unless the base collection itself is missing
+                base_result = await self._check_base_collection()
+                base_date = base_result.server_date
+                root_missing = True
+                return
+            if not folder:
+                server_date = result.server_date if result.server_date else time.time()
+            children = sorted(self._collect_entries(folder, result, objects))
+            discovered += len(children)
+            for child in children:
+                await nursery.start(process_dir, child, nursery)
+
         try:
-            while pending:
-                folders = pending
-                results = {}
-                work = list(folders)
-
-                async def fetch(folder):
-                    key = self._folder_key(folder)
-                    describe = self._folder_describe(folder)
-                    try:
-                        results[folder] = await self.api.propfind(key, 1, collection=True)
-                    except Pan123WebDavError as e:
-                        if e.status != 404:
-                            raise
-                        raise ObjectNotFound(
-                            f'Object "{describe}" does not exist') from None
-
-                async def worker():
-                    while work:
-                        await fetch(work.pop())
-
-                async with trio.open_nursery() as nursery:
-                    for _ in range(min(workers, len(work))):
-                        nursery.start_soon(worker)
-                pending = [
-                    child
-                    for folder in folders
-                    for child in self._collect_entries(folder, results[folder], objects)
-                ]
+            async with trio.open_nursery() as nursery:
+                await nursery.start(process_dir, '', nursery)
         except BaseExceptionGroup as group:
             raise _first_failure(group) from None
-        return ObjectListing(objects=objects, server_date=server_date)
+        if root_missing:
+            return ObjectListing(
+                objects={},
+                server_date=base_date if base_date else time.time(),
+            )
+        return ObjectListing(
+            objects=objects,
+            server_date=server_date if server_date is not None else time.time(),
+        )
 
     def _collect_entries(self, folder, result, objects):
         """

@@ -159,6 +159,31 @@ class VerifyResult(msgspec.Struct):
     via: str = ''
 
 
+class ListProgress(msgspec.Struct):
+    """
+    One listing request, reported right before it starts.
+
+    A listing reports every request through the callback of list() immediately
+    before the API call of that request, so a caller can show that a request is
+    in flight while and after it runs, and a long listing does not stay silent.
+    A store that lists its prefix in one request reports that request too.
+
+    Attributes:
+        key (str): Relative key of the collection about to be listed, '' for
+            the prefix itself (a paginated listing of the prefix reports '' on
+            every page)
+        index (int): 1-based position of this request in the sequence of the
+            listing
+        total (int): Number of listing requests known when this request starts;
+            at least index and grows when the answer discovers more pages or
+            collections
+    """
+
+    key: str
+    index: int
+    total: int
+
+
 class Capabilities(msgspec.Struct):
     """
     What a store can promise to the core flow.
@@ -202,12 +227,18 @@ class ObjectStore:
 
     __slots__ = ()
 
-    async def list(self):
+    async def list(self, on_progress=None):
         """
         Every object under the prefix of this store.
 
         One request for a store that lists a prefix in a page, more for one
         that walks a tree. The keys of the result are relative to the prefix.
+
+        Args:
+            on_progress (Callable[[ListProgress], None]): Called right before
+                every listing request starts, with the collection it lists and
+                its position among the requests known so far. None when the
+                caller needs no progress. Defaults to None
 
         Returns:
             ObjectListing: The objects and the clock of the server

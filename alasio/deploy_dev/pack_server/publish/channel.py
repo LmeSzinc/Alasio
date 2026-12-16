@@ -255,7 +255,7 @@ class ChannelUpload:
         run announced, so the last entry of a run reads `n/n`.
 
         Args:
-            action (str): 'SAME', 'PUT', 'VARI', 'GET' or 'DELETE'
+            action (str): 'SAME', 'PUT', 'VARI', 'LIST', 'GET' or 'DELETE'
             relative (str): Key of the object
             size (int): Size of the object in bytes, None for a line whose key
                 is not the object the report measures. Defaults to None
@@ -266,6 +266,21 @@ class ChannelUpload:
                 is known. Defaults to None
         """
         progress.step(action, relative, size, note=note, number=number, total=self.total)
+
+    def _list_progress(self, event):
+        """
+        Log one listing request before it starts.
+
+        Like the other lines of the report, the line is written immediately
+        before the request it names starts, so a long listing shows each
+        request in flight instead of staying silent. The store reports the
+        position of the request and the number of requests known so far.
+
+        Args:
+            event (ListProgress): What the store's list() reported
+        """
+        progress.step(
+            'LIST', event.key or self.channel, number=event.index, total=event.total)
 
     @cached_property_async_trio_lock
     async def snapshot(self):
@@ -290,7 +305,7 @@ class ChannelUpload:
                 key would only make it slower and noisier
         """
         try:
-            return await self.store.list()
+            return await self.store.list(on_progress=self._list_progress)
         except BucketNotFound as e:
             raise ConfigError(f'{self._where()}: {e}') from None
         except Exception as e:  # noqa: BLE001 - one pair must not stop the run

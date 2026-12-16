@@ -236,6 +236,23 @@ class TestList:
     """ListObjectsV2 and its pagination."""
 
     @pytest.mark.trio
+    async def test_list_reports_progress_before_each_page(
+            self, fs, api, uploader, fake_cos):
+        """The callback runs right before each page request."""
+        for index in range(5):
+            await uploader.put(fs, api, PREFIX + 'v1/f%d.bin' % index, b'x' * (index + 1))
+        start = len(fake_cos.requests)
+        events = []
+
+        def on_page():
+            events.append(len(fake_cos.requests) - start)
+
+        listing = await api.list(PREFIX, page_size=2, on_page=on_page)
+        assert len(listing.entries) == 5
+        # one callback before each of the three pages, none after a request sent
+        assert events == [0, 1, 2]
+
+    @pytest.mark.trio
     async def test_list_pagination(self, fs, api, uploader, fake_cos):
         """A listing larger than a page is followed with the continuation token."""
         expected = []

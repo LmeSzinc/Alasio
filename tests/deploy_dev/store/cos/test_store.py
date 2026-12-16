@@ -31,7 +31,7 @@ import pytest
 import trio
 
 from alasio.deploy.httpclient.client_async import AsyncHttpClient
-from alasio.deploy_dev.store import BucketNotFound, Capabilities, ObjectInfo, ObjectNotFound
+from alasio.deploy_dev.store import BucketNotFound, Capabilities, ListProgress, ObjectInfo, ObjectNotFound
 from alasio.deploy_dev.store.cos import CosError, CosStore
 from alasio.ext.path.atomic_trio import AtomicFile
 from alasio.testing.filesystem import fs  # noqa: F401
@@ -400,6 +400,29 @@ class TestList:
         for relative in keys:
             info = listing.objects[relative]
             assert 0 <= listing.server_date - info.last_modified <= 300
+
+    @pytest.mark.trio
+    async def test_list_reports_progress_before_each_page(self, fs, store, uploader):
+        """Each page request is reported before it starts."""
+        store.PAGE_SIZE = 2
+        for index in range(5):
+            await uploader.put(fs, store, 'v1/f%d.bin' % index, b'x' * (index + 1))
+        events = []
+        listing = await store.list(on_progress=events.append)
+        assert sorted(listing.objects) == ['v1/f%d.bin' % index for index in range(5)]
+        assert events == [
+            ListProgress(key='', index=1, total=1),
+            ListProgress(key='', index=2, total=2),
+            ListProgress(key='', index=3, total=3),
+        ]
+
+    @pytest.mark.trio
+    async def test_list_reports_the_single_page_before_its_request(self, store):
+        """A listing answered by one page reports that page before the request."""
+        events = []
+        listing = await store.list(on_progress=events.append)
+        assert listing.objects == {}
+        assert events == [ListProgress(key='', index=1, total=1)]
 
     @pytest.mark.trio
     async def test_pagination(self, fs, store, uploader, fake_cos):

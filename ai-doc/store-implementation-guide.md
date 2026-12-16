@@ -64,7 +64,7 @@ store 层测试使用真实 store 与真实 api 访问 fake，不在 fake 上模
 alasio/deploy_dev/store/
 ├── __init__.py                 # 重导出 _base 契约名
 ├── _base/
-│   ├── store.py                # ObjectStore / ObjectInfo / ObjectListing / Capabilities / 错误
+│   ├── store.py                # ObjectStore / ObjectInfo / ObjectListing / ListProgress / Capabilities / 错误
 │   └── limiter.py              # Limiter：每操作 + 全通道 CapacityLimiter
 ├── cos/
 │   ├── __init__.py             # 公共导出
@@ -129,6 +129,12 @@ tests/deploy_dev/pack_server/publish/conftest.py   # 业务测试复用 FakeCos
 - `ObjectListing(objects: Dict[str, ObjectInfo], server_date: float)`
   - `objects` 的键是相对 workspace 的 key。
   - `server_date` 取服务端响应的 `Date` 头；宽限期判定必须使用服务端时钟，不能用本机时间。
+- `ListProgress(key, index, total)`
+  - 列举过程中每个列举请求在**真实 API 调用之前**向 `list(on_progress=...)` 的回调报告一次：
+    `key` 是即将列举的集合相对 key（`''` 表示 workspace 前缀本身；分页列举的前缀每一页都报 `''`），
+    `index` 是该请求在本次列举序列中的序号（1 起，连续递增），
+    `total` 是发起该请求时已知的列举请求总数（始终 `>= index`，随子集合或下一页的发现而增长）。
+  - 一次请求就返回的列举也会在请求前报告那一次；回调只承载进度事实，不包含日志格式或发布业务。
 - `Capabilities(dirs=False)`
   - 只放 flow 真正读取的能力。目前只有 `dirs`：store 是否有需要回收的空集合。
   - **不要声明没人读取的 flag**；store 不能服务某个 workspace 由 driver 的配置检查拒绝，
@@ -144,7 +150,7 @@ tests/deploy_dev/pack_server/publish/conftest.py   # 业务测试复用 FakeCos
 
 | 方法 | 语义 |
 | --- | --- |
-| `list()` | 返回 workspace 前缀下全部对象，相对 key；缺失 workspace 返回空 listing，不是错误 |
+| `list()` | 返回 workspace 前缀下全部对象，相对 key；缺失 workspace 返回空 listing，不是错误；可选的 `on_progress` 回调在每个列举请求发起前收到 `ListProgress`（`list()` 签名为 `list(on_progress=None)`） |
 | `get(relative)` | 返回 `bytes`；缺失抛 `ObjectNotFound`；空对象返回 `b''` |
 | `verify(relative, md5, info)` | 证明存储字节与本地 MD5 是否一致；`info` 已带 `md5` 时零请求比较；否则向服务端取证（COS HEAD CRC64 / 123pan 302 摘要）；无法证明抛 `IncompleteStore` |
 | `verify_many(requests)` | async 生成器：批量证明 `VerifyRequest`（`relative / info`，不携带本地 md5/size）；按完成顺序 yield `VerifyResult(relative, md5, via)`（存储内容的 MD5，`''` 表示对象消失或无法证明；`via` 为 `'webdav'` / `'cdn'`，基类默认实现为 `''`）；默认实现：`info.md5` 非空则产出该 MD5，否则抛 `IncompleteStore`；异常原样传播。消费到结束或在同任务内用 `aclose()` 关闭（生成器内部拥有后台 worker 任务） |
@@ -195,7 +201,7 @@ API 层只做一件事：**一个方法对应服务商的一个 API / 一个 HTT
 | | COS (`CosApi`) | 123pan WebDAV (`Pan123WebDavApi`) |
 | --- | --- | --- |
 | 构造 | `(bucket, region, secret_id, secret_key, token=None, endpoint=None, client=None, clock=time.time, concurrency=None)` | `(base_url, username, password, client=None, timeout=120.0, concurrency=None)` |
-| 列举 | `list(prefix='', page_size=None)` → `CosListing(entries, server_date)` | `propfind(key, depth=0, collection=False)` → `DavPropfind(entries, server_date)` |
+| 列举 | `list(prefix='', page_size=None, on_page=None)` → `CosListing(entries, server_date)` | `propfind(key, depth=0, collection=False)` → `DavPropfind(entries, server_date)` |
 | 单对象状态 | `head(key)` | 不提供 HEAD；内部 `_propfind_info` 用 PROPFIND Depth 0 |
 | 写 | `put(key, file, size, md5, content_type=None, cache_control=None)` | `upload(key, file, size, md5, content_type=None, cache_control=None)` |
 | 内容证明 | ETag=MD5（PUT/list）；`head()` 的 CRC64 | `digest(key)`：不跟随重定向、不读正文，从 302 `Location` 取 32 位 MD5 |
@@ -270,10 +276,19 @@ store 层把 API 聚合为 `ObjectStore`，并绑定 workspace 前缀。
 - **前缀绑定**：构造时 `normalize_prefix(prefix)`，保证以 `/` 结尾（防止 `Repo` 列出 `Repo2`）；
   `_object_key(relative)` 校验并拼前缀；listing 结果转回相对 key，过滤前缀外 key 与目录占位符。
 - **`list()`**：
-  - COS：`api.list(prefix)` 一页 1000 个，跟随 continuation token；
-  - 123pan：逐集合 `PROPFIND Depth 1`，同一层集合并发请求（受 `propfind` 与全通道
-    limiter 约束）；缺失 workspace 先 `PROPFIND Depth 0` 确认 base 集合，
-    base 存在返回空 listing，base 也 404 → `BucketNotFound`；
+  - COS：`api.list(prefix, page_size=None, on_page=None)` 一页 1000 个，跟随 continuation token；
+    每页请求发起前 `on_page()` 触发 `on_progress(ListProgress(key='', index=page, total=page))`
+    （单页也报告一次；下一页只有在上一页截断回答后才被发现，所以 `total` 等于 `index`）；
+  - 123pan：逐集合 `PROPFIND Depth 1`，`list()` 只打开一个 `async with trio.open_nursery() as nursery:`：
+    根集合任务先由 `nursery.start()` 启动，每个任务在自己的 `async with limiter:` 内（普通
+    `trio.CapacityLimiter`，名额 = `min(propfind, default)`）调用 `on_progress(ListProgress(key=folder, index=index, total=discovered))`
+    后立刻调用 `self.api.propfind()`；请求完成后释放名额，按 key 排序通过 `nursery.start()`
+    把子集合任务挂到同一个 nursery 上。nursery 自己负责等待整棵树完成，没有 `pending` 列表、
+    channel 或 `acquire_on_behalf_of`；父任务不持有名额等待子任务，因此不会因递归深度死锁。
+    并发时 `index` 仍按实际回调顺序连续递增，`total` 是回调时已发现的集合总数（因此并发下
+    行顺序和 `total` 随调度变化，精确的 `LIST` 行断言由并发为 1 的测试固定）；
+    缺失 workspace 先 `PROPFIND Depth 0` 确认 base 集合，base 存在返回空 listing，
+    base 也 404 → `BucketNotFound`（根集合的 key 为 `''`，缺失 workspace 时只在根请求前报告一次，确认 base 集合的请求不报告）；
   - `server_date` 取首个响应的 `Date`；无日期时退回本机时间仅作为短缺省。
 - **`verify()`**：
   - `info.md5` 非空 → 直接与本地 MD5 比较（零请求）；
@@ -372,6 +387,9 @@ store 层把 API 聚合为 `ObjectStore`，并绑定 workspace 前缀。
   `concurrency == 1` 保留串行 `_resolve()`；
   barrier / `manifest.json` 始终走单键 `_resolve()` → `store.verify()`；
   `dry_run=True` 不写对象；进度编号由 `_Entry` 复用。
+  `snapshot` 调用 `store.list(on_progress=self._list_progress)`，每个列举请求真实调用前打印一行
+  `LIST <index>/<total> <key>`（前缀本身的 key 显示 workspace 名）；
+  与其他进度行一样先打印再发请求；行格式在 publish 层，store 负责报告列举进度，API 层只负责调用。
   并发写入（PUT / DELETE）另受 `ChannelUpload.write_limit`（容量为 `concurrency` 的信号量）约束；
   进度行在拿到写槽位后才打印，排队中的任务不占编号也不提前打行，日志反映实际在途的写入而非全部待写键。
 
@@ -452,7 +470,7 @@ store 层把 API 聚合为 `ObjectStore`，并绑定 workspace 前缀。
 - `test_api_cdn.py`：直链 URL 构造与逐段编码、`%`/`#` 拒绝、302→稳定 CDN 流式 MD5、
   无 Authorization、重定向链与循环、403+1023→`Pan123CdnUnavailable`、416、`max_bytes` /
   `Content-Length` / `expected_size` 校验、共享重试、独立 limiter 与客户端所有权。
-- `test_store.py`：前缀绑定与隔离、`list` 全深度/分页/空 workspace、`verify` 零请求与
+- `test_store.py`：前缀绑定与隔离、`list` 全深度/分页/空 workspace、`list(on_progress=...)` 进度事件（COS 每页、123pan 每集合在真实 API 调用前回调，携带 index/total）、`verify` 零请求与
   HEAD/digest 分支、`verify_cdn` 错误映射、`verify_many` 双向调度/回退/熔断/汇总日志、
   `put` 组合循环与重新上传、`get/delete` 错误映射、`remove_dirs`、`CAPABILITIES`、并发、
   日志（`logger.mock_capture_writer()` 完整断言）。

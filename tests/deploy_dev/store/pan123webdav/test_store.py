@@ -24,7 +24,9 @@ import trio
 import trio.testing
 
 from alasio.deploy.httpclient.client_async import AsyncHttpClient
-from alasio.deploy_dev.store import BucketNotFound, Capabilities, ObjectInfo, ObjectNotFound, VerifyRequest
+from alasio.deploy_dev.store import (
+    BucketNotFound, Capabilities, ListProgress, ObjectInfo, ObjectNotFound, VerifyRequest
+)
 from alasio.deploy_dev.store.pan123webdav import Pan123WebDavError, Pan123WebDavStore
 from alasio.deploy_dev.store.pan123webdav.api import DEFAULT_CONCURRENCY
 from alasio.deploy_dev.store.pan123webdav.store import CdnVerifyUnavailable
@@ -735,6 +737,108 @@ class TestList:
             f'{BASE_PATH}/{PREFIX}/v1/deep/',
             f'{BASE_PATH}/{PREFIX}/v1/deep/more/',
         ]
+
+    @pytest.mark.trio
+    async def test_progress_reports_every_collection_before_its_request(
+            self, fs, store, uploader):
+        """Each collection is reported before its PROPFIND."""
+        contents = {
+            'manifest.json': b'{}',
+            'v1/a.bin': b'aaa',
+            'v1/deep/b.bin': b'bb',
+        }
+        for relative, data in contents.items():
+            await uploader.put(fs, store, relative, data)
+        events = []
+        listing = await store.list(on_progress=events.append)
+        assert sorted(listing.objects) == sorted(contents)
+        assert events == [
+            ListProgress(key='', index=1, total=1),
+            ListProgress(key='v1', index=2, total=2),
+            ListProgress(key='v1/deep', index=3, total=3),
+        ]
+
+    @pytest.mark.trio
+    async def test_progress_reports_every_collection_once(self, fake_webdav):
+        """Every collection of the tree is reported with its relative key."""
+        for relative in ('c/z.bin', 'b/sub/w.bin', 'a/x.bin', 'b/y.bin'):
+            fake_webdav.store_file(full(relative), relative.encode())
+        store = make_store(fake_webdav)
+        events = []
+        try:
+            listing = await store.list(on_progress=events.append)
+        finally:
+            await store.aclose()
+        assert sorted(listing.objects) == ['a/x.bin', 'b/sub/w.bin', 'b/y.bin', 'c/z.bin']
+        assert events[0] == ListProgress(key='', index=1, total=1)
+        assert sorted(event.key for event in events) == ['', 'a', 'b', 'b/sub', 'c']
+        assert [event.index for event in events] == [1, 2, 3, 4, 5]
+        assert all(event.index <= event.total for event in events)
+
+    @pytest.mark.trio
+    async def test_a_single_propfind_place_lists_a_deep_tree(self, fake_webdav):
+        """A task releases the limiter before spawning children, so depth cannot deadlock."""
+        fake_webdav.store_file(full('v1/deep/more/c.bin'), b'c')
+        store = make_store(
+            fake_webdav, concurrency={'propfind': 1, 'default': 1})
+        events = []
+        try:
+            with trio.fail_after(5):
+                listing = await store.list(on_progress=events.append)
+        finally:
+            await store.aclose()
+        assert sorted(listing.objects) == ['v1/deep/more/c.bin']
+        assert events == [
+            ListProgress(key='', index=1, total=1),
+            ListProgress(key='v1', index=2, total=2),
+            ListProgress(key='v1/deep', index=3, total=3),
+            ListProgress(key='v1/deep/more', index=4, total=4),
+        ]
+
+    @pytest.mark.trio
+    async def test_progress_precedes_each_request(self, fs, store, uploader, monkeypatch):
+        """When a PROPFIND starts, its event has already been delivered."""
+        for relative, data in {'manifest.json': b'{}', 'v1/a.bin': b'aaa',
+                               'v1/deep/b.bin': b'bb'}.items():
+            await uploader.put(fs, store, relative, data)
+        events = []
+        original = store.api.propfind
+
+        async def recording(key, depth=0, collection=False):
+            if depth == 1:
+                relative = '' if key == PREFIX else key[len(PREFIX) + 1:]
+                assert events[-1].key == relative
+            return await original(key, depth=depth, collection=collection)
+
+        monkeypatch.setattr(store.api, 'propfind', recording)
+        await store.list(on_progress=events.append)
+        assert len(events) == 3
+        assert sorted(event.index for event in events) == [1, 2, 3]
+
+    @pytest.mark.trio
+    async def test_progress_of_an_empty_workspace_is_the_root(self, fake_webdav):
+        """An existing empty workspace reports its one root request before it starts."""
+        fake_webdav.ensure_dirs(PREFIX)
+        store = make_store(fake_webdav)
+        events = []
+        try:
+            listing = await store.list(on_progress=events.append)
+        finally:
+            await store.aclose()
+        assert listing.objects == {}
+        assert events == [ListProgress(key='', index=1, total=1)]
+
+    @pytest.mark.trio
+    async def test_missing_workspace_reports_only_the_root_request(self, fake_webdav):
+        """A missing workspace reports the root request; the base check adds nothing."""
+        store = make_store(fake_webdav, 'never-published')
+        events = []
+        try:
+            listing = await store.list(on_progress=events.append)
+        finally:
+            await store.aclose()
+        assert listing.objects == {}
+        assert events == [ListProgress(key='', index=1, total=1)]
 
     @pytest.mark.trio
     async def test_sibling_collections_are_listed_concurrently(

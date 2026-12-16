@@ -59,7 +59,8 @@ def step(action, relative, size=None, note='', number=None, total=None):
     a size of a different length.
 
     Args:
-        action (str): 'SAME', 'PUT', 'VARI', 'BUILD', 'WRITE' or 'DELETE'
+        action (str): 'SAME', 'PUT', 'VARI', 'LIST', 'GET', 'BUILD', 'WRITE'
+            or 'DELETE'
         relative (str): Key of the entry, relative to the workspace
         size (int): Size of the file in bytes, None for an entry whose size is
             not known before it is written, e.g. a pack that is about to be
@@ -70,9 +71,16 @@ def step(action, relative, size=None, note='', number=None, total=None):
             the count, e.g. a HEAD of the barrier before the total is known.
             Defaults to None
         total (int): Number of the entries the run announced, read when number
-            is given. Defaults to None
+            is given. None when the caller knows the position of a request but
+            not the total count of the sequence: the line then prints the
+            number alone. Defaults to None
     """
-    head = action if number is None else f'{action} {number}/{total}'
+    if number is None:
+        head = action
+    elif total is None:
+        head = f'{action} {number}'
+    else:
+        head = f'{action} {number}/{total}'
     # a line without a size keeps the column, or its key would start left of
     # the keys above and below it
     column = pretty_size(size).rjust(SIZE_COLUMN) if size is not None else ' ' * SIZE_COLUMN

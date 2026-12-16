@@ -202,7 +202,7 @@ class TestUploadConcurrency:
         original_list = store.list
         original_read = local._read
 
-        async def list_objects():
+        async def list_objects(on_progress=None):
             # the record is read and checked before the remote is asked anything
             assert 'record' in local.__dict__
             listing_started.set()

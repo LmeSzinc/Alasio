@@ -170,7 +170,7 @@ class TestResolve:
 
     def listing(self, monkeypatch, store, objects):
         """Fix the listing of the run, and count the requests it costs."""
-        async def list_objects():
+        async def list_objects(on_progress=None):
             return ObjectListing(objects=dict(objects), server_date=0.0)
 
         monkeypatch.setattr(store, 'list', list_objects)
@@ -349,7 +349,7 @@ class TestCapabilities:
         await make_upload(workspace, inner).run()
         original_list = inner.list
 
-        async def list_objects():
+        async def list_objects(on_progress=None):
             listing = await original_list()
             objects = {
                 key: ObjectInfo(size=info.size, last_modified=info.last_modified)
@@ -976,6 +976,7 @@ class TestProgress:
         assert result.uploaded == 5
         assert upload.total == 5
         assert capture.concat() == f"""\
+INFO |   LIST 1/1          {CHANNEL}
 INFO |   PUT 1/5   21.00B packrepo/aaaaaaaa/full.pack
 INFO |   PUT 2/5   11.00B packrepo/aaaaaaaa/update_00000001.pack
 INFO |   PUT 3/5   11.00B wheel/msgspec/0.22.0/msgspec-0.22.0-py3-none-any.whl
@@ -999,6 +1000,7 @@ INFO |   PUT 5/5 {pretty_size(manifest_size).rjust(SIZE_COLUMN)} manifest.json  
         assert result.uploaded == 0
         assert upload.total == 5
         assert capture.concat() == f"""\
+INFO |   LIST 1/1          {CHANNEL}
 INFO |   SAME 1/5   21.00B packrepo/aaaaaaaa/full.pack
 INFO |   SAME 2/5   11.00B packrepo/aaaaaaaa/update_00000001.pack
 INFO |   SAME 3/5   11.00B wheel/msgspec/0.22.0/msgspec-0.22.0-py3-none-any.whl
@@ -1021,6 +1023,7 @@ INFO |   SAME 5/5 {pretty_size(manifest_size).rjust(SIZE_COLUMN)} manifest.json 
         assert result.status == STATUS_DRY_RUN
         assert upload.total == 5
         assert capture.concat() == f"""\
+INFO |   LIST 1/1          {CHANNEL}
 INFO |   PUT 1/5   21.00B packrepo/aaaaaaaa/full.pack
 INFO |   PUT 2/5   11.00B packrepo/aaaaaaaa/update_00000001.pack
 INFO |   PUT 3/5   11.00B wheel/msgspec/0.22.0/msgspec-0.22.0-py3-none-any.whl
@@ -1715,6 +1718,74 @@ def spy_verify_many(store):
 
     store.verify_many = spy
     return calls
+
+
+class TestPan123ListProgress:
+    """The listing walk of 123pan logs a line as each collection is requested."""
+
+    @pytest.mark.trio
+    async def test_every_collection_is_logged_before_its_request(
+            self, workspace, fake_pan123):
+        """The listing lines are static: sorted collections with consecutive numbers."""
+        store = fake_pan123.store(prefix=CHANNEL, concurrency=1)
+        try:
+            await make_upload(
+                workspace, store, remote_name='pan123', concurrency=1).run()
+            with logger.mock_capture_writer() as capture:
+                result = await make_upload(
+                    workspace, store, remote_name='pan123', concurrency=1).run()
+        finally:
+            await store.aclose()
+        assert result.status == STATUS_OK
+        assert capture.concat() == f"""\
+INFO |   LIST 1/1          {CHANNEL}
+INFO |   LIST 2/3          packrepo
+INFO |   LIST 3/4          wheel
+INFO |   LIST 4/5          packrepo/aaaaaaaa
+INFO |   LIST 5/5          wheel/msgspec
+INFO |   LIST 6/6          wheel/msgspec/0.22.0
+INFO |   VARI          packrepo/latest.pack  the stored object
+INFO |   VARI          manifest.json  the stored object
+INFO |   VARI 1/5          packrepo/aaaaaaaa/full.pack  the stored object
+INFO |   SAME 1/5   21.00B packrepo/aaaaaaaa/full.pack
+INFO |   VARI 2/5          packrepo/aaaaaaaa/update_00000001.pack  the stored object
+INFO |   SAME 2/5   11.00B packrepo/aaaaaaaa/update_00000001.pack
+INFO |   VARI 3/5          wheel/msgspec/0.22.0/msgspec-0.22.0-py3-none-any.whl  the stored object
+INFO |   SAME 3/5   11.00B wheel/msgspec/0.22.0/msgspec-0.22.0-py3-none-any.whl
+INFO | [pan123] {CHANNEL}: version=aaaaaaaa 0 to upload (0.00B), 5 unchanged, 0 to retire (0.00B)
+INFO |   SAME 4/5   28.00B packrepo/latest.pack  barrier
+INFO |   SAME 5/5  353.00B manifest.json  manifest
+"""
+
+
+class TestCosListProgress:
+    """The COS listing logs a line before every page request."""
+
+    @pytest.mark.trio
+    async def test_every_page_is_logged_before_its_request(
+            self, workspace, credentials_env):
+        """A paginated listing prints LIST lines before each page request."""
+        store = make_store(make_remote(), CHANNEL, credentials_env)
+        store.PAGE_SIZE = 2
+        try:
+            await make_upload(workspace, store, remote_name='cos-main', concurrency=1).run()
+            with logger.mock_capture_writer() as capture:
+                result = await make_upload(
+                    workspace, store, remote_name='cos-main', concurrency=1).run()
+        finally:
+            await store.aclose()
+        assert result.status == STATUS_OK
+        assert capture.concat() == f"""\
+INFO |   LIST 1/1          {CHANNEL}
+INFO |   LIST 2/2          {CHANNEL}
+INFO |   LIST 3/3          {CHANNEL}
+INFO |   SAME 1/5   21.00B packrepo/aaaaaaaa/full.pack
+INFO |   SAME 2/5   11.00B packrepo/aaaaaaaa/update_00000001.pack
+INFO |   SAME 3/5   11.00B wheel/msgspec/0.22.0/msgspec-0.22.0-py3-none-any.whl
+INFO | [cos-main] {CHANNEL}: version=aaaaaaaa 0 to upload (0.00B), 5 unchanged, 0 to retire (0.00B)
+INFO |   SAME 4/5   28.00B packrepo/latest.pack  barrier
+INFO |   SAME 5/5  353.00B manifest.json  manifest
+"""
 
 
 class TestConcurrentSync:

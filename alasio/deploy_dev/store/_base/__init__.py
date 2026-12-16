@@ -11,14 +11,15 @@ channel-wide limiter every request of the store shares.
 
 from alasio.deploy_dev.store._base.limiter import Limiter
 from alasio.deploy_dev.store._base.store import (
-    BucketNotFound, Capabilities, ObjectInfo, ObjectListing, ObjectNotFound, ObjectStore, StoreError, VerifyRequest,
-    VerifyResult, md5_local, stat_local
+    BucketNotFound, Capabilities, ListProgress, ObjectInfo, ObjectListing, ObjectNotFound, ObjectStore, StoreError,
+    VerifyRequest, VerifyResult, md5_local, stat_local
 )
 
 __all__ = [
     'BucketNotFound',
     'Capabilities',
     'Limiter',
+    'ListProgress',
     'ObjectInfo',
     'ObjectListing',
     'ObjectNotFound',

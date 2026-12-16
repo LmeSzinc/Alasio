@@ -211,7 +211,7 @@ class CosApi:
     # the operations of the COS API
     # ------------------------------------------------------------------
 
-    async def list(self, prefix='', page_size=None):
+    async def list(self, prefix='', page_size=None, on_page=None):
         """
         Every object of a bucket prefix, following the pages of ListObjectsV2.
 
@@ -224,6 +224,9 @@ class CosApi:
             prefix (str): Key prefix to list, '' for the whole bucket. Defaults
                 to ''
             page_size (int): Keys per page, PAGE_SIZE when None. Defaults to None
+            on_page (Callable[[], None]): Called right before every page
+                request. None when the caller needs no progress. Defaults to
+                None
 
         Returns:
             CosListing: The entries and the Date of the first page
@@ -243,6 +246,8 @@ class CosApi:
         server_date = None
         token = None
         while True:
+            if on_page is not None:
+                on_page()
             params = {'list-type': '2', 'max-keys': str(page_size)}
             if prefix:
                 params['prefix'] = prefix

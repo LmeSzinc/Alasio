@@ -21,6 +21,7 @@ two-sided proof, its fallback and its breaker. The other tests stub the steps,
 because what they decide is not what a step logs.
 """
 
+import re
 from types import SimpleNamespace
 
 import pytest
@@ -482,6 +483,7 @@ def upload_log():
 INFO | UPLOAD
 ----------------------------- PUBLISH LMESZINC_REPO_MASTER -> COS-MAIN -----------------------------
 INFO | PUBLISH LMESZINC_REPO_MASTER -> COS-MAIN
+INFO |   LIST 1/1          {CHANNEL}
 INFO |   PUT 1/5  892.00B packdep/alasio/2.0.3/full.pack
 INFO |   PUT 2/5   1.09KB packdep/httpx/0.28.1/full.pack
 INFO |   PUT 3/5  761.00B packrepo/{VERSION}/full.pack
@@ -621,6 +623,60 @@ def make_webdav_remote(fake_pan123, **kwargs):
     return WebDavRemote(**fields)
 
 
+def without_list_progress(log):
+    """
+    Drop the LIST progress lines from a captured log.
+
+    The order of the listing requests and the total known when each one starts
+    depend on how concurrent answers arrive; the listing lines have their own
+    exact tests, so the whole-run assertions keep the rest of the log static.
+
+    Args:
+        log (str): Captured log of a run
+
+    Returns:
+        str: The log without its LIST progress lines
+    """
+    return re.sub(r'^INFO \|   LIST .*\n', '', log, flags=re.M)
+
+
+def put_lines(log):
+    """
+    The PUT progress lines of a log, without their entry numbers.
+
+    A concurrent publication numbers its entries in the order the writes take
+    a slot, which trio schedules in any order; the key, size and note of each
+    line are fixed, so the assertion checks that every PUT line was printed
+    regardless of the order.
+
+    Args:
+        log (str): Captured log of a run
+
+    Returns:
+        list[str]: The sorted PUT lines, with `PUT n/total` reduced to `PUT`
+    """
+    return sorted(
+        re.sub(r'^(INFO \|   PUT )\d+/\d+ ', r'\1', line)
+        for line in log.splitlines()
+        if line.startswith('INFO |   PUT '))
+
+
+def expected_put_lines():
+    """
+    The PUT progress lines of the first publication, without their numbers.
+
+    Returns:
+        list[str]: The sorted expected PUT lines of the workspace
+    """
+    return sorted([
+        'INFO |   PUT  892.00B packdep/alasio/2.0.3/full.pack',
+        'INFO |   PUT   1.09KB packdep/httpx/0.28.1/full.pack',
+        f'INFO |   PUT  761.00B packrepo/{VERSION}/full.pack',
+        'INFO |   PUT   22.00B packrepo/latest.pack  barrier',
+        'INFO |   PUT  311.00B manifest.json  manifest',
+    ])
+
+
 def webdav_upload_log(fake_pan123):
     """
     The log of one first publication to the fake 123pan service.
@@ -642,6 +698,7 @@ def webdav_upload_log(fake_pan123):
 INFO | UPLOAD
 {header}
 INFO | PUBLISH LMESZINC_REPO_MASTER -> PAN123
+INFO |   LIST 1/1          {CHANNEL}
 WARNING | Request to "{missing}" failed (attempt 1/3): HTTPStatusError: Client error '404 Not Found' for url '{missing}'
 INFO |   PUT 1/5  892.00B packdep/alasio/2.0.3/full.pack
 INFO |   PUT 2/5   1.09KB packdep/httpx/0.28.1/full.pack
@@ -687,10 +744,12 @@ class TestWebDavWholeRun:
         monkeypatch.setenv(f'{WEBDAV_ENV}_PASSWORD', fake_pan123.password)
         config = read_config(run_dir)
         await trio.to_thread.run_sync(generate_workspace, config, mirror)
-        [first] = await PackRun(client=fake_pan123.client()).run_config(
-            config, steps=RunSteps(action=STEP_UPLOAD))
+        with logger.mock_capture_writer() as first_capture:
+            [first] = await PackRun(client=fake_pan123.client()).run_config(
+                config, steps=RunSteps(action=STEP_UPLOAD))
         assert first.status == 'ok'
         assert first.uploaded == 5
+        assert put_lines(first_capture.concat()) == expected_put_lines()
         alasio = f'{CHANNEL}/packdep/alasio/2.0.3/full.pack'
         httpx = f'{CHANNEL}/packdep/httpx/0.28.1/full.pack'
         pack = f'{CHANNEL}/packrepo/{VERSION}/full.pack'
@@ -728,7 +787,7 @@ class TestWebDavWholeRun:
                     fake_pan123.direct_gates[pack].set()
                     while 'SAME 3/5' not in capture.concat():
                         await trio.sleep(0)
-        assert capture.concat() == f"""\
+        assert without_list_progress(capture.concat()) == f"""\
 INFO | Config "{config.file}": the generation is skipped
 ============================================== UPLOAD ==============================================
 INFO | UPLOAD
@@ -763,9 +822,12 @@ INFO |   SAME 5/5  311.00B manifest.json  manifest
         monkeypatch.setenv(f'{WEBDAV_ENV}_PASSWORD', fake_pan123.password)
         config = read_config(run_dir)
         await trio.to_thread.run_sync(generate_workspace, config, mirror)
-        [first] = await PackRun(client=fake_pan123.client()).run_config(
-            config, steps=RunSteps(action=STEP_UPLOAD))
+        with logger.mock_capture_writer() as first_capture:
+            [first] = await PackRun(client=fake_pan123.client()).run_config(
+                config, steps=RunSteps(action=STEP_UPLOAD))
         assert first.status == 'ok'
+        assert first.uploaded == 5
+        assert put_lines(first_capture.concat()) == expected_put_lines()
         alasio = f'{CHANNEL}/packdep/alasio/2.0.3/full.pack'
         httpx = f'{CHANNEL}/packdep/httpx/0.28.1/full.pack'
         pack = f'{CHANNEL}/packrepo/{VERSION}/full.pack'
@@ -800,7 +862,7 @@ INFO |   SAME 5/5  311.00B manifest.json  manifest
                     fake_pan123.direct_gates[pack].set()
                     while 'SAME 3/5' not in capture.concat():
                         await trio.sleep(0)
-        assert capture.concat() == f"""\
+        assert without_list_progress(capture.concat()) == f"""\
 INFO | Config "{config.file}": the generation is skipped
 ============================================== UPLOAD ==============================================
 INFO | UPLOAD

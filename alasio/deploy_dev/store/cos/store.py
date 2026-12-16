@@ -21,10 +21,11 @@ The retry of a transport error is the shared loop of AsyncHttpClient, used by
 the API layer; this module implements no retry or backoff of its own.
 """
 
+import itertools
 import time
 
 from alasio.deploy_dev.store._base import (
-    BucketNotFound, Capabilities, ObjectInfo, ObjectListing, ObjectNotFound, ObjectStore
+    BucketNotFound, Capabilities, ListProgress, ObjectInfo, ObjectListing, ObjectNotFound, ObjectStore
 )
 from alasio.deploy_dev.store.cos.api import CosApi, CosError
 from alasio.deploy_dev.store.cos.utils import (
@@ -165,13 +166,21 @@ class CosStore(ObjectStore):
     # the verbs of ObjectStore
     # ------------------------------------------------------------------
 
-    async def list(self):
+    async def list(self, on_progress=None):
         """
         Every object under the prefix of this store.
 
         The API walks the pages of ListObjectsV2; this method filters the keys
         to the workspace prefix and drops the placeholder of a folder a console
-        created (a key that ends with '/'), because a mirror serves files.
+        created (a key that ends with '/'), because a mirror serves files. Each
+        page request is reported through on_progress before it starts: the key
+        is '' (the prefix itself) for every page, the index is the page number,
+        and the total is the pages known so far (the page itself; the next page
+        is only discovered after this answer).
+
+        Args:
+            on_progress (Callable[[ListProgress], None]): Called once before
+                every page request. Defaults to None
 
         Returns:
             ObjectListing: The objects and the Date of the first page
@@ -180,8 +189,16 @@ class CosStore(ObjectStore):
             BucketNotFound: If the bucket does not exist
             CosError: If a page fails or does not parse
         """
+        on_page = None
+        if on_progress is not None:
+            pages = itertools.count(1)
+
+            def on_page():
+                page = next(pages)
+                on_progress(ListProgress(key='', index=page, total=page))
         try:
-            listing = await self.api.list(self.prefix, page_size=self.PAGE_SIZE)
+            listing = await self.api.list(
+                self.prefix, page_size=self.PAGE_SIZE, on_page=on_page)
         except CosError as e:
             raise self._translate('', e) from None
         objects = {}
