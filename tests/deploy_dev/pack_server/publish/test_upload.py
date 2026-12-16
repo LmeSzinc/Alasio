@@ -2052,11 +2052,14 @@ class TestConcurrentSync:
                         while len(pan123_digest_keys(fake_pan123, before)) < 5:
                             await trio.sleep(0)
                     assert not all_done.is_set()
+                    await trio.testing.wait_all_tasks_blocked()
                     lines = capture.concat().splitlines()
                     assert not [
                         line for line in lines
                         if blocked in line and ('SAME' in line or 'PUT' in line)
                     ]
+                    # the batch summary waits for the pending decision line
+                    assert 'readback:' not in capture.concat(), capture.concat()
                     gate.set()
                     with trio.fail_after(5):
                         await all_done.wait()
@@ -2066,6 +2069,14 @@ class TestConcurrentSync:
             assert pan123_direct_keys(fake_pan123) == []
             assert sorted(pan123_digest_keys(fake_pan123, before)) == sorted(
                 list(workspace.files) + [BARRIER_KEY, MANIFEST_KEY])
+            lines = capture.concat().splitlines()
+            blocked_same = [
+                index for index, line in enumerate(lines)
+                if ' SAME ' in line and blocked in line]
+            summary = [
+                index for index, line in enumerate(lines) if 'readback:' in line]
+            assert len(blocked_same) == 1 and len(summary) == 1, capture.concat()
+            assert blocked_same[0] < summary[0]
         finally:
             await store.aclose()
 

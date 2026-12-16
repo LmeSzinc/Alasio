@@ -481,10 +481,14 @@ class ChannelUpload:
         absent from the listing or already carrying an MD5 is decided without a
         network proof, and the other keys are collected into one verify_many()
         batch built from the listing alone (without waiting for the local
-        files). Results are consumed as they stream in and each result is
-        handled in a task of its own, so waiting for one key's local file never
-        blocks the other results or the proof of the rest of the batch; a key
-        that differs is written while the remaining proofs are still running.
+        files). Each result is handled in a task of its own. The handler logs its
+        decision and signals `task_status.started()`, so the result loop asks the
+        batch for the next result only after that line: the batch summary written
+        when `verify_many()` ends follows every SAME / WOULD PUT line. An upload
+        keeps running in the task after the signal, concurrently with the
+        remaining results. Local reads started by `LocalGeneration.start()` and
+        network proofs of `verify_many()` run in their own tasks throughout, so
+        local IO and network IO stay parallel.
 
         Args:
             relatives (List[str]): Keys of the content files, in manifest order
@@ -559,8 +563,22 @@ class ChannelUpload:
                     # the proof request starts, not here for the whole batch
                     requests.append(VerifyRequest(relative=relative, info=info))
 
-                async def handle_result(result):
-                    """Compare one proof result with its local file, maybe put it."""
+                async def handle_result(result, task_status=trio.TASK_STATUS_IGNORED):
+                    """
+                    Compare one proof result with its local file, maybe put it.
+
+                    The decision line is logged before the task signals it has
+                    started, so the result loop only asks the batch for the next
+                    result after that line: the batch summary logged when
+                    verify_many() ends follows every decision line. An upload
+                    keeps running in this task after the signal, concurrently
+                    with the remaining results and their uploads.
+
+                    Args:
+                        result (VerifyResult): One result of verify_many()
+                        task_status (TaskStatus): Startup status of nursery.start(),
+                            so the result loop waits until the decision is logged
+                    """
                     info = listing.objects[result.relative]
                     item = await self.local.item(result.relative)
                     entry = _Entry(counter)
@@ -576,12 +594,15 @@ class ChannelUpload:
                             'SAME', item.relative, item.size, note=note,
                             number=entry.claim())
                         found[item.relative] = (COMPARE_SAME, item)
+                        task_status.started()
                     elif dry_run:
                         self._step(
                             'WOULD PUT', item.relative, item.size, note=note,
                             number=entry.claim())
                         found[item.relative] = (COMPARE_UPLOAD, item)
+                        task_status.started()
                     else:
+                        task_status.started()
                         await self._put(
                             item, KIND_CONTENT, entry, via=result.via)
                         found[item.relative] = (COMPARE_UPLOAD, item)
@@ -591,10 +612,10 @@ class ChannelUpload:
                         requests, on_progress=self._verify_progress)
                     try:
                         async for result in results:
-                            # each result waits for its own local file in a task
-                            # of its own: a file the warmup has not reached yet
-                            # never blocks the results behind it
-                            nursery.start_soon(handle_result, result)
+                            # wait for the decision line, then the task keeps
+                            # uploading; the batch summary only follows once
+                            # every decision has been logged
+                            await nursery.start(handle_result, result)
                     finally:
                         await results.aclose()
         except BaseExceptionGroup as group:
