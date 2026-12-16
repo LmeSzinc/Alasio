@@ -3,16 +3,14 @@ Tests for the scheduling primitives of the two-sided batch proof.
 
 VerifyQueue pre-splits the candidates of one batch into the list both channels
 take from (largest first for WebDAV) and the list of requests the direct link
-may read back (smallest first). WorkerReady holds the start barrier of the two
-worker pools and BatchState the counters and breaker state of a batch.
+may read back (smallest first). BatchState holds the counters and breaker state
+of a batch.
 """
 
 import pytest
-import trio
-import trio.testing
 
 from alasio.deploy_dev.store import ObjectInfo, VerifyRequest
-from alasio.deploy_dev.store.pan123webdav.verify_queue import BatchState, VerifyQueue, WorkerReady
+from alasio.deploy_dev.store.pan123webdav.verify_queue import BatchState, VerifyQueue
 
 pytestmark = [
     pytest.mark.parallel,
@@ -147,129 +145,3 @@ class TestBatchState:
         first.readback_files += 3
         assert second.circuit_open is False
         assert second.readback_files == 0
-
-
-class TestWorkerReady:
-    """The start barrier of the two worker pools."""
-
-    @pytest.mark.trio
-    async def test_cdn_ready_waits_for_every_worker(self):
-        """The direct-link side is ready only after every worker marked."""
-        ready = WorkerReady(cdn_workers=2, webdav_workers=1)
-        released = trio.Event()
-
-        async def waiter():
-            await ready.wait_cdn_ready()
-            released.set()
-
-        async with trio.open_nursery() as nursery:
-            nursery.start_soon(waiter)
-            await trio.testing.wait_all_tasks_blocked()
-            assert not released.is_set()
-            ready.mark_cdn_ready()
-            await trio.testing.wait_all_tasks_blocked()
-            assert not released.is_set()
-            ready.mark_cdn_ready()
-            await trio.testing.wait_all_tasks_blocked()
-            assert released.is_set()
-
-    @pytest.mark.trio
-    async def test_webdav_ready_waits_for_every_worker(self):
-        """The WebDAV side is ready only after every worker marked."""
-        ready = WorkerReady(cdn_workers=1, webdav_workers=2)
-        released = trio.Event()
-
-        async def waiter():
-            await ready.wait_webdav_ready()
-            released.set()
-
-        async with trio.open_nursery() as nursery:
-            nursery.start_soon(waiter)
-            await trio.testing.wait_all_tasks_blocked()
-            assert not released.is_set()
-            ready.mark_webdav_ready()
-            await trio.testing.wait_all_tasks_blocked()
-            assert not released.is_set()
-            ready.mark_webdav_ready()
-            await trio.testing.wait_all_tasks_blocked()
-            assert released.is_set()
-
-    @pytest.mark.trio
-    async def test_wait_all_ready_waits_for_both_pools(self):
-        """An all-ready waiter is released only once both pools marked."""
-        ready = WorkerReady(cdn_workers=1, webdav_workers=1)
-        released = trio.Event()
-
-        async def waiter():
-            await ready.wait_all_ready()
-            released.set()
-
-        async with trio.open_nursery() as nursery:
-            nursery.start_soon(waiter)
-            await trio.testing.wait_all_tasks_blocked()
-            ready.mark_cdn_ready()
-            await trio.testing.wait_all_tasks_blocked()
-            assert not released.is_set()
-            ready.mark_webdav_ready()
-            await trio.testing.wait_all_tasks_blocked()
-            assert released.is_set()
-
-    @pytest.mark.trio
-    async def test_an_absent_pool_is_ready_from_the_start(self):
-        """A pool of zero workers never blocks either side."""
-        ready = WorkerReady(cdn_workers=0, webdav_workers=1)
-        with trio.fail_after(0.1):
-            await ready.wait_cdn_ready()
-        ready.mark_webdav_ready()
-        with trio.fail_after(0.1):
-            await ready.wait_webdav_ready()
-            await ready.wait_all_ready()
-        only_cdn = WorkerReady(cdn_workers=1, webdav_workers=0)
-        with trio.fail_after(0.1):
-            await only_cdn.wait_webdav_ready()
-        only_cdn.mark_cdn_ready()
-        with trio.fail_after(0.1):
-            await only_cdn.wait_cdn_ready()
-            await only_cdn.wait_all_ready()
-
-    def test_marks_beyond_the_worker_count_raise(self):
-        """A pool cannot be marked ready more times than it has workers."""
-        ready = WorkerReady(cdn_workers=1, webdav_workers=1)
-        ready.mark_cdn_ready()
-        with pytest.raises(RuntimeError, match='mark_cdn_ready'):
-            ready.mark_cdn_ready()
-        ready.mark_webdav_ready()
-        with pytest.raises(RuntimeError, match='mark_webdav_ready'):
-            ready.mark_webdav_ready()
-
-    @pytest.mark.parametrize('value', [-1, True, False, 1.0, '2', None])
-    def test_invalid_worker_counts_raise(self, value):
-        """A worker count must be a non-negative integer."""
-        with pytest.raises(ValueError, match='cdn_workers'):
-            WorkerReady(cdn_workers=value, webdav_workers=1)
-        with pytest.raises(ValueError, match='webdav_workers'):
-            WorkerReady(cdn_workers=1, webdav_workers=value)
-
-    @pytest.mark.trio
-    async def test_instances_do_not_share_state(self):
-        """Two batches hold independent barriers."""
-        first = WorkerReady(cdn_workers=1, webdav_workers=1)
-        second = WorkerReady(cdn_workers=1, webdav_workers=1)
-        first.mark_cdn_ready()
-        first.mark_webdav_ready()
-        with trio.fail_after(0.1):
-            await first.wait_all_ready()
-        released = trio.Event()
-
-        async def waiter():
-            await second.wait_all_ready()
-            released.set()
-
-        async with trio.open_nursery() as nursery:
-            nursery.start_soon(waiter)
-            await trio.testing.wait_all_tasks_blocked()
-            assert not released.is_set()
-            second.mark_cdn_ready()
-            second.mark_webdav_ready()
-            await trio.testing.wait_all_tasks_blocked()
-            assert released.is_set()

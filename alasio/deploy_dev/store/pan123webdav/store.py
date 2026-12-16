@@ -16,10 +16,11 @@ and composes the API operations into the verbs of ObjectStore:
 - verify_cdn() proves one object by reading its bytes back through the public
   direct link and hashing them locally. It is an internal channel of
   verify_many() and never replaces the WebDAV proof of a write;
-- verify_many() schedules the skip proof over both channels at once: WebDAV
-  takes the largest pending objects and the direct link the smallest ones its
-  bound admits; a direct-link failure falls back to WebDAV and consecutive
-  failures open the breaker for the rest of the batch;
+- verify_many() schedules the skip proof over both channels at once: the
+  WebDAV digest channel is filled first from the largest pending objects, and
+  only when every WebDAV slot is busy does the direct link take the smallest
+  eligible keys its bound admits; a direct-link failure falls back to WebDAV
+  and consecutive failures open the breaker for the rest of the batch;
 - put() is the composition of upload and verification: the API uploads the
   file, the API digest reads the MD5 of the stored bytes, and a digest that
   differs from the local MD5 uploads the file again, up to VERIFY_ATTEMPTS;
@@ -55,7 +56,7 @@ from alasio.deploy_dev.store.pan123webdav.api_cdn import DEFAULT_READBACK_TIMEOU
 from alasio.deploy_dev.store.pan123webdav.utils import (
     MD5_VALUE, normalize_decoded_path, normalize_prefix, parse_base_url, relative_from_href, validate_relative
 )
-from alasio.deploy_dev.store.pan123webdav.verify_queue import BatchState, VerifyQueue, WorkerReady
+from alasio.deploy_dev.store.pan123webdav.verify_queue import BatchState, VerifyQueue
 from alasio.logger import logger
 
 # consecutive direct-link failures that disable the channel for the rest of the
@@ -448,13 +449,17 @@ class Pan123WebDavStore(ObjectStore):
         Prove a batch of stored objects over both channels at once.
 
         The complete candidate list comes from the listing and is sorted by the
-        size the server reported: WebDAV workers claim from the largest end,
-        the public direct link workers from the smallest end of the eligible
-        keys (size at most readback_max_bytes and a key free of '%' and '#').
-        Both sides share the claimed set, so whichever worker finishes first
-        claims the next object from its end until the two ends meet. A
+        size the server reported. Two semaphores hold the free slots of the
+        channels; a task that finishes releases its own slot and synchronously
+        refills before it yields control: as long as WebDAV has an idle slot
+        the next largest pending object goes to WebDAV, and only when every
+        WebDAV slot is busy does the public direct link take the smallest
+        eligible key (size at most readback_max_bytes and a key free of '%' and
+        '#'). The WebDAV digest proof is free while the direct-link read-back
+        is billed, so this rule holds for the whole batch, not only for its
+        first round, and never depends on the order trio schedules tasks. A
         direct-link failure that gives no answer falls back to the WebDAV
-        digest in the same worker; consecutive failures open the breaker for the
+        digest in the same task; consecutive failures open the breaker for the
         rest of the batch, after which every remaining object uses WebDAV.
 
         Args:
@@ -487,6 +492,12 @@ class Pan123WebDavStore(ObjectStore):
             requests,
             self.readback_max_bytes if self.cdn_api is not None else 0)
         state = BatchState()
+        # the WebDAV digest shares the channel-wide limit with every other
+        # operation: a slot only counts when both limits admit a request
+        webdav_slots = min(self.api.concurrency['get'], self.api.default_concurrency)
+        cdn_slots = 0
+        if self.cdn_api is not None and self.readback_max_bytes > 0:
+            cdn_slots = self.cdn_api.default_concurrency
 
         async def digest_or_missing(relative):
             """
@@ -503,47 +514,40 @@ class Pan123WebDavStore(ObjectStore):
             except ObjectNotFound:
                 return ''
 
-        # one slot per request, so a worker never waits for the consumer to
-        # take the result it just produced
+        # one slot per request, so a task never waits for the consumer to take
+        # the result it just produced; each channel holds its free slots in a
+        # semaphore, so a task that finishes releases its own slot and refills
         results_tx, results_rx = trio.open_memory_channel(len(requests))
+        webdav_free = trio.Semaphore(webdav_slots, max_value=webdav_slots)
+        cdn_free = trio.Semaphore(cdn_slots, max_value=cdn_slots)
 
-        cdn_worker_count = 0
-        if self.cdn_api is not None and self.readback_max_bytes > 0:
-            cdn_worker_count = self.cdn_api.default_concurrency
-        webdav_worker_count = self.api.concurrency['get']
-        ready = WorkerReady(cdn_worker_count, webdav_worker_count)
-
-        async def webdav_worker(ready):
+        async def webdav_task(request):
             """
-            Prove requests through the WebDAV 302 digest until none is left.
+            Prove one request through the WebDAV 302 digest.
 
             Args:
-                ready (WorkerReady): The start barrier of the worker pools
+                request (VerifyRequest): The request to prove
             """
-            request = queue.get_webdav()
-            ready.mark_webdav_ready()
-            # no worker touches the network before both ends claimed their
-            # first requests, so the direct link always starts with the
-            # smallest keys
-            await ready.wait_all_ready()
-            while request is not None:
+            try:
                 md5 = await digest_or_missing(request.relative)
                 state.digest_files += 1
                 await results_tx.send(VerifyResult(
                     relative=request.relative, md5=md5, via='webdav'))
-                request = queue.get_webdav()
+            finally:
+                webdav_free.release()
+            refill()
 
-        async def cdn_worker(ready):
+        async def cdn_task(request):
             """
-            Prove requests through the public direct link until none is left.
+            Prove one request through the public direct link.
+
+            A channel that cannot give an answer falls back to the WebDAV
+            digest right here; consecutive failures open the breaker.
 
             Args:
-                ready (WorkerReady): The start barrier of the worker pools
+                request (VerifyRequest): The request to prove
             """
-            request = queue.get_cdn()
-            ready.mark_cdn_ready()
-            await ready.wait_all_ready()
-            while request is not None:
+            try:
                 try:
                     md5 = await self.verify_cdn(request.relative, request.info)
                 except CdnVerifyUnavailable as e:
@@ -558,7 +562,7 @@ class Pan123WebDavStore(ObjectStore):
                             f'{state.consecutive_failures} consecutive failures; '
                             f'{state.fallback_count} object(s) fell back to the '
                             f'WebDAV digest: {state.last_failure}')
-                    # fall back to the server digest in this worker
+                    # fall back to the server digest in this task
                     md5 = await digest_or_missing(request.relative)
                     state.digest_files += 1
                     via = 'webdav'
@@ -569,30 +573,58 @@ class Pan123WebDavStore(ObjectStore):
                     via = 'cdn'
                 await results_tx.send(VerifyResult(
                     relative=request.relative, md5=md5, via=via))
-                if state.circuit_open:
+            finally:
+                cdn_free.release()
+            refill()
+
+        def fill():
+            """
+            Hand out as many requests as the free slots admit.
+
+            WebDAV is filled first from the largest end; the direct link only
+            receives requests while every WebDAV slot is busy and its breaker
+            is closed.
+            """
+            while True:
+                try:
+                    webdav_free.acquire_nowait()
+                except trio.WouldBlock:
+                    break
+                request = queue.get_webdav()
+                if request is None:
+                    webdav_free.release()
+                    return
+                workers.start_soon(webdav_task, request)
+            if state.circuit_open:
+                return
+            while True:
+                try:
+                    cdn_free.acquire_nowait()
+                except trio.WouldBlock:
                     return
                 request = queue.get_cdn()
+                if request is None:
+                    cdn_free.release()
+                    return
+                workers.start_soon(cdn_task, request)
 
-        async def run_workers():
-            try:
-                async with trio.open_nursery() as workers:
-                    for _ in range(cdn_worker_count):
-                        workers.start_soon(cdn_worker, ready)
-                    await ready.wait_cdn_ready()
-                    for _ in range(webdav_worker_count):
-                        workers.start_soon(webdav_worker, ready)
-                    await ready.wait_webdav_ready()
-            finally:
+        def refill():
+            """Fill the freed slots, closing the results once the batch is done."""
+            fill()
+            if webdav_free.value == webdav_slots and cdn_free.value == cdn_slots:
                 results_tx.close()
 
         try:
-            async with trio.open_nursery() as nursery:
-                nursery.start_soon(run_workers)
+            async with trio.open_nursery() as workers:
+                fill()
                 async with results_rx:
                     async for result in results_rx:
                         yield result
         except BaseExceptionGroup as group:
             raise _first_failure(group) from None
+        # let the consumer handle the buffered results before the summary line,
+        # so the log keeps the decisions above their batch summary
+        await trio.lowlevel.checkpoint()
         logger.info(
             f'readback: {state.readback_files} files, '
             f'{state.readback_bytes / (1 << 20):.1f} MiB; '

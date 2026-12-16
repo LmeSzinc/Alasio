@@ -735,8 +735,9 @@ class TestWebDavWholeRun:
             self, run_dir, fake_pan123, mirror, monkeypatch):
         """An unchanged rerun logs the two-sided proof and its summary."""
         register_wheels(mirror)
-        # 900 bytes: the 761 B and 892 B files are read back through the direct
-        # link, the 1.09 KB pack is proven by the WebDAV digest
+        # 900 bytes and two WebDAV slots: the 1.09 KB and 892 B files are
+        # proven by the WebDAV digest, the 761 B file is read back through the
+        # direct link
         remote = make_webdav_remote(
             fake_pan123, ReadbackMaxBytes=900, Concurrency=2)
         write_config(run_dir, remotes={'pan123': remote})
@@ -753,7 +754,7 @@ class TestWebDavWholeRun:
         alasio = f'{CHANNEL}/packdep/alasio/2.0.3/full.pack'
         httpx = f'{CHANNEL}/packdep/httpx/0.28.1/full.pack'
         pack = f'{CHANNEL}/packrepo/{VERSION}/full.pack'
-        fake_pan123.direct_gates = {alasio: trio.Event(), pack: trio.Event()}
+        fake_pan123.direct_gates = {pack: trio.Event()}
         fake_pan123.get_gate = trio.Event()
         fake_pan123.get_gate_keys = {httpx}
         before = len(fake_pan123.requests)
@@ -773,90 +774,15 @@ class TestWebDavWholeRun:
                 async with trio.open_nursery() as nursery:
                     nursery.start_soon(run)
                     while not (
-                            seen(f'{fake_pan123.direct_base_path}/{alasio}')
-                            and seen(f'{fake_pan123.direct_base_path}/{pack}')
+                            seen(f'{fake_pan123.direct_base_path}/{pack}')
+                            and seen(f'{fake_pan123.base_path}/{alasio}')
                             and seen(f'{fake_pan123.base_path}/{httpx}')):
                         await trio.sleep(0)
-                    # release the digest first, then the two read-backs in order
+                    # alasio is proven first; release the blocked WebDAV digest
+                    # of httpx, then the direct link of pack
+                    while 'SAME 1/5' not in capture.concat():
+                        await trio.sleep(0)
                     fake_pan123.get_gate.set()
-                    while 'SAME 2/5' not in capture.concat():
-                        await trio.sleep(0)
-                    fake_pan123.direct_gates[alasio].set()
-                    while 'SAME 1/5' not in capture.concat():
-                        await trio.sleep(0)
-                    fake_pan123.direct_gates[pack].set()
-                    while 'SAME 3/5' not in capture.concat():
-                        await trio.sleep(0)
-        assert without_list_progress(capture.concat()) == f"""\
-INFO | Config "{config.file}": the generation is skipped
-============================================== UPLOAD ==============================================
-INFO | UPLOAD
------------------------------- PUBLISH LMESZINC_REPO_MASTER -> PAN123 ------------------------------
-INFO | PUBLISH LMESZINC_REPO_MASTER -> PAN123
-INFO |   VARI          packrepo/latest.pack  the stored object
-INFO |   VARI          manifest.json  the stored object
-INFO |   VARI 1/5          packdep/alasio/2.0.3/full.pack  the stored object
-INFO |   VARI 2/5          packdep/httpx/0.28.1/full.pack  the stored object
-INFO |   VARI 3/5          packrepo/{VERSION}/full.pack  the stored object
-INFO |   SAME 2/5   1.09KB packdep/httpx/0.28.1/full.pack  via webdav
-INFO |   SAME 1/5  892.00B packdep/alasio/2.0.3/full.pack  via cdn
-INFO |   SAME 3/5  761.00B packrepo/{VERSION}/full.pack  via cdn
-INFO | readback: 2 files, 0.0 MiB; digest: 1 files
-INFO | [pan123] {CHANNEL}: version={VERSION} 0 to upload (0.00B), 5 unchanged, 0 to retire (0.00B)
-INFO |   SAME 4/5   22.00B packrepo/latest.pack  barrier
-INFO |   SAME 5/5  311.00B manifest.json  manifest
-"""
-        [second] = results
-        assert second.status == 'ok'
-        assert second.uploaded == 0
-        assert second.skipped == 5
-
-    @pytest.mark.trio
-    async def test_a_failed_readback_falls_back_and_opens_the_breaker(
-            self, run_dir, fake_pan123, mirror, monkeypatch):
-        """A rerun whose direct link fails logs the fallback and breaker."""
-        register_wheels(mirror)
-        remote = make_webdav_remote(fake_pan123, Concurrency=2)
-        write_config(run_dir, remotes={'pan123': remote})
-        monkeypatch.setenv(f'{WEBDAV_ENV}_USERNAME', fake_pan123.username)
-        monkeypatch.setenv(f'{WEBDAV_ENV}_PASSWORD', fake_pan123.password)
-        config = read_config(run_dir)
-        await trio.to_thread.run_sync(generate_workspace, config, mirror)
-        with logger.mock_capture_writer() as first_capture:
-            [first] = await PackRun(client=fake_pan123.client()).run_config(
-                config, steps=RunSteps(action=STEP_UPLOAD))
-        assert first.status == 'ok'
-        assert first.uploaded == 5
-        assert put_lines(first_capture.concat()) == expected_put_lines()
-        alasio = f'{CHANNEL}/packdep/alasio/2.0.3/full.pack'
-        httpx = f'{CHANNEL}/packdep/httpx/0.28.1/full.pack'
-        pack = f'{CHANNEL}/packrepo/{VERSION}/full.pack'
-        fake_pan123.direct_unavailable = True
-        fake_pan123.direct_gates = {
-            alasio: trio.Event(), httpx: trio.Event(), pack: trio.Event()}
-        before = len(fake_pan123.requests)
-        results = []
-
-        def seen(key):
-            path = f'{fake_pan123.direct_base_path}/{key}'
-            return any(
-                request_path == path
-                for _method, request_path, _headers, _body in fake_pan123.requests[before:])
-
-        async def run():
-            results.extend(await PackRun(client=fake_pan123.client()).run_config(
-                config, steps=RunSteps(action=STEP_UPLOAD)))
-
-        with logger.mock_capture_writer() as capture:
-            with trio.fail_after(5):
-                async with trio.open_nursery() as nursery:
-                    nursery.start_soon(run)
-                    while not (seen(alasio) and seen(httpx) and seen(pack)):
-                        await trio.sleep(0)
-                    fake_pan123.direct_gates[alasio].set()
-                    while 'SAME 1/5' not in capture.concat():
-                        await trio.sleep(0)
-                    fake_pan123.direct_gates[httpx].set()
                     while 'SAME 2/5' not in capture.concat():
                         await trio.sleep(0)
                     fake_pan123.direct_gates[pack].set()
@@ -875,7 +801,85 @@ INFO |   VARI 2/5          packdep/httpx/0.28.1/full.pack  the stored object
 INFO |   VARI 3/5          packrepo/{VERSION}/full.pack  the stored object
 INFO |   SAME 1/5  892.00B packdep/alasio/2.0.3/full.pack  via webdav
 INFO |   SAME 2/5   1.09KB packdep/httpx/0.28.1/full.pack  via webdav
-WARNING | CDN readback disabled for this batch after 3 consecutive failures; 3 object(s) fell back to the WebDAV digest: CDN readback of "{pack}" is unavailable: GET of "{pack}" answered 403: 文件不存在 (code 1023)
+INFO |   SAME 3/5  761.00B packrepo/{VERSION}/full.pack  via cdn
+INFO | readback: 1 files, 0.0 MiB; digest: 2 files
+INFO | [pan123] {CHANNEL}: version={VERSION} 0 to upload (0.00B), 5 unchanged, 0 to retire (0.00B)
+INFO |   SAME 4/5   22.00B packrepo/latest.pack  barrier
+INFO |   SAME 5/5  311.00B manifest.json  manifest
+"""
+        [second] = results
+        assert second.status == 'ok'
+        assert second.uploaded == 0
+        assert second.skipped == 5
+
+    @pytest.mark.trio
+    async def test_a_failed_readback_falls_back_to_the_digest(
+            self, run_dir, fake_pan123, mirror, monkeypatch):
+        """A rerun whose direct link fails proves the object by 302 instead."""
+        register_wheels(mirror)
+        remote = make_webdav_remote(fake_pan123, Concurrency=2)
+        write_config(run_dir, remotes={'pan123': remote})
+        monkeypatch.setenv(f'{WEBDAV_ENV}_USERNAME', fake_pan123.username)
+        monkeypatch.setenv(f'{WEBDAV_ENV}_PASSWORD', fake_pan123.password)
+        config = read_config(run_dir)
+        await trio.to_thread.run_sync(generate_workspace, config, mirror)
+        with logger.mock_capture_writer() as first_capture:
+            [first] = await PackRun(client=fake_pan123.client()).run_config(
+                config, steps=RunSteps(action=STEP_UPLOAD))
+        assert first.status == 'ok'
+        assert first.uploaded == 5
+        assert put_lines(first_capture.concat()) == expected_put_lines()
+        alasio = f'{CHANNEL}/packdep/alasio/2.0.3/full.pack'
+        httpx = f'{CHANNEL}/packdep/httpx/0.28.1/full.pack'
+        pack = f'{CHANNEL}/packrepo/{VERSION}/full.pack'
+        fake_pan123.direct_unavailable = True
+        # two WebDAV slots hold the two largest candidates; the smallest one
+        # overflows to the direct link, fails and falls back to the 302 digest
+        fake_pan123.direct_gates = {pack: trio.Event()}
+        fake_pan123.get_gate = trio.Event()
+        fake_pan123.get_gate_keys = {httpx}
+        before = len(fake_pan123.requests)
+        results = []
+
+        def seen(path):
+            return any(
+                request_path == path
+                for _method, request_path, _headers, _body in fake_pan123.requests[before:])
+
+        async def run():
+            results.extend(await PackRun(client=fake_pan123.client()).run_config(
+                config, steps=RunSteps(action=STEP_UPLOAD)))
+
+        with logger.mock_capture_writer() as capture:
+            with trio.fail_after(5):
+                async with trio.open_nursery() as nursery:
+                    nursery.start_soon(run)
+                    while not (
+                            seen(f'{fake_pan123.direct_base_path}/{pack}')
+                            and seen(f'{fake_pan123.base_path}/{alasio}')
+                            and seen(f'{fake_pan123.base_path}/{httpx}')):
+                        await trio.sleep(0)
+                    while 'SAME 1/5' not in capture.concat():
+                        await trio.sleep(0)
+                    fake_pan123.get_gate.set()
+                    while 'SAME 2/5' not in capture.concat():
+                        await trio.sleep(0)
+                    fake_pan123.direct_gates[pack].set()
+                    while 'SAME 3/5' not in capture.concat():
+                        await trio.sleep(0)
+        assert without_list_progress(capture.concat()) == f"""\
+INFO | Config "{config.file}": the generation is skipped
+============================================== UPLOAD ==============================================
+INFO | UPLOAD
+------------------------------ PUBLISH LMESZINC_REPO_MASTER -> PAN123 ------------------------------
+INFO | PUBLISH LMESZINC_REPO_MASTER -> PAN123
+INFO |   VARI          packrepo/latest.pack  the stored object
+INFO |   VARI          manifest.json  the stored object
+INFO |   VARI 1/5          packdep/alasio/2.0.3/full.pack  the stored object
+INFO |   VARI 2/5          packdep/httpx/0.28.1/full.pack  the stored object
+INFO |   VARI 3/5          packrepo/{VERSION}/full.pack  the stored object
+INFO |   SAME 1/5  892.00B packdep/alasio/2.0.3/full.pack  via webdav
+INFO |   SAME 2/5   1.09KB packdep/httpx/0.28.1/full.pack  via webdav
 INFO |   SAME 3/5  761.00B packrepo/{VERSION}/full.pack  via webdav
 INFO | readback: 0 files, 0.0 MiB; digest: 3 files
 INFO | [pan123] {CHANNEL}: version={VERSION} 0 to upload (0.00B), 5 unchanged, 0 to retire (0.00B)

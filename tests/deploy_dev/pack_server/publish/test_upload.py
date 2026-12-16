@@ -1816,15 +1816,11 @@ class TestConcurrentSync:
             'packrepo/aaaaaaaa/update_00000001.pack',
             'wheel/msgspec/0.22.0/msgspec-0.22.0-py3-none-any.whl',
         ]]
-        direct = pan123_direct_keys(fake_pan123)
-        assert sorted(direct) == sorted([
-            'packrepo/aaaaaaaa/full.pack',
-            'packrepo/aaaaaaaa/full.pack',
-            'packrepo/aaaaaaaa/update_00000001.pack',
-            'packrepo/aaaaaaaa/update_00000001.pack',
-            'wheel/msgspec/0.22.0/msgspec-0.22.0-py3-none-any.whl',
-            'wheel/msgspec/0.22.0/msgspec-0.22.0-py3-none-any.whl',
-        ])
+        # all five WebDAV slots are free for the three candidates: the whole
+        # batch is proven through the 302 digest, the direct link is never asked
+        assert pan123_direct_keys(fake_pan123) == []
+        assert sorted(pan123_digest_keys(fake_pan123, before)) == sorted(
+            list(workspace.files) + [BARRIER_KEY, MANIFEST_KEY])
         second_requests = fake_pan123.requests[before:]
         assert not [request for request in second_requests if request[0] == 'PUT']
 
@@ -1870,8 +1866,11 @@ class TestConcurrentSync:
         assert fake_pan123.file(f'{CHANNEL}/{missing}').data == workspace.files[missing]
         assert fake_pan123.file(f'{CHANNEL}/{resized}').data == workspace.files[resized]
         assert fake_pan123.file(f'{CHANNEL}/{wheel}').data == workspace.files[wheel]
-        direct = pan123_direct_keys(fake_pan123)
-        assert sorted(direct) == sorted([resized, resized, wheel, wheel])
+        # both candidates fit the free WebDAV slots: the proofs and every write
+        # proof go through the 302 digest, the direct link is never asked
+        assert pan123_direct_keys(fake_pan123) == []
+        assert sorted(pan123_digest_keys(fake_pan123)) == sorted([
+            resized, resized, wheel, missing, BARRIER_KEY, MANIFEST_KEY])
 
     @pytest.mark.trio
     async def test_network_proof_runs_while_local_files_are_still_reading(
@@ -1904,15 +1903,17 @@ class TestConcurrentSync:
             finally:
                 all_done.set()
 
+        before = len(fake_pan123.requests)
         try:
             with logger.mock_capture_writer() as capture:
                 async with trio.open_nursery() as nursery:
                     nursery.start_soon(run)
                     with trio.fail_after(5):
-                        while len(pan123_direct_keys(fake_pan123)) < 6:
+                        # the barrier, the contract and all three candidates were
+                        # proven through the WebDAV digest while the local read of
+                        # the blocked key is still pending
+                        while len(pan123_digest_keys(fake_pan123, before)) < 5:
                             await trio.sleep(0)
-                    # all three candidates were proven through the direct link
-                    # while the local read of the blocked key is still pending
                     assert not all_done.is_set()
                     lines = capture.concat().splitlines()
                     assert not [
@@ -1925,6 +1926,9 @@ class TestConcurrentSync:
             assert runs[0].status == STATUS_OK
             assert runs[0].uploaded == 0
             assert runs[0].skipped == len(workspace.files) + 2
+            assert pan123_direct_keys(fake_pan123) == []
+            assert sorted(pan123_digest_keys(fake_pan123, before)) == sorted(
+                list(workspace.files) + [BARRIER_KEY, MANIFEST_KEY])
         finally:
             await store.aclose()
 
@@ -1982,15 +1986,16 @@ class TestConcurrentSync:
             int(number) for line in lines
             for number in re.findall(r'\b(?:SAME|PUT) (\d+)/6\b', line))
         assert result_entries == list(range(1, 7))
-        # every candidate is proven from the listing: the unchanged update pack,
-        # the resized full pack and the changed wheel, which is written after
-        # its proof reports another digest
-        direct = pan123_direct_keys(fake_pan123)
-        assert sorted(direct) == sorted([
+        # the three candidates fit the free WebDAV slots: they are proven by
+        # the 302 digest and the direct link is never asked
+        assert pan123_direct_keys(fake_pan123) == []
+        assert sorted(pan123_digest_keys(fake_pan123, before)) == sorted([
+            BARRIER_KEY,
+            MANIFEST_KEY,
             'packrepo/aaaaaaaa/full.pack',
             'packrepo/aaaaaaaa/full.pack',
             'packrepo/aaaaaaaa/update_00000001.pack',
-            'packrepo/aaaaaaaa/update_00000001.pack',
+            'packrepo/aaaaaaaa/extra.pack',
             'wheel/msgspec/0.22.0/msgspec-0.22.0-py3-none-any.whl',
             'wheel/msgspec/0.22.0/msgspec-0.22.0-py3-none-any.whl',
         ])
@@ -2150,9 +2155,9 @@ class TestWebDavUpload:
             list(workspace.files) + [BARRIER_KEY, MANIFEST_KEY])
 
     @pytest.mark.trio
-    async def test_a_second_run_proves_through_the_direct_link(
+    async def test_a_second_run_proves_through_the_webdav_digest(
             self, workspace, fake_pan123, webdav_credentials, run_dir):
-        """An unchanged workspace is proven by the direct link, writes nothing."""
+        """An unchanged workspace fits the WebDAV slots and writes nothing."""
         config = write_config(
             run_dir, make_model({'pan123': make_webdav_remote(fake_pan123)}))
         client = fake_pan123.client()
@@ -2166,11 +2171,11 @@ class TestWebDavUpload:
         assert second.skipped == len(workspace.files) + 2
         requests = fake_pan123.requests[before:]
         assert [request for request in requests if request[0] == 'PUT'] == []
-        content_keys = sorted(workspace.files)
-        assert sorted(pan123_direct_keys(fake_pan123)) == sorted(
-            key for key in content_keys for _ in range(2))
+        # the default remote concurrency is 4: the three candidates fit the
+        # free WebDAV slots, so every proof stays on the free 302 digest
+        assert pan123_direct_keys(fake_pan123) == []
         assert sorted(pan123_digest_keys(fake_pan123, before)) == sorted(
-            [BARRIER_KEY, MANIFEST_KEY])
+            list(workspace.files) + [BARRIER_KEY, MANIFEST_KEY])
 
     @pytest.mark.trio
     async def test_a_changed_file_of_the_same_size_is_uploaded_again(
@@ -2191,10 +2196,14 @@ class TestWebDavUpload:
         assert result.uploaded == 1
         assert result.skipped == len(workspace.files) + 1
         assert fake_pan123.file(f'{CHANNEL}/{wheel}').data == changed
-        assert sorted(pan123_direct_keys(fake_pan123)) == sorted(
-            key for key in workspace.files for _ in range(2))
+        # the three candidates fit the free WebDAV slots: the changed wheel is
+        # proven through the 302 digest, uploaded, and proved again through it
+        assert pan123_direct_keys(fake_pan123) == []
         assert sorted(pan123_digest_keys(fake_pan123, before)) == sorted(
-            [BARRIER_KEY, MANIFEST_KEY, wheel])
+            [BARRIER_KEY, MANIFEST_KEY,
+             'packrepo/aaaaaaaa/full.pack',
+             'packrepo/aaaaaaaa/update_00000001.pack',
+             wheel, wheel])
 
     @pytest.mark.trio
     @pytest.mark.parametrize('kwargs', [
@@ -2243,8 +2252,10 @@ class TestWebDavUpload:
     async def test_a_broken_direct_link_falls_back_to_the_digest(
             self, workspace, fake_pan123, webdav_credentials, run_dir):
         """A direct link answering 403 code 1023 still proves every key by 302."""
-        config = write_config(
-            run_dir, make_model({'pan123': make_webdav_remote(fake_pan123)}))
+        # two WebDAV slots hold the two largest candidates; the smallest one
+        # overflows to the direct link, which fails and falls back to the 302
+        remote = make_webdav_remote(fake_pan123, Concurrency=2)
+        config = write_config(run_dir, make_model({'pan123': remote}))
         client = fake_pan123.client()
         [first] = await UploadRun(config, client=client).run()
         assert first.status == STATUS_OK
@@ -2255,10 +2266,13 @@ class TestWebDavUpload:
         assert second.status == STATUS_OK
         assert second.uploaded == 0
         assert second.skipped == len(workspace.files) + 2
-        assert sorted(pan123_direct_keys(fake_pan123)) == sorted(workspace.files)
+        assert sorted(pan123_direct_keys(fake_pan123)) == sorted(
+            ['packrepo/aaaaaaaa/update_00000001.pack'])
         assert sorted(pan123_digest_keys(fake_pan123, before)) == sorted(
             list(workspace.files) + [BARRIER_KEY, MANIFEST_KEY])
-        assert 'CDN readback disabled for this batch' in capture.concat()
+        # one fallback is below the breaker threshold of three
+        assert 'CDN readback disabled for this batch' not in capture.concat()
+        assert 'via cdn' not in capture.concat()
 
     @pytest.mark.trio
     async def test_serial_concurrency_publishes_and_skips_through_the_driver(

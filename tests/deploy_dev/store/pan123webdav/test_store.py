@@ -1617,6 +1617,47 @@ class TestVerifyManyScheduling:
             await store.aclose()
 
     @pytest.mark.trio
+    async def test_effective_webdav_slots_respect_the_channel_limit(self, fake_webdav):
+        """The WebDAV slot count is min(get, default), so the channel limit gates overflow."""
+        store = fake_webdav.store(
+            prefix=PREFIX, cdn_concurrency=1,
+            concurrency={'get': 5, 'default': 1})
+        fake_webdav.direct_gate = trio.Event()
+        fake_webdav.get_gate = trio.Event()
+        keys = [f'wheel/p{index}/1.0/file{index}.whl' for index in range(4)]
+        requests = []
+        expected = {}
+        for index, relative in enumerate(keys):
+            data = bytes([65 + index]) * (10 * (index + 1))
+            fake_webdav.store_file(full(relative), data)
+            requests.append(verify_request(relative, data))
+            expected[relative] = hashlib.md5(data).hexdigest()
+        results = []
+        all_done = trio.Event()
+
+        try:
+            async with trio.open_nursery() as nursery:
+                nursery.start_soon(
+                    stream_verify, store, requests, results, all_done)
+                with trio.fail_after(5):
+                    while (not direct_relative_keys(fake_webdav)
+                           or not digest_relative_keys(fake_webdav)):
+                        await trio.sleep(0)
+                # the channel limit leaves one WebDAV slot: the largest key is
+                # proven by the digest and the smallest overflows to the direct
+                # link, rather than the five get slots claiming every key
+                assert digest_relative_keys(fake_webdav) == [keys[3]]
+                assert direct_relative_keys(fake_webdav) == [keys[0]]
+                fake_webdav.get_gate.set()
+                fake_webdav.direct_gate.set()
+                with trio.fail_after(5):
+                    await all_done.wait()
+            assert sorted((result.relative, result.md5) for result in results) == sorted(
+                expected.items())
+        finally:
+            await store.aclose()
+
+    @pytest.mark.trio
     async def test_webdav_proves_small_files_when_cdn_is_blocked(self, fake_webdav):
         """A slow direct link lets WebDAV claim small eligible keys too."""
         store = fake_webdav.store(
