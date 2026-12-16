@@ -1873,6 +1873,52 @@ class TestConcurrentSync:
             resized, resized, wheel, missing, BARRIER_KEY, MANIFEST_KEY])
 
     @pytest.mark.trio
+    async def test_same_entries_follow_the_log_order_when_proofs_finish_out_of_order(
+            self, workspace, fake_pan123):
+        """Proof results claim entries when their SAME lines are written."""
+        store = fake_pan123.store(
+            prefix=CHANNEL, concurrency={'get': 1, 'default': 8})
+        try:
+            first = await make_upload(
+                workspace, store, remote_name='pan123', concurrency=MAX_CONCURRENCY).run()
+            assert first.status == STATUS_OK
+            assert first.uploaded == len(workspace.files) + 2
+            full = 'packrepo/aaaaaaaa/full.pack'
+            gate = trio.Event()
+            fake_pan123.get_gate = gate
+            fake_pan123.get_gate_keys = {f'{CHANNEL}/{full}'}
+            runs = []
+
+            async def run():
+                runs.append(await make_upload(
+                    workspace, store, remote_name='pan123',
+                    concurrency=MAX_CONCURRENCY).run())
+
+            with logger.mock_capture_writer() as capture:
+                with trio.fail_after(5):
+                    async with trio.open_nursery() as nursery:
+                        nursery.start_soon(run)
+                        while len(re.findall(
+                                r'\bSAME \d+/5\b', capture.concat())) < 2:
+                            await trio.sleep(0)
+                        early = re.findall(
+                            r'SAME (\d+)/5\s+\S+\s+(\S+)', capture.concat())
+                        assert [number for number, _key in early] == ['1', '2']
+                        assert full not in [key for _number, key in early]
+                        gate.set()
+        finally:
+            await store.aclose()
+        assert runs[0].status == STATUS_OK
+        assert runs[0].uploaded == 0
+        assert runs[0].skipped == len(workspace.files) + 2
+        text = capture.concat()
+        assert 'VARI 1/5' not in text
+        assert f'VARI          {full}' in text
+        same = re.findall(r'SAME (\d+)/5\s+\S+\s+(\S+)', text)
+        assert [number for number, _key in same] == ['1', '2', '3', '4', '5']
+        assert same[2][1] == full
+
+    @pytest.mark.trio
     async def test_network_proof_runs_while_local_files_are_still_reading(
             self, workspace, fake_pan123):
         """The proof starts from the listing; a pending local read blocks only its own result."""

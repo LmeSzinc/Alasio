@@ -389,7 +389,8 @@ store 层把 API 聚合为 `ObjectStore`，并绑定 workspace 前缀。
   SAME 记录或 `_put`（PUT、本地读取与其他证明并发）；SAME/PUT 行带 `via webdav` / `via cdn`；
   `concurrency == 1` 保留串行 `_resolve()`；
   barrier / `manifest.json` 始终走单键 `_resolve()` → `store.verify()`；
-  `dry_run=True` 不写对象；进度编号由 `_Entry` 复用。
+  `dry_run=True` 不写对象；进度编号由 `_Entry` 在行写出时领取：并发候选的 `VARI` 行不计入编号，
+  决定行（SAME/PUT）按实际打印顺序连续领取编号，因此证明按完成顺序返回时编号仍与行顺序一致（`concurrency == 1` 与写后证明的 VARI 行继续复用同一 entry 编号）。
   `snapshot` 调用 `store.list(on_progress=self._list_progress)`，每个列举请求真实调用前打印一行
   `LIST <index>/<total> <key>`（前缀本身的 key 显示 workspace 名）；
   与其他进度行一样先打印再发请求；行格式在 publish 层，store 负责报告列举进度，API 层只负责调用。

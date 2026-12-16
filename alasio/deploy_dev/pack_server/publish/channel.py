@@ -496,7 +496,6 @@ class ChannelUpload:
             return [found[relative] for relative in relatives]
 
         listing = await self.snapshot
-        candidate_entries = {}
         requests = []
 
         try:
@@ -524,18 +523,18 @@ class ChannelUpload:
                         # MD5 of the content: decided without a proof request
                         nursery.start_soon(resolve_local, relative, info)
                         continue
-                    entry = _Entry(counter)
-                    number = entry.claim()
-                    self._step(
-                        'VARI', relative, note='the stored object', number=number)
-                    candidate_entries[relative] = entry
+                    # the verification line is outside the report count: the
+                    # entry of the file is claimed when its decision line is
+                    # written, so the numbers follow the lines in the order
+                    # the concurrent proofs complete
+                    self._step('VARI', relative, note='the stored object')
                     requests.append(VerifyRequest(relative=relative, info=info))
 
                 async def handle_result(result):
                     """Compare one proof result with its local file, maybe put it."""
-                    entry = candidate_entries[result.relative]
                     info = listing.objects[result.relative]
                     item = await self.local.item(result.relative)
+                    entry = _Entry(counter)
                     shown = ObjectInfo(
                         size=info.size,
                         last_modified=info.last_modified,
