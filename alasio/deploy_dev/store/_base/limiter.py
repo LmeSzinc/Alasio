@@ -210,3 +210,28 @@ class Limiter:
         except KeyError:
             raise KeyError(f'unknown operation: "{name}"') from None
         return _OperationLimit(self, operation)
+
+    def get_concurrency(self, name):
+        """
+        The effective concurrency of one operation.
+
+        A request of the operation takes a place of both the operation limiter
+        and the channel-wide limiter, so no more than the returned number of
+        its requests can be in flight at once.
+
+        Args:
+            name (str): Name of the operation, 'default' for the channel limit
+
+        Returns:
+            int: Maximum number of requests of the operation in flight at once
+
+        Raises:
+            KeyError: If the operation has no limiter
+        """
+        if name == 'default':
+            return self.default_limit
+        try:
+            limit = self.limits[name]
+        except KeyError:
+            raise KeyError(f'unknown operation: "{name}"') from None
+        return min(limit, self.default_limit)

@@ -62,6 +62,30 @@ class TestLimiter:
         with pytest.raises(KeyError, match='unknown operation: "delete"'):
             limiter.get('delete')
 
+    @pytest.mark.parametrize('limits, name, expected', [
+        ({'default': 4, 'upload': 2, 'propfind': 8}, 'upload', 2),
+        ({'default': 4, 'upload': 2, 'propfind': 8}, 'propfind', 4),
+        ({'default': 4, 'upload': 2, 'propfind': 8}, 'default', 4),
+        ({'default': 1, 'upload': 5}, 'upload', 1),
+        ({'default': 5, 'upload': 5}, 'upload', 5),
+    ])
+    def test_get_concurrency_is_bounded_by_the_channel_limit(self, limits, name, expected):
+        """The effective concurrency is the smaller of the operation and channel limits."""
+        assert Limiter(limits).get_concurrency(name) == expected
+
+    def test_get_concurrency_reflects_overrides(self):
+        """Overrides update the effective concurrency of the operation."""
+        limiter = Limiter(
+            {'default': 8, 'upload': 2}, overrides={'upload': 6, 'default': 3})
+        assert limiter.get_concurrency('upload') == 3
+        assert limiter.get_concurrency('default') == 3
+
+    def test_get_concurrency_unknown_operation(self):
+        """An operation without a limiter has no effective concurrency."""
+        limiter = Limiter({'default': 4, 'upload': 2})
+        with pytest.raises(KeyError, match='unknown operation: "delete"'):
+            limiter.get_concurrency('delete')
+
     @pytest.mark.parametrize('limits', [
         3,
         ['upload'],

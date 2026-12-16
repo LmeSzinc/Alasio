@@ -257,6 +257,14 @@ class Pan123WebDavApi:
         # project; an injected client belongs to the caller and is not closed
         self._client = WebDavHttpClient(client)
 
+    @property
+    def limiter(self):
+        """
+        Returns:
+            Limiter: The concurrency limiter of this channel
+        """
+        return self._limiter
+
     async def aclose(self):
         """
         Close the client of this API when the API created it.

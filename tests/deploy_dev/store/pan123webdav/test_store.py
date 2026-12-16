@@ -300,6 +300,8 @@ class TestStoreBasics:
             assert store.timeout == 120.0
             assert store.concurrency == DEFAULT_CONCURRENCY
             assert store.default_concurrency == DEFAULT_CONCURRENCY['default']
+            assert store.limiter is store.api.limiter
+            assert store.api.limiter is store.api._limiter
             assert store.api.base_url == 'https://host/dav'
         finally:
             await store.aclose()

@@ -211,6 +211,14 @@ class Pan123WebDavStore(ObjectStore):
         """
         return self.api.default_concurrency
 
+    @property
+    def limiter(self):
+        """
+        Returns:
+            Limiter: The concurrency limiter of the WebDAV channel
+        """
+        return self.api.limiter
+
     # ------------------------------------------------------------------
     # the verbs of ObjectStore
     # ------------------------------------------------------------------
@@ -256,9 +264,9 @@ class Pan123WebDavStore(ObjectStore):
         server_date = None
         base_date = None
         root_missing = False
-        # one fetch per available propfind place; the limiters of the API hold
+        # one fetch per effective propfind place; the limiters of the API hold
         # the real bound when another request type is sharing the channel
-        workers = min(self.api.concurrency['propfind'], self.api.default_concurrency)
+        workers = self.limiter.get_concurrency('propfind')
         limiter = trio.CapacityLimiter(workers)
         requests = itertools.count(1)
         discovered = 1
@@ -494,7 +502,7 @@ class Pan123WebDavStore(ObjectStore):
         state = BatchState()
         # the WebDAV digest shares the channel-wide limit with every other
         # operation: a slot only counts when both limits admit a request
-        webdav_slots = min(self.api.concurrency['get'], self.api.default_concurrency)
+        webdav_slots = self.limiter.get_concurrency('get')
         cdn_slots = 0
         if self.cdn_api is not None and self.readback_max_bytes > 0:
             cdn_slots = self.cdn_api.default_concurrency
