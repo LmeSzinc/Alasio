@@ -255,7 +255,8 @@ class ChannelUpload:
         run announced, so the last entry of a run reads `n/n`.
 
         Args:
-            action (str): 'SAME', 'PUT', 'VARI', 'LIST', 'GET' or 'DELETE'
+            action (str): 'SAME', 'PUT', 'VARI', 'LIST', 'GET', 'DELETE' or
+                'RMDIR'
             relative (str): Key of the object
             size (int): Size of the object in bytes, None for a line whose key
                 is not the object the report measures. Defaults to None
@@ -747,7 +748,8 @@ class ChannelUpload:
             # position fixed by the queue would print out of order, because the
             # tasks of a concurrent run are scheduled by trio, not by the
             # manifest
-            self.total = len(manifest.files) + 1 + len(retire.keys)
+            self.total = (
+                len(manifest.files) + 1 + len(retire.keys) + len(retire.folders))
 
             # the content files are the entries 1..len(content), then the
             # barrier and the contract
@@ -978,12 +980,21 @@ class ChannelUpload:
             results = [results[relative] for relative in retire.keys]
 
         if retire.folders:
-            logger.debug(
-                f'{self._where()}: remove {len(retire.folders)} empty folder(s)')
-            try:
-                await self.store.remove_dirs(retire.folders)
-            except Exception as e:  # noqa: BLE001 - an empty folder is cosmetic
-                logger.warning(
-                    f'{self._where()}: cannot remove {len(retire.folders)} empty '
-                    f'folder(s): {e}')
+            if dry_run:
+                for folder in retire.folders:
+                    self._step('WOULD RMDIR', folder, number=next(counter))
+            else:
+                logger.debug(
+                    f'{self._where()}: remove {len(retire.folders)} empty folder(s)')
+                try:
+                    def on_folder_progress(folder):
+                        """Print the RMDIR line right before the folder work starts."""
+                        self._step('RMDIR', folder, number=next(counter))
+
+                    await self.store.remove_dirs(
+                        retire.folders, on_progress=on_folder_progress)
+                except Exception as e:  # noqa: BLE001 - an empty folder is cosmetic
+                    logger.warning(
+                        f'{self._where()}: cannot remove {len(retire.folders)} empty '
+                        f'folder(s): {e}')
         return [relative for relative in results if relative is not None]

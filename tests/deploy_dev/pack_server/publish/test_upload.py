@@ -2448,7 +2448,8 @@ class TestWebDavUpload:
         assert switched.deleted == 0
         assert fake_pan123.file(f'{CHANNEL}/packrepo/aaaaaaaa/full.pack') is not None
         age_pan123(fake_pan123, 3600 + 1)
-        [result] = await UploadRun(config, client=client).run()
+        with logger.mock_capture_writer() as capture:
+            [result] = await UploadRun(config, client=client).run()
         assert result.status == STATUS_OK
         assert result.deleted == 2
         assert fake_pan123.file(f'{CHANNEL}/packrepo/aaaaaaaa/full.pack') is None
@@ -2458,6 +2459,49 @@ class TestWebDavUpload:
             f'{CHANNEL}/packrepo/bbbbbbbb/full.pack').data == b'full pack of bbbbbbbb'
         assert f'{CHANNEL}/packrepo/aaaaaaaa' not in fake_pan123.dirs
         assert f'{CHANNEL}/packrepo/bbbbbbbb' in fake_pan123.dirs
+        lines = capture.concat().splitlines()
+        deletes = [line for line in lines if '|   DELETE ' in line]
+        rmdirs = [line for line in lines if '|   RMDIR ' in line]
+        assert len(deletes) == 2, capture.concat()
+        assert len(rmdirs) == 1, capture.concat()
+        assert 'RMDIR 7/7          packrepo/aaaaaaaa' in rmdirs[0]
+        assert lines.index(deletes[-1]) < lines.index(rmdirs[0])
+
+    @pytest.mark.trio
+    async def test_a_dry_run_reports_folders_without_removing_them(
+            self, workspace, fake_pan123, webdav_credentials, run_dir):
+        """A dry run prints WOULD RMDIR and sends no DELETE or PROPFIND for it."""
+        config = write_config(
+            run_dir, make_model({'pan123': make_webdav_remote(fake_pan123)}))
+        client = fake_pan123.client()
+        [first] = await UploadRun(config, client=client).run()
+        assert first.status == STATUS_OK
+        workspace.write('bbbbbbbb', {
+            'packrepo/bbbbbbbb/full.pack': b'full pack of bbbbbbbb',
+            'wheel/msgspec/0.22.0/msgspec-0.22.0-py3-none-any.whl': b'wheel bytes',
+        })
+        [switched] = await UploadRun(config, client=client).run()
+        assert switched.status == STATUS_OK
+        age_pan123(fake_pan123, 3600 + 1)
+        before = len(fake_pan123.requests)
+        with logger.mock_capture_writer() as capture:
+            [result] = await UploadRun(config, client=client).run(dry_run=True)
+        assert result.status == STATUS_DRY_RUN
+        assert result.deleted == 2
+        text = capture.concat()
+        deleted = re.findall(
+            r'\|   WOULD DELETE (\d+)/7\s+\S+\s+(\S+)', text)
+        assert [number for number, _key in deleted] == ['5', '6']
+        assert sorted(key for _number, key in deleted) == [
+            'packrepo/aaaaaaaa/full.pack',
+            'packrepo/aaaaaaaa/update_00000001.pack',
+        ]
+        assert 'WOULD RMDIR 7/7          packrepo/aaaaaaaa' in text
+        assert f'{CHANNEL}/packrepo/aaaaaaaa/full.pack' in fake_pan123.files
+        assert f'{CHANNEL}/packrepo/aaaaaaaa' in fake_pan123.dirs
+        assert not [
+            request for request in fake_pan123.requests[before:]
+            if request[0] in ('DELETE', 'PUT')]
 
     @pytest.mark.trio
     async def test_an_unusable_remote_field_stops_the_run(

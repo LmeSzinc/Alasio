@@ -27,8 +27,9 @@ and composes the API operations into the verbs of ObjectStore:
   missing parent collections are created with MKCOL before the upload;
 - get() reads the object through the API redirect, map a 404 to ObjectNotFound;
 - delete() maps the 404 of the API to a success (idempotent delete);
-- remove_dirs() confirms each candidate is empty with PROPFIND Depth 1 before
-  calling DELETE, because DELETE of a collection is recursive on 123pan.
+- remove_dirs() removes the empty candidate collections concurrently, one
+  depth at a time, confirming each with PROPFIND Depth 1 before calling
+  DELETE, because DELETE of a collection is recursive on 123pan.
 
 Errors of the API are translated to the errors of the store layer:
 Pan123WebDavError carries the status of the answer, a 404 of an object is
@@ -62,6 +63,36 @@ from alasio.logger import logger
 # consecutive direct-link failures that disable the channel for the rest of the
 # batch, so a broken or unavailable direct link does not delay every remaining key
 READBACK_FAILURE_LIMIT = 3
+
+
+def build_forest(candidates):
+    """
+    Build the parent/child forest of candidate collections.
+
+    Each candidate hangs off its nearest candidate ancestor; a candidate with
+    no candidate ancestor is a root. Candidates of different trees have no
+    ordering between them.
+
+    Args:
+        candidates (Iterable[str]): Relative folder keys, duplicates allowed
+
+    Returns:
+        tuple[dict[str, list[str]], list[str]]: Children map and roots, both in
+            the order the candidates arrived
+    """
+    folders = list(dict.fromkeys(candidates))
+    known = set(folders)
+    children = {folder: [] for folder in folders}
+    roots = []
+    for folder in folders:
+        parent = folder.rpartition('/')[0]
+        while parent and parent not in known:
+            parent = parent.rpartition('/')[0]
+        if parent:
+            children[parent].append(folder)
+        else:
+            roots.append(folder)
+    return children, roots
 
 
 class CdnVerifyUnavailable(StoreError):
@@ -776,7 +807,7 @@ class Pan123WebDavStore(ObjectStore):
                 return
             raise
 
-    async def remove_dirs(self, relatives):
+    async def remove_dirs(self, relatives, on_progress=None):
         """
         Remove the given collections that are now empty.
 
@@ -788,16 +819,77 @@ class Pan123WebDavStore(ObjectStore):
         a warning and does not stop the remaining candidates: an empty
         collection that survives is cosmetic, not a failed publication.
 
+        Collections of different trees are handled concurrently up to the
+        effective PROPFIND and DELETE limits of the channel; a candidate waits
+        only for the candidates below it through a nested nursery, so a child
+        removed by this call is recorded before its parent is examined without
+        stalling an unrelated tree.
+
         Args:
             relatives (Iterable[str]): Relative folder keys, deepest first
+            on_progress (Callable[[str], None]): Called once with the relative
+                key of each candidate right before its check and delete start,
+                after the removal slot is acquired. Defaults to None
         """
+        # local import: the base package is importable without the async stack
+        import trio
+
+        candidates = list(dict.fromkeys(relatives))
+        if not candidates:
+            return
+        # one worker per effective request place of both requests of a folder:
+        # the limiters of the API still bound the real requests when another
+        # operation of the channel is sharing it
+        workers = min(
+            self.limiter.get_concurrency('propfind'),
+            self.limiter.get_concurrency('delete'),
+        )
+        limiter = trio.CapacityLimiter(workers)
         removed_paths = set()
-        for folder in relatives:
-            try:
-                await self._remove_empty_dir(folder, removed_paths)
-            except StoreError as e:
-                logger.warning(
-                    f'Cannot remove WebDAV collection "{self._folder_describe(folder)}": {e}')
+        children, roots = build_forest(candidates)
+
+        async def remove_one(folder):
+            """
+            Confirm and remove one candidate, logging its failure.
+
+            Args:
+                folder (str): Relative folder key
+            """
+            async with limiter:
+                if on_progress is not None:
+                    on_progress(folder)
+                try:
+                    await self._remove_empty_dir(folder, removed_paths)
+                except StoreError as e:
+                    logger.warning(
+                        f'Cannot remove WebDAV collection '
+                        f'"{self._folder_describe(folder)}": {e}')
+
+        async def remove_tree(folder):
+            """
+            Remove one candidate after the candidates below it finished.
+
+            The children run in a nursery owned by their parent, so leaving
+            the nursery is the barrier that proves the subtree is done.
+
+            Args:
+                folder (str): Relative folder key
+            """
+            if children[folder]:
+                async with trio.open_nursery() as nursery:
+                    for child in children[folder]:
+                        nursery.start_soon(remove_tree, child)
+            await remove_one(folder)
+
+        try:
+            if len(roots) == 1:
+                await remove_tree(roots[0])
+            else:
+                async with trio.open_nursery() as nursery:
+                    for root in roots:
+                        nursery.start_soon(remove_tree, root)
+        except BaseExceptionGroup as group:
+            raise _first_failure(group) from None
 
     async def aclose(self):
         """

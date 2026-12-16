@@ -358,12 +358,14 @@ class CosStore(ObjectStore):
                 return
             raise translated from None
 
-    async def remove_dirs(self, relatives):
+    async def remove_dirs(self, relatives, on_progress=None):
         """
         COS keys are flat: there are no collections to remove.
 
         Args:
             relatives (Iterable[str]): Relative keys, ignored
+            on_progress (Callable[[str], None]): Ignored: COS has no
+                collections. Defaults to None
         """
         return
 

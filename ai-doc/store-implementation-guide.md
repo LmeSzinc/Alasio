@@ -160,7 +160,7 @@ tests/deploy_dev/pack_server/publish/conftest.py   # 业务测试复用 FakeCos
 | `verify_many(requests, on_progress=None)` | async 生成器：批量证明 `VerifyRequest`（`relative / info`，不携带本地 md5/size）；每个请求在通道接纳、即将启动 worker 前通过 `on_progress(VerifyProgress)` 报告一次；按完成顺序 yield `VerifyResult(relative, md5, via)`（存储内容的 MD5，`''` 表示对象消失或无法证明；`via` 为 `'webdav'` / `'cdn'`，基类默认实现为 `''`）；默认实现：`info.md5` 非空则产出该 MD5，否则抛 `IncompleteStore`；异常原样传播。消费到结束或在同任务内用 `aclose()` 关闭（生成器内部拥有后台请求任务） |
 | `put(relative, file, size, md5, content_type=None, cache_control=None, on_progress=None)` | 单次 PUT 写入整个文件，返回服务端 `ObjectInfo`；每次重试重新打开本地文件；`on_progress` 在进入 limiter 之后、打开本地文件之前调用一次，重试与重传循环不重复调用 |
 | `delete(relative, on_progress=None)` | 幂等删除，缺失视为成功；`on_progress` 在第一个 DELETE 请求发出前（进入 limiter 之后）调用一次，重试不重复调用 |
-| `remove_dirs(relatives)` | 只删除确认空的集合；扁平 key 空间是 no-op；绝不递归删非空集合 |
+| `remove_dirs(relatives, on_progress=None)` | 只删除确认空的集合；扁平 key 空间是 no-op；绝不递归删非空集合；`build_forest()` 建立最近候选祖先的父子森林，子树用嵌套 nursery 结构化等待（无子候选时不开 nursery），不同目录树并发；`on_progress(relative)` 在每个候选拿到名额、开始检查与删除前调用一次 |
 | `aclose()` | 只关闭自建 client，注入的 client 不关闭 |
 
 通用约定：
@@ -317,7 +317,10 @@ store 层把 API 聚合为 `ObjectStore`，并绑定 workspace 前缀。
 - **`delete()`**：吞掉 404（幂等）；`BucketNotFound` 必须继续抛出；`on_progress` 在进入 API limiter 后、
   第一个 DELETE 请求发出前触发一次，重试不重复触发。
 - **`remove_dirs()`**：123pan 删除前必须 `PROPFIND Depth 1` 确认只剩集合自身；看不到集合
-  自身条目或还有其它条目都保留；单个失败只记 warning，不影响剩余候选。
+  自身条目或还有其它条目都保留；单个失败只记 warning，不影响剩余候选。`build_forest()` 按最近候选祖先
+  建森林，`remove_tree()` 在子候选非空时用嵌套 nursery 启动子树、退出 nursery 后再删除父目录（叶子候选
+  不开 nursery）；不同目录树并发处理，请求仍受共享 `trio.CapacityLimiter(min(propfind, delete))` 约束；
+  `on_progress(relative)` 在槽位取得后、PROPFIND 检查前调用一次，供 publish 层打印 `RMDIR` 行。
 - **`CAPABILITIES`**：类常量，描述 `dirs`；`channel.py` 用
   `self.store.CAPABILITIES.dirs` 决定退役计划是否产出待删目录。
 
@@ -410,6 +413,8 @@ store 层把 API 聚合为 `ObjectStore`，并绑定 workspace 前缀。
   并发写入（PUT / DELETE）另受 `ChannelUpload.write_limit`（容量为 `concurrency` 的信号量）约束；
   PUT 行由 `store.put(..., on_progress=...)` 在进入上传 limiter 后、打开本地文件前触发，
   DELETE 行由 `store.delete(relative, on_progress=...)` 在进入删除 limiter 后、发出请求前触发；
+  `RMDIR` 行由 `store.remove_dirs(..., on_progress=...)` 在每个候选取得移除名额后触发，
+  `dry_run` 时打印 `WOULD RMDIR` 且不发 `remove_dirs` 请求；
   排队中的任务不占编号也不提前打行，日志反映实际在途的写入而非全部待写键。
 
 ---
@@ -557,8 +562,8 @@ store 层把 API 聚合为 `ObjectStore`，并绑定 workspace 前缀。
   `Content-Range`。
 - **缺失 key ≠ 缺失 bucket**：必须通过错误码区分 `ObjectNotFound` 与 `BucketNotFound`。
 - **删除**：store 层吞 404（以及 COS 实际返回的 204）；401/403 等认证错误绝不吞。
-- **集合删除**：123pan 的 DELETE 递归，`remove_dirs` 必须先 PROPFIND 确认空；`dirs=False` 时
-  是 no-op。
+- **集合删除**：123pan 的 DELETE 递归，`remove_dirs` 必须先 PROPFIND 确认空；`build_forest()` 建森林，
+  父集合通过嵌套 nursery 的结构化退出等待自己子树内的候选，不同目录树并发；`dirs=False` 时是 no-op。
 - **服务端时钟**：`server_date` 用响应的 `Date` 头，不用本机时间；fake 也必须下发 `Date`。
 - **限速**：在调用侧用 `Limiter`；不要靠提高并发提升吞吐；重试等待不计入 limiter 占用。
 - **123pan 直链回读**：只由 store 的 `verify_many()` 派发，不按 key 路径判断内容类型；

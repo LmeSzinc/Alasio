@@ -417,7 +417,7 @@ class ObjectStore:
         """
         raise NotImplementedError
 
-    async def remove_dirs(self, relatives):
+    async def remove_dirs(self, relatives, on_progress=None):
         """
         Remove the collections of the given keys that are now empty.
 
@@ -428,6 +428,11 @@ class ObjectStore:
         Args:
             relatives (Iterable[str]): Relative keys whose parent collections
                 are candidates for removal, deepest first
+            on_progress (Callable[[str], None]): Called once with the relative
+                key of a candidate when the store starts handling it, after the
+                wait for a removal slot and before the first request of that
+                collection; a collection left in place does not call it again.
+                None when the caller needs no progress. Defaults to None
         """
         raise NotImplementedError
 

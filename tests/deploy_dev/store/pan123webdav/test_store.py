@@ -29,7 +29,7 @@ from alasio.deploy_dev.store import (
 )
 from alasio.deploy_dev.store.pan123webdav import Pan123WebDavError, Pan123WebDavStore
 from alasio.deploy_dev.store.pan123webdav.api import DEFAULT_CONCURRENCY
-from alasio.deploy_dev.store.pan123webdav.store import CdnVerifyUnavailable
+from alasio.deploy_dev.store.pan123webdav.store import CdnVerifyUnavailable, build_forest
 from alasio.logger import logger
 from alasio.testing.filesystem import fs  # noqa: F401
 
@@ -1181,6 +1181,39 @@ class TestDelete:
         assert 'wrong-password' not in str(caught.value)
 
 
+class TestBuildForest:
+    """The parent/child forest of the collections of one removal call."""
+
+    def test_no_candidates_has_no_forest(self):
+        """An empty candidate list is an empty forest."""
+        assert build_forest([]) == ({}, [])
+
+    def test_duplicates_are_removed_and_input_order_is_kept(self):
+        """A duplicate candidate is one node; roots keep their input order."""
+        children, roots = build_forest([
+            'ddd/eee', 'aaa/bbb/ccc', 'aaa/bbb', 'aaa/bbb', 'top',
+        ])
+        assert children == {
+            'ddd/eee': [],
+            'aaa/bbb/ccc': [],
+            'aaa/bbb': ['aaa/bbb/ccc'],
+            'top': [],
+        }
+        assert roots == ['ddd/eee', 'aaa/bbb', 'top']
+
+    def test_the_nearest_candidate_ancestor_is_the_parent(self):
+        """A missing intermediate collection does not break the relation."""
+        children, roots = build_forest(['aaa', 'aaa/bbb/ccc'])
+        assert children == {'aaa': ['aaa/bbb/ccc'], 'aaa/bbb/ccc': []}
+        assert roots == ['aaa']
+
+    def test_unrelated_trees_are_separate_roots(self):
+        """Collections of different trees do not wait for one another."""
+        children, roots = build_forest(['aaa/bbb/ccc', 'ddd/eee'])
+        assert children == {'aaa/bbb/ccc': [], 'ddd/eee': []}
+        assert roots == ['aaa/bbb/ccc', 'ddd/eee']
+
+
 class TestRemoveDirs:
     """Removing empty collections without recursing into a non-empty one."""
 
@@ -1223,9 +1256,113 @@ class TestRemoveDirs:
         assert full('v1/deep') not in fake_webdav.ghost_dirs
 
     @pytest.mark.trio
+    async def test_child_is_removed_before_parent_whatever_the_input_order(
+            self, fs, store, uploader, fake_webdav):
+        """The parent waits for its child even when the parent is listed first."""
+        fake_webdav.ghost_deleted_dirs = True
+        await uploader.put(fs, store, 'v1/deep/data.bin', b'data')
+        await store.delete('v1/deep/data.bin')
+        await store.remove_dirs(['v1', 'v1/deep'])
+        assert full('v1/deep') not in fake_webdav.dirs
+        assert full('v1') not in fake_webdav.dirs
+        assert full('v1/deep') not in fake_webdav.ghost_dirs
+
+    @pytest.mark.trio
     async def test_a_missing_collection_is_ignored(self, store):
         """Removing a collection that is already gone is a success."""
         await store.remove_dirs(['v1/never'])
+
+    @pytest.mark.trio
+    async def test_progress_reports_each_candidate_before_its_check(
+            self, store, fake_webdav, monkeypatch):
+        """Each candidate is reported before its confirm request starts."""
+        for name in ('v1', 'v2'):
+            fake_webdav.ensure_dirs(full(name))
+        events = []
+        seen = {}
+        original = store.api.propfind
+
+        async def recording(key, depth=0, collection=False):
+            if depth == 1:
+                relative = key[len(PREFIX) + 1:]
+                seen[relative] = list(events)
+            return await original(key, depth=depth, collection=collection)
+
+        monkeypatch.setattr(store.api, 'propfind', recording)
+        await store.remove_dirs(['v1', 'v2'], on_progress=events.append)
+        assert sorted(events) == ['v1', 'v2']
+        for name in ('v1', 'v2'):
+            assert name in seen[name]
+        assert full('v1') not in fake_webdav.dirs
+        assert full('v2') not in fake_webdav.dirs
+
+    @pytest.mark.trio
+    async def test_sibling_collections_are_removed_concurrently(
+            self, store, fake_webdav, monkeypatch):
+        """Sibling candidates start together instead of one after another."""
+        for name in ('a', 'b', 'c'):
+            fake_webdav.ensure_dirs(full(name))
+        original = store.api.propfind
+        started = []
+        release = trio.Event()
+
+        async def gated_propfind(key, depth=0, collection=False):
+            if depth == 1 and key != PREFIX:
+                started.append(key)
+                await release.wait()
+            return await original(key, depth=depth, collection=collection)
+
+        monkeypatch.setattr(store.api, 'propfind', gated_propfind)
+        done = []
+
+        async def run_remove():
+            await store.remove_dirs(['a', 'b', 'c'])
+            done.append(True)
+
+        async with trio.open_nursery() as nursery:
+            nursery.start_soon(run_remove)
+            with trio.fail_after(5):
+                while len(started) < 3:
+                    await trio.sleep(0)
+            assert sorted(started) == sorted(full(name) for name in ('a', 'b', 'c'))
+            release.set()
+        assert done == [True]
+        assert all(full(name) not in fake_webdav.dirs for name in ('a', 'b', 'c'))
+
+    @pytest.mark.trio
+    async def test_an_unrelated_tree_does_not_wait_for_a_deeper_chain(
+            self, store, fake_webdav, monkeypatch):
+        """A pending child chain blocks its parent, not another tree."""
+        fake_webdav.ensure_dirs(full('aaa/bbb/ccc'))
+        fake_webdav.ensure_dirs(full('ddd/eee'))
+        original = store.api.propfind
+        started = trio.Event()
+        release = trio.Event()
+
+        async def gated_propfind(key, depth=0, collection=False):
+            if depth == 1 and key == full('aaa/bbb/ccc'):
+                started.set()
+                await release.wait()
+            return await original(key, depth=depth, collection=collection)
+
+        monkeypatch.setattr(store.api, 'propfind', gated_propfind)
+        done = []
+
+        async def run_remove():
+            await store.remove_dirs(['aaa/bbb/ccc', 'ddd/eee'])
+            done.append(True)
+
+        async with trio.open_nursery() as nursery:
+            nursery.start_soon(run_remove)
+            with trio.fail_after(5):
+                await started.wait()
+                while full('ddd/eee') in fake_webdav.dirs:
+                    await trio.sleep(0)
+            assert full('aaa/bbb/ccc') in fake_webdav.dirs
+            release.set()
+        assert done == [True]
+        assert full('aaa/bbb/ccc') not in fake_webdav.dirs
+        assert full('ddd/eee') not in fake_webdav.dirs
 
     @pytest.mark.trio
     async def test_a_failed_delete_does_not_stop_the_others(self, fake_webdav, store):
