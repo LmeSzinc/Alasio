@@ -511,7 +511,7 @@ describe("TestArgCardAdvanced", () => {
     expect(target.textContent).toContain("Server");
   });
 
-  it("marks the toggle as open with primary text and an underline under the icon", async () => {
+  it("marks the toggle as open with blue text and an underline under the icon", async () => {
     const target = await mountCard(makeAdvancedCard());
     const closed = advancedToggle(target)!;
     // outside a card hover the toggle is transparent and out of the way
@@ -524,7 +524,7 @@ describe("TestArgCardAdvanced", () => {
 
     const opened = advancedToggle(target)!;
     expect(opened.getAttribute("aria-pressed")).toBe("true");
-    expect(opened.classList.contains("text-primary")).toBe(true);
+    expect(opened.classList.contains("text-blue")).toBe(true);
     // the fill belongs to the Enable badge, the toggle never competes with it
     expect(opened.classList.contains("bg-primary-static")).toBe(false);
     expect(opened.classList.contains("rounded-full")).toBe(false);
@@ -553,13 +553,16 @@ describe("TestArgCardAdvanced", () => {
     for (const badge of target.querySelectorAll('[data-slot="badge"]')) {
       expect(badge.querySelector("svg")).not.toBeNull();
       expect(badge.textContent?.trim()).toBe(t.Input.Advanced());
+      expect(badge.classList.contains("text-blue")).toBe(true);
     }
   });
 
   it("keeps the open label responsive to hover", async () => {
     const target = await mountCard(makeAdvancedCard());
     const closed = advancedToggle(target)!;
-    expect(closed.classList.contains("hover:text-primary/80")).toBe(false);
+    // the closed toggle answers the pointer in the tone it opens in
+    expect(closed.classList.contains("hover:text-blue")).toBe(true);
+    expect(closed.classList.contains("hover:text-foreground")).toBe(false);
 
     closed.click();
     await settle();
@@ -567,8 +570,10 @@ describe("TestArgCardAdvanced", () => {
     // an open toggle must still answer the pointer: the ghost variant would
     // either repaint the label as foreground text or leave it inert
     const opened = advancedToggle(target)!;
-    expect(opened.classList.contains("hover:text-primary/80")).toBe(true);
-    expect(opened.classList.contains("text-primary")).toBe(true);
+    expect(opened.classList.contains("hover:text-blue/80")).toBe(true);
+    expect(opened.classList.contains("hover:text-blue")).toBe(false);
+    expect(opened.classList.contains("hover:text-foreground")).toBe(false);
+    expect(opened.classList.contains("text-blue")).toBe(true);
   });
 
   it("gives the reset button the same rule, revealed on its own hover", async () => {
@@ -583,6 +588,9 @@ describe("TestArgCardAdvanced", () => {
     expect(rule.classList.contains("after:opacity-0")).toBe(true);
     expect(rule.classList.contains("group-hover/button:after:opacity-100")).toBe(true);
     expect(rule.classList.contains("after:opacity-100")).toBe(false);
+    // the reset keeps the foreground hover, the blue tone belongs to the toggle
+    expect(reset.classList.contains("hover:text-foreground")).toBe(true);
+    expect(reset.classList.contains("hover:text-blue")).toBe(false);
   });
 
   it("keeps the two hover buttons close, and their distance to the badge", async () => {

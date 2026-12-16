@@ -12,10 +12,17 @@
     label: string;
     /**
      * True while the button keeps something open. Such a button stays visible
-     * and keeps its rule drawn without a hover, and its label turns primary:
+     * and keeps its rule drawn without a hover, and its label turns blue:
      * whatever it opened has to be closable from here.
      */
     active?: boolean;
+    /**
+     * Extra classes of the label while the button is hovered on its own and
+     * not active. The ghost variant would paint the label in the foreground
+     * colour; a toggle whose open state carries a tone of its own passes the
+     * matching hover tone here so hovering reads in that tone as well.
+     */
+    hoverClass?: string;
     /**
      * True for a toggle, whose state is exposed as `aria-pressed`. A plain
      * action button (the reset of a card) leaves it false.
@@ -29,7 +36,7 @@
     onclick: (element: HTMLElement) => void;
     class?: string;
   };
-  let { icon: Icon, label, active = false, toggle = false, onclick, class: className }: Props = $props();
+  let { icon: Icon, label, active = false, hoverClass, toggle = false, onclick, class: className }: Props = $props();
 
   // The rule under the label is a pseudo element of the content wrapper, not
   // `text-decoration`: the button is a flex container and a text decoration
@@ -51,8 +58,9 @@
   variant="ghost"
   class={cn(
     "gap-x-1 px-1.5 transition-opacity duration-200 hover:bg-transparent dark:hover:bg-transparent",
+    hoverClass,
     active
-      ? "pointer-events-auto text-primary opacity-100 hover:text-primary/80"
+      ? "pointer-events-auto text-blue opacity-100 hover:text-blue/80"
       : "pointer-events-none text-muted-foreground opacity-0 group-hover/card:pointer-events-auto group-hover/card:opacity-100",
     className,
   )}

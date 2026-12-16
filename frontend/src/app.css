@@ -63,12 +63,22 @@
     orange reads the amber shade and blue the sky shade on purpose: those are
     the colours the filter editor marks were drawn in, so the tones keep every
     pixel of those pages instead of shifting to a neighbouring hue.
+
+    Each tone carries an -rgb companion of the same palette shade: opacity
+    modifiers such as text-blue/80 are rewritten by the postcss pipeline into
+    rgb(var(--tone-*-rgb) / a), so without it the colour would be invalid at
+    computed-value time and fall back to the inherited foreground.
   */
   --tone-red: var(--color-red-600);
+  --tone-red-rgb: var(--color-red-600-rgb);
   --tone-orange: var(--color-amber-600);
+  --tone-orange-rgb: var(--color-amber-600-rgb);
   --tone-yellow: var(--color-yellow-600);
+  --tone-yellow-rgb: var(--color-yellow-600-rgb);
   --tone-blue: var(--color-sky-600);
+  --tone-blue-rgb: var(--color-sky-600-rgb);
   --tone-green: var(--color-emerald-600);
+  --tone-green-rgb: var(--color-emerald-600-rgb);
   --sidebar: oklch(0.985 0 0);
   --sidebar-foreground: oklch(0.141 0.005 285.823);
   --sidebar-primary: oklch(0.606 0.25 292.717);
@@ -108,10 +118,15 @@
   --chart-4: oklch(0.627 0.265 303.9);
   --chart-5: oklch(0.645 0.246 16.439);
   --tone-red: var(--color-red-400);
+  --tone-red-rgb: var(--color-red-400-rgb);
   --tone-orange: var(--color-amber-400);
+  --tone-orange-rgb: var(--color-amber-400-rgb);
   --tone-yellow: var(--color-yellow-400);
+  --tone-yellow-rgb: var(--color-yellow-400-rgb);
   --tone-blue: var(--color-sky-400);
+  --tone-blue-rgb: var(--color-sky-400-rgb);
   --tone-green: var(--color-emerald-400);
+  --tone-green-rgb: var(--color-emerald-400-rgb);
   --sidebar: oklch(0.21 0.006 285.885);
   --sidebar-foreground: oklch(0.985 0 0);
   --sidebar-primary: oklch(0.702 0.183 293.541);

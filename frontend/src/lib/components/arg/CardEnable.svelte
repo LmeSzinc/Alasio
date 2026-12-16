@@ -103,13 +103,16 @@ Z`;
         {#if hasAdvanced}
           <!-- Advanced settings: appears on card hover, and stays on screen
                once opened so the rows it reveals can be closed again. The open
-               state is primary text with a standing rule instead of a filled
+               state is blue text with a standing rule instead of a filled
                pill: the Enable badge next to it already owns that fill, and two
-               primary blocks on one header would compete for weight. -->
+               filled blocks on one header would compete for weight. The hover
+               tone is blue as well, so the label reads the same before and
+               after the click. -->
           <CardHeaderButton
             icon={Cog}
             label={t.Input.Advanced()}
             active={isAdvancedShown}
+            hoverClass="hover:text-blue"
             toggle
             onclick={(element) => pinToAnchor(element, () => (isAdvanced = !isAdvanced))}
           />
