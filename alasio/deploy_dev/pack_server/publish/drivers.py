@@ -211,17 +211,22 @@ class CosDriver(Driver):
             # that builds a store from a string of its own
             raise ConfigError(
                 f'Publish.{name}: the workspace name is not usable: {e}') from None
-        return CosStore(
-            bucket=remote.Bucket,
-            region=remote.Region,
-            secret_id=env_value(prefix, 'SECRET_ID', required=True),
-            secret_key=env_value(prefix, 'SECRET_KEY', required=True),
-            token=env_value(prefix, 'SESSION_TOKEN') or None,
-            endpoint=remote.Endpoint or None,
-            prefix=key_prefix,
-            client=client,
-            concurrency=concurrency,
-        )
+        try:
+            return CosStore(
+                bucket=remote.Bucket,
+                region=remote.Region,
+                secret_id=env_value(prefix, 'SECRET_ID', required=True),
+                secret_key=env_value(prefix, 'SECRET_KEY', required=True),
+                token=env_value(prefix, 'SESSION_TOKEN') or None,
+                endpoint=remote.Endpoint or None,
+                prefix=key_prefix,
+                client=client,
+                concurrency=concurrency,
+                timeout=remote.TimeoutSeconds,
+            )
+        except ValueError as e:
+            raise ConfigError(
+                f'Publish.{name}: the remote is not usable: {e}') from None
 
 
 class WebDavDriver(Driver):

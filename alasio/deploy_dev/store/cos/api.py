@@ -52,7 +52,7 @@ from alasio.deploy.httpclient.client_async import AsyncHttpClient
 from alasio.deploy_dev.store._base import Limiter, ObjectInfo, StoreError
 from alasio.deploy_dev.store.cos.sign import CosSigner
 from alasio.deploy_dev.store.cos.utils import (
-    CONNECT_TIMEOUT, CRC64_HEADER, DEFAULT_CONTENT_TYPE, MAX_PUT_SIZE, PAGE_SIZE, PUT_TIMEOUT, READ_TIMEOUT, encode_key,
+    CONNECT_TIMEOUT, CRC64_HEADER, DEFAULT_CONTENT_TYPE, DEFAULT_TIMEOUT, MAX_PUT_SIZE, PAGE_SIZE, encode_key,
     md5_from_etag, normalize_etag, parse_endpoint, parse_http_date, parse_iso8601, strip_namespaces, validate_relative
 )
 from alasio.ext.path.atomic_trio import AtomicFile
@@ -157,6 +157,7 @@ class CosApi:
         scheme (str): 'https', or 'http' for a local endpoint of a test
         host (str): Host of the requests, without the port
         port (int): Port of the requests, None when the url names none
+        timeout (float): Read/write timeout of one request in seconds
         concurrency (int): Requests in flight at once across every operation
     """
 
@@ -165,7 +166,7 @@ class CosApi:
 
     def __init__(
             self, bucket, region, secret_id, secret_key, token=None, endpoint=None,
-            client=None, clock=time.time, concurrency=None):
+            client=None, clock=time.time, concurrency=None, timeout=DEFAULT_TIMEOUT):
         """
         Args:
             bucket (str): Name of the bucket, e.g. 'alasio-1250000000'
@@ -185,15 +186,24 @@ class CosApi:
             concurrency (int | dict): Overrides of the default concurrency
                 dictionary of the channel, at least 1; see DEFAULT_CONCURRENCY
                 and Limiter. Defaults to None: DEFAULT_CONCURRENCY
+            timeout (float): Read/write timeout of one request in seconds.
+                Defaults to DEFAULT_TIMEOUT
 
         Raises:
             ValueError: If a required argument is empty, an endpoint is not
-                usable or the concurrency is not usable
+                usable or the concurrency or the timeout is not usable
         """
         if not bucket:
             raise ValueError('COS bucket is empty')
         if not region:
             raise ValueError('COS region is empty')
+        try:
+            timeout = float(timeout)
+        except (TypeError, ValueError):
+            raise ValueError(f'COS timeout is not a number: "{timeout}"') from None
+        if timeout <= 0:
+            raise ValueError(f'COS timeout must be positive: {timeout}')
+        self.timeout = timeout
         # one limiter for every operation of the channel, see DEFAULT_CONCURRENCY
         self._limiter = Limiter(DEFAULT_CONCURRENCY, overrides=concurrency)
         self.concurrency = self._limiter.default_limit
@@ -613,22 +623,17 @@ class CosApi:
         headers['Authorization'] = self._signer.authorization(method, sign_path, params, headers)
         return str(self._url(key, params)), headers
 
-    @staticmethod
-    def _request_timeout(timeout=READ_TIMEOUT):
+    def _request_timeout(self):
         """
         The httpx timeout of one request.
-
-        Args:
-            timeout (float): Read/write budget in seconds. Defaults to
-                READ_TIMEOUT
 
         Returns:
             httpx2.Timeout: Short connect/pool budget and the transfer budget
         """
         return httpx2.Timeout(
             connect=CONNECT_TIMEOUT,
-            read=timeout,
-            write=timeout,
+            read=self.timeout,
+            write=self.timeout,
             pool=CONNECT_TIMEOUT,
         )
 
@@ -741,7 +746,7 @@ class CosApi:
             # opens the file and signs again for the next attempt
             return await self._client.request(
                 'PUT', url, headers=signed, content=f.read_chunks(),
-                timeout=self._request_timeout(PUT_TIMEOUT), attempts=1)
+                timeout=self._request_timeout(), attempts=1)
 
     # ------------------------------------------------------------------
     # answers

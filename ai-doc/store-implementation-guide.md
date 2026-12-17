@@ -204,7 +204,7 @@ API 层只做一件事：**一个方法对应服务商的一个 API / 一个 HTT
 
 | | COS (`CosApi`) | 123pan WebDAV (`Pan123WebDavApi`) |
 | --- | --- | --- |
-| 构造 | `(bucket, region, secret_id, secret_key, token=None, endpoint=None, client=None, clock=time.time, concurrency=None)` | `(base_url, username, password, client=None, timeout=120.0, concurrency=None)` |
+| 构造 | `(bucket, region, secret_id, secret_key, token=None, endpoint=None, client=None, clock=time.time, concurrency=None, timeout=120.0)` | `(base_url, username, password, client=None, timeout=120.0, concurrency=None)` |
 | 列举 | `list_page(prefix='', page_size=None, continuation_token=None)` → `CosPage(entries, truncated, next_token, server_date)`（单页请求）；`list(prefix='', page_size=None, on_progress=None)` → `CosListing(entries, server_date)`（跟随 token 翻完所有页） | `propfind(key, depth=0, collection=False)` → `DavPropfind(entries, server_date)` |
 | 单对象状态 | `head(key, on_progress=None)` | 不提供 HEAD；内部 `_propfind_info` 用 PROPFIND Depth 0 |
 | 写 | `put(key, file, size, md5, content_type=None, cache_control=None, on_progress=None)` | `upload(key, file, size, md5, content_type=None, cache_control=None, on_progress=None)` |
@@ -224,6 +224,10 @@ API 层只做一件事：**一个方法对应服务商的一个 API / 一个 HTT
     `RETRY_STATUSES = 408/423/429/5xx`）重试；
   - PUT 的 body 是一次性流，外层用 `retry()` 包裹每次重新 `AtomicFile.open()` + `stat`
     校验长度 + 重新签名的单次 attempt。
+- **超时**：两个 API 构造都接受 `timeout`（默认 `DEFAULT_TIMEOUT = 120.0` 秒，必须为正数，
+  非数字或 `<= 0` 抛 `ValueError`），作为单请求的 read/write 预算；`connect` / `pool` 固定为
+  `CONNECT_TIMEOUT = 5.0` 秒。普通请求与 PUT 都使用 `self.timeout`（`_request_timeout()`），
+  `CosStore.timeout` 暴露 store 使用的值。
 - **解析**：XML 解析失败、缺少必要字段（size / ETag / Content-Length 不可用）都抛
   `CosError` / `Pan123WebDavError`，不要猜值或返回空。
 - **错误消息**：带对象名、状态码/错误码，绝不带 SecretKey / 密码 / 签名串。
@@ -380,7 +384,12 @@ store 层把 API 聚合为 `ObjectStore`，并绑定 workspace 前缀。
 - `Driver.create(name, remote, workspace, client=None, concurrency=None)` 是唯一入口：
   `check()` 全部字段（非法 → `ConfigError`），从环境变量读取凭据，返回绑定 workspace 前缀的 store。
 - `DRIVERS = {CosRemote: CosDriver(), WebDavRemote: WebDavDriver()}` 按 `type(remote)` 分发，不做字段嗅探。
-- COS 与 123pan WebDAV 都已接入发布流程。`WebDavDriver.check()` 校验 `BaseUrl`
+- COS 与 123pan WebDAV 都已接入发布流程。`CosDriver.check()` 校验 `Bucket`、`Region`、
+  `Prefix`、`Endpoint`（与 store 使用同一套解析函数）；凭据从 `EnvPrefix`（默认
+  `ALASIO_COS`）下的 `SECRET_ID` / `SECRET_KEY` 读取，`SESSION_TOKEN` 可选；`create()`
+  将 `Bucket`、`Region`、凭据、`Endpoint`（空串转为 `None`）、`Prefix` 与 workspace 拼成的
+  key 前缀、`Concurrency`（限制在 1..8）和 `TimeoutSeconds` 传给 `CosStore`，store 构造的
+  `ValueError` 转为 `ConfigError`。`WebDavDriver.check()` 校验 `BaseUrl`
   （http(s)、无 query/fragment/凭据）、`DirectBaseUrl`（非空时同样规则；即使
   `ReadbackMaxBytes == 0` 也会校验）与 `ReadbackMaxBytes`（非负整数）；凭据从
   `EnvPrefix`（默认 `ALASIO_123PAN_WEBDAV`）下的 `USERNAME` / `PASSWORD` 读取，缺失 →
@@ -490,7 +499,7 @@ store 层把 API 聚合为 `ObjectStore`，并绑定 workspace 前缀。
 - 内容与真实测试一一对应：真实测试固定过的行为，离线测试在 fake 上复现同一断言，从而让
   「真实测试 → 实现 → fake」这条链闭合。
 - `test_api.py`：构造与校验、每个 API 方法的请求头/转义/解析/状态码/错误、重试与退避
-  （`autojump_clock`）、limiter 行为。
+  （`autojump_clock`）、limiter 行为、`timeout` 接线（GET / HEAD / PUT / DELETE 的请求超时）。
 - `test_api_cdn.py`：直链 URL 构造与逐段编码、`%`/`#` 拒绝、302→稳定 CDN 流式 MD5、
   无 Authorization、重定向链与循环、403+1023→`Pan123CdnUnavailable`、416、`max_bytes` /
   `Content-Length` / `expected_size` 校验、共享重试、独立 limiter 与客户端所有权。

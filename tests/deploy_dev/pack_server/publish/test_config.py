@@ -435,6 +435,29 @@ class TestCreateStore:
             await store.aclose()
 
     @pytest.mark.trio
+    async def test_the_store_carries_the_remote_settings(self):
+        """The driver passes the timeout and concurrency of the remote to the store."""
+        remote = make_remote(TimeoutSeconds=321, Concurrency=6)
+        store = create_store(REMOTE, remote, CHANNEL)
+        try:
+            assert store.prefix.rstrip('/') == f'{REMOTE_PREFIX}/{CHANNEL}'
+            assert store.timeout == 321.0
+            assert store.api.timeout == 321.0
+            timeout = store.api._request_timeout()
+            assert timeout.read == 321.0
+            assert timeout.write == 321.0
+            assert store.concurrency == 6
+            assert store.api._limiter.get_default().total_tokens == 6
+        finally:
+            await store.aclose()
+
+    @pytest.mark.parametrize('value', [0, -1, 'soon'])
+    def test_an_unusable_timeout_is_refused(self, value):
+        """A timeout the store cannot use is a ConfigError naming the remote."""
+        with pytest.raises(ConfigError, match='timeout'):
+            create_store(REMOTE, make_remote(TimeoutSeconds=value), CHANNEL)
+
+    @pytest.mark.trio
     @pytest.mark.parametrize('value, expected', [(1, 1), (4, 4), (64, 8), (0, 1)])
     async def test_the_remote_concurrency_configures_the_store_limiter(self, value, expected):
         """The Concurrency of a remote bounds the requests of its store API."""

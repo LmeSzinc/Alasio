@@ -27,12 +27,13 @@ MAX_PUT_SIZE = 5 << 30
 PAGE_SIZE = 1000
 
 # the timeouts of the requests. The connect budget stays short (a peer that
-# cannot be reached is dropped quickly), the read/write budget of a transfer is
-# longer than the default of the shared client: a 100 MB file over a slow
-# uplink takes minutes, and a transfer that is slow is not a stalled one
+# cannot be reached is dropped quickly), the read/write budget of a transfer
+# defaults to DEFAULT_TIMEOUT, longer than the default of the shared client: a
+# 100 MB file over a slow uplink takes minutes, and a transfer that is slow is
+# not a stalled one. The timeout of a store replaces DEFAULT_TIMEOUT for every
+# request of the store, PUT included
 CONNECT_TIMEOUT = 5.0
-PUT_TIMEOUT = 120.0
-READ_TIMEOUT = 120.0
+DEFAULT_TIMEOUT = 120.0
 
 # the header of the CRC64 of an object, answered by PUT, HEAD and GET: the
 # digest of the content the server computed when it stored the object. A

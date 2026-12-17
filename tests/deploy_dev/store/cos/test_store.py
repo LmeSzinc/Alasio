@@ -33,6 +33,7 @@ import trio
 from alasio.deploy.httpclient.client_async import AsyncHttpClient
 from alasio.deploy_dev.store import BucketNotFound, Capabilities, ListProgress, ObjectInfo, ObjectNotFound
 from alasio.deploy_dev.store.cos import CosError, CosStore
+from alasio.deploy_dev.store.cos.utils import CONNECT_TIMEOUT
 from alasio.ext.path.atomic_trio import AtomicFile
 from alasio.testing.filesystem import fs  # noqa: F401
 
@@ -170,6 +171,35 @@ class TestStoreBasics:
         assert await store.remove_dirs(['v1', 'v1/deep']) is None
         assert await store.get('v1/data.bin') == data
         assert sorted((await store.list()).objects) == ['v1/data.bin']
+
+    @pytest.mark.trio
+    async def test_timeout_is_delegated_to_the_api(self, fake_cos):
+        """The timeout of the store reaches the API and defaults to 120 seconds."""
+        default = make_store(fake_cos)
+        try:
+            assert default.timeout == 120.0
+            assert default.api.timeout == 120.0
+        finally:
+            await default.aclose()
+        store = make_store(fake_cos, timeout=321)
+        try:
+            assert store.timeout == 321.0
+            assert store.api.timeout == 321.0
+            timeout = store.api._request_timeout()
+            assert timeout.connect == CONNECT_TIMEOUT
+            assert timeout.read == 321.0
+            assert timeout.write == 321.0
+            assert timeout.pool == CONNECT_TIMEOUT
+        finally:
+            await store.aclose()
+
+    @pytest.mark.parametrize('value', [0, -1, 'soon'])
+    def test_an_unusable_timeout_is_refused(self, value):
+        """The timeout of the store must be a positive number."""
+        with pytest.raises(ValueError, match='timeout'):
+            CosStore(
+                bucket=BUCKET, region=REGION, secret_id='AKID', secret_key='SECRET',
+                timeout=value)
 
 
 class TestPutGet:

@@ -37,8 +37,8 @@ from alasio.deploy_dev.store._base import (
 from alasio.deploy_dev.store._base.store import _first_failure
 from alasio.deploy_dev.store.cos.api import CosApi, CosError
 from alasio.deploy_dev.store.cos.utils import (
-    MAX_PUT_SIZE, PAGE_SIZE, md5_from_etag, normalize_etag, normalize_prefix, parse_endpoint, parse_http_date,
-    parse_iso8601, validate_relative
+    DEFAULT_TIMEOUT, MAX_PUT_SIZE, PAGE_SIZE, md5_from_etag, normalize_etag, normalize_prefix, parse_endpoint,
+    parse_http_date, parse_iso8601, validate_relative
 )
 
 __all__ = [
@@ -81,7 +81,7 @@ class CosStore(ObjectStore):
 
     def __init__(
         self, bucket, region, secret_id, secret_key, token=None, endpoint=None,
-        prefix='', client=None, clock=time.time, concurrency=None,
+        prefix='', client=None, clock=time.time, concurrency=None, timeout=DEFAULT_TIMEOUT,
     ):
         """
         Args:
@@ -104,14 +104,17 @@ class CosStore(ObjectStore):
             concurrency (int | dict): Overrides of the default concurrency
                 dictionary of the channel, at least 1; see CosApi and
                 DEFAULT_CONCURRENCY. Defaults to None: DEFAULT_CONCURRENCY
+            timeout (float): Read/write timeout of one request in seconds.
+                Defaults to DEFAULT_TIMEOUT
 
         Raises:
             ValueError: If a required argument is empty, an endpoint or a
-                prefix is not usable, or the concurrency is not usable
+                prefix is not usable, or the concurrency or the timeout is not
+                usable
         """
         self.api = CosApi(
             bucket, region, secret_id, secret_key, token=token, endpoint=endpoint,
-            client=client, clock=clock, concurrency=concurrency)
+            client=client, clock=clock, concurrency=concurrency, timeout=timeout)
         self.prefix = normalize_prefix(prefix)
 
     @property
@@ -161,6 +164,14 @@ class CosStore(ObjectStore):
             str: The value of the Host header of every request
         """
         return self.api.authority
+
+    @property
+    def timeout(self):
+        """
+        Returns:
+            float: Read/write timeout of one request in seconds
+        """
+        return self.api.timeout
 
     @property
     def concurrency(self):

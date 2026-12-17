@@ -21,6 +21,7 @@ import trio.testing
 
 from alasio.deploy.httpclient.client_async import AsyncHttpClient
 from alasio.deploy_dev.store.cos import DEFAULT_CONCURRENCY, CosApi, CosError, CosStore
+from alasio.deploy_dev.store.cos.utils import CONNECT_TIMEOUT, DEFAULT_TIMEOUT
 from alasio.ext.path.atomic_trio import AtomicFile
 from alasio.testing.filesystem import fs  # noqa: F401
 
@@ -140,6 +141,8 @@ class TestConstruction:
             assert api.host == 'fake-cos.local'
             assert api.port == 9000
             assert api.authority == 'fake-cos.local:9000'
+            assert api.timeout == DEFAULT_TIMEOUT
+            assert DEFAULT_TIMEOUT == 120.0
             assert str(api._url(PREFIX + 'v1/中文 目录/a+b.txt')) == (
                 'http://fake-cos.local:9000/'
                 'pack/Author_Repo_master/v1/%E4%B8%AD%E6%96%87%20%E7%9B%AE%E5%BD%95/a%2Bb.txt'
@@ -158,6 +161,9 @@ class TestConstruction:
         ({'concurrency': 0}, 'concurrency'),
         ({'concurrency': -1}, 'concurrency'),
         ({'concurrency': 'many'}, 'concurrency'),
+        ({'timeout': 0}, 'timeout'),
+        ({'timeout': -1}, 'timeout'),
+        ({'timeout': 'soon'}, 'timeout'),
     ])
     async def test_init_validation(self, override, message):
         """An unusable argument is a ValueError before any request."""
@@ -185,6 +191,54 @@ class TestConstruction:
             assert default_api._limiter.get_default().total_tokens == DEFAULT_CONCURRENCY['default']
         finally:
             await default_api.aclose()
+
+    @pytest.mark.trio
+    async def test_timeout_configures_every_request(self, fs):
+        """The timeout is the read/write budget of PUT and the other requests."""
+        timeouts = []
+        data = b'timed transfer'
+
+        def handler(request):
+            timeouts.append((request.method, request.extensions['timeout']))
+            if request.method == 'HEAD':
+                return httpx2.Response(200, headers={
+                    'Content-Length': str(len(data)),
+                    'ETag': '"%s"' % hashlib.md5(data).hexdigest(),
+                })
+            if request.method == 'PUT':
+                return httpx2.Response(
+                    200, headers={'ETag': '"%s"' % hashlib.md5(data).hexdigest()})
+            if request.method == 'DELETE':
+                return httpx2.Response(204)
+            return httpx2.Response(200, content=data)
+
+        fs.create_file('/timed.bin', contents=data)
+        raw = httpx2.AsyncClient(transport=httpx2.MockTransport(handler))
+        api = CosApi(
+            BUCKET, REGION, 'AKID', 'SECRET', endpoint=ENDPOINT, client=raw,
+            timeout=321)
+        try:
+            assert api.timeout == 321.0
+            await api.get('v1/data.bin')
+            await api.head('v1/data.bin')
+            await api.put(
+                'v1/data.bin', '/timed.bin', len(data), hashlib.md5(data).hexdigest())
+            await api.delete('v1/data.bin')
+        finally:
+            await api.aclose()
+            await raw.aclose()
+        expected = {
+            'connect': CONNECT_TIMEOUT,
+            'read': 321.0,
+            'write': 321.0,
+            'pool': CONNECT_TIMEOUT,
+        }
+        assert timeouts == [
+            ('GET', expected),
+            ('HEAD', expected),
+            ('PUT', expected),
+            ('DELETE', expected),
+        ]
 
     @pytest.mark.trio
     async def test_prepare_signs_the_host_and_the_token(self):
