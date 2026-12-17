@@ -145,6 +145,13 @@ class TestClose:
             try:
                 adbd.drop_connections()
                 recorded = list(adbd.connection_ends)
+                # the end is recorded before the serve thread returns, so the
+                # thread can still be on its way out when the drop returns;
+                # wait for it instead of reading is_alive() at once
+                adbd.wait_for(
+                    lambda: not any(thread.is_alive() for thread in adbd._threads),
+                    message='the reader of the dropped connection did not end',
+                )
                 reader_alive = any(thread.is_alive() for thread in adbd._threads)
             finally:
                 peer.close()
