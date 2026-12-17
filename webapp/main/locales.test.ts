@@ -172,6 +172,26 @@ function resolvesLanguage(kept: readonly string[], lang: string): boolean {
   });
 }
 
+interface BuilderConfig {
+  electronLanguages?: string[];
+  mac?: {
+    extendInfo?: {
+      CFBundleLocalizations?: string[];
+    };
+  };
+}
+
+/**
+ * Read electron-builder.yml.
+ *
+ * Returns:
+ *     BuilderConfig: Parsed configuration, empty object when blank
+ */
+function readBuilderConfig(): BuilderConfig {
+  const file = join(webappRoot, "electron-builder.yml");
+  return (yaml.load(readFileSync(file, "utf-8")) as BuilderConfig | undefined) ?? {};
+}
+
 /**
  * Read the configured pack entries from electron-builder.yml.
  *
@@ -180,9 +200,17 @@ function resolvesLanguage(kept: readonly string[], lang: string): boolean {
  *         (absent means nothing is pruned)
  */
 function configuredLanguages(): string[] {
-  const file = join(webappRoot, "electron-builder.yml");
-  const config = yaml.load(readFileSync(file, "utf-8")) as { electronLanguages?: string[] } | undefined;
-  return config?.electronLanguages ?? [];
+  return readBuilderConfig().electronLanguages ?? [];
+}
+
+/**
+ * Read macOS CFBundleLocalizations entries from electron-builder.yml.
+ *
+ * Returns:
+ *     list[str]: Declared bundle localizations, empty when absent
+ */
+function configuredMacLocalizations(): string[] {
+  return readBuilderConfig().mac?.extendInfo?.CFBundleLocalizations ?? [];
 }
 
 const packRoot = findPackRoot(electronDist);
@@ -317,6 +345,30 @@ describe("TestPackagedLocalePacks", () => {
       const normalized = entry.trim().toLowerCase().replace(/_/g, "-");
       const belongs = supported.includes(normalized) || bases.has(normalized.split("-")[0]);
       expect(belongs, `electronLanguages entry ${entry} matches no supported language`).toBe(true);
+    }
+  });
+
+  it("declares macOS CFBundleLocalizations covering every supported GUI language", () => {
+    // electron-builder's copyDir() skips empty directories when copying a
+    // custom electronDist, dropping Contents/Resources/*.lproj on macOS.
+    // Declaring CFBundleLocalizations in Info.plist keeps CoreFoundation's
+    // preferredLocalizations intact so app.getLocale() does not fall back to en-US.
+    const localizations = configuredMacLocalizations();
+    for (const lang of SUPPORTED_LANGS) {
+      expect(
+        resolvesLanguage(localizations, lang),
+        `mac.extendInfo.CFBundleLocalizations does not cover ${lang}; declared: ${localizations.join(", ")}`,
+      ).toBe(true);
+    }
+  });
+
+  it("declares macOS CFBundleLocalizations that all belong to a supported GUI language", () => {
+    const supported = SUPPORTED_LANGS.map((lang) => lang.toLowerCase());
+    const bases = new Set(supported.map((lang) => lang.split("-")[0]));
+    for (const entry of configuredMacLocalizations()) {
+      const normalized = entry.trim().toLowerCase().replace(/_/g, "-");
+      const belongs = supported.includes(normalized) || bases.has(normalized.split("-")[0]);
+      expect(belongs, `CFBundleLocalizations entry ${entry} matches no supported language`).toBe(true);
     }
   });
 });
