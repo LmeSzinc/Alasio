@@ -6,23 +6,29 @@ and fetches repositories into its run directory, and keeps the packs, locks and
 logs there. The CI entry runs in a CI job that already checked out the source
 repository, so none of those folders may be used as the source:
 
-    --repo PATH         existing git checkout, read only, never cloned/fetched
-    --config-file PATH  config file read from the git tree at HEAD, never from
-                        the local working tree
-    --work-dir PATH     output root for pack/, publish/ and log/
+    --repo PATH             existing git checkout, read only, never cloned/fetched
+    --config-file PATH      config file read from the git tree at HEAD, never from
+                            the local working tree
+    --work-dir PATH         output root for pack/, publish/ and log/
+    --trigger-commit SHA    commit sha1 that triggered the CI run, required
 
-All three path arguments are required and have no default. The CI entry has its
-own argument parser and does not accept the arguments of `main.py`.
+All three path arguments and the trigger commit are required and have no
+default. The run is refused before any step, generate included, when the
+trigger commit is not the checkout HEAD or not the head of the branch the
+config names: the config, the generated version and the published channel
+always belong to the triggering commit. The CI entry has its own argument
+parser and does not accept the arguments of `main.py`.
 
 Usage:
     python -m alasio.deploy_dev.main_ci \\
         --repo . \\
         --config-file .github/pack.yaml \\
-        --work-dir D:/AlasPackCI
+        --work-dir D:/AlasPackCI \\
+        --trigger-commit "$GITHUB_SHA"
 
     python -m alasio.deploy_dev.main_ci \\
         --repo . --config-file .github/pack.yaml --work-dir D:/AlasPackCI \\
-        --action=generate
+        --trigger-commit "$GITHUB_SHA" --action=generate
 """
 
 import argparse
@@ -45,8 +51,22 @@ from alasio.ext import env
 from alasio.ext.path import PathStr
 from alasio.ext.path.calc import abspath
 from alasio.git.repo import GitRepo
+from alasio.git.stage.gitref import GitRef
 from alasio.logger import logger
 from alasio.logger.utils import stringify_event
+
+
+class CIError(Exception):
+    """
+    Raised when the CI checkout does not match the commit that triggered the run.
+
+    The CI entry generates the version and publishes the channel of the trigger
+    commit: the checkout HEAD, the commit the config is read from and the head
+    of the branch the config names must all be that commit. A mismatch means
+    the job checked out something else (a pull request merge commit, another
+    branch, a stale or partial checkout) and no step may run, generate
+    included, before the inputs are fixed.
+    """
 
 
 def _repo_relative_path(config_file, repo_path):
@@ -91,14 +111,16 @@ def _read_blob(repo, commit, path):
     return repo.cat(entry.sha1).decoded
 
 
-def _load_config_from_repo(repo, config_file, repo_path):
+def _load_config_from_repo(repo, config_file, repo_path, commit=None):
     """
-    Read and classify a config from the git tree at HEAD.
+    Read and classify a config from the git tree at a commit.
 
     Args:
         repo (GitRepo): Read-only repo
         config_file (str): Config path, repo-relative or absolute inside repo
         repo_path (str): Root of the repository
+        commit (str, optional): Commit sha1 to read the config from. Defaults
+            to None, the checkout HEAD
 
     Returns:
         PackRepoConfig | GitOverCdnConfig: Config read from the git blob
@@ -108,10 +130,11 @@ def _load_config_from_repo(repo, config_file, repo_path):
             usable
     """
     relative = _repo_relative_path(config_file, repo_path)
-    head = repo.head_get()
-    if not head:
+    if commit is None:
+        commit = repo.head_get()
+    if not commit:
         raise ConfigError(f'Checkout has no HEAD commit: "{repo_path}"')
-    source = _read_blob(repo, head, relative)
+    source = _read_blob(repo, commit, relative)
     type_value = read_config_type_source(source, relative)
     if type_value == GitOverCdnConfig.TYPE:
         return GitOverCdnConfig.from_source(source, relative)
@@ -146,13 +169,77 @@ class GitRepoCI(GitRepo):
                 return sha1
         return super().ref_get(ref)
 
-    def get_pack_config(self, config_file):
+    def head_get(self, head=None):
         """
-        Read the pack config from the git tree at HEAD.
+        Get current git HEAD or ORIG_HEAD.
+
+        HEAD is the commit this checkout is on, so it is resolved by a plain
+        GitRef: the origin fallback of ref_get applies to the branch lookups
+        of the config, not to the ref HEAD names.
+
+        Args:
+            head (str, optional): None to get head with fallback, or input
+                specific head. Defaults to None
+
+        Returns:
+            str: sha1, or empty string ""
+        """
+        return GitRef(self.path).head_get(head)
+
+    def checkout_head(self, trigger_commit):
+        """
+        Require the checkout HEAD to be the trigger commit.
+
+        Args:
+            trigger_commit (str): Commit sha1 that triggered the CI run
+
+        Returns:
+            str: The commit sha1 of HEAD, equal to trigger_commit
+
+        Raises:
+            CIError: If the checkout has no HEAD, or HEAD is another commit
+        """
+        head = self.head_get()
+        if not head:
+            raise CIError(f'Checkout has no HEAD commit: "{self.path}"')
+        if head != trigger_commit:
+            raise CIError(
+                f'Checkout HEAD {head} is not the trigger commit {trigger_commit}, '
+                f'repo="{self.path}"')
+        return head
+
+    def check_branch_head(self, branch, trigger_commit):
+        """
+        Require the trigger commit to be the head of the configured branch.
+
+        Args:
+            branch (str): Branch named by RepoConfig.Branch of the config
+            trigger_commit (str): Commit sha1 that triggered the CI run
+
+        Returns:
+            str: The commit sha1 of the branch head, equal to trigger_commit
+
+        Raises:
+            CIError: If the branch does not exist, or its head is another commit
+        """
+        branch_commit = self.ref_get(f'refs/heads/{branch}')
+        if not branch_commit:
+            raise CIError(f'No such branch "{branch}" at repo {self.path}')
+        if branch_commit != trigger_commit:
+            raise CIError(
+                f'Branch "{branch}" is at {branch_commit}, not the trigger commit '
+                f'{trigger_commit}, repo="{self.path}"')
+        return branch_commit
+
+    def get_pack_config(self, config_file, commit=None):
+        """
+        Read the pack config from the git tree at a commit.
 
         Args:
             config_file (str): Config path, repo-relative or absolute inside
                 the repository
+            commit (str, optional): Commit sha1 to read the config from.
+                Defaults to None, the checkout HEAD
 
         Returns:
             PackRepoConfig | GitOverCdnConfig: Config read from the git blob
@@ -161,7 +248,22 @@ class GitRepoCI(GitRepo):
             ConfigError: If HEAD, the path, the Type or a required field is not
                 usable
         """
-        return _load_config_from_repo(self, config_file, self.path)
+        return _load_config_from_repo(self, config_file, self.path, commit=commit)
+
+
+def _is_commit_sha(value):
+    """
+    Whether a value is a full 40 character commit sha1.
+
+    Args:
+        value (str): Value to check
+
+    Returns:
+        bool: True if the value is 40 hexadecimal characters
+    """
+    if len(value) != 40:
+        return False
+    return all(char in '0123456789abcdefABCDEF' for char in value)
 
 
 def _path_arg(value):
@@ -196,11 +298,17 @@ def build_parser():
     )
     parser.add_argument(
         '--config-file', required=True,
-        help='path of the config inside the repository, read from the git tree at HEAD',
+        help='path of the config inside the repository, read from the git tree at the '
+             'trigger commit',
     )
     parser.add_argument(
         '--work-dir', required=True,
         help='output root for pack/, publish/ and log/, required (no default)',
+    )
+    parser.add_argument(
+        '--trigger-commit', required=True,
+        help='commit sha1 that triggered the CI run, required (no default): '
+             'it must be the checkout HEAD and the head of the branch the config names',
     )
     parser.add_argument(
         '--action', choices=STEPS, default='',
@@ -223,7 +331,8 @@ def parse_args(argv=None):
         argv (list[str]): Arguments of the call, sys.argv[1:] by default
 
     Returns:
-        argparse.Namespace: repo, config_file, work_dir, action, dry_run and steps
+        argparse.Namespace: repo, config_file, work_dir, trigger_commit, action,
+            dry_run and steps
 
     Raises:
         SystemExit: If the arguments are invalid
@@ -234,9 +343,13 @@ def parse_args(argv=None):
         ('repo', '--repo'),
         ('config_file', '--config-file'),
         ('work_dir', '--work-dir'),
+        ('trigger_commit', '--trigger-commit'),
     ):
         if not getattr(args, name):
             parser.error(f'{flag} must not be empty')
+    if not _is_commit_sha(args.trigger_commit):
+        parser.error('--trigger-commit must be a 40 character commit sha1')
+    args.trigger_commit = args.trigger_commit.lower()
     if args.action and args.dry_run:
         parser.error(
             f'--action {args.action} runs a step and --dry-run {args.dry_run} plans '
@@ -296,8 +409,8 @@ def main(argv=None):
 
     Raises:
         SystemExit: 0 when the run succeeded, 1 when it failed at a retryable
-            step, 2 when the arguments, the work directory or the configuration
-            are not usable
+            step, 2 when the arguments, the work directory, the configuration or
+            the CI checkout are not usable
     """
     args = parse_args(argv)
     repo_path = _path_arg(args.repo)
@@ -315,14 +428,20 @@ def main(argv=None):
     logger.hr('Start', level=0)
     try:
         repo = GitRepoCI(repo_path).read_lazy()
-        config = repo.get_pack_config(args.config_file)
+        trigger = args.trigger_commit
+        head = repo.checkout_head(trigger)
+        config = repo.get_pack_config(args.config_file, commit=head)
         kind = config.TYPE
         require_valid(config)
+        repo.check_branch_head(config.data.Repo.Branch, trigger)
         # validate the workspace name before taking a lock or writing anything
         _ = config.data.workspace_name
         trio.run(functools.partial(
             run_config, kind, config, repo, args.steps))
     except ConfigError as e:
+        logger.error(stringify_event(e))
+        raise SystemExit(2) from None
+    except CIError as e:
         logger.error(stringify_event(e))
         raise SystemExit(2) from None
     except RunDirError as e:

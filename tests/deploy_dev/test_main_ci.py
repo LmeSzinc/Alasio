@@ -22,7 +22,15 @@ pytestmark = [
     pytest.mark.parallel,
 ]
 
-PATHS = ['--repo', '/repo', '--config-file', 'pack.yaml', '--work-dir', '/work']
+TRIGGER = 'a' * 40
+OTHER = 'b' * 40
+
+PATHS = [
+    '--repo', '/repo',
+    '--config-file', 'pack.yaml',
+    '--work-dir', '/work',
+    '--trigger-commit', TRIGGER,
+]
 
 PACK_CONFIG = b"""\
 Type: pack
@@ -89,12 +97,30 @@ class TestParseArgs:
             assert parse(argv) == 2, missing
 
     def test_all_paths(self):
-        """The three path arguments are parsed, with no step selected."""
+        """The three path arguments and the trigger commit are parsed, with no step selected."""
         args = ci_module.parse_args(PATHS)
         assert args.repo == '/repo'
         assert args.config_file == 'pack.yaml'
         assert args.work_dir == '/work'
+        assert args.trigger_commit == TRIGGER
         assert args.steps == RunSteps()
+
+    def test_trigger_commit_is_required(self):
+        """Omitting --trigger-commit is a usage error."""
+        assert parse(PATHS[:-2]) == 2
+
+    @pytest.mark.parametrize('value', [
+        '', 'abc', 'z' * 40, 'a' * 39, 'a' * 41, 'a' * 39 + 'g',
+    ])
+    def test_trigger_commit_must_be_a_full_sha1(self, value):
+        """The trigger commit must be a full 40 character hexadecimal sha1."""
+        argv = PATHS[:-1] + [value]
+        assert parse(argv) == 2
+
+    def test_trigger_commit_is_normalized_to_lowercase(self):
+        """An upper case sha1 names the same commit."""
+        args = ci_module.parse_args(PATHS[:-1] + [TRIGGER.upper()])
+        assert args.trigger_commit == TRIGGER
 
     @pytest.mark.parametrize('flag', [
         '--root', '--config', '--host', '--port', 'serve',
@@ -127,6 +153,7 @@ class TestParseArgs:
             ['--repo', '/repo'],
             ['--config-file', 'pack.yaml'],
             ['--work-dir', '/work'],
+            ['--trigger-commit', TRIGGER],
         ):
             with pytest.raises(SystemExit) as e:
                 main_module.parse_args(argv)
@@ -193,6 +220,17 @@ class TestLoadConfigFromRepo:
         repo = make_repo()
         with pytest.raises(ConfigError, match='does not exist at commit c1'):
             ci_module._load_config_from_repo(repo, '.github/none.yaml', '/repo')
+
+    def test_explicit_commit_overrides_head(self):
+        """The config is read from the commit given, not always from HEAD."""
+        repo = make_repo()
+        repo.register_commit('c2', parents=['c1'], tree='tree2', author_time=200)
+        repo.register_file(
+            'c2', '.github/pack.yaml',
+            PACK_CONFIG.replace(b'Branch: master', b'Branch: next'))
+        config = ci_module._load_config_from_repo(
+            repo, '.github/pack.yaml', '/repo', commit='c2')
+        assert config.data.Repo.Branch == 'next'
 
     def test_unknown_type(self):
         """An unknown Type is refused with its file name."""
@@ -263,6 +301,44 @@ class TestGitRepoCI:
         assert repo.ref_get('refs/tags/v1') == 'tag-sha'
         assert asked == ['refs/tags/v1']
 
+    def test_symbolic_head_ignores_origin_branch(self, fs, monkeypatch):
+        """HEAD resolves the local branch it names, not the origin branch ref_get prefers."""
+        local = 'a' * 40
+        origin = 'b' * 40
+        fs.create_file('/repo/.git/HEAD', contents='ref: refs/heads/master')
+        refs = {
+            'refs/heads/master': local,
+            'refs/remotes/origin/master': origin,
+        }
+        asked = []
+
+        def fake_ref_get(self, ref):
+            asked.append(ref)
+            return refs.get(ref, '')
+
+        monkeypatch.setattr(GitRef, 'ref_get', fake_ref_get)
+        repo = ci_module.GitRepoCI('/repo')
+        assert repo.head_get() == local
+        assert repo.ref_get('refs/heads/master') == origin
+        assert asked == ['refs/heads/master', 'refs/remotes/origin/master']
+
+    def test_symbolic_head_without_local_branch_is_empty(self, fs):
+        """HEAD does not fall back to refs/remotes/origin when its local ref is missing."""
+        fs.create_file('/repo/.git/HEAD', contents='ref: refs/heads/master')
+        fs.create_dir('/repo/.git/refs/remotes/origin')
+        fs.create_file(
+            '/repo/.git/refs/remotes/origin/master', contents='b' * 40)
+        repo = ci_module.GitRepoCI('/repo')
+        assert repo.head_get() == ''
+        assert repo.ref_get('refs/heads/master') == 'b' * 40
+
+    def test_detached_head(self, fs):
+        """A detached HEAD returns the sha1 stored in the HEAD file."""
+        sha = 'c' * 40
+        fs.create_file('/repo/.git/HEAD', contents=sha)
+        repo = ci_module.GitRepoCI('/repo')
+        assert repo.head_get() == sha
+
 
 class FakeConfig:
     """A minimal config object for the entry tests."""
@@ -274,19 +350,43 @@ class FakeConfig:
     class data:
         workspace_name = 'Author_Repo_master'
 
+        class Repo:
+            Branch = 'master'
+
 
 class FakeRepoCI:
-    """A fake checkout repo recording the config path it read."""
+    """A fake checkout repo recording the config path and commit it read."""
 
     def __init__(self, path):
         self.path = path
         self.read = []
+        self.head = TRIGGER
+        self.refs = {'refs/heads/master': TRIGGER}
 
     def read_lazy(self):
         return self
 
-    def get_pack_config(self, config_file):
-        self.read.append(config_file)
+    def checkout_head(self, trigger_commit):
+        if not self.head:
+            raise ci_module.CIError(f'Checkout has no HEAD commit: "{self.path}"')
+        if self.head != trigger_commit:
+            raise ci_module.CIError(
+                f'Checkout HEAD {self.head} is not the trigger commit {trigger_commit}, '
+                f'repo="{self.path}"')
+        return self.head
+
+    def check_branch_head(self, branch, trigger_commit):
+        branch_commit = self.refs.get(f'refs/heads/{branch}', '')
+        if not branch_commit:
+            raise ci_module.CIError(f'No such branch "{branch}" at repo {self.path}')
+        if branch_commit != trigger_commit:
+            raise ci_module.CIError(
+                f'Branch "{branch}" is at {branch_commit}, not the trigger commit '
+                f'{trigger_commit}, repo="{self.path}"')
+        return branch_commit
+
+    def get_pack_config(self, config_file, commit=None):
+        self.read.append((config_file, commit))
         return FakeConfig()
 
 
@@ -328,6 +428,57 @@ def ci_env(fs, monkeypatch):
     return repo
 
 
+class TestTriggerCommitCheck:
+    """The trigger commit checks raise CIError on any disagreement."""
+
+    @staticmethod
+    def make_repo(fs, head=TRIGGER, branch='master', branch_sha=TRIGGER):
+        """Build a GitRepoCI over a checkout with the given HEAD and local branch."""
+        if head is not None:
+            fs.create_file('/ci/.git/HEAD', contents=head)
+        if branch_sha is not None:
+            fs.create_file(f'/ci/.git/refs/heads/{branch}', contents=branch_sha)
+        return ci_module.GitRepoCI('/ci')
+
+    def test_ci_error_is_not_config_error(self):
+        """A checkout mismatch is its own error type, not a config error."""
+        assert not issubclass(ci_module.CIError, ConfigError)
+
+    def test_checkout_head_matches(self, fs):
+        """The checkout HEAD equal to the trigger commit passes."""
+        repo = self.make_repo(fs)
+        assert repo.checkout_head(TRIGGER) == TRIGGER
+
+    def test_checkout_head_mismatch(self, fs):
+        """HEAD at another commit raises CIError."""
+        repo = self.make_repo(fs, head=OTHER)
+        with pytest.raises(ci_module.CIError, match='is not the trigger commit'):
+            repo.checkout_head(TRIGGER)
+
+    def test_checkout_without_head(self, fs):
+        """A checkout without HEAD raises CIError."""
+        repo = self.make_repo(fs, head=None)
+        with pytest.raises(ci_module.CIError, match='no HEAD'):
+            repo.checkout_head(TRIGGER)
+
+    def test_branch_head_matches(self, fs):
+        """The configured branch head equal to the trigger commit passes."""
+        repo = self.make_repo(fs)
+        assert repo.check_branch_head('master', TRIGGER) == TRIGGER
+
+    def test_branch_head_mismatch(self, fs):
+        """A configured branch at another commit raises CIError."""
+        repo = self.make_repo(fs, branch_sha=OTHER)
+        with pytest.raises(ci_module.CIError, match='not the trigger commit'):
+            repo.check_branch_head('master', TRIGGER)
+
+    def test_missing_branch(self, fs):
+        """A configured branch absent from the checkout raises CIError."""
+        repo = self.make_repo(fs, branch_sha=None)
+        with pytest.raises(ci_module.CIError, match='No such branch "master"'):
+            repo.check_branch_head('master', TRIGGER)
+
+
 class TestMain:
     """The CI entry sets the work root and runs the config from the git tree."""
 
@@ -336,7 +487,7 @@ class TestMain:
         with logger.mock_capture_writer():
             ci_module.main(PATHS)
         assert ci_module.env.PROJECT_ROOT == PathStr.new('/work')
-        assert ci_env.read == ['pack.yaml']
+        assert ci_env.read == [('pack.yaml', TRIGGER)]
         assert FakeRunner.calls[0][0] == 'init'
         assert isinstance(FakeRunner.calls[0][1], FakeConfig)
         assert FakeRunner.calls[1] == ('repo', ci_env)
@@ -353,7 +504,7 @@ class TestMain:
     def test_work_dir_created(self, ci_env, fs):
         """A work directory that does not exist yet is created."""
         argv = list(PATHS)
-        argv[-1] = '/work/new'
+        argv[argv.index('--work-dir') + 1] = '/work/new'
         with logger.mock_capture_writer():
             ci_module.main(argv)
         assert fs.exists('/work/new')
@@ -362,7 +513,7 @@ class TestMain:
     def test_work_dir_overlaps_repo(self, ci_env, capsys):
         """A work directory inside the source repo is refused before logging."""
         argv = list(PATHS)
-        argv[-1] = '/repo/work'
+        argv[argv.index('--work-dir') + 1] = '/repo/work'
         with pytest.raises(SystemExit) as e:
             ci_module.main(argv)
         assert e.value.code == 2
@@ -372,7 +523,7 @@ class TestMain:
     def test_config_error_exits_two(self, ci_env, monkeypatch):
         """A config error stops the run with exit code 2."""
 
-        def fail(config_file):
+        def fail(config_file, commit=None):
             raise ConfigError('bad config')
 
         monkeypatch.setattr(ci_env, 'get_pack_config', fail)
@@ -395,3 +546,62 @@ class TestMain:
                 ci_module.main(PATHS)
         assert e.value.code == 1
         assert capture.fd.any_contains('network down')
+
+
+class TestTriggerCommitGuard:
+    """The trigger commit, the checkout HEAD and the config branch head must agree."""
+
+    def test_head_at_another_commit_is_refused(self, ci_env):
+        """The config is not read when the checkout HEAD is another commit."""
+        ci_env.head = OTHER
+        with logger.mock_capture_writer() as capture:
+            with pytest.raises(SystemExit) as e:
+                ci_module.main(PATHS)
+        assert e.value.code == 2
+        assert capture.fd.any_contains('is not the trigger commit')
+        assert ci_env.read == []
+        assert FakeRunner.calls == []
+
+    def test_branch_at_another_commit_is_refused(self, ci_env):
+        """The run does not start when the branch head is another commit."""
+        ci_env.refs['refs/heads/master'] = OTHER
+        with logger.mock_capture_writer() as capture:
+            with pytest.raises(SystemExit) as e:
+                ci_module.main(PATHS)
+        assert e.value.code == 2
+        assert capture.fd.any_contains('not the trigger commit')
+        assert ci_env.read == [('pack.yaml', TRIGGER)]
+        assert FakeRunner.calls == []
+
+    def test_missing_head_is_refused(self, ci_env):
+        """A checkout without HEAD is refused before reading the config."""
+        ci_env.head = ''
+        with logger.mock_capture_writer() as capture:
+            with pytest.raises(SystemExit) as e:
+                ci_module.main(PATHS)
+        assert e.value.code == 2
+        assert capture.fd.any_contains('no HEAD')
+        assert ci_env.read == []
+        assert FakeRunner.calls == []
+
+    def test_missing_branch_is_refused(self, ci_env):
+        """A branch the config names that is not in the checkout is refused."""
+        ci_env.refs = {}
+        with logger.mock_capture_writer() as capture:
+            with pytest.raises(SystemExit) as e:
+                ci_module.main(PATHS)
+        assert e.value.code == 2
+        assert capture.fd.any_contains('No such branch "master"')
+        assert FakeRunner.calls == []
+
+    @pytest.mark.parametrize('extra', [
+        [], ['--action=generate'], ['--dry-run=generate'], ['--action=upload'],
+    ])
+    def test_generate_and_upload_are_both_refused(self, ci_env, extra):
+        """The gate runs before every step, generate included."""
+        ci_env.refs['refs/heads/master'] = OTHER
+        with logger.mock_capture_writer():
+            with pytest.raises(SystemExit) as e:
+                ci_module.main(PATHS + extra)
+        assert e.value.code == 2
+        assert FakeRunner.calls == []
