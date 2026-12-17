@@ -362,9 +362,17 @@ class FakeRepoCI:
         self.read = []
         self.head = TRIGGER
         self.refs = {'refs/heads/master': TRIGGER}
+        self.shallow = []
 
     def read_lazy(self):
         return self
+
+    def check_complete(self):
+        if self.shallow:
+            raise ci_module.CIError(
+                f'Checkout "{self.path}" is a shallow clone ({len(self.shallow)} boundary commits), '
+                f'its git history is incomplete: configure the checkout with fetch-depth: 0 '
+                f'(e.g. actions/checkout fetch-depth: 0 and fetch-tags: true)')
 
     def checkout_head(self, trigger_commit):
         if not self.head:
@@ -426,6 +434,30 @@ def ci_env(fs, monkeypatch):
     monkeypatch.setattr(ci_module, 'GitRepoCI', lambda path: repo)
     monkeypatch.setattr(ci_module, 'SERVERS', {'pack': (object, FakeRunner)})
     return repo
+
+
+class TestCheckComplete:
+    """A shallow checkout is refused before any step runs."""
+
+    def test_full_history_passes(self, fs):
+        """A checkout without .git/shallow holds the full history."""
+        fs.create_dir('/ci/.git')
+        repo = ci_module.GitRepoCI('/ci')
+        assert repo.get_shallow() == []
+        repo.check_complete()
+
+    def test_empty_shallow_file_passes(self, fs):
+        """An empty .git/shallow is not a shallow boundary."""
+        fs.create_file('/ci/.git/shallow', contents='')
+        repo = ci_module.GitRepoCI('/ci')
+        repo.check_complete()
+
+    def test_shallow_checkout_is_refused(self, fs):
+        """A shallow checkout raises CIError naming the fetch-depth fix."""
+        fs.create_file('/ci/.git/shallow', contents=f'{TRIGGER}\n')
+        repo = ci_module.GitRepoCI('/ci')
+        with pytest.raises(ci_module.CIError, match='fetch-depth: 0'):
+            repo.check_complete()
 
 
 class TestTriggerCommitCheck:
@@ -592,6 +624,20 @@ class TestTriggerCommitGuard:
                 ci_module.main(PATHS)
         assert e.value.code == 2
         assert capture.fd.any_contains('No such branch "master"')
+        assert FakeRunner.calls == []
+
+    @pytest.mark.parametrize('extra', [
+        [], ['--action=generate'], ['--dry-run=generate'], ['--action=upload'],
+    ])
+    def test_shallow_checkout_is_refused(self, ci_env, extra):
+        """The shallow check runs before every step, generate included."""
+        ci_env.shallow = [TRIGGER]
+        with logger.mock_capture_writer() as capture:
+            with pytest.raises(SystemExit) as e:
+                ci_module.main(PATHS + extra)
+        assert e.value.code == 2
+        assert capture.fd.any_contains('fetch-depth: 0')
+        assert ci_env.read == []
         assert FakeRunner.calls == []
 
     @pytest.mark.parametrize('extra', [

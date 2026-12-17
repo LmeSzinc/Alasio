@@ -58,14 +58,15 @@ from alasio.logger.utils import stringify_event
 
 class CIError(Exception):
     """
-    Raised when the CI checkout does not match the commit that triggered the run.
+    Raised when the CI checkout is not usable for the commit that triggered the run.
 
     The CI entry generates the version and publishes the channel of the trigger
-    commit: the checkout HEAD, the commit the config is read from and the head
-    of the branch the config names must all be that commit. A mismatch means
-    the job checked out something else (a pull request merge commit, another
-    branch, a stale or partial checkout) and no step may run, generate
-    included, before the inputs are fixed.
+    commit: the checkout must hold the full git history, its HEAD, the commit
+    the config is read from and the head of the branch the config names must
+    all be that commit. A mismatch means the job checked out something else (a
+    pull request merge commit, another branch, a stale or partial checkout) or
+    a shallow clone without the history the packs are built from; no step may
+    run, generate included, before the inputs are fixed.
     """
 
 
@@ -185,6 +186,25 @@ class GitRepoCI(GitRepo):
             str: sha1, or empty string ""
         """
         return GitRef(self.path).head_get(head)
+
+    def check_complete(self):
+        """
+        Require the checkout to hold the full git history.
+
+        A shallow checkout (e.g. actions/checkout with the default
+        fetch-depth: 1) misses the parents the lookback window walks, so the
+        run would silently generate no update packs. It is refused before any
+        step runs.
+
+        Raises:
+            CIError: If .git/shallow lists boundary commits
+        """
+        shallow = self.get_shallow()
+        if shallow:
+            raise CIError(
+                f'Checkout "{self.path}" is a shallow clone ({len(shallow)} boundary commits), '
+                f'its git history is incomplete: configure the checkout with fetch-depth: 0 '
+                f'(e.g. actions/checkout fetch-depth: 0 and fetch-tags: true)')
 
     def checkout_head(self, trigger_commit):
         """
@@ -428,6 +448,7 @@ def main(argv=None):
     logger.hr('Start', level=0)
     try:
         repo = GitRepoCI(repo_path).read_lazy()
+        repo.check_complete()
         trigger = args.trigger_commit
         head = repo.checkout_head(trigger)
         config = repo.get_pack_config(args.config_file, commit=head)

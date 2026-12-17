@@ -83,6 +83,31 @@ def parse_packed_refs(content):
     return out
 
 
+def parse_shallow(content):
+    """
+    Parse the commit sha1s of a .git/shallow file.
+
+    Args:
+        content (bytes): Content of the shallow file, one commit sha1 per line
+
+    Returns:
+        list[str]: Commit sha1s, malformed lines are skipped
+    """
+    out = []
+    for line in content.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            sha = line.decode('ascii')
+        except UnicodeDecodeError:
+            continue
+        if len(sha) != 40:
+            continue
+        out.append(sha)
+    return out
+
+
 class GitRef(GitRepoBase):
     @cached_property
     def _packed_refs(self):
@@ -230,6 +255,25 @@ class GitRef(GitRepoBase):
                 return self.ref_get(loose.ref)
 
         return ''
+
+    def get_shallow(self):
+        """
+        Get the shallow boundary commits of the repository.
+
+        A shallow clone (git clone --depth, fetch --depth, or a checkout with
+        fetch-depth: 1) records the commits whose parents were not fetched in
+        .git/shallow. A complete repository has no such file or an empty one.
+
+        Returns:
+            list[str]: Commit sha1s of the shallow boundary, empty when the
+                repository holds its full history
+        """
+        file = joinnormpath(self.path, '.git/shallow')
+        try:
+            content = atomic_read_bytes(file)
+        except FileNotFoundError:
+            return []
+        return parse_shallow(content)
 
     def ref_set(self, ref, target_sha1='', target_ref=''):
         """

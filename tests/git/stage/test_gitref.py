@@ -504,6 +504,39 @@ class TestRefAll:
             capture.clear()
 
 
+class TestGetShallow:
+    def test_missing_file(self, git_repo):
+        """A complete repository has no shallow file."""
+        gitref = GitRef(git_repo)
+        assert gitref.get_shallow() == []
+
+    def test_empty_file(self, git_repo, fs):
+        """An empty shallow file means no boundary commit."""
+        fs.create_file(f'{git_repo}/.git/shallow', contents='')
+        gitref = GitRef(git_repo)
+        assert gitref.get_shallow() == []
+
+    def test_single_boundary(self, git_repo, fs):
+        """A shallow clone records its boundary commit."""
+        fs.create_file(f'{git_repo}/.git/shallow', contents=f'{SHA_MASTER}\n')
+        gitref = GitRef(git_repo)
+        assert gitref.get_shallow() == [SHA_MASTER]
+
+    def test_multiple_boundaries(self, git_repo, fs):
+        """Several shallow boundary commits are read in file order."""
+        fs.create_file(f'{git_repo}/.git/shallow', contents=f'{SHA_MASTER}\n{SHA_DEV}\n')
+        gitref = GitRef(git_repo)
+        assert gitref.get_shallow() == [SHA_MASTER, SHA_DEV]
+
+    def test_invalid_lines_are_skipped(self, git_repo, fs):
+        """Blank and malformed lines are skipped, valid sha1 lines are kept."""
+        fs.create_file(
+            f'{git_repo}/.git/shallow',
+            contents=f'\n  {SHA_MASTER}  \r\nnot-a-sha\n{SHA_DEV}\n')
+        gitref = GitRef(git_repo)
+        assert gitref.get_shallow() == [SHA_MASTER, SHA_DEV]
+
+
 class TestPackedRefs:
     def test_missing_file(self, git_repo):
         """No packed-refs file, return empty dict."""
