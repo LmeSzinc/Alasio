@@ -1,0 +1,70 @@
+# Example CI workflow of the pack generation.
+#
+# Copy this file to .github/workflows/packgen.yml of the mod repository, copy
+# packconfig.yml to .github/packconfig.yml, fill its Repo and Publish groups,
+# and add the remote credentials as repository secrets.
+#
+# The entry generates the versions from the git objects of the checkout and
+# publishes the pack channel of the config. It refuses a shallow clone, a
+# partial clone, a checkout without tags and a checkout that misses a lookback
+# branch: the checkout settings below are the contract of the run. Keep the
+# push branch and the concurrency group aligned with Repo.Branch and the
+# workspace of packconfig.yml.
+
+name: pack
+
+on:
+  push:
+    branches: [master]
+  # Manual run of the packed branch. GITHUB_SHA is the commit the selected ref
+  # points to when the run starts; if the branch is pushed again after the
+  # dispatch, the run is refused by its checkout checks instead of publishing
+  # the newer commit.
+  workflow_dispatch:
+
+# One run per workspace at a time. The CI entry locks the channel with a local
+# file of the runner only, so two runners of the same workspace are serialized
+# here; cancel-in-progress stays false so a run is never cancelled halfway
+# through the channel switch.
+concurrency:
+  group: pack-LmeSzinc_AzurLaneAutoScript_master
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  pack:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          # Incremental packs walk the full history, the lookback branches and
+          # the tags
+          fetch-depth: 0
+          fetch-tags: true
+
+      - uses: astral-sh/setup-uv@v10.3.0
+        with:
+          version: "0.13.2"
+          python-version: "3.14"
+
+      # backend provides trio, pack provides packaging and the pack metadata
+      # readers; a mod repository that already installs alasio in its own
+      # environment replaces the command with its own and runs
+      # `python -m alasio.deploy_dev.main_ci` there. --no-project keeps the
+      # tool environment out of the dependencies of the mod repository.
+      - name: Generate and publish packs
+        run: |
+          uv run --no-project --python 3.14 --with "alasio[backend,pack]" \
+            python -m alasio.deploy_dev.main_ci \
+              --repo . \
+              --config-file .github/packconfig.yml \
+              --work-dir "$RUNNER_TEMP/alasio-pack" \
+              --trigger-commit "$GITHUB_SHA"
+        env:
+          ALASIO_COS_SECRET_ID: ${{ secrets.ALASIO_COS_SECRET_ID }}
+          ALASIO_COS_SECRET_KEY: ${{ secrets.ALASIO_COS_SECRET_KEY }}
+          ALASIO_WEBDAV_USERNAME: ${{ secrets.ALASIO_WEBDAV_USERNAME }}
+          ALASIO_WEBDAV_PASSWORD: ${{ secrets.ALASIO_WEBDAV_PASSWORD }}

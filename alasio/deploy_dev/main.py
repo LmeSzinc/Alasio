@@ -44,6 +44,10 @@ Usage:
 
     from alasio.deploy_dev.main import DeployServer
     await DeployServer().run()
+
+Example config files and a CI workflow are in `alasio/deploy_dev/example`:
+`packconfig.yml` is a pack config with every field, `packgen.yml` is a
+GitHub Actions workflow that runs `alasio.deploy_dev.main_ci`.
 """
 
 import argparse

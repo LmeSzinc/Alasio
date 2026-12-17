@@ -621,6 +621,66 @@ class YamlConfig(Generic[T_model]):
         self.errors = []
         return True
 
+    def _format_data(self, data):
+        """
+        Format data into the yaml text written by the config file, comments
+        are inserted above the line of each key from the help annotations of
+        the model
+
+        Args:
+            data (T_model): Data to format
+
+        Returns:
+            str: Yaml text of the file
+        """
+        # yaml_dumps from yamlfile returns utf-8 bytes, decode into str
+        text = yaml_dumps(msgspec.to_builtins(data)).decode('utf-8')
+        # the help map describes the model, so the cost of it follows the model
+        # and not the size of the file, a list documents its element type once
+        return insert_comments(text, build_help_map(self.model))
+
+    def need_write(self, template=False):
+        """
+        Check whether write() would change the file
+
+        The data is formatted the same way write() does and compared with the
+        current content of the file. Unlike write() this never writes the file:
+        a missing or unreadable file only reports that it needs a write. The
+        config is read without the auto-fix write of the data property, so a
+        file that does not match its data stays untouched for the caller to
+        fix.
+
+        Args:
+            template (bool): True to check the default model without reading
+                the file, the same as write(template=True). Defaults to False
+
+        Returns:
+            bool: True if write() would write the file, False if the file
+                already holds the formatted text
+
+        Raises:
+            RuntimeError: If the config is read-only, built from raw bytes
+        """
+        if self.read_only:
+            raise RuntimeError(f'Cannot write read-only config "{self.file}"')
+        if template:
+            data = self.model()
+        elif cached_property.has(self, 'data'):
+            data = cached_property.get(self, 'data')
+        else:
+            # read the file without the auto-fix write of the data property
+            try:
+                source = atomic_read_bytes(self.file)
+            except (FileNotFoundError, UnicodeDecodeError):
+                data = self.model()
+            else:
+                data, _ = parse_yaml_config(source, self.model)
+        try:
+            old = atomic_read_text(self.file)
+        except (FileNotFoundError, UnicodeDecodeError):
+            old = None
+        return self._format_data(data) != old
+
     def write(self, template=False, skip_same=True):
         """
         Write the yaml file, comments are inserted above the line of each key
@@ -677,11 +737,7 @@ class YamlConfig(Generic[T_model]):
         """
         if self.read_only:
             raise RuntimeError(f'Cannot write read-only config "{self.file}"')
-        # yaml_dumps from yamlfile returns utf-8 bytes, decode into str
-        text = yaml_dumps(msgspec.to_builtins(data)).decode('utf-8')
-        # the help map describes the model, so the cost of it follows the model
-        # and not the size of the file, a list documents its element type once
-        text = insert_comments(text, build_help_map(self.model))
+        text = self._format_data(data)
         if skip_same:
             try:
                 old = atomic_read_text(self.file)

@@ -702,6 +702,88 @@ name: server
 """
 
 
+class TestYamlConfigNeedWrite:
+    """need_write() predicts whether write() would change the file."""
+
+    def test_missing_file_needs_write(self, fs):
+        """A file that does not exist needs a write."""
+        config = YamlConfig('/config.yaml', Config)
+        assert config.need_write() is True
+        assert not fs.exists('/config.yaml')
+
+    def test_formatted_file_needs_no_write(self, fs):
+        """A file already holding the formatted text needs no write."""
+        config = YamlConfig('/config.yaml', Config)
+        config.write()
+        assert config.need_write() is False
+        assert config.write() is False
+
+    def test_changed_data_needs_write(self, fs):
+        """A value changed after the write needs a write."""
+        config = YamlConfig('/config.yaml', Config)
+        config.write()
+        config.data.port = 9090
+        assert config.need_write() is True
+        assert config.write() is True
+        assert config.need_write() is False
+
+    def test_unformatted_file_needs_write(self, fs):
+        """A file holding the data without the formatted comments needs a write."""
+        contents = 'port: 8080\nname: server\ndebug: false'
+        fs.create_file('/config.yaml', contents=contents)
+        config = YamlConfig('/config.yaml', Config)
+        assert config.need_write() is True
+        assert open('/config.yaml', encoding='utf-8').read() == contents
+
+    def test_comments_file_needs_no_write(self, fs):
+        """The help comments of the model match and need no write."""
+        config = YamlConfig('/config.yaml', CommentedConfig)
+        config.write()
+        assert config.need_write() is False
+
+    def test_non_utf8_file_needs_write(self, fs):
+        """A file that cannot be read as utf-8 needs a write."""
+        fs.create_file('/config.yaml', contents=b'port: \xff\xfe\n')
+        config = YamlConfig('/config.yaml', Config)
+        assert config.need_write() is True
+
+    def test_template(self, fs):
+        """template=True checks the model defaults, not the current data."""
+        fs.create_file('/config.yaml', contents='port: 9090\nname: custom\n')
+        config = YamlConfig('/config.yaml', Config)
+        # load the data so the current data stays in memory after the template write
+        assert config.data == Config(port=9090, name='custom')
+        assert config.need_write(template=True) is True
+        config.write(template=True)
+        assert config.need_write(template=True) is False
+        assert config.need_write() is True
+
+    def test_invalid_file_is_not_fixed(self, fs):
+        """need_write reports an invalid file without writing it back."""
+        contents = 'port: not-a-number\n'
+        fs.create_file('/config.yaml', contents=contents)
+        config = YamlConfig('/config.yaml', Config)
+        with logger.mock_capture_writer() as capture:
+            assert config.need_write() is True
+        assert capture.concat() == ''
+        assert open('/config.yaml', encoding='utf-8').read() == contents
+        assert config.errors == []
+
+    def test_template_does_not_read(self, fs):
+        """template=True does not parse the file, an invalid file is no read warning."""
+        fs.create_file('/config.yaml', contents='port: [unclosed\n')
+        config = YamlConfig('/config.yaml', Config)
+        with logger.mock_capture_writer() as capture:
+            assert config.need_write(template=True) is True
+        assert capture.concat() == ''
+
+    def test_read_only_is_refused(self, fs):
+        """A config built from raw bytes has no file to check."""
+        config = YamlConfig.from_source(b'port: 9090\n', Config, '/config.yaml')
+        with pytest.raises(RuntimeError, match='read-only'):
+            config.need_write()
+
+
 class TestYamlConfigValidate:
     def test_validate_valid(self, fs):
         fs.create_file('/config.yaml', contents="""\
