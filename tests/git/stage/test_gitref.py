@@ -537,6 +537,143 @@ class TestGetShallow:
         assert gitref.get_shallow() == [SHA_MASTER, SHA_DEV]
 
 
+class TestHasPromisorPack:
+    def test_missing_pack_folder(self, git_repo):
+        """A repository without objects/pack has no promisor pack."""
+        gitref = GitRef(git_repo)
+        assert gitref.has_promisor_pack() is False
+
+    def test_regular_pack_files(self, git_repo, fs):
+        """Ordinary pack and index files are not promisor packs."""
+        fs.create_file(f'{git_repo}/.git/objects/pack/pack-1234.pack')
+        fs.create_file(f'{git_repo}/.git/objects/pack/pack-1234.idx')
+        gitref = GitRef(git_repo)
+        assert gitref.has_promisor_pack() is False
+
+    def test_promisor_pack(self, git_repo, fs):
+        """A .promisor sidecar marks a promisor pack."""
+        fs.create_file(f'{git_repo}/.git/objects/pack/pack-1234.promisor')
+        gitref = GitRef(git_repo)
+        assert gitref.has_promisor_pack() is True
+
+    def test_promisor_directory_is_ignored(self, git_repo, fs):
+        """Only files count, a folder named .promisor is not a sidecar."""
+        fs.create_dir(f'{git_repo}/.git/objects/pack/fake.promisor')
+        gitref = GitRef(git_repo)
+        assert gitref.has_promisor_pack() is False
+
+
+class TestHasPromisorConfig:
+    def test_missing_config(self, git_repo):
+        """A repository without .git/config is not a partial clone."""
+        gitref = GitRef(git_repo)
+        assert gitref.has_promisor_config() is False
+
+    @pytest.mark.parametrize("content, expected", [
+        # Plain repository, no partial clone settings
+        ("""\
+[core]
+	repositoryformatversion = 0
+[remote "origin"]
+	url = https://example.com/repo.git
+	fetch = +refs/heads/*:refs/remotes/origin/*
+""", False),
+        # extensions.partialClone names the promisor remote
+        ("""\
+[extensions]
+	partialclone = origin
+""", True),
+        # Key and section names are case insensitive
+        ("""\
+[Extensions]
+	PartialClone = origin
+""", True),
+        # remote.<name>.promisor = true
+        ("""\
+[remote "origin"]
+	promisor = true
+""", True),
+        ("""\
+[remote "origin"]
+	Promisor = TRUE
+""", True),
+        ("""\
+[remote "origin"]
+	promisor = yes
+""", True),
+        # A bare key without a value is true in git config
+        ("""\
+[remote "origin"]
+	promisor
+""", True),
+        # Explicit false values do not mark a promisor remote
+        ("""\
+[remote "origin"]
+	promisor = false
+""", False),
+        ("""\
+[remote "origin"]
+	promisor = no
+""", False),
+        ("""\
+[remote "origin"]
+	promisor = 0
+""", False),
+        # remote.<name>.partialCloneFilter marks a filtered fetch
+        ("""\
+[remote "origin"]
+	partialclonefilter = blob:none
+""", True),
+        # Only the matching remote matters
+        ("""\
+[remote "origin"]
+	url = https://example.com/repo.git
+[remote "mirror"]
+	url = https://example.com/mirror.git
+	promisor = true
+""", True),
+        # Empty extension values do not declare a partial clone
+        ("""\
+[extensions]
+	partialclone =
+""", False),
+        # Deprecated [remote.subsection] syntax
+        ("""\
+[remote.origin]
+	promisor = true
+""", True),
+        # A section without a subsection does not name a remote
+        ("""\
+[remote]
+	promisor = true
+""", False),
+    ])
+    def test_config(self, git_repo, fs, content, expected):
+        """Promisor settings in .git/config are detected case insensitively."""
+        fs.create_file(f'{git_repo}/.git/config', contents=content)
+        gitref = GitRef(git_repo)
+        assert gitref.has_promisor_config() is expected
+
+    def test_invalid_config(self, git_repo, fs):
+        """A config that cannot be parsed is not reported as a partial clone."""
+        fs.create_file(f'{git_repo}/.git/config', contents='not a git config')
+        gitref = GitRef(git_repo)
+        assert gitref.has_promisor_config() is False
+
+    def test_duplicate_sections(self, git_repo, fs):
+        """Duplicate sections are merged instead of failing the parse."""
+        fs.create_file(
+            f'{git_repo}/.git/config',
+            contents="""\
+[remote "origin"]
+	url = https://example.com/repo.git
+[remote "origin"]
+	promisor = true
+""")
+        gitref = GitRef(git_repo)
+        assert gitref.has_promisor_config() is True
+
+
 class TestPackedRefs:
     def test_missing_file(self, git_repo):
         """No packed-refs file, return empty dict."""

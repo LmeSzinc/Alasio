@@ -8,6 +8,7 @@ from alasio.ext.path.atomic import atomic_read_bytes, atomic_remove, atomic_writ
 from alasio.ext.path.calc import joinnormpath, subpath, to_posix
 from alasio.ext.path.iter import iter_files
 from alasio.git.stage.base import GitRepoBase
+from alasio.git.stage.gitconfig import GitConfig
 from alasio.logger import logger
 
 
@@ -274,6 +275,56 @@ class GitRef(GitRepoBase):
         except FileNotFoundError:
             return []
         return parse_shallow(content)
+
+    def has_promisor_pack(self):
+        """
+        Check if the repository holds a promisor pack.
+
+        A partial clone marks every pack fetched from its promisor remote with
+        a `.promisor` sidecar file in `.git/objects/pack`.
+
+        Returns:
+            bool: True when at least one `.promisor` file exists
+        """
+        folder = joinnormpath(self.path, '.git/objects/pack')
+        return next(iter_files(folder, ext='.promisor'), None) is not None
+
+    def has_promisor_config(self):
+        """
+        Check if the repository config declares a partial clone or promisor remote.
+
+        Recognizes `extensions.partialClone`, `remote.<name>.promisor = true`
+        and `remote.<name>.partialCloneFilter` in `.git/config`.
+
+        Returns:
+            bool: True when a partial clone or promisor remote is configured
+        """
+        file = joinnormpath(self.path, '.git/config')
+        config = GitConfig(file)
+        config.read()
+        for section, items in config.config.items():
+            section = section.strip()
+            parts = section.split(maxsplit=1)
+            name = parts[0].lower()
+            keys = {key.strip().lower(): value for key, value in items.items()}
+            if name == 'extensions':
+                if (keys.get('partialclone') or '').strip():
+                    return True
+                continue
+            if name == 'remote':
+                # [remote "name"], a remote without a subsection is not one
+                if len(parts) < 2 or not parts[1].startswith('"'):
+                    continue
+            elif not (name.startswith('remote.') and len(name) > len('remote.')):
+                # neither [remote "name"] nor the deprecated [remote.name]
+                continue
+            if 'promisor' in keys:
+                value = keys['promisor']
+                if value is None or value.strip().lower() not in ('', 'false', 'no', 'off', '0'):
+                    return True
+            if (keys.get('partialclonefilter') or '').strip():
+                return True
+        return False
 
     def ref_set(self, ref, target_sha1='', target_ref=''):
         """

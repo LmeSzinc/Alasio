@@ -371,6 +371,8 @@ class FakeRepoCI:
         self.head = TRIGGER
         self.refs = {'refs/heads/master': TRIGGER}
         self.shallow = []
+        self.promisor_pack = False
+        self.promisor_config = False
         self.tags = ['v1.0']
 
     def read_lazy(self):
@@ -382,6 +384,21 @@ class FakeRepoCI:
                 f'Checkout "{self.path}" is a shallow clone ({len(self.shallow)} boundary commits), '
                 f'its git history is incomplete: configure the checkout with fetch-depth: 0 '
                 f'(e.g. actions/checkout fetch-depth: 0 and fetch-tags: true)')
+        self.check_partial()
+
+    def check_partial(self):
+        reasons = []
+        if self.promisor_pack:
+            reasons.append('promisor pack files')
+        if self.promisor_config:
+            reasons.append('promisor config')
+        if not reasons:
+            return
+        raise ci_module.CIError(
+            f'Checkout "{self.path}" is a partial clone ({", ".join(reasons)}), '
+            f'its objects are fetched on demand and unsupported: configure the '
+            f'checkout without a filter and without sparse-checkout '
+            f'(actions/checkout: do not set filter or sparse-checkout)')
 
     def check_tags(self, expect_tags=True):
         if expect_tags and not self.tags:
@@ -516,6 +533,46 @@ class TestCheckComplete:
         fs.create_file('/ci/.git/shallow', contents=f'{TRIGGER}\n')
         repo = ci_module.GitRepoCI('/ci')
         with pytest.raises(ci_module.CIError, match='fetch-depth: 0'):
+            repo.check_complete()
+
+
+class TestCheckPartial:
+    """A partial clone is refused before any step runs."""
+
+    def test_full_checkout_passes(self, fs):
+        """A checkout without promisor packs or config passes."""
+        fs.create_dir('/ci/.git')
+        repo = ci_module.GitRepoCI('/ci')
+        assert repo.has_promisor_pack() is False
+        assert repo.has_promisor_config() is False
+        repo.check_partial()
+        repo.check_complete()
+
+    def test_promisor_pack_is_refused(self, fs):
+        """A promisor pack raises CIError naming the filter and sparse-checkout fixes."""
+        fs.create_file('/ci/.git/objects/pack/pack-1234.promisor')
+        repo = ci_module.GitRepoCI('/ci')
+        with pytest.raises(ci_module.CIError, match='partial clone') as e:
+            repo.check_partial()
+        assert 'promisor pack files' in str(e.value)
+        assert 'filter' in str(e.value)
+        assert 'sparse-checkout' in str(e.value)
+
+    def test_promisor_config_is_refused(self, fs):
+        """A promisor remote in .git/config raises CIError."""
+        fs.create_file(
+            '/ci/.git/config',
+            contents='[remote "origin"]\n\tpromisor = true\n')
+        repo = ci_module.GitRepoCI('/ci')
+        with pytest.raises(ci_module.CIError, match='partial clone') as e:
+            repo.check_partial()
+        assert 'promisor config' in str(e.value)
+
+    def test_complete_check_includes_partial(self, fs):
+        """check_complete refuses a partial clone too."""
+        fs.create_file('/ci/.git/objects/pack/pack-1234.promisor')
+        repo = ci_module.GitRepoCI('/ci')
+        with pytest.raises(ci_module.CIError, match='partial clone'):
             repo.check_complete()
 
 
@@ -719,6 +776,22 @@ class TestTriggerCommitGuard:
                 ci_module.main(PATHS + extra)
         assert e.value.code == 2
         assert capture.fd.any_contains('fetch-depth: 0')
+        assert ci_env.read == []
+        assert FakeRunner.calls == []
+
+    @pytest.mark.parametrize('extra', [
+        [], ['--action=generate'], ['--dry-run=generate'], ['--action=upload'],
+    ])
+    @pytest.mark.parametrize('kind', ['promisor_pack', 'promisor_config'])
+    def test_partial_clone_is_refused(self, ci_env, extra, kind):
+        """The partial clone check runs before every step, generate included."""
+        setattr(ci_env, kind, True)
+        with logger.mock_capture_writer() as capture:
+            with pytest.raises(SystemExit) as e:
+                ci_module.main(PATHS + extra)
+        assert e.value.code == 2
+        assert capture.fd.any_contains('partial clone')
+        assert capture.fd.any_contains('sparse-checkout')
         assert ci_env.read == []
         assert FakeRunner.calls == []
 

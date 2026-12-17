@@ -192,15 +192,17 @@ class GitRepoCI(GitRepo):
 
     def check_complete(self):
         """
-        Require the checkout to hold the full git history.
+        Require the checkout to hold the full git history and objects.
 
         A shallow checkout (e.g. actions/checkout with the default
-        fetch-depth: 1) misses the parents the lookback window walks, so the
-        run would silently generate no update packs. It is refused before any
-        step runs.
+        fetch-depth: 1) misses the parents the lookback window walks, and a
+        partial clone keeps its objects on a promisor remote and fetches them
+        on demand, so the run would silently generate incomplete packs or fail
+        midway. Both are refused before any step runs.
 
         Raises:
-            CIError: If .git/shallow lists boundary commits
+            CIError: If .git/shallow lists boundary commits or the checkout is
+                a partial clone
         """
         shallow = self.get_shallow()
         if shallow:
@@ -208,6 +210,33 @@ class GitRepoCI(GitRepo):
                 f'Checkout "{self.path}" is a shallow clone ({len(shallow)} boundary commits), '
                 f'its git history is incomplete: configure the checkout with fetch-depth: 0 '
                 f'(e.g. actions/checkout fetch-depth: 0 and fetch-tags: true)')
+        self.check_partial()
+
+    def check_partial(self):
+        """
+        Require the checkout to hold its objects locally.
+
+        A partial clone (git clone --filter=..., or actions/checkout with
+        sparse-checkout, which sets filter: blob:none) keeps its objects on a
+        promisor remote and fetches them on demand. This entry reads .git
+        objects directly and cannot trigger the lazy fetch, so reading a missing
+        object fails midway. The checkout is refused before any step runs.
+
+        Raises:
+            CIError: If the checkout holds a promisor pack or promisor config
+        """
+        reasons = []
+        if self.has_promisor_pack():
+            reasons.append('promisor pack files')
+        if self.has_promisor_config():
+            reasons.append('promisor config')
+        if not reasons:
+            return
+        raise CIError(
+            f'Checkout "{self.path}" is a partial clone ({", ".join(reasons)}), '
+            f'its objects are fetched on demand and unsupported: configure the '
+            f'checkout without a filter and without sparse-checkout '
+            f'(actions/checkout: do not set filter or sparse-checkout)')
 
     def check_tags(self, expect_tags=True):
         """
