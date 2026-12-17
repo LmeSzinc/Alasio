@@ -56,6 +56,21 @@ mac:
   # are loaded at runtime by file name, so a same-named entry next to them
   # would be picked up instead of the 18px menu bar image.
   icon: resources/app-icon-mac.png
+  # CoreFoundation resolves the app's preferredLocalizations from either
+  # Contents/Resources/*.lproj or Info.plist CFBundleLocalizations (never
+  # from Electron Framework.framework/.../Resources). The Electron dist's
+  # Contents/Resources/*.lproj folders are empty marker directories, and
+  # electron-builder's copyDir() skips empty directories when copying a
+  # custom electronDist, leaving Contents/Resources without any *.lproj
+  # and causing app.getLocale() to fall back to en-US on macOS. Declaring
+  # CFBundleLocalizations keeps the bundle localizations intact.
+  extendInfo:
+    CFBundleLocalizations:
+      - en
+      - zh_CN
+      - zh_TW
+      - ja
+      - es
 linux:
   target:
     - AppImage
