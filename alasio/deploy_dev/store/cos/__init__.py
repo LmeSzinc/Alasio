@@ -4,7 +4,7 @@ The COS store.
     from alasio.deploy_dev.store.cos import CosStore
 
     store = CosStore(
-        bucket='alas2026-1254325529', region='ap-shanghai',
+        bucket='alasio-1250000000', region='ap-shanghai',
         secret_id=..., secret_key=...,
         prefix='pack/Author_Repo_master',
     )

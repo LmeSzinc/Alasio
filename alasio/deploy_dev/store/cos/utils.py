@@ -238,12 +238,12 @@ def parse_endpoint(endpoint, bucket, region):
     Args:
         endpoint (str): Endpoint of the bucket, e.g. 'https://host:port'. None
             to derive it from the bucket and the region
-        bucket (str): Name of the bucket, e.g. 'alas2026-1254325529'
+        bucket (str): Name of the bucket, e.g. 'alasio-1250000000'
         region (str): Region of the bucket, e.g. 'ap-shanghai'
 
     Returns:
         tuple[str, str, int]: (scheme, host, port), e.g. ('https',
-            'alas2026-1254325529.cos.ap-shanghai.myqcloud.com', None). The
+            'alasio-1250000000.cos.ap-shanghai.myqcloud.com', None). The
             port is None when the endpoint names none
 
     Raises:

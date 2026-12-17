@@ -8,11 +8,11 @@ judge of the API layer is the real service, so a change of its ETag, CRC64,
 listing or error documents is noticed here, at the layer that parses them.
 
 The tests of this module are skipped unless the credential of the bucket is
-configured: ALAS2026_COS_SECRET_ID and ALAS2026_COS_SECRET_KEY must both be in
-the environment. The bucket and the region fall back to the test bucket of the
-project and are overridable:
+configured: ALAS2026_COS_SECRET_ID, ALAS2026_COS_SECRET_KEY and
+ALAS2026_COS_BUCKET must all be in the environment. The region falls back to
+the region of the project's bucket and is overridable:
 
-    ALAS2026_COS_BUCKET    alas2026-1254325529
+    ALAS2026_COS_BUCKET    required, name of the bucket with the APPID suffix
     ALAS2026_COS_REGION    ap-shanghai
     ALAS2026_COS_ENDPOINT  derived from the bucket and the region
 
@@ -75,17 +75,18 @@ TESTS_ROOT = 'tests'
 
 SECRET_ID = os.environ.get(f'{ENV_PREFIX}_SECRET_ID', '')
 SECRET_KEY = os.environ.get(f'{ENV_PREFIX}_SECRET_KEY', '')
-BUCKET = os.environ.get(f'{ENV_PREFIX}_BUCKET', 'alas2026-1254325529')
+BUCKET = os.environ.get(f'{ENV_PREFIX}_BUCKET', '')
 REGION = os.environ.get(f'{ENV_PREFIX}_REGION', 'ap-shanghai')
 ENDPOINT = os.environ.get(f'{ENV_PREFIX}_ENDPOINT') or None
 
-CONFIGURED = bool(SECRET_ID and SECRET_KEY)
+CONFIGURED = bool(SECRET_ID and SECRET_KEY and BUCKET)
 
 pytestmark = [
     pytest.mark.network,
     pytest.mark.skipif(
         not CONFIGURED,
-        reason=f'{ENV_PREFIX}_SECRET_ID / {ENV_PREFIX}_SECRET_KEY are not set',
+        reason=(f'{ENV_PREFIX}_SECRET_ID / {ENV_PREFIX}_SECRET_KEY / '
+                f'{ENV_PREFIX}_BUCKET are not set'),
     ),
     # every test writes under a prefix of its own (tests/{name}-{8 hex}/) and
     # removes it again, so two of these files would not meet in the bucket; the

@@ -168,7 +168,7 @@ class CosApi:
             client=None, clock=time.time, concurrency=None):
         """
         Args:
-            bucket (str): Name of the bucket, e.g. 'alas2026-1254325529'
+            bucket (str): Name of the bucket, e.g. 'alasio-1250000000'
             region (str): Region of the bucket, e.g. 'ap-shanghai'
             secret_id (str): SecretId of the credential
             secret_key (str): SecretKey of the credential, never rendered

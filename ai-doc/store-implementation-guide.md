@@ -429,8 +429,8 @@ store 层把 API 聚合为 `ObjectStore`，并绑定 workspace 前缀。
   - `pytest.mark.skipif(not CONFIGURED, ...)`：缺凭据时跳过；
   - `pytest.mark.parallel`：文件在并发 worker 中可安全并行（每个测试用唯一前缀）。
 - 环境变量：
-  - COS：`ALAS2026_COS_SECRET_ID` / `ALAS2026_COS_SECRET_KEY`（必需），
-    `ALAS2026_COS_BUCKET` / `ALAS2026_COS_REGION` / `ALAS2026_COS_ENDPOINT`（可选覆盖）；
+  - COS：`ALAS2026_COS_SECRET_ID` / `ALAS2026_COS_SECRET_KEY` / `ALAS2026_COS_BUCKET`（必需），
+    `ALAS2026_COS_REGION` / `ALAS2026_COS_ENDPOINT`（可选覆盖）；
   - 123pan：`ALAS2026_123PAN_USERNAME` / `ALAS2026_123PAN_PASSWORD`（必需），
     `ALAS2026_123PAN_BASE_URL`（可选，默认 `https://webdav.123pan.cn/webdav`），
     `ALAS2026_123PAN_DIRECT_BASE_URL`（可选，形如 `https://vip.123pan.cn/{uid}/pack`；
