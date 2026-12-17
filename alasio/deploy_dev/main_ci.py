@@ -65,11 +65,12 @@ class CIError(Exception):
 
     The CI entry generates the version and publishes the channel of the trigger
     commit: the checkout must hold the full git history, its HEAD, the commit
-    the config is read from and the head of the branch the config names must
-    all be that commit. A mismatch means the job checked out something else (a
-    pull request merge commit, another branch, a stale or partial checkout) or
-    a shallow clone without the history the packs are built from; no step may
-    run, generate included, before the inputs are fixed.
+    the config is read from, the head of the branch the config names and the
+    lookback branches the config names, all in a complete repository. A
+    mismatch means the job checked out something else (a pull request merge
+    commit, another branch, a stale or partial checkout) or a shallow clone
+    without the history the packs are built from; no step may run, generate
+    included, before the inputs are fixed.
     """
 
 
@@ -237,6 +238,41 @@ class GitRepoCI(GitRepo):
             f'its objects are fetched on demand and unsupported: configure the '
             f'checkout without a filter and without sparse-checkout '
             f'(actions/checkout: do not set filter or sparse-checkout)')
+
+    def check_lookback_branches(self, branches, main_branch=''):
+        """
+        Require the checkout to hold every configured lookback branch.
+
+        The lookback skips a branch that the checkout does not hold with a
+        warning, so the versions of that branch and their update packs would
+        silently be dropped. The checkout is refused before any step runs.
+
+        Args:
+            branches (list[str]): Branch names of LookbackConfig.LookbackBranch
+            main_branch (str): Branch to pack of RepoConfig.Branch, checked by
+                check_branch_head already. Defaults to ''
+
+        Raises:
+            CIError: If any branch other than the empty name, main_branch and
+                repeated names is not in the checkout
+        """
+        missing = []
+        seen = set()
+        for name in branches:
+            if not name or name == main_branch or name in seen:
+                continue
+            seen.add(name)
+            if not self.ref_get(f'refs/heads/{name}'):
+                missing.append(name)
+        if not missing:
+            return
+        names = ', '.join(f'"{name}"' for name in missing)
+        refspecs = ', '.join(
+            f'+refs/heads/{name}:refs/remotes/origin/{name}' for name in missing)
+        raise CIError(
+            f'Checkout "{self.path}" misses the lookback branches {names}: '
+            f'configure the checkout to fetch all branches (fetch-depth: 0) or '
+            f'add the refspecs {refspecs}')
 
     def check_tags(self, expect_tags=True):
         """
@@ -518,6 +554,8 @@ def main(argv=None):
         kind = config.TYPE
         require_valid(config)
         repo.check_branch_head(config.data.Repo.Branch, trigger)
+        repo.check_lookback_branches(
+            config.data.Lookback.LookbackBranch, config.data.Repo.Branch)
         # validate the workspace name before taking a lock or writing anything
         _ = config.data.workspace_name
         trio.run(functools.partial(

@@ -361,6 +361,9 @@ class FakeConfig:
         class Repo:
             Branch = 'master'
 
+        class Lookback:
+            LookbackBranch = []
+
 
 class FakeRepoCI:
     """A fake checkout repo recording the config path and commit it read."""
@@ -425,6 +428,25 @@ class FakeRepoCI:
                 f'Branch "{branch}" is at {branch_commit}, not the trigger commit '
                 f'{trigger_commit}, repo="{self.path}"')
         return branch_commit
+
+    def check_lookback_branches(self, branches, main_branch=''):
+        missing = []
+        seen = set()
+        for name in branches:
+            if not name or name == main_branch or name in seen:
+                continue
+            seen.add(name)
+            if not self.refs.get(f'refs/heads/{name}', ''):
+                missing.append(name)
+        if not missing:
+            return
+        names = ', '.join(f'"{name}"' for name in missing)
+        refspecs = ', '.join(
+            f'+refs/heads/{name}:refs/remotes/origin/{name}' for name in missing)
+        raise ci_module.CIError(
+            f'Checkout "{self.path}" misses the lookback branches {names}: '
+            f'configure the checkout to fetch all branches (fetch-depth: 0) or '
+            f'add the refspecs {refspecs}')
 
     def get_pack_config(self, config_file, commit=None):
         self.read.append((config_file, commit))
@@ -574,6 +596,65 @@ class TestCheckPartial:
         repo = ci_module.GitRepoCI('/ci')
         with pytest.raises(ci_module.CIError, match='partial clone'):
             repo.check_complete()
+
+
+class TestCheckLookbackBranches:
+    """Every lookback branch of the config must exist in the checkout."""
+
+    def test_no_lookback_branches_passes(self, fs):
+        """A config without lookback branches passes without a ref."""
+        fs.create_dir('/ci/.git')
+        repo = ci_module.GitRepoCI('/ci')
+        repo.check_lookback_branches([])
+
+    def test_local_branches_pass(self, fs):
+        """Local branches satisfy the check."""
+        fs.create_file('/ci/.git/refs/heads/dev', contents=TRIGGER)
+        fs.create_file('/ci/.git/refs/heads/bug_fix', contents=TRIGGER)
+        repo = ci_module.GitRepoCI('/ci')
+        repo.check_lookback_branches(['dev', 'bug_fix'])
+
+    def test_origin_branch_fallback_passes(self, fs):
+        """A branch only present as refs/remotes/origin passes through the fallback."""
+        fs.create_file('/ci/.git/refs/remotes/origin/dev', contents=TRIGGER)
+        repo = ci_module.GitRepoCI('/ci')
+        repo.check_lookback_branches(['dev'])
+
+    def test_packed_branch_passes(self, fs):
+        """A branch only in packed-refs is a branch of the checkout too."""
+        fs.create_file('/ci/.git/packed-refs', contents=f'{TRIGGER} refs/heads/dev\n')
+        repo = ci_module.GitRepoCI('/ci')
+        repo.check_lookback_branches(['dev'])
+
+    def test_missing_branches_are_refused(self, fs):
+        """The missing branches are listed with both ways to fetch them."""
+        fs.create_file('/ci/.git/refs/heads/dev', contents=TRIGGER)
+        repo = ci_module.GitRepoCI('/ci')
+        with pytest.raises(ci_module.CIError, match='lookback branches') as e:
+            repo.check_lookback_branches(['dev', 'bug_fix', 'feature'])
+        assert str(e.value) == (
+            'Checkout "/ci" misses the lookback branches "bug_fix", "feature": '
+            'configure the checkout to fetch all branches (fetch-depth: 0) or '
+            'add the refspecs '
+            '+refs/heads/bug_fix:refs/remotes/origin/bug_fix, '
+            '+refs/heads/feature:refs/remotes/origin/feature')
+
+    def test_empty_and_main_branch_are_skipped(self, fs):
+        """An empty name and the branch to pack are not checked again."""
+        fs.create_dir('/ci/.git')
+        repo = ci_module.GitRepoCI('/ci')
+        repo.check_lookback_branches(['', 'master'], 'master')
+
+    def test_duplicate_names_are_checked_once(self, fs):
+        """A repeated missing branch is listed once."""
+        fs.create_dir('/ci/.git')
+        repo = ci_module.GitRepoCI('/ci')
+        with pytest.raises(ci_module.CIError) as e:
+            repo.check_lookback_branches(['bug_fix', 'bug_fix'])
+        assert str(e.value) == (
+            'Checkout "/ci" misses the lookback branches "bug_fix": '
+            'configure the checkout to fetch all branches (fetch-depth: 0) or '
+            'add the refspecs +refs/heads/bug_fix:refs/remotes/origin/bug_fix')
 
 
 class TestTriggerCommitCheck:
@@ -794,6 +875,34 @@ class TestTriggerCommitGuard:
         assert capture.fd.any_contains('sparse-checkout')
         assert ci_env.read == []
         assert FakeRunner.calls == []
+
+    @pytest.mark.parametrize('extra', [
+        [], ['--action=generate'], ['--dry-run=generate'], ['--action=upload'],
+    ])
+    def test_missing_lookback_branch_is_refused(self, ci_env, extra, monkeypatch):
+        """The lookback branch check runs before every step, generate included."""
+        monkeypatch.setattr(
+            FakeConfig.data.Lookback, 'LookbackBranch', ['dev', 'bug_fix'])
+        ci_env.refs['refs/heads/dev'] = TRIGGER
+        with logger.mock_capture_writer() as capture:
+            with pytest.raises(SystemExit) as e:
+                ci_module.main(PATHS + extra)
+        assert e.value.code == 2
+        assert capture.fd.any_contains('lookback branches "bug_fix"')
+        assert capture.fd.any_contains('+refs/heads/bug_fix:refs/remotes/origin/bug_fix')
+        assert ci_env.read == [('pack.yaml', TRIGGER)]
+        assert FakeRunner.calls == []
+
+    def test_lookback_branches_present_pass(self, ci_env, monkeypatch):
+        """The run proceeds when every lookback branch is in the checkout."""
+        monkeypatch.setattr(
+            FakeConfig.data.Lookback, 'LookbackBranch', ['dev', 'bug_fix'])
+        ci_env.refs['refs/heads/dev'] = TRIGGER
+        ci_env.refs['refs/heads/bug_fix'] = TRIGGER
+        with logger.mock_capture_writer():
+            ci_module.main(PATHS)
+        assert ci_env.read == [('pack.yaml', TRIGGER)]
+        assert FakeRunner.calls[2][0] == 'run'
 
     @pytest.mark.parametrize('extra', [
         [], ['--action=generate'], ['--dry-run=generate'], ['--action=upload'],
