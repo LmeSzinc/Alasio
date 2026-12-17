@@ -1,5 +1,4 @@
 import io
-from collections import defaultdict
 
 from alasio.ext.deep import deep_default, deep_exist, deep_pop, deep_set
 from alasio.ext.path.atomic import atomic_read_text, atomic_write
@@ -29,14 +28,40 @@ class GitConfig:
         import configparser
 
         # No interpolation
-        parser = configparser.ConfigParser(interpolation=None)
+        # Duplicate sections and keys without a value are valid git config syntax
+        parser = configparser.ConfigParser(
+            interpolation=None, strict=False, allow_no_value=True)
         # Preserve case of keys/options
         parser.optionxform = str
         return parser
 
+    @staticmethod
+    def format_value(value):
+        """
+        Convert a Python value to the string stored in the config.
+
+        Args:
+            value (Any): True, False, None or any value with str()
+
+        Returns:
+            str | None: 'true' or 'false' for booleans, None for a key without
+                a value, other values as strings
+        """
+        if value is None:
+            return None
+        if value is True:
+            return 'true'
+        if value is False:
+            return 'false'
+        return str(value)
+
     def read(self):
         """
         Read git config and parse into nested dict
+
+        Returns:
+            dict[str, dict[str, str]]: Parsed config, empty when the file does
+                not exist or cannot be parsed
         """
         # read
         try:
@@ -45,17 +70,15 @@ class GitConfig:
             # treat as empty config
             self.config = {}
             self.config_origin = {}
-            return
+            return {}
 
         # parse
         import configparser
-        config = defaultdict(dict)
         parser = self.new_parser()
         try:
             parser.read_string(data)
-            for section in parser.sections():
-                for key, value in parser.items(section):
-                    config[section][key] = value
+            # plain dicts, deep_pop() only pops from an exact dict
+            config = {section: dict(parser.items(section)) for section in parser.sections()}
         except configparser.Error as e:
             # treat as empty config
             self.config = {}
@@ -64,13 +87,19 @@ class GitConfig:
 
         # result
         self.config = config
-        self.config_origin = config
+        # a snapshot, set() and pop() mutate config in place
+        from copy import deepcopy
+        self.config_origin = deepcopy(config)
         return config
 
     def write(self):
         """
-        Read git config and parse into nested dict
+        Write the nested config dict back to the file
         """
+        # normalize in place, so the in-memory config matches the written file
+        for section_items in self.config.values():
+            for key, value in section_items.items():
+                section_items[key] = self.format_value(value)
         if self.config == self.config_origin:
             # config not changed, no need to write
             return
@@ -80,8 +109,7 @@ class GitConfig:
         for section_name, section_items in self.config.items():
             parser[section_name] = {}  # Add section
             for key, value in section_items.items():
-                # Ensure values are strings, as configparser expects them
-                parser[section_name][key] = str(value)
+                parser[section_name][key] = value
 
         # dump
         buffer = io.StringIO()
@@ -91,6 +119,8 @@ class GitConfig:
 
         # write
         atomic_write(self.file, data)
+        from copy import deepcopy
+        self.config_origin = deepcopy(self.config)
 
     def __enter__(self):
         self.read()
@@ -108,12 +138,7 @@ class GitConfig:
             key (str):
             value (Any):
         """
-        if value is True:
-            value = 'true'
-        elif value is False:
-            value = 'false'
-        else:
-            value = str(value)
+        value = self.format_value(value)
         deep_set(self.config, [section, key], value)
 
     def pop(self, section, key, default=None):
@@ -183,7 +208,7 @@ class GitConfig:
         If you pack out a repo in github action, the repo will have extraheader of github action,
         resulting in git pull failures in outside ot github action, so here we remove the section
         """
-        deep_pop(self.config, [f'http "https://github.com/'])
+        deep_pop(self.config, ['http "https://github.com/"'])
 
     def remote_seturl(self, remote, url):
         """
