@@ -103,7 +103,15 @@ class TestParseArgs:
         assert args.config_file == 'pack.yaml'
         assert args.work_dir == '/work'
         assert args.trigger_commit == TRIGGER
+        assert args.expect_tags is True
         assert args.steps == RunSteps()
+
+    def test_expect_tags_is_on_by_default(self):
+        """Tags are expected unless --no-expect-tags is passed."""
+        assert ci_module.parse_args(PATHS).expect_tags is True
+        assert ci_module.parse_args(PATHS + ['--no-expect-tags']).expect_tags is False
+        assert parse(PATHS + ['--expect-tags']) == 2
+        assert parse(PATHS + ['--expect-tags=false']) == 2
 
     def test_trigger_commit_is_required(self):
         """Omitting --trigger-commit is a usage error."""
@@ -363,6 +371,7 @@ class FakeRepoCI:
         self.head = TRIGGER
         self.refs = {'refs/heads/master': TRIGGER}
         self.shallow = []
+        self.tags = ['v1.0']
 
     def read_lazy(self):
         return self
@@ -373,6 +382,13 @@ class FakeRepoCI:
                 f'Checkout "{self.path}" is a shallow clone ({len(self.shallow)} boundary commits), '
                 f'its git history is incomplete: configure the checkout with fetch-depth: 0 '
                 f'(e.g. actions/checkout fetch-depth: 0 and fetch-tags: true)')
+
+    def check_tags(self, expect_tags=True):
+        if expect_tags and not self.tags:
+            raise ci_module.CIError(
+                f'Checkout "{self.path}" holds no tags: if the repository has tags, '
+                f'the checkout did not fetch them (configure fetch-depth: 0 or '
+                f'fetch-tags: true); if the repository has no tags, pass --no-expect-tags')
 
     def checkout_head(self, trigger_commit):
         if not self.head:
@@ -434,6 +450,49 @@ def ci_env(fs, monkeypatch):
     monkeypatch.setattr(ci_module, 'GitRepoCI', lambda path: repo)
     monkeypatch.setattr(ci_module, 'SERVERS', {'pack': (object, FakeRunner)})
     return repo
+
+
+class TestCheckTags:
+    """Tags are expected in the checkout unless the repository has none."""
+
+    @staticmethod
+    def make_repo(fs):
+        """Build a GitRepoCI over a checkout path the in-memory filesystem lists."""
+        root = fs.root_dir.path.rstrip('/\\')
+        return ci_module.GitRepoCI(f'{root}/ci'), f'{root}/ci'
+
+    def test_tag_in_loose_ref_passes(self, fs):
+        """A checkout holding a loose tag passes the default check."""
+        repo, path = self.make_repo(fs)
+        fs.create_file(f'{path}/.git/refs/tags/v1.0', contents=TRIGGER)
+        assert repo.tags == ['v1.0']
+        repo.check_tags()
+        repo.check_tags(True)
+
+    def test_tag_in_packed_refs_passes(self, fs):
+        """A packed tag is a tag of the checkout too."""
+        repo, path = self.make_repo(fs)
+        fs.create_file(
+            f'{path}/.git/packed-refs',
+            contents=f'{TRIGGER} refs/tags/v1.0\n')
+        assert repo.tags == ['v1.0']
+        repo.check_tags()
+
+    def test_no_tags_is_refused_by_default(self, fs):
+        """A checkout without tags raises CIError naming both ways to fix it."""
+        repo, path = self.make_repo(fs)
+        fs.create_dir(f'{path}/.git')
+        assert repo.tags == []
+        with pytest.raises(ci_module.CIError, match='holds no tags') as e:
+            repo.check_tags()
+        assert 'fetch-tags: true' in str(e.value)
+        assert '--no-expect-tags' in str(e.value)
+
+    def test_no_tags_allowed_when_disabled(self, fs):
+        """A repository that has no tags passes with --no-expect-tags."""
+        repo, path = self.make_repo(fs)
+        fs.create_dir(f'{path}/.git')
+        repo.check_tags(False)
 
 
 class TestCheckComplete:
@@ -625,6 +684,29 @@ class TestTriggerCommitGuard:
         assert e.value.code == 2
         assert capture.fd.any_contains('No such branch "master"')
         assert FakeRunner.calls == []
+
+    @pytest.mark.parametrize('extra', [
+        [], ['--action=generate'], ['--dry-run=generate'], ['--action=upload'],
+    ])
+    def test_no_tags_is_refused(self, ci_env, extra):
+        """The default tag check runs before every step, generate included."""
+        ci_env.tags = []
+        with logger.mock_capture_writer() as capture:
+            with pytest.raises(SystemExit) as e:
+                ci_module.main(PATHS + extra)
+        assert e.value.code == 2
+        assert capture.fd.any_contains('holds no tags')
+        assert capture.fd.any_contains('--no-expect-tags')
+        assert ci_env.read == []
+        assert FakeRunner.calls == []
+
+    def test_no_tags_allowed_when_disabled(self, ci_env):
+        """--no-expect-tags lets a repository without tags run."""
+        ci_env.tags = []
+        with logger.mock_capture_writer():
+            ci_module.main(PATHS + ['--no-expect-tags'])
+        assert ci_env.read == [('pack.yaml', TRIGGER)]
+        assert FakeRunner.calls[2][0] == 'run'
 
     @pytest.mark.parametrize('extra', [
         [], ['--action=generate'], ['--dry-run=generate'], ['--action=upload'],

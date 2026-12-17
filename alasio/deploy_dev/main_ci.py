@@ -11,6 +11,9 @@ repository, so none of those folders may be used as the source:
                             the local working tree
     --work-dir PATH         output root for pack/, publish/ and log/
     --trigger-commit SHA    commit sha1 that triggered the CI run, required
+    --no-expect-tags        allow a checkout that holds no tags, for a repository
+                            that has none: tags are expected by default because
+                            a checkout without them usually did not fetch them
 
 All three path arguments and the trigger commit are required and have no
 default. The run is refused before any step, generate included, when the
@@ -206,6 +209,30 @@ class GitRepoCI(GitRepo):
                 f'its git history is incomplete: configure the checkout with fetch-depth: 0 '
                 f'(e.g. actions/checkout fetch-depth: 0 and fetch-tags: true)')
 
+    def check_tags(self, expect_tags=True):
+        """
+        Require the checkout to hold tags when the repository is expected to have them.
+
+        A checkout that did not fetch tags looks exactly like a repository that
+        has no tags: neither writes anything into .git. Tags are therefore
+        expected by default, so a missing fetch-tags is reported instead of
+        silently dropping the tagged lookback versions. A repository that truly
+        has no tags disables the check with --no-expect-tags.
+
+        Args:
+            expect_tags (bool): Require at least one tag. Defaults to True
+
+        Raises:
+            CIError: If expect_tags is True and the checkout holds no tag
+        """
+        if not expect_tags:
+            return
+        if not self.tags:
+            raise CIError(
+                f'Checkout "{self.path}" holds no tags: if the repository has tags, '
+                f'the checkout did not fetch them (configure fetch-depth: 0 or '
+                f'fetch-tags: true); if the repository has no tags, pass --no-expect-tags')
+
     def checkout_head(self, trigger_commit):
         """
         Require the checkout HEAD to be the trigger commit.
@@ -331,6 +358,12 @@ def build_parser():
              'it must be the checkout HEAD and the head of the branch the config names',
     )
     parser.add_argument(
+        '--no-expect-tags', dest='expect_tags', action='store_false',
+        help='allow a checkout that holds no tags, for a repository that has none: tags '
+             'are expected by default because a checkout without them usually did not '
+             'fetch them (fetch-depth: 0 / fetch-tags: true)',
+    )
+    parser.add_argument(
         '--action', choices=STEPS, default='',
         help="run one step alone: 'generate' writes the workspace, 'upload' publishes "
              'the generation the workspace holds. Without it both steps run',
@@ -351,8 +384,8 @@ def parse_args(argv=None):
         argv (list[str]): Arguments of the call, sys.argv[1:] by default
 
     Returns:
-        argparse.Namespace: repo, config_file, work_dir, trigger_commit, action,
-            dry_run and steps
+        argparse.Namespace: repo, config_file, work_dir, trigger_commit,
+            expect_tags, action, dry_run and steps
 
     Raises:
         SystemExit: If the arguments are invalid
@@ -449,6 +482,7 @@ def main(argv=None):
     try:
         repo = GitRepoCI(repo_path).read_lazy()
         repo.check_complete()
+        repo.check_tags(args.expect_tags)
         trigger = args.trigger_commit
         head = repo.checkout_head(trigger)
         config = repo.get_pack_config(args.config_file, commit=head)
