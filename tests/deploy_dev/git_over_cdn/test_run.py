@@ -85,6 +85,16 @@ Publish:
     Region: ap-guangzhou
 """
 
+# a Publish group with a typo the reader cannot hold: the whole map falls back
+# to empty and the error is recorded, require_valid() is what refuses the file
+BROKEN_REMOTES = """\
+Publish:
+  cos-main:
+    Driver: cosx
+    Bucket: alasio-1250000000
+    Region: ap-guangzhou
+"""
+
 # committer time of the mock commits of the whole-flow test, 2020-09-13 12:26:40
 COMMIT_TIME = 1600000000
 
@@ -282,6 +292,28 @@ WARNING | Config "{config.file}": the workspace holds no barrier, the upload is 
         with pytest.raises(ConfigError, match='declares Type "pack"'):
             read_config(run_dir)
         assert calls == []
+
+    @pytest.mark.parametrize('steps', [
+        None,
+        RunSteps(action=STEP_UPLOAD),
+        RunSteps(dry_run=STEP_UPLOAD),
+    ])
+    def test_a_value_that_fell_back_is_refused(self, fs, run_dir, monkeypatch, fake_run, steps):
+        """A typo in the file stops the run before the generation or the upload.
+
+        The model falls back to an empty Publish for a bad Driver and records the
+        error; the run must not generate and report success for publishing
+        nowhere, so require_valid() refuses the file first.
+        """
+        write_config(run_dir, config_content(BROKEN_REMOTES))
+        calls = stub_generate(monkeypatch, [])
+        config = read_config(run_dir)
+        assert config.data.Publish == {}
+        with pytest.raises(ConfigError, match='Driver'):
+            run(GitOverCdnRun(config).run_config(steps=steps))
+        assert calls == []
+        assert fake_run == []
+        assert not os.path.exists(str(workspace_of()))
 
     def test_the_folder_is_not_listed_here(self):
         """The entry of the run directory lists the config folder; the run takes one config."""

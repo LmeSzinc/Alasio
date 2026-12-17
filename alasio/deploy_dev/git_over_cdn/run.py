@@ -52,7 +52,7 @@ import trio
 
 from alasio.deploy_dev.git_over_cdn.repo import Repo
 from alasio.deploy_dev.git_over_cdn.repo_latest import LATEST_FILE, RepoLatest
-from alasio.deploy_dev.pack_server.model import STEP_GENERATE, STEP_UPLOAD, RunSteps
+from alasio.deploy_dev.pack_server.model import STEP_GENERATE, STEP_UPLOAD, RunSteps, require_valid
 from alasio.deploy_dev.pack_server.pack_repo import PackRepo
 from alasio.deploy_dev.pack_server.publish.upload import GenerationRun
 from alasio.deploy_dev.pack_server.repo_base import PACK_FOLDER
@@ -116,12 +116,15 @@ class GitOverCdnRun:
                 generation step did not run and the workspace holds no barrier
 
         Raises:
+            ConfigError: If a value of the file fell back to its default
             GitPackError: If git fails on a pair of the window
             PackNotSelfContained: If git answers a thin pack
             PackBroken: If the pack bytes are not a readable pack
             PublishRunError: If at least one remote failed
         """
         steps = steps or RunSteps()
+        # the run must not publish the defaults a typo fell back to
+        require_valid(self.config)
         gen = await self._step_generate(steps)
         return await self._step_upload(steps, gen)
 

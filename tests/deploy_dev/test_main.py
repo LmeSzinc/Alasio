@@ -16,6 +16,7 @@ import sys
 import pytest
 import trio
 
+import alasio.deploy_dev.git_over_cdn.run as git_run
 import alasio.deploy_dev.main as main_module
 from alasio.deploy_dev.git_over_cdn.model import GitOverCdnConfig
 from alasio.deploy_dev.main import DeployServer, RunError
@@ -555,6 +556,32 @@ class TestRun:
                 _run(DeployServer().run())
         assert [file for file, _ in e.value.errors] == [PACK_FILE]
         assert [(kind, repo) for kind, repo, _ in calls] == [('git', 'StarRailCopilot')]
+
+    def test_a_git_config_that_fell_back_is_refused(self, fs, run_dir, monkeypatch):
+        """A git config whose values fell back stops the run before generating.
+
+        A bad Driver drops Publish to an empty map; without the validation the
+        run would generate and publish nowhere with exit code 0. The entry raises
+        ConfigError and the workspace is not written.
+        """
+        write_config(run_dir, GIT_FILE, GIT_CONTENT + """\
+Publish:
+  cos-main:
+    Driver: cosx
+    Bucket: alasio-1250000000
+    Region: ap-guangzhou
+""")
+
+        class NoClone:
+            def __init__(self, config):
+                raise AssertionError('the clone must not be built')
+
+        monkeypatch.setattr(git_run, 'PackRepo', NoClone)
+        with logger.mock_capture_writer():
+            with pytest.raises(ConfigError, match='Driver'):
+                _run(DeployServer().run())
+        workspace = workspace_of(run_dir, 'LmeSzinc_StarRailCopilot_master')
+        assert not os.path.exists(str(workspace))
 
     def test_a_config_error_stops_the_next(self, fs, run_dir, monkeypatch):
         """A value the operator has to edit is not retried, the other configs do not run."""
