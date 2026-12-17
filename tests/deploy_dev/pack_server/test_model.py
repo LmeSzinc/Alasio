@@ -380,9 +380,9 @@ Publish:
   cos-main:
     # Driver selects the variant of this entry
     Driver: cos
-    # Concurrent transfers in flight to this remote, 1 to 8
-    # Past 8 the queue only moves into the connection pool, the uplink is the limit
-    Concurrency: 4
+    # Concurrent transfers in flight to this remote, 1 to 16
+    # Past 16 the queue only moves into the connection pool, the uplink is the limit
+    Concurrency: 8
     # Retire grace of this remote in seconds
     # A generation the mirror no longer serves is kept for this long after the
     # generation replacing it was published, so a client that read the old
@@ -412,9 +412,9 @@ Publish:
   nas:
     # Driver selects the variant of this entry
     Driver: webdav
-    # Concurrent transfers in flight to this remote, 1 to 8
-    # Past 8 the queue only moves into the connection pool, the uplink is the limit
-    Concurrency: 4
+    # Concurrent transfers in flight to this remote, 1 to 16
+    # Past 16 the queue only moves into the connection pool, the uplink is the limit
+    Concurrency: 8
     # Retire grace of this remote in seconds
     # A generation the mirror no longer serves is kept for this long after the
     # generation replacing it was published, so a client that read the old

@@ -388,7 +388,7 @@ store 层把 API 聚合为 `ObjectStore`，并绑定 workspace 前缀。
   `Prefix`、`Endpoint`（与 store 使用同一套解析函数）；凭据从 `EnvPrefix`（默认
   `ALASIO_COS`）下的 `SECRET_ID` / `SECRET_KEY` 读取，`SESSION_TOKEN` 可选；`create()`
   将 `Bucket`、`Region`、凭据、`Endpoint`（空串转为 `None`）、`Prefix` 与 workspace 拼成的
-  key 前缀、`Concurrency`（限制在 1..8）和 `TimeoutSeconds` 传给 `CosStore`，store 构造的
+  key 前缀、`Concurrency`（限制在 1..16）和 `TimeoutSeconds` 传给 `CosStore`，store 构造的
   `ValueError` 转为 `ConfigError`。`WebDavDriver.check()` 校验 `BaseUrl`
   （http(s)、无 query/fragment/凭据）、`DirectBaseUrl`（非空时同样规则；即使
   `ReadbackMaxBytes == 0` 也会校验）与 `ReadbackMaxBytes`（非负整数）；凭据从

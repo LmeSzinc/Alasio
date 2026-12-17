@@ -4,7 +4,7 @@ The concurrency of the flow, and the promise that local IO stays off the loop.
 Two properties are checked here that no other test states:
 
 - an upload and a cleanup run several transfers at once, and never more than the
-  cap of the tool (common.MAX_CONCURRENCY, 8). A mirror round trip is dominated
+  cap of the tool (common.MAX_CONCURRENCY, 16). A mirror round trip is dominated
   by the latency of the request, so one at a time would waste it; more than the
   cap only moves the queue into the connection pool;
 - the local reads of a generation (stat, MD5, the walk of the workspace) run in
@@ -97,7 +97,7 @@ class TestUploadConcurrency:
 
     @pytest.mark.trio
     async def test_uploads_run_in_parallel_up_to_the_cap(self, workspace, credentials_env):
-        """Twenty files reach the mirror, never more than eight at once."""
+        """Twenty files reach the mirror, never more than sixteen at once."""
         workspace.write('aaaaaaaa', many_files())
         remote = make_remote(Concurrency=MAX_CONCURRENCY)
         store = make_store(remote, CHANNEL, credentials_env)
@@ -311,7 +311,7 @@ class TestRetireConcurrency:
 
     @pytest.mark.trio
     async def test_deletes_run_in_parallel_up_to_the_cap(self, workspace, credentials_env):
-        """Twenty leftovers are removed, never more than eight at once."""
+        """Twenty leftovers are removed, never more than sixteen at once."""
         await fill(workspace, credentials_env)
         for index in range(FILE_COUNT):
             credentials_env.store_object(

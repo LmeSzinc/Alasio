@@ -416,9 +416,9 @@ class RemoteBase(Struct, forbid_unknown_fields=True):
     The publish settings every remote has, whatever its driver
     """
     Concurrency: Annotated[int, Meta(extra={"help": [
-        "Concurrent transfers in flight to this remote, 1 to 8",
-        "Past 8 the queue only moves into the connection pool, the uplink is the limit",
-    ]})] = 4
+        "Concurrent transfers in flight to this remote, 1 to 16",
+        "Past 16 the queue only moves into the connection pool, the uplink is the limit",
+    ]})] = 8
     GraceSeconds: Annotated[int, Meta(ge=1, extra={"help": [
         "Retire grace of this remote in seconds",
         "A generation the mirror no longer serves is kept for this long after the",

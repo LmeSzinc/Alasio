@@ -24,7 +24,7 @@ MANIFEST_KEY = MANIFEST_FILE
 # remote configures. A cap of the tool rather than of the config: past it the
 # queue only moves into the connection pool, and the uplink of the publishing
 # machine is the real limit
-MAX_CONCURRENCY = 8
+MAX_CONCURRENCY = 16
 
 # the content types of the files a workspace holds, by suffix. A pack, a wheel
 # and an archive are served to a program; the html is a page a browser renders

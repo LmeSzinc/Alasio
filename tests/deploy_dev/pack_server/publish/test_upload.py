@@ -2353,7 +2353,7 @@ class TestWebDavUpload:
         assert second.skipped == len(workspace.files) + 2
         requests = fake_pan123.requests[before:]
         assert [request for request in requests if request[0] == 'PUT'] == []
-        # the default remote concurrency is 4: the three candidates fit the
+        # the default remote concurrency is 8: the three candidates fit the
         # free WebDAV slots, so every proof stays on the free 302 digest
         assert pan123_direct_keys(fake_pan123) == []
         assert sorted(pan123_digest_keys(fake_pan123, before)) == sorted(

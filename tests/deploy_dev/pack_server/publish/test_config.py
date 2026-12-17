@@ -68,7 +68,7 @@ class TestPublishModel:
     def test_the_settings_are_per_remote(self):
         """Grace, concurrency and timeout belong to the remote."""
         remote = make_remote()
-        assert remote.Concurrency == 4
+        assert remote.Concurrency == 8
         assert remote.GraceSeconds == 3600
         assert remote.TimeoutSeconds == 120
         assert remote.EnvPrefix == ENV_PREFIX
@@ -207,7 +207,7 @@ class TestPublishConfig:
         assert remote.Prefix == REMOTE_PREFIX
         assert remote.EnvPrefix == ENV_PREFIX
         assert remote.GraceSeconds == 3600
-        assert remote.Concurrency == 4
+        assert remote.Concurrency == 8
         assert model.workspace_name == CHANNEL
 
     def test_a_broken_config_is_refused(self, fs, run_dir):
@@ -215,7 +215,7 @@ class TestPublishConfig:
         write_text(run_dir, REPO_TEXT + '    Concurrency: abc\n')
         config = PackRepoConfig(CONFIG_FILE)
         # the reader falls back to the default of the value, and records why
-        assert config.data.Publish[REMOTE].Concurrency == 4
+        assert config.data.Publish[REMOTE].Concurrency == 8
         with pytest.raises(ConfigError, match='Concurrency'):
             require_valid(config)
 
@@ -430,7 +430,7 @@ class TestCreateStore:
         store = create_store(REMOTE, make_remote(), CHANNEL)
         try:
             assert store.prefix.rstrip('/') == f'{REMOTE_PREFIX}/{CHANNEL}'
-            assert store.concurrency == 4
+            assert store.concurrency == 8
         finally:
             await store.aclose()
 
@@ -458,7 +458,7 @@ class TestCreateStore:
             create_store(REMOTE, make_remote(TimeoutSeconds=value), CHANNEL)
 
     @pytest.mark.trio
-    @pytest.mark.parametrize('value, expected', [(1, 1), (4, 4), (64, 8), (0, 1)])
+    @pytest.mark.parametrize('value, expected', [(1, 1), (4, 4), (64, 16), (0, 1)])
     async def test_the_remote_concurrency_configures_the_store_limiter(self, value, expected):
         """The Concurrency of a remote bounds the requests of its store API."""
         store = create_store(REMOTE, make_remote(Concurrency=value), CHANNEL)
@@ -618,7 +618,7 @@ class TestWebDavDriver:
             await store.aclose()
 
     @pytest.mark.trio
-    @pytest.mark.parametrize('value, expected', [(1, 1), (4, 4), (64, 8), (0, 1)])
+    @pytest.mark.parametrize('value, expected', [(1, 1), (4, 4), (64, 16), (0, 1)])
     async def test_the_remote_concurrency_configures_the_store_limiter(self, value, expected):
         """The Concurrency of a remote bounds the requests of the webdav store."""
         store = create_store('nas', make_webdav_remote(Concurrency=value), CHANNEL)
