@@ -383,7 +383,7 @@ store 层把 API 聚合为 `ObjectStore`，并绑定 workspace 前缀。
 - COS 与 123pan WebDAV 都已接入发布流程。`WebDavDriver.check()` 校验 `BaseUrl`
   （http(s)、无 query/fragment/凭据）、`DirectBaseUrl`（非空时同样规则；即使
   `ReadbackMaxBytes == 0` 也会校验）与 `ReadbackMaxBytes`（非负整数）；凭据从
-  `EnvPrefix`（默认 `ALASIO_WEBDAV`）下的 `USERNAME` / `PASSWORD` 读取，缺失 →
+  `EnvPrefix`（默认 `ALASIO_123PAN_WEBDAV`）下的 `USERNAME` / `PASSWORD` 读取，缺失 →
   `ConfigError` 并指出变量名；用户名含 `:` 拒绝。`create()` 将 `BaseUrl`、
   `DirectBaseUrl`（空串转为 `None`）、`ReadbackMaxBytes`、`TimeoutSeconds`、
   `Concurrency` 与 workspace 前缀传给 `Pan123WebDavStore`，store 构造的 `ValueError`

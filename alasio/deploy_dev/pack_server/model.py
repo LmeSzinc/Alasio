@@ -429,9 +429,9 @@ class RemoteBase(Struct, forbid_unknown_fields=True):
     ]})] = 3600
     EnvPrefix: Annotated[str, Meta(extra={"help": [
         "Environment variable prefix of the credentials of this remote",
-        "'' for the default prefix of the driver: ALASIO_COS for 'cos', ALASIO_WEBDAV for 'webdav'",
+        "'' for the default prefix of the driver: ALASIO_COS for 'cos', ALASIO_123PAN_WEBDAV for 'webdav'",
         "'ALASIO_COS_BACKUP' -> ALASIO_COS_BACKUP_SECRET_ID / _SECRET_KEY",
-        "'ALASIO_WEBDAV' -> ALASIO_WEBDAV_USERNAME / _PASSWORD",
+        "'ALASIO_123PAN_WEBDAV' -> ALASIO_123PAN_WEBDAV_USERNAME / _PASSWORD",
     ]})] = ""
     TimeoutSeconds: Annotated[int, Meta(ge=1, extra={"help": [
         "Read/write timeout of one request",
@@ -465,7 +465,7 @@ class WebDavRemote(RemoteBase, tag='webdav', tag_field='Driver'):
     A 123pan WebDAV collection; the Driver key of the file reads 'webdav'
 
     The credentials are USERNAME / PASSWORD under EnvPrefix (default
-    ALASIO_WEBDAV). DirectBaseUrl enables the public direct-link channel of
+    ALASIO_123PAN_WEBDAV). DirectBaseUrl enables the public direct-link channel of
     the skip proof; it is optional: '' keeps every proof on the WebDAV digest
     (slower, the publication still works).
     """
@@ -541,19 +541,19 @@ class PackRepoModel(Struct):
         "Credentials are read from the environment, never written here",
         "Example:",
         "  Publish:",
-        "    cos-main:",
+        "    tencent-cos:",
         "      Driver: 'cos'",
         "      Bucket: 'alasio-1250000000'",
         "      Region: 'ap-guangzhou'",
         "      Prefix: 'pack'",
         "      EnvPrefix: 'ALASIO_COS'",
-        "    pan123:",
+        "    123pan-webdav:",
         "      Driver: 'webdav'",
         "      BaseUrl: 'https://webdav.123pan.cn/webdav'",
         "      DirectBaseUrl: 'https://vip.123pan.cn/{uid}/pack'",
         "      ReadbackMaxBytes: 1048576",
-        "      EnvPrefix: 'ALASIO_WEBDAV'",
-        "      123pan credentials are read from ALASIO_WEBDAV_USERNAME / ALASIO_WEBDAV_PASSWORD",
+        "      EnvPrefix: 'ALASIO_123PAN_WEBDAV'",
+        "      123pan credentials are read from ALASIO_123PAN_WEBDAV_USERNAME / ALASIO_123PAN_WEBDAV_PASSWORD",
     ]})] = field(default_factory=dict)
 
     @property
@@ -618,7 +618,7 @@ class PackRepoConfig(YamlConfig):
         config = PackRepoConfig('LmeSzinc_AzurLaneAutoScript_master.yaml')
         config.data.Repo.Remote
         config.data.Lookback.MaxCommitDay
-        config.data.Publish['cos-main']
+        config.data.Publish['tencent-cos']
     """
 
     # folder of the config files, relative to the run directory

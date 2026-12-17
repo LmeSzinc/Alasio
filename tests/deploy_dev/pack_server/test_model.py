@@ -391,9 +391,9 @@ Publish:
     # Must be positive: 0 would delete a generation a client may still be reading
     GraceSeconds: 3600
     # Environment variable prefix of the credentials of this remote
-    # '' for the default prefix of the driver: ALASIO_COS for 'cos', ALASIO_WEBDAV for 'webdav'
+    # '' for the default prefix of the driver: ALASIO_COS for 'cos', ALASIO_123PAN_WEBDAV for 'webdav'
     # 'ALASIO_COS_BACKUP' -> ALASIO_COS_BACKUP_SECRET_ID / _SECRET_KEY
-    # 'ALASIO_WEBDAV' -> ALASIO_WEBDAV_USERNAME / _PASSWORD
+    # 'ALASIO_123PAN_WEBDAV' -> ALASIO_123PAN_WEBDAV_USERNAME / _PASSWORD
     EnvPrefix: ''
     # Read/write timeout of one request
     # A 100 MB pack on a 10 Mbit/s uplink takes about 80 s
@@ -423,9 +423,9 @@ Publish:
     # Must be positive: 0 would delete a generation a client may still be reading
     GraceSeconds: 3600
     # Environment variable prefix of the credentials of this remote
-    # '' for the default prefix of the driver: ALASIO_COS for 'cos', ALASIO_WEBDAV for 'webdav'
+    # '' for the default prefix of the driver: ALASIO_COS for 'cos', ALASIO_123PAN_WEBDAV for 'webdav'
     # 'ALASIO_COS_BACKUP' -> ALASIO_COS_BACKUP_SECRET_ID / _SECRET_KEY
-    # 'ALASIO_WEBDAV' -> ALASIO_WEBDAV_USERNAME / _PASSWORD
+    # 'ALASIO_123PAN_WEBDAV' -> ALASIO_123PAN_WEBDAV_USERNAME / _PASSWORD
     EnvPrefix: ''
     # Read/write timeout of one request
     # A 100 MB pack on a 10 Mbit/s uplink takes about 80 s

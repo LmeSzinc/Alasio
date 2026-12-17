@@ -229,7 +229,7 @@ class WebDavDriver(Driver):
     The 'webdav' variant: a 123pan WebDAV collection, over the project http client.
 
     The Basic credential comes from USERNAME / PASSWORD under the EnvPrefix of
-    the remote, or ALASIO_WEBDAV when it is empty. The public direct link of
+    the remote, or ALASIO_123PAN_WEBDAV when it is empty. The public direct link of
     DirectBaseUrl, when configured, is a second channel of the skip proof;
     it is optional: '' keeps every proof on the WebDAV digest (the publication
     still works, only slower).
@@ -237,7 +237,7 @@ class WebDavDriver(Driver):
 
     name = 'webdav'
     config_type = WebDavRemote
-    env_prefix = 'ALASIO_WEBDAV'
+    env_prefix = 'ALASIO_123PAN_WEBDAV'
     capabilities = Pan123WebDavStore.CAPABILITIES
 
     def check(self, name, remote):

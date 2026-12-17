@@ -48,8 +48,10 @@ class TestPackConfig:
         model = self.read().data
         assert (model.Repo.Author, model.Repo.Repo, model.Repo.Branch) == (
             'LmeSzinc', 'AzurLaneAutoScript', 'master')
-        assert isinstance(model.Publish['cos-main'], CosRemote)
-        assert isinstance(model.Publish['pan123'], WebDavRemote)
+        assert isinstance(model.Publish['tencent-cos'], CosRemote)
+        assert isinstance(model.Publish['123pan-webdav'], WebDavRemote)
+        assert model.Publish['tencent-cos'].EnvPrefix == 'ALASIO_COS'
+        assert model.Publish['123pan-webdav'].EnvPrefix == 'ALASIO_123PAN_WEBDAV'
 
     def test_file_is_the_formatted_model(self):
         """The example is already the formatted output of the config model.
@@ -130,3 +132,14 @@ class TestPackGen:
         assert '--config-file .github/packconfig.yml' in run
         assert '--work-dir "$RUNNER_TEMP/alasio-pack"' in run
         assert '--trigger-commit "$GITHUB_SHA"' in run
+
+    def test_credentials_env(self):
+        """The credentials env of the run match the EnvPrefix of the remotes."""
+        steps = self.read()['jobs']['pack']['steps']
+        env = steps[-1]['env']
+        assert set(env) == {
+            'ALASIO_COS_SECRET_ID',
+            'ALASIO_COS_SECRET_KEY',
+            'ALASIO_123PAN_WEBDAV_USERNAME',
+            'ALASIO_123PAN_WEBDAV_PASSWORD',
+        }

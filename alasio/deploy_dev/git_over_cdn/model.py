@@ -25,7 +25,7 @@ Usage:
 
     config = GitOverCdnConfig('LmeSzinc_AzurLaneAutoScript_master.yaml')
     config.data.Repo.Remote
-    config.data.Publish['cos-main'].GraceSeconds
+    config.data.Publish['tencent-cos'].GraceSeconds
 """
 
 from typing import Dict
@@ -68,7 +68,7 @@ class GitOverCdnModel(Struct):
         "Credentials are read from the environment, never written here",
         "Example:",
         "  Publish:",
-        "    cos-main:",
+        "    tencent-cos:",
         "      Driver: 'cos'",
         "      Bucket: 'alasio-1250000000'",
         "      Region: 'ap-guangzhou'",
@@ -135,7 +135,7 @@ class GitOverCdnConfig(YamlConfig):
         config = GitOverCdnConfig('LmeSzinc_AzurLaneAutoScript_master.yaml')
         config.data.Repo.Remote
         config.data.Lookback.MaxCommitDay
-        config.data.Publish['cos-main']
+        config.data.Publish['tencent-cos']
     """
 
     # folder of the config files, relative to the run directory

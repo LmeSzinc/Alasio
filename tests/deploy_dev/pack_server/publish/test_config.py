@@ -187,13 +187,14 @@ class TestPublishConfig:
             text = f.read()
         assert 'Publish: {}' in text
         assert '# Each key creates one independent mirror with its own settings' in text
+        assert '#     tencent-cos:' in text
         assert "#       Driver: 'cos'" in text
-        assert '#     pan123:' in text
+        assert '#     123pan-webdav:' in text
         assert "#       Driver: 'webdav'" in text
         assert "#       BaseUrl: 'https://webdav.123pan.cn/webdav'" in text
         assert "#       DirectBaseUrl: 'https://vip.123pan.cn/{uid}/pack'" in text
         assert '#       ReadbackMaxBytes: 1048576' in text
-        assert "#       EnvPrefix: 'ALASIO_WEBDAV'" in text
+        assert "#       EnvPrefix: 'ALASIO_123PAN_WEBDAV'" in text
 
     def test_roundtrip(self, fs, run_dir):
         """A config written from the model reads back with the same values."""
@@ -547,10 +548,10 @@ class TestWebDavDriver:
         assert 'bad:name' not in str(caught.value)
 
     @pytest.mark.trio
-    async def test_the_default_env_prefix_is_alasio_webdav(self, monkeypatch):
-        """A remote without EnvPrefix reads ALASIO_WEBDAV_USERNAME / _PASSWORD."""
-        monkeypatch.setenv('ALASIO_WEBDAV_USERNAME', 'default-user')
-        monkeypatch.setenv('ALASIO_WEBDAV_PASSWORD', 'default-pass')
+    async def test_the_default_env_prefix_is_alasio_123pan_webdav(self, monkeypatch):
+        """A remote without EnvPrefix reads ALASIO_123PAN_WEBDAV_USERNAME / _PASSWORD."""
+        monkeypatch.setenv('ALASIO_123PAN_WEBDAV_USERNAME', 'default-user')
+        monkeypatch.setenv('ALASIO_123PAN_WEBDAV_PASSWORD', 'default-pass')
         remote = make_webdav_remote(EnvPrefix='')
         store = create_store('nas', remote, CHANNEL)
         expected = base64.b64encode(b'default-user:default-pass').decode('ascii')
