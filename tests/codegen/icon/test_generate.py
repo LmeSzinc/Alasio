@@ -9,13 +9,11 @@ import pytest
 
 from alasio.base.image.imfile import image_encode
 from alasio.codegen.icon.const import (
-    FAVICON_FILE, ICON_ICO_FILE, ICON_PNG_FILE, MAC_APP_ICON_FILE, ORIGIN_FILE, OUTPUT_FILES, TRAY_ICO_FILE,
-    TRAY_MAC_PNG_2X_FILE, TRAY_MAC_PNG_FILE, TRAY_PNG_2X_FILE, TRAY_PNG_FILE, IconError
+    ICON_ICO_FILE, ICON_PNG_FILE, MAC_APP_ICON_FILE, OUTPUT_FILES, TRAY_ICO_FILE, TRAY_MAC_PNG_2X_FILE,
+    TRAY_MAC_PNG_FILE, TRAY_PNG_2X_FILE, TRAY_PNG_FILE, IconError
 )
 from alasio.codegen.icon.generate import check, compute_outputs, generate, write_if_changed
-from alasio.ext.path import PathStr
 from alasio.ext.path.atomic import atomic_read_bytes
-from alasio.ext.path.calc import joinpath
 from alasio.testing.filesystem import fs  # noqa: F401
 
 pytestmark = [
@@ -68,7 +66,7 @@ class TestComputeOutputs:
         assert list(outputs.keys()) == list(OUTPUT_FILES)
         assert set(outputs) == {
             ICON_ICO_FILE, ICON_PNG_FILE, MAC_APP_ICON_FILE, TRAY_ICO_FILE, TRAY_PNG_FILE, TRAY_PNG_2X_FILE,
-            TRAY_MAC_PNG_FILE, TRAY_MAC_PNG_2X_FILE, FAVICON_FILE,
+            TRAY_MAC_PNG_FILE, TRAY_MAC_PNG_2X_FILE,
         }
         assert ico_widths(outputs[ICON_ICO_FILE]) == [16, 20, 24, 32, 40, 48, 64, 128, 0]
         assert ico_widths(outputs[TRAY_ICO_FILE]) == [16, 20, 24, 32, 40, 48, 64]
@@ -78,7 +76,6 @@ class TestComputeOutputs:
         assert png_size(outputs[TRAY_PNG_2X_FILE]) == (64, 64)
         assert png_size(outputs[TRAY_MAC_PNG_FILE]) == (18, 18)
         assert png_size(outputs[TRAY_MAC_PNG_2X_FILE]) == (36, 36)
-        assert png_size(outputs[FAVICON_FILE]) == (128, 128)
         assert all(outputs.values())
 
 
@@ -87,8 +84,8 @@ class TestGenerateAndCheck:
     def fake_outputs(self, monkeypatch):
         gen_module = importlib.import_module('alasio.codegen.icon.generate')
         outputs = {
-            'webapp/resources/a.png': b'aaa',
-            'frontend/static/b.png': b'bbbb',
+            'a.png': b'aaa',
+            'tray/b.png': b'bbbb',
         }
         calls = []
 
@@ -101,38 +98,51 @@ class TestGenerateAndCheck:
 
     def test_generate_writes_then_skips(self, fs, fake_outputs):
         outputs, calls = fake_outputs
-        root = PathStr.new(fs.root_dir.path)
+        origin_file = '/icons/origin.webp'
 
-        first = generate(root)
+        first = generate(origin_file)
 
-        expected_origin = joinpath(root, ORIGIN_FILE)
-        assert calls == [expected_origin]
+        assert calls == [origin_file]
         assert first == [
-            ('webapp/resources/a.png', 3, True),
-            ('frontend/static/b.png', 4, True),
+            ('a.png', 3, True),
+            ('tray/b.png', 4, True),
         ]
-        assert atomic_read_bytes(joinpath(root, 'webapp/resources/a.png')) == b'aaa'
-        assert atomic_read_bytes(joinpath(root, 'frontend/static/b.png')) == b'bbbb'
+        assert atomic_read_bytes('/icons/a.png') == b'aaa'
+        assert atomic_read_bytes('/icons/tray/b.png') == b'bbbb'
 
-        second = generate(root)
+        second = generate(origin_file)
 
         assert second == [
-            ('webapp/resources/a.png', 3, False),
-            ('frontend/static/b.png', 4, False),
+            ('a.png', 3, False),
+            ('tray/b.png', 4, False),
         ]
-        assert calls == [expected_origin, expected_origin]
+        assert calls == [origin_file, origin_file]
 
-    def test_generate_uses_explicit_source(self, fs, fake_outputs):
+    def test_generate_requires_origin(self, fs, fake_outputs):
+        """An empty origin is refused instead of falling back to a default path"""
+        with pytest.raises(ValueError, match='required'):
+            generate('')
+        with pytest.raises(ValueError, match='required'):
+            generate(None)
+
+    def test_generate_writes_next_to_origin(self, fs, fake_outputs):
         _, calls = fake_outputs
 
-        generate(fs.root_dir.path, origin_file='/tmp/other.webp')
+        results = generate('/alt/icons/origin.webp')
 
-        assert calls == ['/tmp/other.webp']
+        assert calls == ['/alt/icons/origin.webp']
+        assert results == [
+            ('a.png', 3, True),
+            ('tray/b.png', 4, True),
+        ]
+        assert atomic_read_bytes('/alt/icons/a.png') == b'aaa'
+        assert atomic_read_bytes('/alt/icons/tray/b.png') == b'bbbb'
+        with pytest.raises(FileNotFoundError):
+            atomic_read_bytes('/webapp/resources/a.png')
 
     def test_generate_does_not_write_on_compute_error(self, fs, monkeypatch):
         gen_module = importlib.import_module('alasio.codegen.icon.generate')
-        root = PathStr.new(fs.root_dir.path)
-        target = joinpath(root, 'webapp/resources/a.png')
+        target = '/icons/a.png'
         fs.create_file(target, contents=b'old')
 
         def fail(origin_file):
@@ -140,28 +150,32 @@ class TestGenerateAndCheck:
 
         monkeypatch.setattr(gen_module, 'compute_outputs', fail)
         with pytest.raises(IconError, match='bad origin'):
-            generate(root)
+            generate('/icons/origin.webp')
         assert atomic_read_bytes(target) == b'old'
 
     def test_check_states_without_writing(self, fs, fake_outputs):
         outputs, _ = fake_outputs
-        root = PathStr.new(fs.root_dir.path)
-        fs.create_file(joinpath(root, 'webapp/resources/a.png'), contents=b'aaa')
+        origin_file = '/icons/origin.webp'
+        fs.create_file('/icons/a.png', contents=b'aaa')
 
-        results = check(root)
+        results = check(origin_file)
 
         assert results == [
-            ('webapp/resources/a.png', 'ok'),
-            ('frontend/static/b.png', 'missing'),
+            ('a.png', 'ok'),
+            ('tray/b.png', 'missing'),
         ]
         with pytest.raises(FileNotFoundError):
-            atomic_read_bytes(joinpath(root, 'frontend/static/b.png'))
+            atomic_read_bytes('/icons/tray/b.png')
 
-        fs.create_file(joinpath(root, 'frontend/static/b.png'), contents=b'wrong')
-        results = check(root)
+        fs.create_file('/icons/tray/b.png', contents=b'wrong')
+        results = check(origin_file)
         assert results == [
-            ('webapp/resources/a.png', 'ok'),
-            ('frontend/static/b.png', 'stale'),
+            ('a.png', 'ok'),
+            ('tray/b.png', 'stale'),
         ]
-        assert atomic_read_bytes(joinpath(root, 'frontend/static/b.png')) == b'wrong'
-        assert outputs['frontend/static/b.png'] == b'bbbb'
+        assert atomic_read_bytes('/icons/tray/b.png') == b'wrong'
+        assert outputs['tray/b.png'] == b'bbbb'
+
+    def test_check_requires_origin(self, fs, fake_outputs):
+        with pytest.raises(ValueError, match='required'):
+            check('')

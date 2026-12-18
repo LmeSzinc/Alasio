@@ -2,27 +2,15 @@
 Command line interface of the icon generator.
 
 Usage:
-    python -m alasio.codegen.icon
     python -m alasio.codegen.icon --source path/to/origin.webp
-    python -m alasio.codegen.icon --check
+    python -m alasio.codegen.icon --source path/to/origin.webp --check
 """
 import argparse
 import sys
 
-from alasio.codegen.icon.const import ORIGIN_FILE, IconError
+from alasio.codegen.icon.const import IconError
 from alasio.codegen.icon.generate import CHECK_OK, CHECK_STALE, check, generate
 from alasio.ext.path import PathStr
-from alasio.ext.path.calc import joinpath
-
-
-def default_root():
-    """
-    Repository root inferred from the location of this module.
-
-    Returns:
-        PathStr: Project root path
-    """
-    return PathStr.new(__file__).uppath(4)
 
 
 def build_parser():
@@ -34,11 +22,11 @@ def build_parser():
     """
     parser = argparse.ArgumentParser(
         prog='python -m alasio.codegen.icon',
-        description='Generate every webapp and frontend icon from one origin image.',
+        description='Generate every icon next to one origin image.',
     )
     parser.add_argument(
-        '--source', default=None, metavar='file',
-        help='Origin image path, PNG or WebP. Defaults to <project>/webapp/resources/icon-origin.webp',
+        '--source', required=True, metavar='file',
+        help='Origin image path, PNG or WebP. Outputs are written to its directory.',
     )
     parser.add_argument(
         '--check', action='store_true',
@@ -47,30 +35,26 @@ def build_parser():
     return parser
 
 
-def main(argv=None, root=None):
+def main(argv=None):
     """
     Run the icon generator command line.
 
     Args:
         argv (list): Arguments, defaults to sys.argv[1:]
-        root (str): Repository root, defaults to default_root()
 
     Returns:
         int: Exit code, 0 on success and 1 on invalid input or stale files
     """
     args = build_parser().parse_args(argv)
-    if root is None:
-        root = default_root()
-    root = PathStr.new(root)
-    origin_file = args.source if args.source else joinpath(root, ORIGIN_FILE)
+    origin_file = PathStr.new(args.source)
     print(f'Origin: {origin_file}')
 
     try:
         if args.check:
-            results = check(root, origin_file)
+            results = check(origin_file)
         else:
-            results = generate(root, origin_file)
-    except (IconError, OSError) as e:
+            results = generate(origin_file)
+    except (IconError, OSError, ValueError) as e:
         print(f'Error: {e}', file=sys.stderr)
         return 1
 

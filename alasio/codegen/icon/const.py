@@ -1,21 +1,19 @@
 """
 Constants, output paths and errors of the icon generator.
 
-Output paths are repository-relative with forward slashes, so they work on
-every platform through ``joinpath``.
+Output paths are relative to the directory of the origin image and use forward
+slashes, so they work on every platform through ``joinpath``.
 """
 
-ORIGIN_FILE = 'webapp/resources/icon-origin.webp'
-
-ICON_ICO_FILE = 'webapp/resources/icon.ico'
-ICON_PNG_FILE = 'webapp/resources/icon.png'
-MAC_APP_ICON_FILE = 'webapp/resources/app-icon-mac.png'
-TRAY_ICO_FILE = 'webapp/resources/tray/icon.ico'
-TRAY_PNG_FILE = 'webapp/resources/tray/icon.png'
-TRAY_PNG_2X_FILE = 'webapp/resources/tray/icon@2x.png'
-TRAY_MAC_PNG_FILE = 'webapp/resources/tray/icon-mac.png'
-TRAY_MAC_PNG_2X_FILE = 'webapp/resources/tray/icon-mac@2x.png'
-FAVICON_FILE = 'frontend/static/favicon.png'
+# Output paths, relative to the directory of the origin image
+ICON_ICO_FILE = 'icon.ico'
+ICON_PNG_FILE = 'icon.png'
+MAC_APP_ICON_FILE = 'app-icon-mac.png'
+TRAY_ICO_FILE = 'tray/icon.ico'
+TRAY_PNG_FILE = 'tray/icon.png'
+TRAY_PNG_2X_FILE = 'tray/icon@2x.png'
+TRAY_MAC_PNG_FILE = 'tray/icon-mac.png'
+TRAY_MAC_PNG_2X_FILE = 'tray/icon-mac@2x.png'
 
 # Every generated file in generation order
 OUTPUT_FILES = (
@@ -27,12 +25,10 @@ OUTPUT_FILES = (
     TRAY_PNG_2X_FILE,
     TRAY_MAC_PNG_FILE,
     TRAY_MAC_PNG_2X_FILE,
-    FAVICON_FILE,
 )
 
 ORIGIN_MIN_SIZE = 1024
 LINUX_APP_SIZE = 512
-FAVICON_SIZE = 128
 
 WINDOWS_ICON_SIZES = (16, 20, 24, 32, 40, 48, 64, 128, 256)
 WINDOWS_TRAY_SIZES = (16, 20, 24, 32, 40, 48, 64)

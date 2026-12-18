@@ -2,11 +2,10 @@
 Tests of the icon generator command line interface.
 """
 import importlib
-import os
 
 import pytest
 
-from alasio.codegen.icon.const import ORIGIN_FILE, IconError
+from alasio.codegen.icon.const import IconError
 from alasio.testing.filesystem import fs  # noqa: F401
 
 pytestmark = [
@@ -16,99 +15,86 @@ pytestmark = [
 cli = importlib.import_module('alasio.codegen.icon.__main__')
 
 
-class TestDefaultRoot:
-    def test_points_to_project_root(self):
-        root = cli.default_root()
-        assert os.path.isfile(os.path.join(root, 'alasio', 'codegen', 'icon', 'const.py'))
-        assert os.path.isfile(os.path.join(root, ORIGIN_FILE))
+class TestParser:
+    def test_source_is_required(self):
+        """Running without --source is refused instead of using a default path"""
+        with pytest.raises(SystemExit) as excinfo:
+            cli.build_parser().parse_args([])
+        assert excinfo.value.code == 2
 
 
 class TestMain:
     def test_generate_output(self, monkeypatch, capsys):
         calls = []
 
-        def fake_generate(root, origin_file):
-            calls.append((root, origin_file))
+        def fake_generate(origin_file):
+            calls.append(origin_file)
             return [
-                ('webapp/resources/icon.ico', 123, True),
-                ('webapp/resources/icon.png', 45, False),
+                ('icon.ico', 123, True),
+                ('icon.png', 45, False),
             ]
 
         monkeypatch.setattr(cli, 'generate', fake_generate)
 
-        code = cli.main([], root='/project')
+        code = cli.main(['--source', '/icons/origin.webp'])
 
         assert code == 0
-        assert calls == [('/project', '/project/webapp/resources/icon-origin.webp')]
+        assert calls == ['/icons/origin.webp']
         assert capsys.readouterr().out == (
-            'Origin: /project/webapp/resources/icon-origin.webp\n'
-            'Write   webapp/resources/icon.ico (123 bytes)\n'
-            'Skip    webapp/resources/icon.png (45 bytes)\n'
+            'Origin: /icons/origin.webp\n'
+            'Write   icon.ico (123 bytes)\n'
+            'Skip    icon.png (45 bytes)\n'
             'Done: 1 written, 1 unchanged, 2 outputs\n'
         )
 
     def test_check_passed(self, monkeypatch, capsys):
-        def fake_check(root, origin_file):
+        def fake_check(origin_file):
             return [('a.png', 'ok'), ('b.png', 'ok')]
 
         monkeypatch.setattr(cli, 'check', fake_check)
 
-        code = cli.main(['--check'], root='/project')
+        code = cli.main(['--source', '/icons/origin.webp', '--check'])
 
         assert code == 0
         assert capsys.readouterr().out == (
-            'Origin: /project/webapp/resources/icon-origin.webp\n'
+            'Origin: /icons/origin.webp\n'
             'OK      a.png\n'
             'OK      b.png\n'
             'Check passed: 2 outputs match\n'
         )
 
     def test_check_failed(self, monkeypatch, capsys):
-        def fake_check(root, origin_file):
+        def fake_check(origin_file):
             return [('a.png', 'ok'), ('b.png', 'stale'), ('c.png', 'missing')]
 
         monkeypatch.setattr(cli, 'check', fake_check)
 
-        code = cli.main(['--check'], root='/project')
+        code = cli.main(['--source', '/icons/origin.webp', '--check'])
 
         assert code == 1
         assert capsys.readouterr().out == (
-            'Origin: /project/webapp/resources/icon-origin.webp\n'
+            'Origin: /icons/origin.webp\n'
             'OK      a.png\n'
             'STALE   b.png\n'
             'MISSING c.png\n'
             'Check failed: 1 ok, 1 stale, 1 missing\n'
         )
 
-    def test_source_override(self, monkeypatch):
-        calls = []
-
-        def fake_check(root, origin_file):
-            calls.append((root, origin_file))
-            return [('a.png', 'ok')]
-
-        monkeypatch.setattr(cli, 'check', fake_check)
-
-        code = cli.main(['--check', '--source', '/icons/origin.webp'], root='/project')
-
-        assert code == 0
-        assert calls == [('/project', '/icons/origin.webp')]
-
     def test_reports_icon_error(self, monkeypatch, capsys):
-        def fake_check(root, origin_file):
+        def fake_check(origin_file):
             raise IconError('bad origin')
 
         monkeypatch.setattr(cli, 'check', fake_check)
 
-        code = cli.main(['--check'], root='/project')
+        code = cli.main(['--source', '/icons/origin.webp', '--check'])
 
         captured = capsys.readouterr()
         assert code == 1
-        assert captured.out == 'Origin: /project/webapp/resources/icon-origin.webp\n'
+        assert captured.out == 'Origin: /icons/origin.webp\n'
         assert captured.err == 'Error: bad origin\n'
 
     def test_reports_missing_origin(self, fs, capsys):
-        code = cli.main(['--check'], root=fs.root_dir.path)
+        code = cli.main(['--source', '/missing/origin.webp', '--check'])
 
         captured = capsys.readouterr()
         assert code == 1
