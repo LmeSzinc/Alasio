@@ -641,6 +641,66 @@ WARNING | No config file in "{run_dir}/config", copy "template.yaml" or "templat
 """
 
 
+class TestConfigUpdate:
+    """A valid config file written by an older model is updated before it runs."""
+
+    def test_an_old_pack_config_is_updated(self, fs, run_dir, monkeypatch):
+        """A valid pack config gains the fields and help comments of the current model."""
+        make_pack(run_dir)
+        calls = []
+        use_servers(monkeypatch, calls)
+        with logger.mock_capture_writer() as capture:
+            _run(DeployServer().run())
+        file = f'{run_dir}/config/{PACK_FILE}'
+        expected = PackRepoConfig.from_source(
+            PACK_CONTENT.encode('utf-8'), PACK_FILE).formatted_text()
+        assert PathStr.new(file).atomic_read_text() == expected
+        assert f'INFO | Write config {file}' in capture.concat()
+        assert calls == [('pack', 'AzurLaneAutoScript', None)]
+
+    def test_an_old_git_config_is_updated(self, fs, run_dir, monkeypatch):
+        """A valid git config gains the fields and help comments of the current model."""
+        make_git(run_dir)
+        calls = []
+        use_servers(monkeypatch, calls)
+        with logger.mock_capture_writer() as capture:
+            _run(DeployServer().run())
+        file = f'{run_dir}/config/{GIT_FILE}'
+        expected = GitOverCdnConfig.from_source(
+            GIT_CONTENT.encode('utf-8'), GIT_FILE).formatted_text()
+        assert PathStr.new(file).atomic_read_text() == expected
+        assert f'INFO | Write config {file}' in capture.concat()
+        assert calls == [('git', 'StarRailCopilot', None)]
+
+    def test_an_up_to_date_config_is_not_rewritten(self, fs, run_dir, monkeypatch):
+        """A config already in the model format is left untouched and not logged."""
+        text = PackRepoConfig.from_source(
+            PACK_CONTENT.encode('utf-8'), PACK_FILE).formatted_text()
+        write_config(run_dir, PACK_FILE, text)
+        calls = []
+        use_servers(monkeypatch, calls)
+        file = f'{run_dir}/config/{PACK_FILE}'
+        with logger.mock_capture_writer() as capture:
+            _run(DeployServer().run())
+        assert PathStr.new(file).atomic_read_text() == text
+        assert f'Write config {file}' not in capture.concat()
+
+    def test_only_the_selected_config_is_updated(self, fs, run_dir, monkeypatch):
+        """--config updates the config of the call and leaves the others as written."""
+        make_pack(run_dir)
+        make_git(run_dir)
+        calls = []
+        use_servers(monkeypatch, calls)
+        pack_path = PathStr.new(f'{run_dir}/config/{PACK_FILE}')
+        git_path = PathStr.new(f'{run_dir}/config/{GIT_FILE}')
+        with logger.mock_capture_writer():
+            _run(DeployServer().run(files=[GIT_FILE]))
+        assert git_path.atomic_read_text() == GitOverCdnConfig.from_source(
+            GIT_CONTENT.encode('utf-8'), GIT_FILE).formatted_text()
+        assert pack_path.atomic_read_text() == PACK_CONTENT
+        assert calls == [('git', 'StarRailCopilot', None)]
+
+
 class TestLogBarrier:
     """The url of the barrier of a workspace, by the barrier it holds."""
 

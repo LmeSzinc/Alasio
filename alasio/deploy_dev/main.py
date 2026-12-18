@@ -447,6 +447,14 @@ class DeployServer:
                 f'to a config file and fill it')
             return []
 
+        # a valid config written by an older model is rewritten to the format
+        # of the current model before it runs, so the fields and help comments
+        # the model added reach the file without an edit by hand
+        for _file, _kind, config in configs:
+            if config.errors:
+                continue
+            config.write()
+
         count = len(configs)
         plural = 's' if count > 1 else ''
         logger.info(f'Running {count} config{plural} of "{env.PROJECT_ROOT}"')
