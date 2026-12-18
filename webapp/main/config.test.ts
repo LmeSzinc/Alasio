@@ -7,8 +7,9 @@
 import * as path from "path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const { virtualFiles } = vi.hoisted(() => ({
+const { virtualFiles, unreadableFiles } = vi.hoisted(() => ({
   virtualFiles: new Map<string, string>(),
+  unreadableFiles: new Set<string>(),
 }));
 
 vi.mock("fs", async (importOriginal) => {
@@ -17,6 +18,11 @@ vi.mock("fs", async (importOriginal) => {
     ...actual,
     existsSync: (target: string) => virtualFiles.has(target),
     readFileSync: (target: string) => {
+      if (unreadableFiles.has(target)) {
+        const error = new Error(`EACCES: permission denied, open '${target}'`) as NodeJS.ErrnoException;
+        error.code = "EACCES";
+        throw error;
+      }
       const content = virtualFiles.get(target);
       if (content === undefined) {
         const error = new Error(`ENOENT: no such file or directory, open '${target}'`) as NodeJS.ErrnoException;
@@ -112,12 +118,14 @@ function resetAppState(): void {
 
 beforeEach(() => {
   virtualFiles.clear();
+  unreadableFiles.clear();
   resetAppState();
   process.execPath = EXEC_PATH;
 });
 
 afterEach(() => {
   virtualFiles.clear();
+  unreadableFiles.clear();
   process.execPath = originalExecPath;
   Object.defineProperty(process, "platform", originalPlatform);
 });
@@ -256,6 +264,56 @@ describe("TestLoadConfigErrors", () => {
     ["null", "Python:\n  PythonExecutable:\n"],
     ["missing key", "Python: {}\n"],
   ])("reports PythonNotConfigured when PythonExecutable is %s", (_label, content) => {
+    setPlatform("linux");
+    putFile(DEPLOY_PATH, content);
+    putFile(GUI_PATH);
+    seedAppState();
+
+    loadConfig();
+
+    expect(appState.configError).toEqual({ type: "PythonNotConfigured", currentPath: START_DIR });
+    expectAppStateUntouched();
+  });
+
+  it("reports ConfigNotFound when the config file cannot be read", () => {
+    setPlatform("linux");
+    putFile(DEPLOY_PATH, pythonYaml("./toolkit/python.exe"));
+    unreadableFiles.add(DEPLOY_PATH);
+    putProjectFile("toolkit/python");
+    putFile(GUI_PATH);
+    seedAppState();
+
+    loadConfig();
+
+    expect(appState.configError).toEqual({ type: "ConfigNotFound", currentPath: START_DIR });
+    expectAppStateUntouched();
+  });
+
+  it.each([
+    ["empty", ""],
+    ["a scalar", "hello\n"],
+    ["a sequence", "- a\n- b\n"],
+    ["invalid YAML", "Python: [unclosed\n"],
+  ])("reports PythonNotConfigured when the config document is %s", (_label, content) => {
+    setPlatform("linux");
+    putFile(DEPLOY_PATH, content);
+    putFile(GUI_PATH);
+    seedAppState();
+
+    loadConfig();
+
+    expect(appState.configError).toEqual({ type: "PythonNotConfigured", currentPath: START_DIR });
+    expectAppStateUntouched();
+  });
+
+  it.each([
+    ["a numeric PythonExecutable", "Python:\n  PythonExecutable: 123\n"],
+    ["a boolean PythonExecutable", "Python:\n  PythonExecutable: true\n"],
+    ["a sequence PythonExecutable", "Python:\n  PythonExecutable:\n    - ./toolkit/python.exe\n"],
+    ["a mapping PythonExecutable", "Python:\n  PythonExecutable:\n    path: ./toolkit/python.exe\n"],
+    ["a scalar Python section", "Python: ./toolkit/python.exe\n"],
+    ["a sequence Python section", "Python:\n  - ./toolkit/python.exe\n"],
+  ])("reports PythonNotConfigured for %s", (_label, content) => {
     setPlatform("linux");
     putFile(DEPLOY_PATH, content);
     putFile(GUI_PATH);
@@ -412,6 +470,88 @@ Webapp:
     expect(appState.configLang).toBe("system");
     expect(appState.configTheme).toBe("light");
     expect(appState.dpiScaling).toBe(true);
+  });
+
+  it.each([1, 65535])("accepts backend port boundary %i", (port) => {
+    setPlatform("linux");
+    putFile(DEPLOY_PATH, pythonYaml("./toolkit/python.exe", `Backend:\n  Port: ${port}\n`));
+    putProjectFile("toolkit/python");
+    putFile(GUI_PATH);
+
+    loadConfig();
+
+    expect(appState.configError).toBeUndefined();
+    expect(appState.backendPort).toBe(port);
+  });
+
+  it.each([
+    ["port is zero", "Backend:\n  Port: 0\n"],
+    ["port is negative", "Backend:\n  Port: -1\n"],
+    ["port is out of range", "Backend:\n  Port: 65536\n"],
+    ["port is fractional", "Backend:\n  Port: 1.5\n"],
+    ["port is a string", 'Backend:\n  Port: "23456"\n'],
+    ["host is empty", 'Backend:\n  Host: ""\n'],
+    ["host is not a string", "Backend:\n  Host: 127\n"],
+    ["backend is null", "Backend:\n"],
+    ["backend is a sequence", "Backend:\n  - 127.0.0.1\n"],
+  ])("falls back to default backend values when %s", (_label, backendYaml) => {
+    setPlatform("linux");
+    putFile(DEPLOY_PATH, pythonYaml("./toolkit/python.exe", backendYaml));
+    putProjectFile("toolkit/python");
+    putFile(GUI_PATH);
+    appState.backendHost = "previous-host";
+    appState.backendPort = 12345;
+
+    loadConfig();
+
+    expect(appState.configError).toBeUndefined();
+    expect(appState.backendHost).toBe("0.0.0.0");
+    expect(appState.backendPort).toBe(22267);
+  });
+
+  it("ignores non-string webapp values and keeps the previous ones", () => {
+    setPlatform("linux");
+    putFile(
+      DEPLOY_PATH,
+      pythonYaml(
+        "./toolkit/python.exe",
+        `Webapp:
+  Lang: 123
+  Theme:
+    - dark
+  DpiScaling: 1
+`,
+      ),
+    );
+    putProjectFile("toolkit/python");
+    putFile(GUI_PATH);
+    appState.configLang = "en-US";
+    appState.configTheme = "light";
+    appState.dpiScaling = true;
+
+    loadConfig();
+
+    expect(appState.configError).toBeUndefined();
+    expect(appState.configLang).toBe("en-US");
+    expect(appState.configTheme).toBe("light");
+    expect(appState.dpiScaling).toBe(true);
+  });
+
+  it("ignores a non-mapping webapp section", () => {
+    setPlatform("linux");
+    putFile(DEPLOY_PATH, pythonYaml("./toolkit/python.exe", "Webapp: dark\n"));
+    putProjectFile("toolkit/python");
+    putFile(GUI_PATH);
+    appState.configLang = "zh-CN";
+    appState.configTheme = "dark";
+    appState.dpiScaling = false;
+
+    loadConfig();
+
+    expect(appState.configError).toBeUndefined();
+    expect(appState.configLang).toBe("zh-CN");
+    expect(appState.configTheme).toBe("dark");
+    expect(appState.dpiScaling).toBe(false);
   });
 
   it("ignores invalid webapp values and keeps the previous ones", () => {

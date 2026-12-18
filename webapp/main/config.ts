@@ -85,6 +85,57 @@ export function platformPythonExecutable(value: string, platform: NodeJS.Platfor
   return hasExeSuffix ? value.slice(0, -4) : value;
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isValidPort(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= 65535;
+}
+
+/**
+ * Parse a deploy config document into its validated shape.
+ *
+ * An invalid YAML document or a non-mapping root yields an empty config.
+ * Values of unexpected types are dropped, so the loader sees the same shape
+ * it always expected while malformed files can no longer throw or inject
+ * invalid values.
+ *
+ * Args:
+ *     content (str): Raw YAML file content
+ *
+ * Returns:
+ *     DeployConfig: Validated sections, empty when nothing usable exists
+ */
+function parseDeployConfig(content: string): DeployConfig {
+  let document: unknown;
+  try {
+    document = yaml.load(content);
+  } catch {
+    return {};
+  }
+  if (!isRecord(document)) return {};
+
+  const python = isRecord(document.Python) ? document.Python : {};
+  const backend = isRecord(document.Backend) ? document.Backend : {};
+  const webapp = isRecord(document.Webapp) ? document.Webapp : {};
+
+  return {
+    Python: {
+      PythonExecutable: typeof python.PythonExecutable === "string" ? python.PythonExecutable : undefined,
+    },
+    Backend: {
+      Host: typeof backend.Host === "string" ? backend.Host : undefined,
+      Port: isValidPort(backend.Port) ? backend.Port : undefined,
+    },
+    Webapp: {
+      Lang: typeof webapp.Lang === "string" ? webapp.Lang : undefined,
+      Theme: typeof webapp.Theme === "string" ? webapp.Theme : undefined,
+      DpiScaling: typeof webapp.DpiScaling === "boolean" ? webapp.DpiScaling : undefined,
+    },
+  };
+}
+
 /**
  * Load the deploy config into the AppState singleton.
  *
@@ -117,8 +168,19 @@ export function loadConfig(): void {
   const configFilePath = deployPath || templatePath!;
   const rootPath = path.dirname(path.dirname(configFilePath));
 
-  const configContent = fs.readFileSync(configFilePath, "utf-8");
-  const config = yaml.load(configContent) as DeployConfig;
+  let configContent: string;
+  try {
+    configContent = fs.readFileSync(configFilePath, "utf-8");
+  } catch {
+    appState.configError = {
+      type: "ConfigNotFound",
+      currentPath: startPath,
+    };
+    return;
+  }
+
+  // An empty, malformed or non-mapping document has no usable sections.
+  const config = parseDeployConfig(configContent);
 
   // Get Python executable.
   // No default fallback (e.g. 'python' from PATH): mixing in the system
