@@ -36,7 +36,7 @@ on:
   workflow_dispatch:
     inputs:
       upgrade_packages:
-        description: "Package names separated by commas or spaces; leave empty to upgrade all pinned locks"
+        description: "Package names separated by commas or spaces passed to --upgrade-package; locks are always resolved from scratch, so this no longer limits other packages"
         required: false
         default: ""
 
@@ -111,6 +111,13 @@ jobs:
             local output=".github/requirements/$scope/$file"
             mkdir -p ".github/requirements/$scope"
 
+            # uv reads pins from an existing output file as preferences, which
+            # can collapse universal per-python branches on recompile (e.g. a
+            # lowest-direct lock had anyio 4.14.2 for 3.8 and 4.16.0 for 3.9+,
+            # the recompile preferred 4.14.2 for every version). Always compile
+            # from scratch so the old files never influence the result.
+            rm -f "$output"
+
             echo "+ uv pip compile ($scope, $version, $kind) $*"
             uv pip compile pyproject.toml \
               --extra "$scope" \
@@ -135,9 +142,10 @@ jobs:
 
             compile_lock "$scope" "$version" "$kind" "$@"
             if [ "$#" -gt 0 ]; then
-              # uv keeps the pins from an existing output file, so a second
-              # compile rewrites the file header with the canonical command
-              # (without the upgrade flags) while keeping the new versions.
+              # A second compile without the upgrade flags rewrites the file
+              # header with the canonical command. compile_lock removes the
+              # output first, so the second compile resolves from scratch too
+              # and lands on the same versions as the first one.
               compile_lock "$scope" "$version" "$kind"
             fi
           }
@@ -151,10 +159,12 @@ jobs:
           esac
 
           # push, the weekly schedule and workflow_dispatch run the same
-          # update: the pinned locks are upgraded to the latest compatible
-          # versions, the minimum locks keep their pins and only follow changes
-          # of the declared lower bounds. workflow_dispatch may narrow the
-          # upgrade to specific packages.
+          # update. Every lock is resolved from scratch: the pinned locks with
+          # --upgrade (latest compatible versions), the minimum locks with
+          # --resolution lowest-direct (lowest direct dependencies, highest
+          # transitive dependencies). workflow_dispatch may pass package names
+          # to --upgrade-package, which on a fresh resolution no longer keeps
+          # other packages pinned.
           flags=(--upgrade)
           if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ -n "$UPGRADE_PACKAGES" ]; then
             flags=()
@@ -186,6 +196,33 @@ jobs:
           fi
           echo "changed=true" >> "$GITHUB_OUTPUT"
           git diff --cached --stat -- .github/requirements
+
+      - name: Close stale pull request
+        if: steps.changes.outputs.changed != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          bot_email="41898282+github-actions[bot]@users.noreply.github.com"
+          branch="bot/requirements"
+          existing=$(gh pr list --head "$branch" --state open --json number --jq '.[0].number // empty')
+          if [ -z "$existing" ]; then
+            echo "No open pull request to close."
+            exit 0
+          fi
+          base_sha=$(git rev-parse HEAD)
+          if git ls-remote --exit-code --heads origin "$branch" > /dev/null 2>&1; then
+            git fetch --no-tags origin "$branch"
+            remote_sha=$(git rev-parse FETCH_HEAD)
+            non_bot=$(git log --format='%ae' "$base_sha..$remote_sha" | grep -vF "$bot_email" || true)
+            if [ -n "$non_bot" ]; then
+              echo "::warning::origin/$branch contains commits not authored by the bot: $non_bot; leaving pull request #$existing open"
+              exit 0
+            fi
+          fi
+          gh pr close "$existing" --delete-branch
+          echo "Closed stale pull request #$existing: the lock files match master"
 
       - name: Open or update pull request
         if: steps.changes.outputs.changed == 'true'
