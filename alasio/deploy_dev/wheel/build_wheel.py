@@ -242,25 +242,52 @@ class BuildWheel:
         """
         {metaname}.egg-info/requires.txt
 
+        The file follows the setuptools format: a requirement carrying an
+        environment marker is listed in a section whose header carries the
+        marker (``[:marker]`` for the base dependencies, ``[extra:marker]``
+        for an extra), and the requirement line itself has no marker.
+
         Returns:
             bytes:
         """
-        lines = []
-        # Main dependencies
-        dependencies = deep_get(self.project_data, keys='project.dependencies', default=[])
-        for dep in dependencies:
-            lines.append(dep)
+        from packaging.requirements import Requirement
 
-        # Optional dependencies (extras)
+        # the base dependencies without a marker, in declared order
+        base = []
+        # {section header: {requirement line: None}}, the unique lines of each
+        # section, in the order they are declared
+        sections = {}
+
+        def add(extra, requirement):
+            marker = requirement.marker
+            if not extra and not marker:
+                base.append(str(requirement))
+                return
+            clean = Requirement(str(requirement))
+            clean.marker = None
+            header = f'{extra}:{marker}' if marker else extra
+            section = sections.get(header)
+            if section is None:
+                section = sections[header] = {}
+            section[str(clean)] = None
+
+        for dep in deep_get(self.project_data, keys='project.dependencies', default=[]):
+            add('', Requirement(dep))
+
         optional = deep_get(self.project_data, keys='project.optional-dependencies', default={})
         for extra, deps in optional.items():
-            if lines:
-                lines.append('')
-            lines.append(f'[{extra}]')
+            # an extra keeps its own section even when none of its requirements
+            # is plain, like setuptools does
+            if extra not in sections:
+                sections[extra] = {}
             for dep in deps:
-                lines.append(dep)
+                add(extra, Requirement(dep))
 
-        return '\n'.join(lines).encode('utf-8')
+        lines = [f'{dep}\n' for dep in base]
+        for header in sorted(sections):
+            lines.append(f'\n[{header}]\n')
+            lines.extend(f'{dep}\n' for dep in sections[header])
+        return ''.join(lines).encode('utf-8')
 
     @cached_property
     def sdist_files(self):
