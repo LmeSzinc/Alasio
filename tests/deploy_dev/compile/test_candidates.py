@@ -128,6 +128,59 @@ class TestVersionsOf:
 
         assert [candidate.version for candidate in candidates] == ['1.1']
 
+    def test_a_yanked_sdist_is_not_a_candidate(self, network):
+        index = network.index()
+        index.add('demo', '1.0', filename='demo-1.0.tar.gz', yanked='broken')
+        index.add('demo', '1.1')
+
+        candidates = versions_of('demo', pages_of(network, 'demo', INDEX_URL), TARGET)
+
+        assert [candidate.version for candidate in candidates] == ['1.1']
+
+    def test_a_version_whose_files_are_all_yanked_is_not_a_candidate(self, network):
+        index = network.index()
+        index.add('demo', '1.0', yanked='broken')
+        index.add('demo', '1.0', filename='demo-1.0.tar.gz', yanked='broken')
+        index.add('demo', '1.1')
+
+        candidates = versions_of('demo', pages_of(network, 'demo', INDEX_URL), TARGET)
+
+        assert [candidate.version for candidate in candidates] == ['1.1']
+
+    def test_a_non_yanked_sdist_serves_a_version_with_only_yanked_wheels(self, network):
+        """PEP 592: the version is not all yanked while its sdist is not."""
+        index = network.index()
+        index.add('demo', '1.0', yanked='broken')
+        index.add('demo', '1.0', filename='demo-1.0.tar.gz')
+
+        candidates = versions_of('demo', pages_of(network, 'demo', INDEX_URL), TARGET)
+
+        assert [
+            (candidate.version, candidate.sdist, candidate.wheels)
+            for candidate in candidates
+        ] == [('1.0', True, ())]
+
+    def test_a_yanked_wheel_is_not_a_file_of_the_candidate(self, network):
+        """The yanked pure wheel is skipped, the platform wheel is not pure."""
+        index = network.index()
+        index.add('demo', '1.0', filename='demo-1.0-py3-none-any.whl', yanked='broken')
+        index.add('demo', '1.0', filename='demo-1.0-cp38-cp38-manylinux2014_x86_64.whl')
+
+        candidates = versions_of('demo', pages_of(network, 'demo', INDEX_URL), TARGET)
+
+        assert candidates[0].wheels == ('demo-1.0-cp38-cp38-manylinux2014_x86_64.whl',)
+        assert candidates[0].pure is False
+
+    def test_a_yanked_wheel_of_the_first_index_is_served_by_the_second(self, network):
+        network.index(INDEX_URL).add('demo', '1.0', yanked='broken')
+        network.index(MOCK_INDEX_URL).add('demo', '1.0')
+
+        candidates = versions_of(
+            'demo', pages_of(network, 'demo', INDEX_URL, MOCK_INDEX_URL), TARGET)
+
+        assert candidates[0].source == MOCK_INDEX_URL
+        assert candidates[0].sdist is False
+
     def test_the_pure_wheel_is_the_first_file(self, network):
         index = network.index()
         index.add('demo', '1.0', filename='demo-1.0-cp38-cp38-manylinux2014_x86_64.whl')

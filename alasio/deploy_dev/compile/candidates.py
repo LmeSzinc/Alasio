@@ -13,9 +13,10 @@ alasio.deploy_dev.compile.resolver for the constraints and the markers):
 - a wheel the target can install, by tag: a version that only publishes
   wheels of another interpreter or platform is not a candidate, because the
   lock has to install;
-- a version whose files are all yanked is not a candidate (PEP 592 lets a
-  client install one only when the version is pinned exactly, a resolution
-  has no reason to pick one);
+- a version whose files are all yanked is not a candidate, and the yanked
+  files of a version that has non yanked ones are skipped (PEP 592 lets a
+  client install a yanked file only when the version is pinned exactly, a
+  resolution has no reason to pick one);
 - the sources are tried in order, and a version is served by the first source
   that publishes an installable wheel of it. The preference is what makes the
   ``# from`` annotation of a lock stable: the official index serves a file
@@ -203,6 +204,10 @@ def versions_of(name, pages, target):
                 # allows, exactly like a wheel: pip builds it only there
                 if not allows(link):
                     continue
+                # a yanked sdist is skipped like a yanked wheel, the version
+                # takes part through its non yanked files only
+                if link.is_yanked:
+                    continue
                 sdists[(parsed[1], index.url)] = filename
                 continue
             if not link.is_wheel:
@@ -225,13 +230,15 @@ def versions_of(name, pages, target):
     rank = {index.url: position for position, (index, _) in enumerate(pages)}
     chosen = {}
     for (version, source), entries in files.items():
-        if all(is_yanked for _, is_yanked in entries):
+        # the yanked files of a version are never picked, a source that only
+        # publishes yanked wheels of the version does not serve it
+        wheels = [wheel for wheel, is_yanked in entries if not is_yanked]
+        if not wheels:
             continue
         current = chosen.get(version)
         if current is not None and rank[source] >= rank[current[0]]:
             continue
-        wheels = sorted(
-            (wheel for wheel, _ in entries),
+        wheels.sort(
             key=lambda wheel: (not is_pure_wheel(wheel.file_tags), wheel.filename))
         chosen[version] = (source, wheels)
 
