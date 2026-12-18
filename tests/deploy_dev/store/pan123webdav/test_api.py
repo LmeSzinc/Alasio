@@ -178,6 +178,16 @@ class TestConstruction:
         finally:
             await api.aclose()
 
+    def test_the_channel_limit_covers_a_write_phase(self):
+        """The channel limit is above the sum of the limits a write phase holds.
+
+        The WebDAV proofs (get), uploads and MKCOLs of a publication run at the
+        same time: a channel limit not above their sum queues one of them on
+        the global limiter instead of its own operation limit.
+        """
+        limits = DEFAULT_CONCURRENCY
+        assert limits['default'] > limits['get'] + limits['upload'] + limits['mkcol']
+
     @pytest.mark.trio
     async def test_init_validation(self):
         """An unusable argument is a ValueError before any request."""

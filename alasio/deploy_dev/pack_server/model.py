@@ -510,7 +510,17 @@ class WebDavRemote(RemoteBase, tag='webdav', tag_field='Driver'):
     ALASIO_123PAN_WEBDAV). DirectBaseUrl enables the public direct-link channel of
     the skip proof; it is optional: '' keeps every proof on the WebDAV digest
     (slower, the publication still works).
+
+    Concurrency defaults to 10, above the sum of the get (5), upload (2) and
+    mkcol (2) operation limits of the WebDAV channel: the proofs, uploads and
+    MKCOLs of a publication do not queue on the channel-wide limiter itself.
     """
+    Concurrency: Annotated[int, Meta(extra={"help": [
+        "Concurrent transfers in flight to the origin of this remote, 1 to 16",
+        "Past 16 the queue only moves into the connection pool, the uplink is the limit",
+        "For 123pan WebDAV, changing this is not recommended: the real concurrency is",
+        "limited by the server-side concurrency limit of the 123pan service",
+    ]})] = 10
     BaseUrl: Annotated[str, Meta(extra={"help": [
         "URL of the collection that holds the workspaces, no trailing slash",
         "The object URL is {BaseUrl}/{workspace}/{relative path}",

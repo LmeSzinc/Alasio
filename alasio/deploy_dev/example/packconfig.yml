@@ -114,7 +114,9 @@ Publish:
     Driver: webdav
     # Concurrent transfers in flight to the origin of this remote, 1 to 16
     # Past 16 the queue only moves into the connection pool, the uplink is the limit
-    Concurrency: 8
+    # For 123pan WebDAV, changing this is not recommended: the real concurrency is
+    # limited by the server-side concurrency limit of the 123pan service
+    Concurrency: 10
     # Retire grace of this remote in seconds
     # A generation the mirror no longer serves is kept for this long after the
     # generation replacing it was published, so a client that read the old

@@ -18,6 +18,7 @@ from alasio.deploy_dev.pack_server.model import (
 )
 from alasio.deploy_dev.pack_server.publish.drivers import create_store, driver_name
 from alasio.deploy_dev.pack_server.publish.env import env_value
+from alasio.deploy_dev.store.pan123webdav.api import DEFAULT_CONCURRENCY
 from alasio.ext.path import PathStr
 from alasio.testing.filesystem import fs  # noqa: F401
 from tests.deploy_dev.pack_server.publish.conftest import (
@@ -136,6 +137,11 @@ class TestPublishModel:
         assert remote.ReadbackConcurrency == 8
         assert remote.ReadbackTimeoutSeconds == 30
         assert remote.ReadbackMaxBytes == 1 << 20
+
+    def test_the_webdav_concurrency_defaults_to_the_channel_limit(self):
+        """A 123pan remote defaults to the channel limit of the WebDAV API, COS keeps 8."""
+        assert WebDavRemote(BaseUrl='https://nas.example/dav/pack').Concurrency == DEFAULT_CONCURRENCY['default']
+        assert make_remote().Concurrency == 8
 
     def test_the_webdav_readback_fields_are_read(self, fs, run_dir):
         """The direct-link settings round-trip through the config."""
@@ -625,6 +631,24 @@ class TestWebDavDriver:
             assert store.cdn_api._limiter.get_default().total_tokens == 4
             assert store.cdn_api.timeout == 77.0
             assert store.api._authorization == f'Basic {expected}'
+        finally:
+            await store.aclose()
+
+    @pytest.mark.trio
+    async def test_the_default_concurrency_covers_a_write_phase(self):
+        """The default channel limit is above the sum of the operation limits it carries.
+
+        The WebDAV proofs (get), uploads and MKCOLs of a publication run at the
+        same time: the channel limit must exceed their sum so none of them
+        queues on the global limiter instead of its own operation limit.
+        """
+        store = create_store('nas', make_webdav_remote(), CHANNEL)
+        try:
+            assert store.default_concurrency == DEFAULT_CONCURRENCY['default']
+            assert store.api._limiter.get_default().total_tokens == DEFAULT_CONCURRENCY['default']
+            limits = DEFAULT_CONCURRENCY
+            assert store.default_concurrency > (
+                limits['get'] + limits['upload'] + limits['mkcol'])
         finally:
             await store.aclose()
 

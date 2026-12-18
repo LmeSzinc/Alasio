@@ -89,6 +89,10 @@ def iter_help_line(help_map=None):
     for path, help_text in help_map.items():
         if help_text is None or ANY_KEY in path:
             continue
+        if len(path) > 1 and path[0] == 'Publish':
+            # a remote key of the empty default map: the ANY_KEY entries and
+            # the tag value branches of the remote union
+            continue
         yield from ([help_text] if isinstance(help_text, str) else help_text)
 
 

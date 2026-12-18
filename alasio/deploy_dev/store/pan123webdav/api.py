@@ -94,8 +94,12 @@ DEFAULT_TIMEOUT = 120.0
 # so a slow write path does not block a listing or a delete, while the
 # 'default' entry keeps the total fan-out of one account bounded, and fan-out
 # tasks wait on the caller side instead of piling requests on the service.
+# The channel limit is 10, above the sum of the per-operation limits a write
+# phase holds at once (get 5 + upload 2 + mkcol 2 = 9): the proofs, uploads and
+# MKCOLs of a publication do not queue on the channel limiter itself, while the
+# per-operation limits stay the real bound of each operation.
 DEFAULT_CONCURRENCY = {
-    'default': 8,
+    'default': 10,
     'propfind': 5,
     'mkcol': 2,
     'upload': 2,

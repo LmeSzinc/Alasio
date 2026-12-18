@@ -88,6 +88,10 @@ def iter_help_line(help_map=None):
     for path, help_text in help_map.items():
         if help_text is None or ANY_KEY in path:
             continue
+        if len(path) > 1 and path[0] == 'Publish':
+            # a remote key of the empty default map: the ANY_KEY entries and
+            # the tag value branches of the remote union
+            continue
         yield from ([help_text] if isinstance(help_text, str) else help_text)
 
 
@@ -526,7 +530,9 @@ Publish:
     Driver: webdav
     # Concurrent transfers in flight to the origin of this remote, 1 to 16
     # Past 16 the queue only moves into the connection pool, the uplink is the limit
-    Concurrency: 8
+    # For 123pan WebDAV, changing this is not recommended: the real concurrency is
+    # limited by the server-side concurrency limit of the 123pan service
+    Concurrency: 10
     # Retire grace of this remote in seconds
     # A generation the mirror no longer serves is kept for this long after the
     # generation replacing it was published, so a client that read the old
