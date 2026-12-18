@@ -56,6 +56,7 @@ from alasio.deploy_dev.pack_server.model import STEP_GENERATE, STEP_UPLOAD, RunS
 from alasio.deploy_dev.pack_server.pack_repo import PackRepo
 from alasio.deploy_dev.pack_server.publish.upload import GenerationRun
 from alasio.deploy_dev.pack_server.repo_base import PACK_FOLDER
+from alasio.deploy_dev.pack_server.repo_latest import READ_ERRORS
 from alasio.ext import env
 from alasio.ext.cache import cached_property
 from alasio.logger import logger
@@ -204,14 +205,22 @@ class GitOverCdnRun:
         Returns:
             LatestInfo | None: The version the barrier names, None when the
                 generation did not run and the workspace holds no barrier
+
+        Raises:
+            ValueError: If the workspace holds a barrier that cannot be decoded
         """
         config = self.config
         if steps.skips(STEP_UPLOAD):
             logger.info(f'Config "{config.file}": the upload is skipped')
+            record = _record_of(gen, config)
             try:
-                return _record_of(gen, config).info
+                return record.info
             except FileNotFoundError:
                 return None
+            except READ_ERRORS as e:
+                raise ValueError(
+                    f'Config "{config.file}": the workspace barrier "{record.file}" '
+                    f'is corrupt: {e}') from e
         plan = steps.plans(STEP_UPLOAD)
         if plan:
             logger.info(f'Config "{config.file}": the upload is planned, nothing is written')
@@ -228,6 +237,10 @@ class GitOverCdnRun:
                 f'Config "{config.file}": the workspace holds no barrier, '
                 f'the upload is skipped')
             return None
+        except READ_ERRORS as e:
+            raise ValueError(
+                f'Config "{config.file}": the workspace barrier "{record.file}" '
+                f'is corrupt: {e}') from e
         workspace = gen.base.workspace if gen is not None else _workspace_of(config)
         await GenerationRun(
             workspace, config.data.Publish, record,

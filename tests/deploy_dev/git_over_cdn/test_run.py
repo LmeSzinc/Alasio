@@ -206,6 +206,18 @@ def write_barrier(workspace):
         b'{"commit":"c2","time":"2020-09-13 12:26:40"}')
 
 
+def write_corrupt_barrier(workspace, content=b'not json'):
+    """
+    Write a barrier file that cannot be decoded as a latest.json barrier.
+
+    Args:
+        workspace (str | PathStr): Folder of the workspace
+        content (bytes): Broken content. Defaults to b'not json'
+    """
+    workspace.makedirs(exist_ok=True)
+    workspace.joinpath(LATEST_FILE).atomic_write(content)
+
+
 def stub_generate(monkeypatch, calls):
     """
     Replace the generation of a config with one that writes a fixed generation.
@@ -319,6 +331,78 @@ WARNING | Config "{config.file}": the workspace holds no barrier, the upload is 
         """The entry of the run directory lists the config folder; the run takes one config."""
         assert not hasattr(GitOverCdnRun, 'iter_config')
         assert not hasattr(GitOverCdnRun, 'run')
+
+
+class TestCorruptBarrier:
+    """A barrier that cannot be decoded is refused with the barrier named."""
+
+    @pytest.mark.parametrize('content', [
+        b'not json',
+        b'{}',
+        b'{"commit": 1, "time": "2020-09-13 12:26:40"}',
+    ])
+    def test_an_upload_with_a_corrupt_barrier_is_refused(
+            self, fs, run_dir, monkeypatch, fake_run, content):
+        """A corrupted barrier is an error that names it, not a missing barrier."""
+        write_config(run_dir, config_content(REMOTES))
+        calls = stub_generate(monkeypatch, [])
+        workspace = workspace_of()
+        write_corrupt_barrier(workspace, content)
+        config = read_config(run_dir)
+        with logger.mock_capture_writer() as capture:
+            with pytest.raises(ValueError) as e:
+                run(GitOverCdnRun(config).run_config(steps=RunSteps(action=STEP_UPLOAD)))
+        assert str(e.value).startswith(
+            f'Config "{config.file}": the workspace barrier '
+            f'"{workspace.joinpath(LATEST_FILE)}" is corrupt: ')
+        assert capture.concat() == (
+            f'INFO | Config "{config.file}": the generation is skipped\n')
+        assert calls == []
+        assert fake_run == []
+
+    def test_a_planned_upload_with_a_corrupt_barrier_is_refused(
+            self, fs, run_dir, monkeypatch, fake_run):
+        """A planned upload refuses a corrupted barrier too."""
+        write_config(run_dir, config_content(REMOTES))
+        calls = stub_generate(monkeypatch, [])
+        workspace = workspace_of()
+        write_corrupt_barrier(workspace)
+        config = read_config(run_dir)
+        with logger.mock_capture_writer() as capture:
+            with pytest.raises(ValueError) as e:
+                run(GitOverCdnRun(config).run_config(steps=RunSteps(dry_run=STEP_UPLOAD)))
+        assert str(e.value).startswith(
+            f'Config "{config.file}": the workspace barrier '
+            f'"{workspace.joinpath(LATEST_FILE)}" is corrupt: ')
+        assert capture.concat() == f"""\
+INFO | Config "{config.file}": the generation is skipped
+INFO | Config "{config.file}": the upload is planned, nothing is written
+"""
+        assert calls == []
+        assert fake_run == []
+
+    def test_a_generation_plan_with_a_corrupt_barrier_is_refused(
+            self, fs, run_dir, monkeypatch, fake_run):
+        """A skipped upload that reads the barrier refuses a corrupted one too."""
+        write_config(run_dir, config_content(REMOTES))
+        calls = stub_generate(monkeypatch, [])
+        workspace = workspace_of()
+        write_corrupt_barrier(workspace)
+        config = read_config(run_dir)
+        with logger.mock_capture_writer() as capture:
+            with pytest.raises(ValueError) as e:
+                run(GitOverCdnRun(config).run_config(steps=RunSteps(dry_run=STEP_GENERATE)))
+        assert str(e.value).startswith(
+            f'Config "{config.file}": the workspace barrier '
+            f'"{workspace.joinpath(LATEST_FILE)}" is corrupt: ')
+        assert capture.concat() == f"""\
+============================================= GENERATE =============================================
+INFO | GENERATE
+INFO | Config "{config.file}": the generation is planned, nothing is written
+INFO | Config "{config.file}": the upload is skipped
+"""
+        assert calls == [('plan', config)]
+        assert fake_run == []
 
 
 class TestTheClone:
