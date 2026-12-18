@@ -3,12 +3,7 @@
 --index-url https://pypi.org/simple
 --extra-index-url https://py38deps.github.io/py38deps/simple/
 
-anyio==4.14.2 ; python_full_version < '3.9'
-    # via
-    #   httpx2
-    #   starlette
-    # from https://py38deps.github.io/py38deps/simple/
-anyio==4.16.0 ; python_full_version >= '3.9'
+anyio==4.14.2
     # via
     #   httpx2
     #   starlette
@@ -200,10 +195,7 @@ starlette==1.2.0 ; python_full_version >= '3.10'
 starlette==1.6.0 ; python_full_version < '3.10'
     # via alasio (pyproject.toml)
     # from https://py38deps.github.io/py38deps/simple/
-taskgroup==0.0.0a4 ; python_full_version < '3.9'
-    # via hypercorn
-    # from https://pypi.org/simple
-taskgroup==0.2.2 ; python_full_version >= '3.9' and python_full_version < '3.11'
+taskgroup==0.0.0a4 ; python_full_version < '3.11'
     # via hypercorn
     # from https://pypi.org/simple
 tomli==2.0.1 ; python_full_version < '3.11'
@@ -222,7 +214,7 @@ truststore==0.10.5 ; python_full_version < '3.9' and sys_platform != 'emscripten
     #   httpcore2
     #   httpx2
     # from https://py38deps.github.io/py38deps/simple/
-typing-extensions==4.10.0 ; python_full_version < '3.9'
+typing-extensions==4.10.0
     # via
     #   alasio (pyproject.toml)
     #   anyio
@@ -232,16 +224,6 @@ typing-extensions==4.10.0 ; python_full_version < '3.9'
     #   multidict
     #   starlette
     # from https://pypi.org/simple
-typing-extensions==4.16.0 ; python_full_version >= '3.9'
-    # via
-    #   alasio (pyproject.toml)
-    #   anyio
-    #   hypercorn
-    #   msgspecerror
-    #   multidict
-    #   starlette
-    #   taskgroup
-    # from https://py38deps.github.io/py38deps/simple/
 wsproto==1.3.2
     # via hypercorn
     # from https://py38deps.github.io/py38deps/simple/
