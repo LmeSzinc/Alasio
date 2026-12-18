@@ -22,7 +22,10 @@ alasio.deploy_dev.compile.resolver for the constraints and the markers):
   resolver passes the extra indexes before the primary one, so a version both
   publish is served by the extra index in the ``# from`` annotation of the
   lock, and the primary index only supplies the versions the extra indexes do
-  not carry (the versions themselves are compared across every index).
+  not carry (the versions themselves are compared across every index);
+- two spellings of one PEP 440 version (``1.0`` and ``1.0.0``) are one
+  candidate: a wheel wins over a source distribution, then the index earlier in
+  the pages serves it, then the spelling read first.
 
 Usage:
     from alasio.deploy_dev.compile.candidates import versions_of
@@ -258,22 +261,35 @@ def versions_of(name, pages, target):
             continue
         chosen[version] = (source, [])
 
-    out = []
+    out = {}
     for version, (source, wheels) in chosen.items():
         try:
             key = Version(version)
         except InvalidVersion:
             logger.debug(f'Ignoring an invalid version of "{name}": {version!r}')
             continue
-        out.append(Candidate(
+        current = out.get(key)
+        # two spellings of one PEP 440 version (e.g. 1.0 and 1.0.0) are one
+        # version of the distribution: a wheel is preferred over a source
+        # distribution, then the index earlier in the pages, then the first
+        # spelling read
+        if current is not None:
+            current_source, current_wheels = current
+            if (not current_wheels, rank[current_source]) <= (not wheels, rank[source]):
+                continue
+        out[key] = (source, wheels)
+    candidates = [
+        Candidate(
             version=str(key),
             source=source,
             wheels=tuple(wheel.filename for wheel in wheels),
             pure=any(is_pure_wheel(wheel.file_tags) for wheel in wheels),
             sdist=not wheels,
-        ))
-    out.sort(key=lambda candidate: candidate.key, reverse=True)
-    return out
+        )
+        for key, (source, wheels) in out.items()
+    ]
+    candidates.sort(key=lambda candidate: candidate.key, reverse=True)
+    return candidates
 
 
 def sdist_versions_of(name, pages):

@@ -230,6 +230,40 @@ class TestVersionsOf:
 
         assert versions_of('demo', pages_of(network, 'demo', INDEX_URL), TARGET) == []
 
+    def test_equivalent_version_spellings_are_one_candidate(self, network):
+        """1.0 and 1.0.0 are the same PEP 440 version: the candidate is listed once."""
+        index = network.index()
+        index.add('demo', '1.0')
+        index.add('demo', '1.0.0')
+
+        candidates = versions_of('demo', pages_of(network, 'demo', INDEX_URL), TARGET)
+
+        assert [(candidate.version, candidate.wheels) for candidate in candidates] == [
+            ('1.0', ('demo-1.0-py3-none-any.whl',))]
+
+    def test_a_wheel_beats_an_sdist_of_an_equivalent_version(self, network):
+        """The wheel of 1.0.0 serves the version 1.0, the sdist is not a candidate apart."""
+        index = network.index()
+        index.add('demo', '1.0', filename='demo-1.0.tar.gz')
+        index.add('demo', '1.0.0')
+
+        candidates = versions_of('demo', pages_of(network, 'demo', INDEX_URL), TARGET)
+
+        assert [
+            (candidate.version, candidate.sdist, candidate.wheels) for candidate in candidates
+        ] == [('1.0.0', False, ('demo-1.0.0-py3-none-any.whl',))]
+
+    def test_the_earlier_index_serves_an_equivalent_version(self, network):
+        """The spelling of the earlier index serves the version, not the later one."""
+        network.index(MOCK_INDEX_URL).add('demo', '1.0.0')
+        network.index(INDEX_URL).add('demo', '1.0')
+
+        candidates = versions_of(
+            'demo', pages_of(network, 'demo', MOCK_INDEX_URL, INDEX_URL), TARGET)
+
+        assert [(candidate.version, candidate.source) for candidate in candidates] == [
+            ('1.0.0', MOCK_INDEX_URL)]
+
     def test_a_file_of_another_distribution_is_ignored(self, network):
         index = network.index()
         index.add('demo', '1.0')
