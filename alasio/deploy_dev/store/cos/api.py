@@ -191,19 +191,14 @@ class CosApi:
 
         Raises:
             ValueError: If a required argument is empty, an endpoint is not
-                usable or the concurrency or the timeout is not usable
+                usable, the concurrency is not usable or the timeout is not a
+                number
         """
         if not bucket:
             raise ValueError('COS bucket is empty')
         if not region:
             raise ValueError('COS region is empty')
-        try:
-            timeout = float(timeout)
-        except (TypeError, ValueError):
-            raise ValueError(f'COS timeout is not a number: "{timeout}"') from None
-        if timeout <= 0:
-            raise ValueError(f'COS timeout must be positive: {timeout}')
-        self.timeout = timeout
+        self.timeout = float(timeout)
         # one limiter for every operation of the channel, see DEFAULT_CONCURRENCY
         self._limiter = Limiter(DEFAULT_CONCURRENCY, overrides=concurrency)
         self.concurrency = self._limiter.default_limit

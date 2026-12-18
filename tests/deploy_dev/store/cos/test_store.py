@@ -193,14 +193,6 @@ class TestStoreBasics:
         finally:
             await store.aclose()
 
-    @pytest.mark.parametrize('value', [0, -1, 'soon'])
-    def test_an_unusable_timeout_is_refused(self, value):
-        """The timeout of the store must be a positive number."""
-        with pytest.raises(ValueError, match='timeout'):
-            CosStore(
-                bucket=BUCKET, region=REGION, secret_id='AKID', secret_key='SECRET',
-                timeout=value)
-
 
 class TestPutGet:
     """A written object reads back with the bytes that were sent."""

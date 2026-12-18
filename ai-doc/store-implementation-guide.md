@@ -224,10 +224,11 @@ API 层只做一件事：**一个方法对应服务商的一个 API / 一个 HTT
     `RETRY_STATUSES = 408/423/429/5xx`）重试；
   - PUT 的 body 是一次性流，外层用 `retry()` 包裹每次重新 `AtomicFile.open()` + `stat`
     校验长度 + 重新签名的单次 attempt。
-- **超时**：两个 API 构造都接受 `timeout`（默认 `DEFAULT_TIMEOUT = 120.0` 秒，必须为正数，
-  非数字或 `<= 0` 抛 `ValueError`），作为单请求的 read/write 预算；`connect` / `pool` 固定为
-  `CONNECT_TIMEOUT = 5.0` 秒。普通请求与 PUT 都使用 `self.timeout`（`_request_timeout()`），
-  `CosStore.timeout` 暴露 store 使用的值。
+- **超时**：两个 API 构造都接受 `timeout`（默认 `DEFAULT_TIMEOUT = 120.0` 秒），作为单请求的
+  read/write 预算；`connect` / `pool` 固定为 `CONNECT_TIMEOUT = 5.0` 秒。配置文件里的
+  `TimeoutSeconds` 取值由 msgspec 模型的 `Meta(ge=1)` 约束，COS 的 `CosApi` 只做 `float`
+  转换，WebDAV / CDN API 构造仍拒绝非正数。普通请求与 PUT 都使用 `self.timeout`
+  （`_request_timeout()`），`CosStore.timeout` 暴露 store 使用的值。
 - **解析**：XML 解析失败、缺少必要字段（size / ETag / Content-Length 不可用）都抛
   `CosError` / `Pan123WebDavError`，不要猜值或返回空。
 - **错误消息**：带对象名、状态码/错误码，绝不带 SecretKey / 密码 / 签名串。

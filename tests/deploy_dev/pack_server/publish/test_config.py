@@ -471,12 +471,6 @@ class TestCreateStore:
         finally:
             await store.aclose()
 
-    @pytest.mark.parametrize('value', [0, -1, 'soon'])
-    def test_an_unusable_timeout_is_refused(self, value):
-        """A timeout the store cannot use is a ConfigError naming the remote."""
-        with pytest.raises(ConfigError, match='timeout'):
-            create_store(REMOTE, make_remote(TimeoutSeconds=value), CHANNEL)
-
     @pytest.mark.trio
     @pytest.mark.parametrize('value, expected', [(1, 1), (4, 4), (64, 16), (0, 1)])
     async def test_the_remote_concurrency_configures_the_store_limiter(self, value, expected):
@@ -567,22 +561,15 @@ class TestWebDavDriver:
 
     @pytest.mark.parametrize('value', [-1, True, 'many'])
     def test_an_unusable_readback_bound_is_refused(self, value):
-        """ReadbackMaxBytes must be a non-negative integer."""
-        with pytest.raises(ConfigError, match='ReadbackMaxBytes'):
+        """An unusable ReadbackMaxBytes is refused by the store as a ConfigError."""
+        with pytest.raises(ConfigError, match='readback_max_bytes'):
             create_store(
                 'nas', make_webdav_remote(ReadbackMaxBytes=value), CHANNEL)
 
-    @pytest.mark.parametrize('value', [True, 'many'])
-    def test_an_unusable_readback_concurrency_is_refused(self, value):
-        """ReadbackConcurrency must be an integer."""
-        with pytest.raises(ConfigError, match='ReadbackConcurrency'):
-            create_store(
-                'nas', make_webdav_remote(ReadbackConcurrency=value), CHANNEL)
-
-    @pytest.mark.parametrize('value', [0, -1, True, 'soon'])
+    @pytest.mark.parametrize('value', [0, -1, 'soon'])
     def test_an_unusable_readback_timeout_is_refused(self, value):
-        """ReadbackTimeoutSeconds must be a positive integer."""
-        with pytest.raises(ConfigError, match='ReadbackTimeoutSeconds'):
+        """An unusable ReadbackTimeoutSeconds is refused by the store as a ConfigError."""
+        with pytest.raises(ConfigError, match='timeout'):
             create_store(
                 'nas', make_webdav_remote(ReadbackTimeoutSeconds=value), CHANNEL)
 

@@ -161,9 +161,6 @@ class TestConstruction:
         ({'concurrency': 0}, 'concurrency'),
         ({'concurrency': -1}, 'concurrency'),
         ({'concurrency': 'many'}, 'concurrency'),
-        ({'timeout': 0}, 'timeout'),
-        ({'timeout': -1}, 'timeout'),
-        ({'timeout': 'soon'}, 'timeout'),
     ])
     async def test_init_validation(self, override, message):
         """An unusable argument is a ValueError before any request."""

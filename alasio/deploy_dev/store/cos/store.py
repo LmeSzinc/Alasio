@@ -109,8 +109,8 @@ class CosStore(ObjectStore):
 
         Raises:
             ValueError: If a required argument is empty, an endpoint or a
-                prefix is not usable, or the concurrency or the timeout is not
-                usable
+                prefix is not usable, the concurrency is not usable or the
+                timeout is not a number
         """
         self.api = CosApi(
             bucket, region, secret_id, secret_key, token=token, endpoint=endpoint,
