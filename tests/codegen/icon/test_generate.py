@@ -9,7 +9,7 @@ import pytest
 
 from alasio.base.image.imfile import image_encode
 from alasio.codegen.icon.const import (
-    ICON_ICO_FILE, ICON_PNG_FILE, MAC_APP_ICON_FILE, OUTPUT_FILES, TRAY_ICO_FILE, TRAY_MAC_PNG_2X_FILE,
+    APP_ICON_ICO_FILE, APP_ICON_PNG_FILE, MAC_APP_ICON_FILE, OUTPUT_FILES, TRAY_ICO_FILE, TRAY_MAC_PNG_2X_FILE,
     TRAY_MAC_PNG_FILE, TRAY_PNG_2X_FILE, TRAY_PNG_FILE, IconError
 )
 from alasio.codegen.icon.generate import check, compute_outputs, generate, write_if_changed
@@ -65,12 +65,12 @@ class TestComputeOutputs:
 
         assert list(outputs.keys()) == list(OUTPUT_FILES)
         assert set(outputs) == {
-            ICON_ICO_FILE, ICON_PNG_FILE, MAC_APP_ICON_FILE, TRAY_ICO_FILE, TRAY_PNG_FILE, TRAY_PNG_2X_FILE,
+            APP_ICON_ICO_FILE, APP_ICON_PNG_FILE, MAC_APP_ICON_FILE, TRAY_ICO_FILE, TRAY_PNG_FILE, TRAY_PNG_2X_FILE,
             TRAY_MAC_PNG_FILE, TRAY_MAC_PNG_2X_FILE,
         }
-        assert ico_widths(outputs[ICON_ICO_FILE]) == [16, 20, 24, 32, 40, 48, 64, 128, 0]
+        assert ico_widths(outputs[APP_ICON_ICO_FILE]) == [16, 20, 24, 32, 40, 48, 64, 128, 0]
         assert ico_widths(outputs[TRAY_ICO_FILE]) == [16, 20, 24, 32, 40, 48, 64]
-        assert png_size(outputs[ICON_PNG_FILE]) == (512, 512)
+        assert png_size(outputs[APP_ICON_PNG_FILE]) == (512, 512)
         assert png_size(outputs[MAC_APP_ICON_FILE]) == (1024, 1024)
         assert png_size(outputs[TRAY_PNG_FILE]) == (32, 32)
         assert png_size(outputs[TRAY_PNG_2X_FILE]) == (64, 64)

@@ -41,7 +41,7 @@ electronLanguages:
 win:
   target:
     - dir
-  icon: resources/icon.ico
+  icon: resources/app-icon.ico
 mac:
   target:
     - dmg
@@ -74,4 +74,4 @@ mac:
 linux:
   target:
     - AppImage
-  icon: resources/icon.png
+  icon: resources/app-icon.png

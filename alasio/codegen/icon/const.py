@@ -6,8 +6,8 @@ slashes, so they work on every platform through ``joinpath``.
 """
 
 # Output paths, relative to the directory of the origin image
-ICON_ICO_FILE = 'icon.ico'
-ICON_PNG_FILE = 'icon.png'
+APP_ICON_ICO_FILE = 'app-icon.ico'
+APP_ICON_PNG_FILE = 'app-icon.png'
 MAC_APP_ICON_FILE = 'app-icon-mac.png'
 TRAY_ICO_FILE = 'tray/icon.ico'
 TRAY_PNG_FILE = 'tray/icon.png'
@@ -17,8 +17,8 @@ TRAY_MAC_PNG_2X_FILE = 'tray/icon-mac@2x.png'
 
 # Every generated file in generation order
 OUTPUT_FILES = (
-    ICON_ICO_FILE,
-    ICON_PNG_FILE,
+    APP_ICON_ICO_FILE,
+    APP_ICON_PNG_FILE,
     MAC_APP_ICON_FILE,
     TRAY_ICO_FILE,
     TRAY_PNG_FILE,

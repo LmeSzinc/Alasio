@@ -30,8 +30,8 @@ class TestMain:
         def fake_generate(origin_file):
             calls.append(origin_file)
             return [
-                ('icon.ico', 123, True),
-                ('icon.png', 45, False),
+                ('app-icon.ico', 123, True),
+                ('app-icon.png', 45, False),
             ]
 
         monkeypatch.setattr(cli, 'generate', fake_generate)
@@ -42,8 +42,8 @@ class TestMain:
         assert calls == ['/icons/origin.webp']
         assert capsys.readouterr().out == (
             'Origin: /icons/origin.webp\n'
-            'Write   icon.ico (123 bytes)\n'
-            'Skip    icon.png (45 bytes)\n'
+            'Write   app-icon.ico (123 bytes)\n'
+            'Skip    app-icon.png (45 bytes)\n'
             'Done: 1 written, 1 unchanged, 2 outputs\n'
         )
 

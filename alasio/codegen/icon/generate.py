@@ -3,9 +3,9 @@ Output planning, atomic idempotent writing and read-only verification.
 """
 from alasio.base.image.imfile import image_encode
 from alasio.codegen.icon.const import (
-    ICO_PNG_SIZE, ICON_ICO_FILE, ICON_PNG_FILE, LINUX_APP_SIZE, LINUX_TRAY_SIZES, MAC_APP_ICON_FILE, MAC_TRAY_SIZES,
-    TRAY_ICO_FILE, TRAY_MAC_PNG_2X_FILE, TRAY_MAC_PNG_FILE, TRAY_PNG_2X_FILE, TRAY_PNG_FILE, WINDOWS_ICON_SIZES,
-    WINDOWS_TRAY_SIZES
+    APP_ICON_ICO_FILE, APP_ICON_PNG_FILE, ICO_PNG_SIZE, LINUX_APP_SIZE, LINUX_TRAY_SIZES, MAC_APP_ICON_FILE,
+    MAC_TRAY_SIZES, TRAY_ICO_FILE, TRAY_MAC_PNG_2X_FILE, TRAY_MAC_PNG_FILE, TRAY_PNG_2X_FILE, TRAY_PNG_FILE,
+    WINDOWS_ICON_SIZES, WINDOWS_TRAY_SIZES
 )
 from alasio.codegen.icon.ico import build_ico, encode_bmp_frame
 from alasio.codegen.icon.render import load_origin, render_mac_app_icon, resize_icon
@@ -72,8 +72,8 @@ def compute_outputs(origin_file):
     """
     origin = load_origin(origin_file)
     outputs = {
-        ICON_ICO_FILE: _ico_bytes(origin, WINDOWS_ICON_SIZES),
-        ICON_PNG_FILE: _png_bytes(resize_icon(origin, (LINUX_APP_SIZE, LINUX_APP_SIZE))),
+        APP_ICON_ICO_FILE: _ico_bytes(origin, WINDOWS_ICON_SIZES),
+        APP_ICON_PNG_FILE: _png_bytes(resize_icon(origin, (LINUX_APP_SIZE, LINUX_APP_SIZE))),
         MAC_APP_ICON_FILE: _png_bytes(render_mac_app_icon(origin)),
         TRAY_ICO_FILE: _ico_bytes(origin, WINDOWS_TRAY_SIZES),
         TRAY_PNG_FILE: _png_bytes(resize_icon(origin, (LINUX_TRAY_SIZES[0], LINUX_TRAY_SIZES[0]))),
