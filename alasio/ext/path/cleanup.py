@@ -9,11 +9,12 @@ preserved at or below it is one entry, its subtree is not walked, so the
 cleanup of a tree costs one walk of its preserved branches instead of one walk
 of everything.
 
-The paths are the ones of the caller: CleanupFolder takes relative paths, the
-style of the paths of a pack, e.g. "alasio/module/core.py"; CleanupByPreserved
-takes absolute paths, e.g. "/env/module/core.py". In both the root of the tree
-is never returned and the removal can never escape it. The removal itself is
-left to the caller in both strategies.
+The paths are the ones of the caller: relative paths, e.g.
+"alasio/module/core.py" or a workspace key like "packrepo/v1/full.pack", and
+absolute paths, e.g. "/env/module/core.py" or "C:/env/module/core.py", are
+accepted by both classes, and are normalized to '/' separators. In both the
+root of the tree is never returned and the removal can never escape it. The
+removal itself is left to the caller in both strategies.
 """
 
 import os
@@ -27,8 +28,7 @@ class CleanupFolder:
 
     The caller registers the paths it knows: the files that exist, the
     folders that exist and the files that were removed, then
-    get_cleanup_folders() returns the folders to remove, the deepest
-    first:
+    get_cleanup_folders() returns the folders to remove, depth first:
 
         cleaner = CleanupFolder()
         cleaner.register_file(new_files)          # files that exist now
@@ -198,12 +198,14 @@ class CleanupByPreserved:
     preserved path drops the matching registered entries on the spot, so
     get_cleanup_entries() is one pass over the entries that are left.
 
-    The paths are absolute, the paths the caller walks and registers, e.g.
-    "/env/module/core.py" or "C:/env/module/core.py": the root of the
-    filesystem and the root of a drive are never returned as a folder, and the
-    walk of the parent folders stops at them, so a removal can never escape the
-    tree of the caller. The paths are normalized to '/' separators, a
-    registration and an answer of one file are the same string on every system.
+    The paths are the ones of the caller and may be relative, e.g.
+    "packrepo/v1/full.pack" (a workspace key), or absolute, e.g.
+    "/env/module/core.py" or "C:/env/module/core.py": the empty string of a
+    relative path, the root of the filesystem and the root of a drive are never
+    returned as a folder, and the walk of the parent folders stops at them, so a
+    removal can never escape the tree of the caller. The paths are normalized to
+    '/' separators, a registration and an answer of one file are the same string
+    on every system.
     """
 
     def __init__(self):
@@ -222,8 +224,9 @@ class CleanupByPreserved:
 
         Args:
             path (str | set[str] | dict[str, any] | list[str] | tuple[str]):
-                Absolute paths of the files, one path, or many paths in a set,
-                a dict (its keys are the paths), a list or a tuple
+                Paths of the files, absolute or relative, one path, or many
+                paths in a set, a dict (its keys are the paths), a list or a
+                tuple
         """
         self._files |= _to_entries(path)
 
@@ -233,8 +236,9 @@ class CleanupByPreserved:
 
         Args:
             path (str | set[str] | dict[str, any] | list[str] | tuple[str]):
-                Absolute paths of the folders, one path, or many paths in a
-                set, a dict (its keys are the paths), a list or a tuple
+                Paths of the folders, absolute or relative, one path, or many
+                paths in a set, a dict (its keys are the paths), a list or a
+                tuple
         """
         self._folders |= _to_entries(path)
 
@@ -251,8 +255,9 @@ class CleanupByPreserved:
 
         Args:
             path (str | set[str] | dict[str, any] | list[str] | tuple[str]):
-                Absolute paths of the files, one path, or many paths in a set,
-                a dict (its keys are the paths), a list or a tuple
+                Paths of the files, absolute or relative, one path, or many
+                paths in a set, a dict (its keys are the paths), a list or a
+                tuple
         """
         paths = _to_entries(path)
         self._preserved |= paths
@@ -269,8 +274,9 @@ class CleanupByPreserved:
 
         Args:
             path (str | set[str] | dict[str, any] | list[str] | tuple[str]):
-                Absolute paths of the folders, one path, or many paths in a
-                set, a dict (its keys are the paths), a list or a tuple
+                Paths of the folders, absolute or relative, one path, or many
+                paths in a set, a dict (its keys are the paths), a list or a
+                tuple
         """
         folders = _to_entries(path)
         self._preserved_folders |= folders
@@ -387,7 +393,7 @@ def _iter_parents(path):
 
 def _to_entries(path):
     """
-    Normalize a registration into a set of absolute paths.
+    Normalize a registration into a set of paths.
 
     Args:
         path (str | set[str] | dict[str, any] | list[str] | tuple[str]):
