@@ -1,0 +1,167 @@
+name: Requirements
+
+# Regenerates the CI requirement lock files under .github/requirements/ and
+# opens (or updates) a pull request when they differ from master.
+#
+# - push to master after pyproject.toml, the lock files or this workflow
+#   changed: sync the locks with the declared constraints, keeping existing
+#   pins; missing files are created.
+# - schedule: look for newer compatible releases of the pinned locks.
+# - workflow_dispatch: upgrade every pinned lock, or only the given packages.
+#
+# The bot never pushes to master. It force-pushes a single commit to the fixed
+# bot/requirements branch with the built-in GITHUB_TOKEN, so an already open
+# pull request is refreshed instead of accumulating commits.
+
+on:
+  push:
+    branches: [master]
+    paths:
+      - "pyproject.toml"
+      - ".github/requirements/**"
+      - ".github/workflows/requirements-bot.yml"
+      - ".github/scripts/requirements.py"
+  schedule:
+    - cron: "23 3 * * 1"
+  workflow_dispatch:
+    inputs:
+      upgrade_packages:
+        description: "Comma or space separated package names to upgrade; empty upgrades all pinned locks"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: requirements-bot
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  PYTHONUTF8: "1"
+
+jobs:
+  update:
+    name: update requirements
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: master
+          fetch-depth: 0
+
+      - uses: astral-sh/setup-uv@v10.3.0
+        with:
+          version: "0.13.2"
+          enable-cache: true
+          cache-dependency-glob: |
+            pyproject.toml
+            .github/scripts/requirements.py
+
+      - name: Update lock files
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          UPGRADE_PACKAGES: ${{ github.event.inputs.upgrade_packages }}
+        run: |
+          set -euo pipefail
+          case "$EVENT_NAME" in
+            push)
+              python3 .github/scripts/requirements.py sync
+              ;;
+            schedule)
+              python3 .github/scripts/requirements.py upgrade
+              ;;
+            workflow_dispatch)
+              packages=()
+              for package in ${UPGRADE_PACKAGES//,/ }; do
+                packages+=(--package "$package")
+              done
+              python3 .github/scripts/requirements.py upgrade "${packages[@]}"
+              ;;
+            *)
+              echo "::error::unexpected event $EVENT_NAME"
+              exit 1
+              ;;
+          esac
+
+      - name: Check for changes
+        id: changes
+        run: |
+          set -euo pipefail
+          git add -A -- .github/requirements
+          if git diff --cached --quiet -- .github/requirements; then
+            echo "No lock file changes."
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "changed=true" >> "$GITHUB_OUTPUT"
+          git diff --cached --stat -- .github/requirements
+
+      - name: Open or update pull request
+        if: steps.changes.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          EVENT_NAME: ${{ github.event_name }}
+          UPGRADE_PACKAGES: ${{ github.event.inputs.upgrade_packages }}
+        run: |
+          set -euo pipefail
+          bot_email="41898282+github-actions[bot]@users.noreply.github.com"
+          branch="bot/requirements"
+          remote_ref="refs/heads/$branch"
+          base_sha=$(git rev-parse HEAD)
+          stat=$(git diff --cached --stat -- .github/requirements)
+
+          git config user.name "github-actions[bot]"
+          git config user.email "$bot_email"
+          git checkout -B "$branch"
+
+          git commit -m "Dep(ci): update requirement locks" -- .github/requirements
+
+          # Replace the single bot commit, but never overwrite commits that
+          # were pushed to the branch by someone other than the bot.
+          if git ls-remote --exit-code --heads origin "$branch" > /dev/null 2>&1; then
+            git fetch --no-tags origin "$remote_ref:refs/remotes/origin/$branch"
+            remote_sha=$(git rev-parse "refs/remotes/origin/$branch")
+            non_bot=$(git log --format='%ae' "$base_sha..$remote_sha" | grep -v "^${bot_email}$" || true)
+            if [ -n "$non_bot" ]; then
+              echo "::error::origin/$branch contains commits not authored by the bot: $non_bot"
+              exit 1
+            fi
+            git push --force-with-lease="$remote_ref:$remote_sha" origin "HEAD:$remote_ref"
+          else
+            git push origin "HEAD:$remote_ref"
+          fi
+
+          body_file="$RUNNER_TEMP/pr-body.md"
+          {
+            echo "Automated update of the requirement lock files under \`.github/requirements/\`."
+            echo
+            echo "- Trigger: \`${EVENT_NAME}\`"
+            if [ -n "$UPGRADE_PACKAGES" ]; then
+              echo "- Packages: \`${UPGRADE_PACKAGES}\`"
+            fi
+            echo
+            echo "Updated files:"
+            echo
+            echo '```'
+            echo "$stat"
+            echo '```'
+            echo
+            echo "Generated by \`.github/workflows/requirements-bot.yml\`. Do not edit the lock files by hand."
+          } > "$body_file"
+
+          title="Dep(ci): update requirement locks"
+          existing=$(gh pr list --head "$branch" --state open --json number --jq '.[0].number // empty')
+          if [ -n "$existing" ]; then
+            gh pr edit "$existing" --title "$title" --body-file "$body_file"
+            echo "Updated pull request #$existing"
+          else
+            gh pr create --base master --head "$branch" --title "$title" --body-file "$body_file"
+          fi
