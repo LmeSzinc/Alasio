@@ -111,6 +111,42 @@ def resize_rgba_reference(image, size):
     return out
 
 
+# The reference is a float32 pipeline: premultiply, resize, divide and round.
+# Two float32 pipelines computing the same quantity may round an intermediate
+# differently (numpy against the OpenCV kernels, and the kernels of one machine
+# build against another), which moves the final byte by one level for a value
+# next to a rounding boundary. The comparison bounds the worst value and the
+# average drift: a difference in the algorithm moves the mean far above the
+# bound, a last-bit difference stays far below it.
+MAX_DEVIATION = 1
+MAX_MEAN_DEVIATION = 0.01
+
+
+def assert_rgba_close(resized, reference):
+    """
+    Assert a resized RGBA image stays within the bounds of the reference.
+
+    The difference is taken in a signed type: a uint8 subtraction wraps a
+    negative difference to 255 and reports a one level drift as a full range
+    error.
+
+    Args:
+        resized (np.ndarray): uint8 image returned by image_resize()
+        reference (np.ndarray): uint8 image returned by resize_rgba_reference()
+
+    Raises:
+        AssertionError: If the shape or dtype differs, or the worst deviation
+            or mean deviation exceeds its bound
+    """
+    assert resized.shape == reference.shape
+    assert resized.dtype == np.uint8
+    diff = np.abs(resized.astype(np.int16) - reference.astype(np.int16))
+    worst = int(diff.max())
+    assert worst <= MAX_DEVIATION, f'max deviation {worst} > {MAX_DEVIATION}'
+    mean = float(diff.mean())
+    assert mean <= MAX_MEAN_DEVIATION, f'mean deviation {mean} > {MAX_MEAN_DEVIATION}'
+
+
 class TestImageResize:
     """Tests for image_resize()"""
 
@@ -240,10 +276,10 @@ class TestImageResize:
         ids=lambda size: f"{size[0]}x{size[1]}",
     )
     def test_pretty_rgba_matches_numpy_reference_pattern(self, size):
-        """pretty_rgba matches the original numpy implementation exactly"""
+        """pretty_rgba stays within the bounds of the original numpy implementation"""
         image = make_rgba_pattern(128, 128)
         resized = image_resize(image, size, interpolation=cv2.INTER_AREA, pretty_rgba=True)
-        np.testing.assert_array_equal(resized, resize_rgba_reference(image, size))
+        assert_rgba_close(resized, resize_rgba_reference(image, size))
 
     @pytest.mark.parametrize(
         "shape, size",
@@ -257,11 +293,11 @@ class TestImageResize:
         ids=["square", "rectangular", "single_pixel", "odd_sizes", "same_size"],
     )
     def test_pretty_rgba_matches_numpy_reference_random(self, shape, size):
-        """Random RGBA images match the original numpy implementation exactly"""
+        """Random RGBA images stay within the bounds of the original numpy implementation"""
         rng = np.random.default_rng(seed=sum(shape) + size[0])
         image = rng.integers(0, 256, shape, dtype=np.uint8)
         resized = image_resize(image, size, interpolation=cv2.INTER_AREA, pretty_rgba=True)
-        np.testing.assert_array_equal(resized, resize_rgba_reference(image, size))
+        assert_rgba_close(resized, resize_rgba_reference(image, size))
 
     @pytest.mark.parametrize(
         "size",
@@ -269,10 +305,10 @@ class TestImageResize:
         ids=lambda size: f"{size[0]}x{size[1]}",
     )
     def test_pretty_rgba_matches_numpy_reference_large(self, size):
-        """A 1024x1024 origin matches the original numpy implementation at every icon size"""
+        """A 1024x1024 origin stays within the bounds of the original numpy implementation at every icon size"""
         image = make_rgba_pattern(1024, 1024)
         resized = image_resize(image, size, interpolation=cv2.INTER_AREA, pretty_rgba=True)
-        np.testing.assert_array_equal(resized, resize_rgba_reference(image, size))
+        assert_rgba_close(resized, resize_rgba_reference(image, size))
 
 
 class TestImageResizeMaxpx:
