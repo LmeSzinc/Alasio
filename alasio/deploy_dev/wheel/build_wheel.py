@@ -1,11 +1,12 @@
 from alasio.backport import removesuffix
 from alasio.deploy.simple_pip.whl_record import RecordManager
-from alasio.deploy_dev.wheel.alasio_wheel import RepoWithStatics
+from alasio.deploy_dev.wheel.alasio_wheel import StaticFiles
 from alasio.deploy_dev.wheel.archive import GzipFileExtend, ZipFileExtend
 from alasio.deploy_dev.wheel.parse_metadata import RepoStandardMetadata
 from alasio.ext.cache import cached_property
 from alasio.ext.deep import deep_get
 from alasio.ext.path import PathStr
+from alasio.git.repo import GitRepo
 from alasio.git.stage.gitref import GitRef
 from alasio.logger import logger
 
@@ -52,7 +53,7 @@ class BuildWheel:
 
     @cached_property
     def repo(self):
-        repo = RepoWithStatics(self.root, folder=self.folder)
+        repo = GitRepo(self.root)
         repo.read_lazy()
         return repo
 
@@ -74,7 +75,26 @@ class BuildWheel:
         Returns:
             dict[str, FileEntry]: {filepath: FileEntry}
         """
-        return self.repo.list_files(self.head)
+        prefix = f'{self.folder}/'
+        return {
+            path: entry
+            for path, entry in self.repo.list_files(self.head).items()
+            if entry.path.startswith(prefix)
+        }
+
+    @cached_property
+    def static_files(self):
+        """
+        Files built from the working tree, not of the commit.
+
+        The frontend and the webapp are built in the working tree the commit
+        is checked out at, the build merges them into the wheel of HEAD
+        explicitly (see StaticFiles). They are not files of the git history.
+
+        Returns:
+            dict[str, bytes]: {filepath: content}
+        """
+        return StaticFiles(self.root, folder=self.folder).files
 
     @cached_property
     def all_repo_files(self):
@@ -89,6 +109,9 @@ class BuildWheel:
     @cached_property
     def all_files(self):
         """
+        The library files of the commit and the static files of the working
+        tree.
+
         Returns:
             dict[str, bytes]:
                 key: filepath, value: file content
@@ -98,6 +121,7 @@ class BuildWheel:
             obj = self.repo.cat(entry.sha1)
             content = obj.decoded
             out[entry.path] = content
+        out.update(self.static_files)
 
         # sort by filepath
         out = {k: v for k, v in sorted(out.items())}

@@ -108,7 +108,7 @@ def make_build_wheel(repo):
     build.head = 'c1'
     build.repo = repo
     build.repo_metadata = RepoStandardMetadata(repo, 'demo_pkg', commit='c1')
-    # What RepoWithStatics.list_files gives, without the repo of a working tree
+    # Files of the library folder in the commit, without a repo on disk
     build.package_files = {
         path: entry
         for path, entry in repo.list_files('c1').items()
@@ -491,6 +491,44 @@ pytest>=7
             'numpy>=1.21.6; extra == "image"',
             'pytest>=7; extra == "test"',
             'pytest-cov; python_version >= "3.8" and extra == "test"',
+        ]
+
+
+class TestStaticFiles:
+    """The working tree static files are merged into the build explicitly."""
+
+    def test_static_files_are_members(self, wheel):
+        """The static files are written to the wheel and listed in RECORD."""
+        wheel.static_files = {'demo_pkg/deploy_data/webapp/app.asar': b'ASAR'}
+
+        with zipfile.ZipFile(wheel._build_wheel()) as zf:
+            assert zf.namelist() == [
+                'demo_pkg/__init__.py',
+                'demo_pkg/core.py',
+                'demo_pkg/deploy_data/webapp/app.asar',
+                'demo_pkg/empty.py',
+                'demo_pkg-1.0.0.dist-info/METADATA',
+                'demo_pkg-1.0.0.dist-info/WHEEL',
+                'demo_pkg-1.0.0.dist-info/top_level.txt',
+                'demo_pkg-1.0.0.dist-info/RECORD',
+            ]
+            assert zf.read('demo_pkg/deploy_data/webapp/app.asar') == b'ASAR'
+            record = RecordManager()
+            record.load_bytes(zf.read('demo_pkg-1.0.0.dist-info/RECORD'))
+        entry = record.entries['demo_pkg/deploy_data/webapp/app.asar']
+        assert entry.sha256 == f'sha256={sha256_checksum(b"ASAR")}'
+        assert entry.size == str(len(b'ASAR'))
+
+    def test_package_files_only_the_library_folder(self, repo):
+        """The git file list is filtered to the library folder."""
+        build = BuildWheel('/repo', 'demo_pkg')
+        build.head = 'c1'
+        build.repo = repo
+
+        assert sorted(build.package_files) == [
+            'demo_pkg/__init__.py',
+            'demo_pkg/core.py',
+            'demo_pkg/empty.py',
         ]
 
 

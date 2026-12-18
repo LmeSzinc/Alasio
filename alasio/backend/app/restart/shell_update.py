@@ -62,7 +62,7 @@ ENV_RESUME_TOKEN = 'ALASIO_RESUME_TOKEN'
 # Name of the staged archive, next to the installed one (the updater derives
 # the same path from ALASIO_APP_ASAR, this is the writer's side of it)
 STAGED_NAME = 'new-app.asar'
-# Layout of the package copy, see RepoWithStatics.static_files
+# Layout of the package copy, see StaticFiles.files
 BUNDLED_PARTS = ('alasio', 'deploy_data', 'webapp', 'app.asar')
 # Path of the updater, started by path and never through -m so the package is
 # not imported into a process that must survive its own installation

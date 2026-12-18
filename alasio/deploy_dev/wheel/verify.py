@@ -37,7 +37,7 @@ from alasio.deploy.simple_pip.whl_record import RecordManager, sha256_checksum
 from alasio.ext.path import PathStr
 from alasio.ext.path.atomic import atomic_read_bytes
 
-# Layout of the deploy data inside the wheel, see RepoWithStatics.static_files
+# Layout of the deploy data inside the wheel, see StaticFiles.files
 DEPLOY_DATA = 'deploy_data'
 FRONTEND_FOLDER = f'{DEPLOY_DATA}/frontend'
 FRONTEND_MANIFEST = f'{DEPLOY_DATA}/frontend-manifest.pack'
