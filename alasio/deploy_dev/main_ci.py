@@ -87,7 +87,8 @@ def _repo_relative_path(config_file, repo_path):
 
     A relative value is taken relative to the repository root. An absolute
     value is made relative to the repository root. The local file does not
-    need to exist: the path only names a blob in the git tree.
+    need to exist: the path only names a blob in the git tree. A path that
+    leaves the repository is refused here, before the git tree is asked.
 
     Args:
         config_file (str): Path of the config, repo-relative or absolute
@@ -95,11 +96,24 @@ def _repo_relative_path(config_file, repo_path):
 
     Returns:
         str: '/'-separated path relative to the repository root
+
+    Raises:
+        ConfigError: If the path is not inside the repository
     """
     raw = str(config_file or '')
     if os.path.isabs(raw):
-        raw = os.path.relpath(raw, str(repo_path))
-    return posixpath.normpath(raw.replace('\\', '/'))
+        try:
+            raw = os.path.relpath(raw, str(repo_path))
+        except ValueError:
+            # Windows raises ValueError for a path on another drive
+            raise ConfigError(
+                f'Config file "{config_file}" is not inside the repository "{repo_path}"'
+            ) from None
+    relative = posixpath.normpath(raw.replace('\\', '/'))
+    if relative == '..' or relative.startswith('../'):
+        raise ConfigError(
+            f'Config file "{config_file}" is not inside the repository "{repo_path}"')
+    return relative
 
 
 def _read_blob(repo, commit, path):

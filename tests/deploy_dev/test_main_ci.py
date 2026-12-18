@@ -188,10 +188,19 @@ class TestRepoRelativePath:
         file = os.path.join(repo, 'config', 'pack.yaml')
         assert ci_module._repo_relative_path(file, repo) == 'config/pack.yaml'
 
-    def test_escape_is_not_found_in_tree(self):
-        """A path escaping the repo is not resolved locally, the tree does not hold it."""
+    def test_absolute_outside(self):
+        """An absolute path outside the repo is refused before the tree is asked."""
+        repo = os.path.abspath('repo')
+        file = os.path.join(os.path.dirname(repo), 'pack.yaml')
+        with pytest.raises(ConfigError) as e:
+            ci_module._repo_relative_path(file, repo)
+        assert str(e.value) == (
+            f'Config file "{file}" is not inside the repository "{repo}"')
+
+    def test_escape_is_refused(self):
+        """A relative path escaping the repo is refused before the tree is asked."""
         repo = make_repo()
-        with pytest.raises(ConfigError, match='does not exist at commit c1'):
+        with pytest.raises(ConfigError, match='is not inside the repository'):
             ci_module._load_config_from_repo(repo, '../pack.yaml', '/repo')
 
 
