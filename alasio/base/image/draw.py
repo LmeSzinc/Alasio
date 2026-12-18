@@ -77,7 +77,16 @@ def image_resize(image, size, interpolation=cv2.INTER_NEAREST, pretty_rgba=False
     # Clamp zero alpha to a tiny floor so the divide below does not produce inf.
     # 1e-12 is far below any positive alpha that can survive downsampling and
     # converts back to 0 in uint8, so the alpha channel is unchanged.
-    cv2.max(alpha_small, 1e-12, dst=alpha_small)
+    # cv2.max is the fastest path for regular images, but a Python scalar is
+    # passed to it as a 4x1 CV_64F matrix, which an image one pixel wide or
+    # high can coincide with and be treated as the other array operand, leaving
+    # dst unwritten (observed for (1, 1) on every version and (4, 1) on
+    # OpenCV 5.1). Those degenerate shapes fall back to numpy, which has no
+    # such scalar representation.
+    if width == 1 or height == 1:
+        np.maximum(alpha_small, np.float32(1e-12), out=alpha_small)
+    else:
+        cv2.max(alpha_small, 1e-12, dst=alpha_small)
 
     # Divide the premultiplied color back in place, reusing its own buffer
     alpha_small_rgb = cv2.merge((alpha_small, alpha_small, alpha_small))

@@ -203,12 +203,18 @@ class TestImageResize:
         np.testing.assert_array_equal(resized[:, 0], [[255, 0, 0, 255], [255, 0, 0, 255]])
         assert np.all(resized[:, 1] == 0)
 
-    def test_pretty_rgba_all_transparent_no_inf(self):
+    @pytest.mark.parametrize(
+        "size",
+        [(1, 1), (1, 4), (4, 1), (2, 2)],
+        ids=["single_pixel", "single_column", "single_row", "small"],
+    )
+    def test_pretty_rgba_all_transparent_no_inf(self, size):
         """An all transparent image stays zero without inf from the divide"""
         resized = image_resize(
-            np.zeros((4, 4, 4), dtype=np.uint8), (1, 1), interpolation=cv2.INTER_AREA, pretty_rgba=True
+            np.zeros((4, 4, 4), dtype=np.uint8), size, interpolation=cv2.INTER_AREA, pretty_rgba=True
         )
-        np.testing.assert_array_equal(resized, np.zeros((1, 1, 4), dtype=np.uint8))
+        width, height = size
+        np.testing.assert_array_equal(resized, np.zeros((height, width, 4), dtype=np.uint8))
 
     def test_pretty_rgba_does_not_modify_input(self):
         """The input image is left untouched"""
