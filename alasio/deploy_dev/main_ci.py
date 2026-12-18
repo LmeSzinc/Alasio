@@ -115,11 +115,14 @@ def _read_blob(repo, commit, path):
         bytes: Blob content
 
     Raises:
-        ConfigError: If the path is not a file of the commit
+        ConfigError: If the path is not a file of the commit, or is a symlink
     """
     entry = repo.get_file(commit, path)
     if entry is None:
         raise ConfigError(f'Config file "{path}" does not exist at commit {commit}')
+    if entry.mode == b'120000':
+        raise ConfigError(
+            f'Config file "{path}" at commit {commit} is a symlink, not a file')
     return repo.cat(entry.sha1).decoded
 
 
