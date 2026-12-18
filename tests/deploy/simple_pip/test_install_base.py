@@ -30,7 +30,7 @@ from alasio.deploy.pack.decode_base import PackDecodeBase
 from alasio.deploy.pack.job_unpack import UnpackJob
 from alasio.deploy.pack.packdep import PackDep
 from alasio.deploy.pack.server_file import LatestInfo
-from alasio.deploy.simple_pip import install_base, pip_pack, pip_pypi
+from alasio.deploy.simple_pip import install_base, parse_req, pip_pack, pip_pypi
 from alasio.deploy.simple_pip.install_base import InstallBase
 from alasio.deploy_dev.pack.pack_wheel import PackWheel
 from alasio.ext.path import PathStr
@@ -317,6 +317,51 @@ nopin>=1.0
         install = InstallBase(make_mod(fs, content='demo==2.0\n'), site)
         assert await install._dict_update == {}
         assert await install._dict_pip == {'demo': '2.0'}
+
+    @pytest.mark.trio
+    async def test_the_pins_of_the_running_system_only(self, fs, monkeypatch):
+        """A pin with a marker of another system is not a package this machine installs."""
+        site = site_packages(fs)
+        content = """\
+httpx==0.28.1
+cffi==2.1.1 ; implementation_name != 'pypy' and os_name == 'nt'
+colorama==0.4.6 ; sys_platform == 'win32'
+pyyaml==6.0.4 ; sys_platform == 'linux'
+"""
+
+        def use(environment):
+            monkeypatch.setattr(
+                parse_req.Requirements, 'system_environment',
+                property(lambda self: environment))
+
+        use({'sys_platform': 'linux', 'os_name': 'posix',
+             'platform_system': 'Linux', 'platform_machine': 'x86_64'})
+        mod = make_mod(fs, content=content)
+        assert await InstallBase(mod, site)._dict_pip == {
+            'httpx': '0.28.1', 'pyyaml': '6.0.4'}
+
+        use({'sys_platform': 'win32', 'os_name': 'nt',
+             'platform_system': 'Windows', 'platform_machine': 'AMD64'})
+        assert await InstallBase(mod, site)._dict_pip == {
+            'httpx': '0.28.1', 'cffi': '2.1.1', 'colorama': '0.4.6'}
+
+    @pytest.mark.trio
+    async def test_conflicting_versions_for_the_system_are_refused(self, fs, monkeypatch):
+        """Two versions of one name that both apply to the machine are a lock error."""
+        site = site_packages(fs)
+        content = """\
+pyyaml==6.0.4 ; python_full_version < '3.10'
+pyyaml==6.0.5 ; python_full_version >= '3.10'
+"""
+        monkeypatch.setattr(
+            parse_req.Requirements, 'system_environment',
+            property(lambda self: {
+                'sys_platform': 'linux', 'os_name': 'posix',
+                'platform_system': 'Linux', 'platform_machine': 'x86_64',
+            }))
+        install = InstallBase(make_mod(fs, content=content), site)
+        with pytest.raises(ValueError, match='Conflicting versions'):
+            await install._dict_pip
 
 
 class TestInstallPack:

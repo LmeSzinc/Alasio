@@ -119,7 +119,9 @@ class InstallBase:
         same file -- the instance is one read of the environment,
         see the class docstring. The file read is blocking file IO and runs
         on a worker thread, the parse of the content is cheap and runs in
-        place.
+        place. The pins are filtered by the system marker of the requirements
+        (dict_deps_for): a pin of another system is not a package this machine
+        installs, while an unknown marker still applies.
 
         Returns:
             dict[str, str]: PEP 503 normalized name -> pinned version
@@ -134,7 +136,7 @@ class InstallBase:
         except FileNotFoundError:
             logger.warning(f'The mod "{self.mod.name}" has no requirements file: "{path}"')
             return {}
-        return Requirements(content).dict_deps
+        return Requirements(content).dict_deps_for()
 
     @cached_property_async
     async def _packdep(self):

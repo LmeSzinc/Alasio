@@ -345,7 +345,7 @@ class Scope:
             # the environment tiers are still warmed
             yield ScopeResult(TIER_LOCK, file)
             return
-        for key in Requirements(content).dict_pins:
+        for key in Requirements(content).dict_pins_for():
             if key in covered:
                 continue
             info = infos.get(key)

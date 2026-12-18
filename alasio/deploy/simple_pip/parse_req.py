@@ -27,9 +27,14 @@ marker,
 and refuses nothing but a text that is not a requirement. A range has no
 version to install, so a consumer that pins versions reads dict_pins; a
 consumer that resolves versions (the compiler of the developer side) reads
-specs. The extras and the environment markers of a pin are read as they are,
-no marker is evaluated: the parser does not resolve dependencies, it reads
-the versions a file declares.
+specs. The extras and the environment markers of a pin are read as they are:
+dict_pins, dict_deps and dict_sources return every exact pin of the file,
+whatever its marker names (the release tooling and the compiler read all the
+platforms of a lock). dict_pins_for / dict_deps_for are the runtime views:
+they keep the pins whose system marker (sys_platform, os_name,
+platform_system, platform_machine) does not definitely reject the machine,
+and keep unknown markers as applicable (the client trusts the fixed versions
+the server generated for its environment).
 
 An exact pin is one version: when two different versions of one name appear
 in one file, the first one is kept and the later ones are warnings, so the
@@ -400,6 +405,223 @@ _ARTIFACT_SUFFIXES = ('.whl', '.zip', '.tar.gz', '.tgz', '.tar.bz2', '.tar.xz')
 # the download side probes the mirrors of the mod entry
 _OFFICIAL_INDEX = 'https://pypi.org/simple'
 
+# The PEP 508 environment keys of the machine a pin marker can be checked on.
+# The client trusts the fixed versions the server generated for its Python
+# version: a condition on any other key (python_version, implementation_name,
+# extra, ...) is unknown to the client and the pin still applies.
+_SYSTEM_ENVIRONMENT_KEYS = ('sys_platform', 'os_name', 'platform_system', 'platform_machine')
+
+# The tokens of the restricted system marker grammar, compiled once: a lock of
+# many marked pins tokenizes the same markers over and over.
+_MARKER_TOKEN_RE = re.compile(r'''
+    \s*(?:
+        (?P<paren>[()])
+      | (?P<op>===|==|!=|<=|>=|~=|<|>)
+      | (?P<string>'[^']*'|"[^"]*")
+      | (?P<word>[A-Za-z_][A-Za-z0-9_.]*)
+    )
+''', re.VERBOSE)
+
+
+class _MarkerSyntax(Exception):
+    """Internal: a marker text outside the restricted system grammar."""
+
+
+def _marker_tokens(text):
+    """
+    Split a marker text into the tokens of the restricted system grammar.
+
+    The grammar only needs the system comparisons of PEP 508: identifiers,
+    quoted strings, '==' / '!=' and other comparison operators (parsed so a
+    condition on another operator is rejected as a whole), parentheses and
+    the 'and' / 'or' connectors.
+
+    Args:
+        text (str): Marker text, stripped
+
+    Returns:
+        list[tuple[str, str]] | None: The tokens, None when the text carries
+            a character outside the grammar
+    """
+    tokens = []
+    pos = 0
+    length = len(text)
+    while pos < length:
+        match = _MARKER_TOKEN_RE.match(text, pos)
+        if match is None:
+            return None
+        kind = match.lastgroup
+        tokens.append((kind, match.group(kind)))
+        pos = match.end()
+    return tokens
+
+
+def _system_operand(tokens, index):
+    """
+    Read one operand of a system comparison.
+
+    Args:
+        tokens (list[tuple[str, str]]): Tokens of the marker
+        index (int): Position of the operand
+
+    Returns:
+        tuple[tuple[str, str], int]: The operand, ('key' | 'value' |
+            'unknown', text), and the position after it
+
+    Raises:
+        _MarkerSyntax: If no operand starts at the position
+    """
+    if index >= len(tokens):
+        raise _MarkerSyntax
+    kind, value = tokens[index]
+    if kind == 'string':
+        return ('value', value[1:-1]), index + 1
+    if kind == 'word':
+        role = 'key' if value in _SYSTEM_ENVIRONMENT_KEYS else 'unknown'
+        return (role, value), index + 1
+    raise _MarkerSyntax
+
+
+def _system_compare(left, op, right, environment):
+    """
+    Evaluate one comparison of a system key and a quoted value.
+
+    Args:
+        left (tuple[str, str]): Left operand, see _system_operand
+        op (str): Comparison operator of the marker
+        right (tuple[str, str]): Right operand
+        environment (dict[str, str]): System values of the machine
+
+    Returns:
+        bool | None: True or False for a '==' / '!=' comparison of a system
+            key with a value, None for any other comparison
+    """
+    if op not in ('==', '!='):
+        return None
+    if left[0] == 'key' and right[0] == 'value':
+        key, wanted = left[1], right[1]
+    elif left[0] == 'value' and right[0] == 'key':
+        key, wanted = right[1], left[1]
+    else:
+        return None
+    actual = environment.get(key)
+    if actual is None:
+        return None
+    return (actual == wanted) if op == '==' else (actual != wanted)
+
+
+def _system_and(values):
+    """
+    Combine the values of an 'and' chain with three valued logic.
+
+    Args:
+        values (list[bool | None]): Values of the atoms
+
+    Returns:
+        bool | None: False when one atom is False, True when every atom is
+            True, None otherwise
+    """
+    if any(value is False for value in values):
+        return False
+    if all(value is True for value in values):
+        return True
+    return None
+
+
+def _system_or(values):
+    """
+    Combine the values of an 'or' chain with three valued logic.
+
+    Args:
+        values (list[bool | None]): Values of the terms
+
+    Returns:
+        bool | None: True when one term is True, False when every term is
+            False, None otherwise
+    """
+    if any(value is True for value in values):
+        return True
+    if all(value is False for value in values):
+        return False
+    return None
+
+
+def _parse_system_atom(tokens, index, environment):
+    """
+    Parse and evaluate one atom: a parenthesized expression or a comparison.
+
+    Args:
+        tokens (list[tuple[str, str]]): Tokens of the marker
+        index (int): Position of the atom
+        environment (dict[str, str]): System values of the machine
+
+    Returns:
+        tuple[bool | None, int]: Value of the atom and the position after it
+
+    Raises:
+        _MarkerSyntax: If the tokens do not form an atom
+    """
+    if index >= len(tokens):
+        raise _MarkerSyntax
+    kind, value = tokens[index]
+    if kind == 'paren' and value == '(':
+        result, index = _parse_system_expression(tokens, index + 1, environment)
+        if index >= len(tokens) or tokens[index] != ('paren', ')'):
+            raise _MarkerSyntax
+        return result, index + 1
+    left, index = _system_operand(tokens, index)
+    if index >= len(tokens) or tokens[index][0] != 'op':
+        raise _MarkerSyntax
+    op = tokens[index][1]
+    right, index = _system_operand(tokens, index + 1)
+    return _system_compare(left, op, right, environment), index
+
+
+def _parse_system_term(tokens, index, environment):
+    """
+    Parse and evaluate an 'and' chain of atoms.
+
+    Args:
+        tokens (list[tuple[str, str]]): Tokens of the marker
+        index (int): Position of the first atom
+        environment (dict[str, str]): System values of the machine
+
+    Returns:
+        tuple[bool | None, int]: Value of the term and the position after it
+
+    Raises:
+        _MarkerSyntax: If the tokens do not form a term
+    """
+    value, index = _parse_system_atom(tokens, index, environment)
+    values = [value]
+    while index < len(tokens) and tokens[index] == ('word', 'and'):
+        value, index = _parse_system_atom(tokens, index + 1, environment)
+        values.append(value)
+    return _system_and(values), index
+
+
+def _parse_system_expression(tokens, index, environment):
+    """
+    Parse and evaluate an 'or' chain of terms.
+
+    Args:
+        tokens (list[tuple[str, str]]): Tokens of the marker
+        index (int): Position of the first term
+        environment (dict[str, str]): System values of the machine
+
+    Returns:
+        tuple[bool | None, int]: Value of the expression and the position after it
+
+    Raises:
+        _MarkerSyntax: If the tokens do not form an expression
+    """
+    value, index = _parse_system_term(tokens, index, environment)
+    values = [value]
+    while index < len(tokens) and tokens[index] == ('word', 'or'):
+        value, index = _parse_system_term(tokens, index + 1, environment)
+        values.append(value)
+    return _system_or(values), index
+
 
 class Requirements:
     """
@@ -410,8 +632,10 @@ class Requirements:
     module docstring. The forms the parser handles:
 
     - ``name==version``, with extras (``name[extra]==version``) and an
-      environment marker (``name==version; python_version < "3.9"``), a
-      marker is not evaluated
+      environment marker (``name==version; python_version < "3.9"``). The
+      all-platform views (dict_pins, dict_deps, dict_sources) do not evaluate
+      the marker; dict_pins_for / dict_deps_for filter by the system part of
+      it, see evaluate_system_marker
     - a line continuation with a trailing ``\\``, e.g. the --hash lines of a
       pip-compile output
     - a comment: a line that starts with '#', or the first inline comment
@@ -441,6 +665,73 @@ class Requirements:
         # the final result of every '# from' comment: a file repeats the same
         # annotation line for every pin of an index, so the cache hits often
         self._source_cache = {}
+
+    @cached_property
+    def system_environment(self):
+        """
+        The system values a pin marker is evaluated against on this machine.
+
+        The value is cached on the parser: a lock of many marked pins reads
+        the machine once. The imports are local: the platform module is only
+        read when a pin of the file carries a marker that names one of the
+        system keys.
+
+        Returns:
+            dict[str, str]: The values of sys_platform, os_name,
+                platform_system and platform_machine of the running interpreter
+        """
+        import os
+        import platform
+        import sys
+
+        return {
+            'sys_platform': sys.platform,
+            'os_name': os.name,
+            'platform_system': platform.system(),
+            'platform_machine': platform.machine(),
+        }
+
+    def evaluate_system_marker(self, marker):
+        """
+        Evaluate the system part of a pin marker against this machine.
+
+        The evaluation is three valued: True when the marker holds, False when
+        it definitely does not hold, None when it cannot be decided (an
+        unsupported operator, a condition on a key outside the system keys, or
+        a text outside the grammar). The client installs a pin unless the
+        result is False: it trusts the fixed versions the server generated, so
+        an unknown marker is not an error. Only the system keys are decided:
+        the Python version and the interpreter implementation are those the
+        server compiled the lock for.
+
+        Args:
+            marker (str): PEP 508 marker text, '' for none
+
+        Returns:
+            bool | None: True, False, or None when the marker is unknown
+        """
+        text = (marker or '').strip()
+        if not text:
+            return True
+        # a marker without a system key anywhere is unknown to the client,
+        # whatever its syntax, and the system values are not read for it
+        if not any(key in text for key in _SYSTEM_ENVIRONMENT_KEYS):
+            return None
+        tokens = _marker_tokens(text)
+        if tokens is None:
+            return None
+        if not any(
+            kind == 'word' and value in _SYSTEM_ENVIRONMENT_KEYS
+            for kind, value in tokens
+        ):
+            return None
+        try:
+            result, index = _parse_system_expression(tokens, 0, self.system_environment)
+        except _MarkerSyntax:
+            return None
+        if index != len(tokens):
+            return None
+        return result
 
     @staticmethod
     def _iter_logical_line(content):
@@ -587,50 +878,59 @@ class Requirements:
             for text, comment in self._iter_logical_line(self.content)
         ]
 
-    def _iter_dep_info(self):
+    def _iter_pins(self):
         """
-        Iter the pins of the file and their sources.
+        Iter the exact pins of the file with the requirement of each.
 
         The '# from' annotation belongs to the pin before it, the '# via'
         annotation and the other comments are ignored. An option line does not
         end a pin, a new requirement line does.
 
         Yields:
-            DepInfo: The pin of a requirement line, in the file order
+            tuple[RequirementSpec, list[str]]: The requirement of the pin (its
+                marker kept as written) and the distinct sources the '# from'
+                annotations named, in the file order
         """
-        name = version = ''
+        spec = None
         sources = []
 
-        for spec, comment, is_line in self._records:
+        for record, comment, is_line in self._records:
             if not is_line:
                 # a comment line: '# from' belongs to the pin before it, '# via'
                 # and the other comments are ignored
-                if name and comment:
-                    source = self._read_source(comment, name)
+                if spec is not None and comment:
+                    source = self._read_source(comment, spec.name)
                     if source and source not in sources:
                         sources.append(source)
                 continue
 
             # a new requirement line commits the pin before it; a line that
             # does not pin an exact version commits it too and starts no pin
-            if name:
-                yield self._build_dep_info(name, version, sources)
-            name = version = ''
+            if spec is not None:
+                yield spec, sources
+            spec = None
             sources = []
 
-            if spec is None:
+            if record is None or record.pin_version is None:
                 continue
-            version = spec.pin_version
-            if version is None:
-                continue
-            name = spec.name
+            spec = record
             if comment:
-                source = self._read_source(comment, name)
+                source = self._read_source(comment, spec.name)
                 if source:
                     sources.append(source)
 
-        if name:
-            yield self._build_dep_info(name, version, sources)
+        if spec is not None:
+            yield spec, sources
+
+    def _iter_dep_info(self):
+        """
+        Iter the pins of the file and their sources.
+
+        Yields:
+            DepInfo: The pin of a requirement line, in the file order
+        """
+        for spec, sources in self._iter_pins():
+            yield self._build_dep_info(spec.name, spec.pin_version, sources)
 
     @cached_property
     def specs(self):
@@ -722,3 +1022,56 @@ class Requirements:
                 annotation
         """
         return {name: pin.source for name, pin in self.dict_pins.items()}
+
+    def dict_pins_for(self):
+        """
+        The exact pins of the file that apply to this machine.
+
+        The same pins as dict_pins (only '==' requirements), filtered by the
+        system part of their marker: a pin whose system condition is known to
+        not match the machine is skipped, every other pin is kept (no marker,
+        matching, or a marker the client cannot decide). The client trusts the
+        fixed versions the server generated: a text outside the restricted
+        system grammar is not an error, see evaluate_system_marker. The system
+        values come from the cached system_environment of the parser.
+
+        Returns:
+            dict[str, DepInfo]: PEP 503 normalized name -> exact version and
+                source of every pin that applies
+
+        Raises:
+            ValueError: If two different versions of one name apply to the
+                machine
+        """
+        pins = {}
+        for spec, sources in self._iter_pins():
+            if spec.marker and self.evaluate_system_marker(spec.marker) is False:
+                continue
+            name = normalize_name(spec.name)
+            version = spec.pin_version
+            source = sources[0] if sources else ''
+            other = pins.get(name)
+            if other is None:
+                pins[name] = DepInfo(name, version, source)
+                continue
+            if other.version != version:
+                raise ValueError(
+                    f'Conflicting versions of "{name}" apply to this system: '
+                    f'"{other.version}" and "{version}"')
+            if not other.source and source:
+                pins[name] = DepInfo(name, version, source)
+        return pins
+
+    def dict_deps_for(self):
+        """
+        The versions of the pins that apply to this machine, see dict_pins_for.
+
+        Returns:
+            dict[str, str]: PEP 503 normalized name -> exact version of every
+                pin that applies
+
+        Raises:
+            ValueError: If two different versions of one name apply to the
+                machine
+        """
+        return {name: pin.version for name, pin in self.dict_pins_for().items()}

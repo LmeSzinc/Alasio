@@ -7,11 +7,15 @@ normalized name to the version, see parse_req. A declaration that does not
 pin a version (a range, a wildcard, a bare name, a URL, a local path, a pip
 option) is skipped, and two different versions of one name raise a ValueError.
 """
+import re
+from pathlib import Path
+
 import pytest
 
 from alasio.deploy.simple_pip import parse_req
 from alasio.deploy.simple_pip.parse_req import DepInfo, Requirements
 from alasio.deploy.simple_pip.pip_list import PipList
+from alasio.ext.cache import InstanceCacheOperation
 from alasio.logger import logger
 from alasio.testing.filesystem import fs  # noqa: F401
 
@@ -1012,3 +1016,402 @@ httpx==0.28.2
         assert capture.concat() == """\
 WARNING | Conflicting versions of "httpx" in the requirements: "0.28.1" and "0.28.2", keeping "0.28.1"
 """
+
+
+# The system environments the marker tests evaluate against
+WINDOWS_X64 = {
+    'sys_platform': 'win32', 'os_name': 'nt',
+    'platform_system': 'Windows', 'platform_machine': 'AMD64',
+}
+WINDOWS_ARM64 = {
+    'sys_platform': 'win32', 'os_name': 'nt',
+    'platform_system': 'Windows', 'platform_machine': 'ARM64',
+}
+LINUX_X64 = {
+    'sys_platform': 'linux', 'os_name': 'posix',
+    'platform_system': 'Linux', 'platform_machine': 'x86_64',
+}
+LINUX_ARM64 = {
+    'sys_platform': 'linux', 'os_name': 'posix',
+    'platform_system': 'Linux', 'platform_machine': 'aarch64',
+}
+DARWIN_X64 = {
+    'sys_platform': 'darwin', 'os_name': 'posix',
+    'platform_system': 'Darwin', 'platform_machine': 'x86_64',
+}
+DARWIN_ARM64 = {
+    'sys_platform': 'darwin', 'os_name': 'posix',
+    'platform_system': 'Darwin', 'platform_machine': 'arm64',
+}
+
+
+def parser_in(content, environment):
+    """
+    A Requirements parser whose cached system_environment is the given one.
+
+    Args:
+        content (str): Content of a requirements file
+        environment (dict[str, str]): The system values to evaluate against
+
+    Returns:
+        Requirements: The parser
+    """
+    parser = Requirements(content)
+    InstanceCacheOperation.set(parser, 'system_environment', environment)
+    return parser
+
+
+class TestSystemEnvironment:
+    """The system values of the running machine."""
+
+    def test_the_running_machine(self):
+        import os
+        import platform
+        import sys
+
+        assert Requirements('').system_environment == {
+            'sys_platform': sys.platform,
+            'os_name': os.name,
+            'platform_system': platform.system(),
+            'platform_machine': platform.machine(),
+        }
+
+    def test_it_is_cached_on_the_parser(self):
+        parser = Requirements('')
+
+        assert parser.system_environment is parser.system_environment
+        assert 'system_environment' in parser.__dict__
+
+    def test_a_pin_without_a_system_marker_reads_no_environment(self):
+        parser = Requirements('httpx==0.28.1\n')
+
+        assert parser.dict_deps_for() == {'httpx': '0.28.1'}
+        assert 'system_environment' not in parser.__dict__
+
+
+class TestEvaluateSystemMarker:
+    """The restricted system marker evaluation (three valued)."""
+
+    @pytest.mark.parametrize('marker, environment, expected', [
+        # no marker
+        ('', LINUX_X64, True),
+        (None, LINUX_X64, True),
+        # the four system keys, == and !=
+        ('sys_platform == "win32"', WINDOWS_X64, True),
+        ('sys_platform == "win32"', LINUX_X64, False),
+        ("sys_platform == 'win32'", WINDOWS_X64, True),
+        ('sys_platform != "win32"', WINDOWS_X64, False),
+        ('sys_platform != "win32"', LINUX_X64, True),
+        ('os_name == "nt"', WINDOWS_X64, True),
+        ('os_name == "posix"', LINUX_X64, True),
+        ('os_name == "nt"', LINUX_X64, False),
+        ('platform_system == "Windows"', WINDOWS_X64, True),
+        ('platform_system == "Darwin"', DARWIN_ARM64, True),
+        ('platform_system == "Linux"', DARWIN_ARM64, False),
+        ('platform_machine == "AMD64"', WINDOWS_X64, True),
+        ('platform_machine == "ARM64"', WINDOWS_ARM64, True),
+        ('platform_machine == "aarch64"', LINUX_ARM64, True),
+        ('platform_machine == "arm64"', DARWIN_ARM64, True),
+        # the string compare of PEP 508 is case sensitive
+        ('platform_machine == "arm64"', WINDOWS_ARM64, False),
+        ('platform_machine == "arm64"', LINUX_X64, False),
+        # the right side may be the variable too
+        ('"win32" == sys_platform', WINDOWS_X64, True),
+        ('"win32" == sys_platform', LINUX_X64, False),
+        # and / or / parentheses
+        ('sys_platform == "win32" and os_name == "nt"', WINDOWS_X64, True),
+        ('sys_platform == "win32" and os_name == "nt"', LINUX_X64, False),
+        ('sys_platform == "linux" or sys_platform == "darwin"', DARWIN_X64, True),
+        ('sys_platform == "linux" or sys_platform == "darwin"', WINDOWS_X64, False),
+        ('(sys_platform == "win32" or sys_platform == "darwin") and platform_machine == "arm64"',
+         DARWIN_ARM64, True),
+        ('(sys_platform == "win32" or sys_platform == "darwin") and platform_machine == "arm64"',
+         WINDOWS_X64, False),
+        # extra whitespace
+        ('  sys_platform   ==   "win32"  ', WINDOWS_X64, True),
+        # unknown keys and operators are undecided, not False
+        ('python_version < "3.10"', LINUX_X64, None),
+        ('python_full_version >= "3.11"', LINUX_X64, None),
+        ('implementation_name != "pypy"', LINUX_X64, None),
+        ('extra == "backend"', LINUX_X64, None),
+        ('sys_platform in "win32 linux"', LINUX_X64, None),
+        ('sys_platform ~= "win32"', LINUX_X64, None),
+        # an unknown part does not hide a known False part
+        ('sys_platform == "win32" and python_version < "3.10"', LINUX_X64, False),
+        ('sys_platform == "win32" and python_version < "3.10"', WINDOWS_X64, None),
+        ('sys_platform == "win32" or python_version < "3.10"', WINDOWS_X64, True),
+        ('sys_platform == "win32" or python_version < "3.10"', LINUX_X64, None),
+        # text outside the grammar is undecided
+        ('sys_platform ==', LINUX_X64, None),
+        ('sys_platform == "win32" and', LINUX_X64, None),
+        ('(sys_platform == "win32"', WINDOWS_X64, None),
+        ('sys_platform == "win32" extra', WINDOWS_X64, None),
+        ('not a marker', LINUX_X64, None),
+    ])
+    def test_evaluate(self, marker, environment, expected):
+        assert parser_in('', environment).evaluate_system_marker(marker) is expected
+
+    def test_default_environment_is_the_running_machine(self):
+        parser = Requirements('')
+        running = parser.system_environment
+        marker = f'sys_platform == "{running["sys_platform"]}"'
+
+        assert parser.evaluate_system_marker(marker) is True
+
+
+class TestSystemMarkerEarlyExit:
+    """The early exits of evaluate_system_marker."""
+
+    @pytest.mark.parametrize('marker, environment, expected', [
+        ("sys_platform == 'win32'", WINDOWS_X64, True),
+        ("sys_platform == 'win32'", LINUX_X64, False),
+        ('sys_platform == "win32"', WINDOWS_ARM64, True),
+        ("sys_platform != 'emscripten'", DARWIN_ARM64, True),
+        ("sys_platform == 'emscripten'", LINUX_X64, False),
+        ("os_name == 'nt'", WINDOWS_X64, True),
+        ("os_name == 'posix'", LINUX_X64, True),
+        ("os_name != 'nt'", WINDOWS_X64, False),
+        ("platform_system == 'Darwin'", DARWIN_X64, True),
+        ("platform_system != 'Windows'", WINDOWS_X64, False),
+        ("platform_machine == 'AMD64'", WINDOWS_X64, True),
+        ("platform_machine == 'ARM64'", WINDOWS_ARM64, True),
+        ("platform_machine == 'aarch64'", LINUX_ARM64, True),
+        ("platform_machine == 'arm64'", DARWIN_ARM64, True),
+        ("platform_machine == 'arm64'", WINDOWS_ARM64, False),
+        # the value may be on the left side too
+        ("'win32' == sys_platform", WINDOWS_X64, True),
+        ("'win32' != sys_platform", LINUX_X64, True),
+        ('"Windows" == platform_system', WINDOWS_X64, True),
+        # whitespace and a non-system key on the simple shape
+        ('  sys_platform   ==   "win32"  ', WINDOWS_X64, True),
+        ("python_version == '3.10'", LINUX_X64, None),
+    ])
+    def test_a_simple_marker_is_evaluated(self, marker, environment, expected):
+        assert parser_in('', environment).evaluate_system_marker(marker) is expected
+
+    def test_a_marker_without_a_system_key_reads_no_environment(self):
+        parser = Requirements('')
+
+        assert parser.evaluate_system_marker("python_full_version < '3.10'") is None
+        assert parser.evaluate_system_marker("implementation_name != 'pypy'") is None
+        assert 'system_environment' not in parser.__dict__
+
+    def test_a_system_key_only_in_a_string_reads_no_environment(self):
+        """The substring check lets it through, the token check exits before the environment."""
+        parser = Requirements('')
+
+        assert parser.evaluate_system_marker('extra == "sys_platform"') is None
+        assert 'system_environment' not in parser.__dict__
+
+
+class TestDictPinsFor:
+    """The runtime views filtered by the system marker of the pins."""
+
+    CONTENT = """\
+httpx==0.28.1
+cffi==2.1.1 ; implementation_name != 'pypy' and os_name == 'nt'
+colorama==0.4.6 ; sys_platform == 'win32'
+httpcore2==2.18.1 ; sys_platform != 'emscripten'
+pyyaml==6.0.4 ; python_full_version < '3.10'
+"""
+
+    def test_all_platform_views_are_not_filtered(self):
+        """dict_pins / dict_deps keep every exact pin, whatever its marker."""
+        assert parse_requirements(self.CONTENT) == {
+            'httpx': '0.28.1',
+            'cffi': '2.1.1',
+            'colorama': '0.4.6',
+            'httpcore2': '2.18.1',
+            'pyyaml': '6.0.4',
+        }
+
+    def test_linux(self):
+        assert parser_in(self.CONTENT, LINUX_X64).dict_deps_for() == {
+            'httpx': '0.28.1',
+            'httpcore2': '2.18.1',
+            'pyyaml': '6.0.4',
+        }
+
+    def test_windows(self):
+        assert parser_in(self.CONTENT, WINDOWS_X64).dict_deps_for() == {
+            'httpx': '0.28.1',
+            'cffi': '2.1.1',
+            'colorama': '0.4.6',
+            'httpcore2': '2.18.1',
+            'pyyaml': '6.0.4',
+        }
+
+    def test_pins_with_sources_keep_their_sources(self):
+        content = """\
+httpx==0.28.1
+    # from https://example.com/simple
+colorama==0.4.6 ; sys_platform == 'win32'
+    # from https://example.com/simple
+"""
+        assert parser_in(content, LINUX_X64).dict_pins_for() == {
+            'httpx': DepInfo('httpx', '0.28.1', 'https://example.com/simple'),
+        }
+        assert parser_in(content, WINDOWS_X64).dict_pins_for() == {
+            'httpx': DepInfo('httpx', '0.28.1', 'https://example.com/simple'),
+            'colorama': DepInfo('colorama', '0.4.6', 'https://example.com/simple'),
+        }
+
+    def test_a_pin_of_another_system_is_skipped_by_its_marker(self):
+        content = """\
+pyyaml==6.0.4 ; sys_platform == 'linux'
+pyyaml==6.0.5 ; sys_platform == 'win32'
+"""
+        assert parser_in(content, LINUX_X64).dict_deps_for() == {'pyyaml': '6.0.4'}
+        assert parser_in(content, WINDOWS_X64).dict_deps_for() == {'pyyaml': '6.0.5'}
+
+    def test_two_versions_that_both_apply_are_refused(self):
+        content = """\
+pyyaml==6.0.4 ; python_full_version < '3.10'
+pyyaml==6.0.5 ; python_full_version >= '3.10'
+"""
+        with pytest.raises(ValueError, match='Conflicting versions'):
+            parser_in(content, LINUX_X64).dict_pins_for()
+
+    def test_the_same_version_twice_is_one_pin(self):
+        content = """\
+pyyaml==6.0.5
+pyyaml==6.0.5 ; sys_platform == 'win32'
+"""
+        assert parser_in(content, LINUX_X64).dict_deps_for() == {'pyyaml': '6.0.5'}
+        assert parser_in(content, WINDOWS_X64).dict_deps_for() == {'pyyaml': '6.0.5'}
+
+    def test_only_exact_pins_are_kept(self):
+        content = """\
+httpx>=0.28.1
+colorama ; sys_platform == 'win32'
+"""
+        assert parser_in(content, WINDOWS_X64).dict_deps_for() == {}
+
+    def test_an_unknown_marker_still_applies(self):
+        content = """\
+pyyaml==6.0.4 ; python_full_version < '3.10'
+httpx==0.28.1 ; sys_platform ==
+"""
+        assert parser_in(content, LINUX_X64).dict_deps_for() == {
+            'pyyaml': '6.0.4',
+            'httpx': '0.28.1',
+        }
+
+
+# The fork environments of the golden lock marker tests, in the column order
+# of GOLDEN_MARKERS
+FORKS = (
+    ('windows_x64', WINDOWS_X64),
+    ('windows_arm64', WINDOWS_ARM64),
+    ('linux_x64', LINUX_X64),
+    ('linux_arm64', LINUX_ARM64),
+    ('darwin_x64', DARWIN_X64),
+    ('darwin_arm64', DARWIN_ARM64),
+)
+
+# Golden inputs: every marker text that appears in the requirement locks under
+# .github/requirements, and the three-valued result of evaluate_system_marker
+# on the six forks of FORKS (True: applies, False: skipped, None: unknown, the
+# client installs the pin). The table is fixed to the current locks: a marker
+# added to or removed from the locks has to be updated here.
+GOLDEN_MARKERS = {
+    "(implementation_name != 'pypy' and os_name == 'nt') or platform_python_implementation == 'PyPy'":
+        (None, None, None, None, None, None),
+    "(python_full_version < '3.10' and implementation_name != 'PyPy' and implementation_name != 'pypy' "
+    "and os_name == 'nt') or (python_full_version < '3.10' and implementation_name != 'PyPy' "
+    "and platform_python_implementation == 'PyPy')":
+        (None, None, None, None, None, None),
+    "(python_full_version < '3.11' and implementation_name != 'PyPy' and implementation_name != 'pypy' "
+    "and os_name == 'nt') or (python_full_version < '3.11' and implementation_name != 'PyPy' "
+    "and platform_python_implementation == 'PyPy')":
+        (None, None, None, None, None, None),
+    "(python_full_version == '3.10.*' and implementation_name != 'PyPy' and implementation_name != 'pypy' "
+    "and os_name == 'nt') or (python_full_version == '3.10.*' and implementation_name != 'PyPy' "
+    "and platform_python_implementation == 'PyPy')":
+        (None, None, None, None, None, None),
+    "(python_full_version >= '3.11' and implementation_name != 'PyPy' and implementation_name != 'pypy' "
+    "and os_name == 'nt') or (python_full_version >= '3.11' and implementation_name != 'PyPy' "
+    "and platform_python_implementation == 'PyPy')":
+        (None, None, None, None, None, None),
+    "implementation_name != 'PyPy' and implementation_name != 'pypy' and os_name == 'nt'":
+        (None, None, False, False, False, False),
+    "implementation_name != 'pypy' and os_name == 'nt'":
+        (None, None, False, False, False, False),
+    "python_full_version < '3.10'":
+        (None, None, None, None, None, None),
+    "python_full_version < '3.10' and implementation_name != 'PyPy' and implementation_name != 'pypy' "
+    "and os_name == 'nt'":
+        (None, None, False, False, False, False),
+    "python_full_version < '3.11'":
+        (None, None, None, None, None, None),
+    "python_full_version < '3.11' and implementation_name != 'PyPy' and implementation_name != 'pypy' "
+    "and os_name == 'nt'":
+        (None, None, False, False, False, False),
+    "python_full_version < '3.12'":
+        (None, None, None, None, None, None),
+    "python_full_version < '3.9'":
+        (None, None, None, None, None, None),
+    "python_full_version < '3.9' and sys_platform != 'emscripten'":
+        (None, None, None, None, None, None),
+    "python_full_version == '3.10.*'":
+        (None, None, None, None, None, None),
+    "python_full_version == '3.10.*' and implementation_name != 'PyPy' and implementation_name != 'pypy' "
+    "and os_name == 'nt'":
+        (None, None, False, False, False, False),
+    "python_full_version == '3.11.*'":
+        (None, None, None, None, None, None),
+    "python_full_version == '3.9.*'":
+        (None, None, None, None, None, None),
+    "python_full_version >= '3.10'":
+        (None, None, None, None, None, None),
+    "python_full_version >= '3.11'":
+        (None, None, None, None, None, None),
+    "python_full_version >= '3.11' and implementation_name != 'PyPy' and implementation_name != 'pypy' "
+    "and os_name == 'nt'":
+        (None, None, False, False, False, False),
+    "python_full_version >= '3.12'":
+        (None, None, None, None, None, None),
+    "python_full_version >= '3.12' and sys_platform == 'emscripten'":
+        (False, False, False, False, False, False),
+    "python_full_version >= '3.9'":
+        (None, None, None, None, None, None),
+    "python_full_version >= '3.9' and python_full_version < '3.11'":
+        (None, None, None, None, None, None),
+    "sys_platform != 'emscripten'":
+        (True, True, True, True, True, True),
+    "sys_platform == 'emscripten'":
+        (False, False, False, False, False, False),
+    "sys_platform == 'win32'":
+        (True, True, False, False, False, False),
+}
+
+
+class TestGoldenLockMarkers:
+    """The markers the committed requirement locks under .github use."""
+
+    def test_the_golden_table_covers_every_marker_of_the_locks(self):
+        """A marker added to or removed from the locks has to be updated in the table."""
+        root = Path(__file__).parents[3] / '.github' / 'requirements'
+        pattern = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]*==[^ ;]+\s*;\s*(.*)$')
+        markers = set()
+        for path in sorted(root.rglob('*.txt')):
+            for line in path.read_text(encoding='utf-8').splitlines():
+                line = line.strip()
+                if not line or line.startswith('#') or line.startswith('-'):
+                    continue
+                match = pattern.match(line)
+                if match:
+                    markers.add(match.group(1).strip())
+
+        assert markers == set(GOLDEN_MARKERS)
+        assert len(GOLDEN_MARKERS) == 28
+
+    @pytest.mark.parametrize('marker', sorted(GOLDEN_MARKERS))
+    def test_the_golden_result_of_every_fork(self, marker):
+        """Every lock marker keeps its result on the six forks."""
+        actual = tuple(
+            parser_in('', environment).evaluate_system_marker(marker)
+            for _name, environment in FORKS
+        )
+
+        assert actual == GOLDEN_MARKERS[marker]
