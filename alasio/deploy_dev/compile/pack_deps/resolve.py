@@ -231,7 +231,10 @@ def wheels_of(links, name, version):
 
     The yanked files are dropped, unless every candidate is yanked: PEP 592
     lets a client install a yanked file when the pinned version has nothing
-    else, which is the rule of select_wheels() too.
+    else, which is the rule of select_wheels() too. The rule belongs to a fixed
+    pin, the input of this decision; a resolution candidate (see
+    alasio.deploy_dev.compile.candidates.versions_of) is not pinned and drops a
+    version whose files are all yanked.
 
     Args:
         links (Iterable[Link]): Links of the index page of the distribution
