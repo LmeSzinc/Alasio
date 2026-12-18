@@ -34,7 +34,7 @@ store never blocks the event loop on IO of its own: the file of an upload is
 read in a worker thread, the requests are awaited.
 """
 
-from typing import Dict
+from typing import Dict, List
 
 import msgspec
 import trio
@@ -104,7 +104,8 @@ class ObjectInfo(msgspec.Struct):
 
 class ObjectListing(msgspec.Struct):
     """
-    Every object of a store prefix, plus the clock the server answered with.
+    Every object and collection of a store prefix, plus the clock the server
+    answered with.
 
     A cleaner takes its `now` from server_date and the age of an object from
     last_modified, so both sides of a grace window come from the same clock.
@@ -112,14 +113,21 @@ class ObjectListing(msgspec.Struct):
     time is a few minutes fast must not delete an object of a generation that is
     still being published.
 
+    A collection outlives the objects it held, so a store with collections
+    reports every one of them, empty ones included. Each run derives its
+    removal candidates from this snapshot alone, never from a previous run.
+
     Attributes:
         objects (Dict[str, ObjectInfo]): Object of the prefix by relative key
         server_date (float): Unix time of the Date header of the listing
             response, the clock of the server
+        folders (List[str]): Collection of the prefix by relative key, sorted;
+            empty for a flat store or a prefix that does not exist yet
     """
 
     objects: Dict[str, ObjectInfo]
     server_date: float
+    folders: List[str] = msgspec.field(default_factory=list)
 
 
 class VerifyRequest(msgspec.Struct):
@@ -247,7 +255,7 @@ class ObjectStore:
 
     async def list(self, on_progress=None):
         """
-        Every object under the prefix of this store.
+        Every object and collection under the prefix of this store.
 
         One request for a store that lists a prefix in a page, more for one
         that walks a tree. The keys of the result are relative to the prefix.
@@ -259,7 +267,8 @@ class ObjectStore:
                 caller needs no progress. Defaults to None
 
         Returns:
-            ObjectListing: The objects and the clock of the server
+            ObjectListing: The objects, the collections and the clock of the
+                server
 
         Raises:
             StoreError: If the listing fails
@@ -420,14 +429,14 @@ class ObjectStore:
 
     async def remove_dirs(self, relatives, on_progress=None):
         """
-        Remove the collections of the given keys that are now empty.
+        Remove the given collections that are now empty.
 
         A store whose keys are flat has no collections and returns without doing
         anything. A store with collections removes only an empty one and never
         recurses: a collection that still holds an object is left as it is.
 
         Args:
-            relatives (Iterable[str]): Relative keys whose parent collections
+            relatives (Iterable[str]): Relative keys of the collections that
                 are candidates for removal, deepest first
             on_progress (Callable[[str], None]): Called once with the relative
                 key of a candidate when the store starts handling it, after the

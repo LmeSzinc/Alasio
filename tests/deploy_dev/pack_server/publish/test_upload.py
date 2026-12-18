@@ -2557,6 +2557,39 @@ class TestWebDavUpload:
         assert lines.index(deletes[-1]) < lines.index(rmdirs[0])
 
     @pytest.mark.trio
+    async def test_an_empty_collection_left_by_a_failed_removal_is_retried(
+            self, workspace, fake_pan123, webdav_credentials, run_dir):
+        """The next listing rebuilds the leftover collection; no state crosses runs."""
+        config = write_config(
+            run_dir, make_model({'pan123': make_webdav_remote(fake_pan123)}))
+        client = fake_pan123.client()
+        [first] = await UploadRun(config, client=client).run()
+        assert first.status == STATUS_OK
+        workspace.write('bbbbbbbb', {
+            'packrepo/bbbbbbbb/full.pack': b'full pack of bbbbbbbb',
+            'wheel/msgspec/0.22.0/msgspec-0.22.0-py3-none-any.whl': b'wheel bytes',
+        })
+        [switched] = await UploadRun(config, client=client).run()
+        assert switched.status == STATUS_OK
+        age_pan123(fake_pan123, 3600 + 1)
+        old_folder = f'{CHANNEL}/packrepo/aaaaaaaa'
+        fake_pan123.fail_delete_keys.add(old_folder)
+        with logger.mock_capture_writer():
+            [failed] = await UploadRun(config, client=client).run()
+        assert failed.status == STATUS_OK
+        assert failed.deleted == 2
+        assert old_folder in fake_pan123.dirs
+        assert fake_pan123.file(f'{old_folder}/full.pack') is None
+        fake_pan123.fail_delete_keys.clear()
+        with logger.mock_capture_writer() as capture:
+            [retried] = await UploadRun(config, client=client).run()
+        assert retried.status == STATUS_OK
+        assert retried.deleted == 0
+        assert old_folder not in fake_pan123.dirs
+        assert re.search(
+            r'\|   RMDIR\s+5/5\s+packrepo/aaaaaaaa', capture.concat())
+
+    @pytest.mark.trio
     async def test_a_dry_run_reports_folders_without_removing_them(
             self, workspace, fake_pan123, webdav_credentials, run_dir):
         """A dry run prints WOULD RMDIR and sends no DELETE or PROPFIND for it."""

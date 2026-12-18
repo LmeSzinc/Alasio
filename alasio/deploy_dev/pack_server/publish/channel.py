@@ -948,7 +948,8 @@ class ChannelUpload:
         itself already succeeded, so a delete never fails the pair.
 
         Args:
-            retire (DeletePlan): The keys to delete
+            retire (DeletePlan): The keys to delete and the collections to
+                remove
             listing (ObjectListing): The listing the plan was built on, for the
                 size of each key
             first_number (int): The entry of the first key of the plan
@@ -959,7 +960,7 @@ class ChannelUpload:
                 run returns the keys of the plan: nothing was attempted, so the
                 plan is the honest answer
         """
-        if not retire.keys:
+        if not retire.keys and not retire.folders:
             return []
         logger.hr(f'Cleanup {self.channel}', level=2)
         # the entries of the round, in the order the lines are written

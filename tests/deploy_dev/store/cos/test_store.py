@@ -407,6 +407,7 @@ class TestList:
         await uploader.put(fs, store, 'v1/b.bin', b'bb')
         listing = await store.list()
         assert sorted(listing.objects) == ['v1/a.bin', 'v1/b.bin']
+        assert listing.folders == []
         assert listing.objects['v1/a.bin'].size == 3
         assert listing.objects['v1/a.bin'].md5 == hashlib.md5(b'aaa').hexdigest()
         assert abs(listing.server_date - time.time()) < 60

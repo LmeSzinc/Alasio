@@ -126,9 +126,13 @@ tests/deploy_dev/pack_server/publish/conftest.py   # 业务测试复用 FakeCos
     123pan listing 没有摘要，所以留空 `''`。
   - `checksum`：除 MD5 以外的内容摘要（COS 是 `x-cos-hash-crc64ecma` 的十进制 CRC64）。
     listing 不携带，只有单对象回答（HEAD / PUT）才有。
-- `ObjectListing(objects: Dict[str, ObjectInfo], server_date: float)`
+- `ObjectListing(objects: Dict[str, ObjectInfo], server_date: float, folders: List[str] = [])`
   - `objects` 的键是相对 workspace 的 key。
   - `server_date` 取服务端响应的 `Date` 头；宽限期判定必须使用服务端时钟，不能用本机时间。
+  - `folders` 是 workspace 下的全部子集合相对 key（排序、不含 workspace 根）：扁平 store（COS）与缺失 workspace
+    为空列表；123pan 的 `PROPFIND Depth 1` 遍历会在列举过程中记录每个发现的子集合，包括空集合。
+    每轮清理只从本轮这份完整 listing 推导候选，不保存跨轮状态；上一轮删除失败的集合仍在 listing 中，
+    下一轮自动重新成为候选。
 - `ListProgress(key, index, total)`
   - 列举过程中每个列举请求在**真实 API 调用之前**向 `list(on_progress=...)` 的回调报告一次：
     `key` 是即将列举的集合相对 key（`''` 表示 workspace 前缀本身；分页列举的前缀每一页都报 `''`），
@@ -154,7 +158,7 @@ tests/deploy_dev/pack_server/publish/conftest.py   # 业务测试复用 FakeCos
 
 | 方法 | 语义 |
 | --- | --- |
-| `list()` | 返回 workspace 前缀下全部对象，相对 key；缺失 workspace 返回空 listing，不是错误；可选的 `on_progress` 回调在每个列举请求发起前收到 `ListProgress`（`list()` 签名为 `list(on_progress=None)`） |
+| `list()` | 返回 workspace 前缀下全部对象与集合（集合见 `ObjectListing.folders`），相对 key；缺失 workspace 返回空 listing，不是错误；可选的 `on_progress` 回调在每个列举请求发起前收到 `ListProgress`（`list()` 签名为 `list(on_progress=None)`） |
 | `get(relative)` | 返回 `bytes`；缺失抛 `ObjectNotFound`；空对象返回 `b''` |
 | `verify(relative, md5, info, on_progress=None)` | 证明存储字节与本地 MD5 是否一致；`info` 已带 `md5` 时零请求比较；否则向服务端取证（COS HEAD CRC64 / 123pan 302 摘要）；`on_progress` 在第一个真实取证请求发出前（进入 limiter 之后）调用一次；无法证明抛 `IncompleteStore` |
 | `verify_many(requests, on_progress=None)` | async 生成器：批量证明 `VerifyRequest`（`relative / info`，不携带本地 md5/size）；每个请求在通道接纳、即将启动 worker 前通过 `on_progress(VerifyProgress)` 报告一次；按完成顺序 yield `VerifyResult(relative, md5, via)`（存储内容的 MD5，`''` 表示对象消失或无法证明；`via` 为 `'webdav'` / `'cdn'`，基类默认实现为 `''`）；默认实现：`info.md5` 非空则产出该 MD5，否则抛 `IncompleteStore`；异常原样传播。消费到结束或在同任务内用 `aclose()` 关闭（生成器内部拥有后台请求任务） |
@@ -299,6 +303,7 @@ store 层把 API 聚合为 `ObjectStore`，并绑定 workspace 前缀。
     后立刻调用 `self.api.propfind()`；请求完成后释放名额，按 key 排序通过 `nursery.start()`
     把子集合任务挂到同一个 nursery 上。nursery 自己负责等待整棵树完成，没有 `pending` 列表、
     channel 或 `acquire_on_behalf_of`；父任务不持有名额等待子任务，因此不会因递归深度死锁。
+    每个在父集合回答里发现的子集合都加入 `folders` 集合（含空集合），最终排序写入 `ObjectListing.folders`。
     并发时 `index` 仍按实际回调顺序连续递增，`total` 是回调时已发现的集合总数（因此并发下
     行顺序和 `total` 随调度变化，精确的 `LIST` 行断言由并发为 1 的测试固定）；
     缺失 workspace 先 `PROPFIND Depth 0` 确认 base 集合，base 存在返回空 listing，
@@ -327,7 +332,12 @@ store 层把 API 聚合为 `ObjectStore`，并绑定 workspace 前缀。
   不开 nursery）；不同目录树并发处理，请求仍受共享 `trio.CapacityLimiter(min(propfind, delete))` 约束；
   `on_progress(relative)` 在槽位取得后、PROPFIND 检查前调用一次，供 publish 层打印 `RMDIR` 行。
 - **`CAPABILITIES`**：类常量，描述 `dirs`；`channel.py` 用
-  `self.store.CAPABILITIES.dirs` 决定退役计划是否产出待删目录。
+  `self.store.CAPABILITIES.dirs` 决定退役计划是否产出待删目录。`build_delete_plan()` 复用
+  `alasio.deploy.simple_pip.cleanup_folder.CleanupByPreserved`：把本轮 listing 的
+  `objects` / `folders` 注册为现有条目，把 `keep`（当前与上一代清单文件 + `manifest.json`）
+  注册为保留内容，文件和目录候选都来自 `get_cleanup_entries()` 的安全删除顺序（最深优先）；
+  不再自己推导祖先目录。`_retire()` 在 `keys` 为空但 `folders` 非空时仍调用 `remove_dirs()`，
+  因此上一轮删除失败的空目录会在下一轮自动重试。
 
 ### 5.1.1 123pan 的 CDN 回读与 `verify_many()`
 

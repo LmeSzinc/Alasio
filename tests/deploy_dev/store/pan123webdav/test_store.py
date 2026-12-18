@@ -741,6 +741,7 @@ class TestList:
         start = len(fake_webdav.requests)
         listing = await store.list()
         assert sorted(listing.objects) == sorted(contents)
+        assert listing.folders == ['v1', 'v1/deep', 'v1/deep/more']
         for relative, data in contents.items():
             info = listing.objects[relative]
             assert info.size == len(data)
@@ -760,6 +761,21 @@ class TestList:
             f'{BASE_PATH}/{PREFIX}/v1/deep/',
             f'{BASE_PATH}/{PREFIX}/v1/deep/more/',
         ]
+
+    @pytest.mark.trio
+    async def test_every_collection_is_listed_including_empty_ones(self, fake_webdav):
+        """The listing carries collections no object names, for later cleanup."""
+        fake_webdav.store_file(full('v1/a.bin'), b'a')
+        fake_webdav.store_file(full('v1/deep/b.bin'), b'b')
+        fake_webdav.ensure_dirs(full('empty/inside'))
+        store = make_store(fake_webdav)
+        try:
+            listing = await store.list()
+        finally:
+            await store.aclose()
+        assert sorted(listing.objects) == ['v1/a.bin', 'v1/deep/b.bin']
+        assert listing.folders == [
+            'empty', 'empty/inside', 'v1', 'v1/deep']
 
     @pytest.mark.trio
     async def test_progress_reports_every_collection_before_its_request(
@@ -849,6 +865,7 @@ class TestList:
         finally:
             await store.aclose()
         assert listing.objects == {}
+        assert listing.folders == []
         assert events == [ListProgress(key='', index=1, total=1)]
 
     @pytest.mark.trio
@@ -861,6 +878,7 @@ class TestList:
         finally:
             await store.aclose()
         assert listing.objects == {}
+        assert listing.folders == []
         assert events == [ListProgress(key='', index=1, total=1)]
 
     @pytest.mark.trio
@@ -987,6 +1005,7 @@ class TestList:
         finally:
             await store.aclose()
         assert listing.objects == {}
+        assert listing.folders == []
         assert [request[1] for request in fake_webdav.requests] == [f'{BASE_PATH}/{PREFIX}/']
 
     @pytest.mark.trio

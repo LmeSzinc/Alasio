@@ -9,7 +9,7 @@ which is where the order of a run and the requests it costs are asserted.
 
 import pytest
 
-from alasio.deploy_dev.pack_server.publish.common import MANIFEST_KEY
+from alasio.deploy_dev.pack_server.publish.common import MANIFEST_KEY, ancestor_folders
 from alasio.deploy_dev.pack_server.publish.retire import DeletePlan, SkipRetire, build_delete_plan
 from alasio.deploy_dev.store import ObjectInfo, ObjectListing
 from tests.deploy_dev.pack_server.publish.conftest import BARRIER_KEY
@@ -51,7 +51,7 @@ def files_of(version):
     ]
 
 
-def mirror(served, older=(), contract_age=0.0, extra=None):
+def mirror(served, older=(), contract_age=0.0, extra=None, folders=()):
     """
     A mirror that serves `served`, with `older` generations behind it.
 
@@ -64,6 +64,8 @@ def mirror(served, older=(), contract_age=0.0, extra=None):
         older (Iterable[str]): Commits of the generations before it, oldest first
         contract_age (float): Seconds since the contract of `served` landed
         extra (dict): Further keys of the mirror, key -> ObjectInfo
+        folders (Iterable[str]): Further collections of the mirror, e.g. empty
+            ones left behind by an earlier failed removal
 
     Returns:
         ObjectListing: The mirror
@@ -77,7 +79,11 @@ def mirror(served, older=(), contract_age=0.0, extra=None):
     objects[f'packrepo/{served}/update_00000001.pack'] = info(11, NOW - contract_age)
     objects[BARRIER_KEY] = info(60, NOW - contract_age)
     objects[MANIFEST_KEY] = info(80, NOW - contract_age)
-    return ObjectListing(objects=objects, server_date=NOW)
+    collections = {
+        folder for relative in objects for folder in ancestor_folders(relative)}
+    collections.update(folders)
+    return ObjectListing(
+        objects=objects, server_date=NOW, folders=sorted(collections))
 
 
 def plan_of(files, previous_files, listing, grace=GRACE):
@@ -273,10 +279,19 @@ class TestKeep:
         plan = build_delete_plan(
             files_of('bbbbbbbb') + ['wheel/msgspec/0.22.0/msgspec-0.22.0-py3-none-any.whl'],
             files_of('bbbbbbbb'), listing, GRACE, NOW, BARRIER_KEY, capabilities_dirs=True)
-        assert set(plan.folders) == {'packrepo/aaaaaaaa', 'wheel/msgspec/0.21.0'}
+        assert plan.folders == ['wheel/msgspec/0.21.0', 'packrepo/aaaaaaaa']
 
     def test_a_store_without_folders_has_no_folders_to_remove(self):
         """A flat store is told nothing about collections."""
         listing = mirror('bbbbbbbb', older=['aaaaaaaa'], contract_age=GRACE + 1)
         plan = plan_of(files_of('bbbbbbbb'), files_of('bbbbbbbb'), listing)
         assert plan.keys and plan.folders == []
+
+    def test_an_empty_collection_is_a_candidate_without_a_deleted_key(self):
+        """The listing rebuilds every candidate, so a failed removal retries."""
+        listing = mirror('bbbbbbbb', contract_age=GRACE + 1, folders=['wheel/old'])
+        plan = build_delete_plan(
+            files_of('bbbbbbbb'), files_of('bbbbbbbb'), listing, GRACE, NOW,
+            BARRIER_KEY, capabilities_dirs=True)
+        assert plan.keys == []
+        assert plan.folders == ['wheel/old']

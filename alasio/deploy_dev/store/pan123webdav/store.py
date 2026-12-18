@@ -258,7 +258,7 @@ class Pan123WebDavStore(ObjectStore):
 
     async def list(self, on_progress=None):
         """
-        Every object under the prefix of this store.
+        Every object and collection under the prefix of this store.
 
         The walk starts at the workspace collection and lists each collection
         with PROPFIND Depth: 1 on one shared nursery: every task acquires a
@@ -270,7 +270,9 @@ class Pan123WebDavStore(ObjectStore):
         been established, while one Depth: 1 per collection reports every
         entry. A workspace collection that does not exist yet is the first
         publication: the base collection is checked, and the listing is empty
-        when it exists.
+        when it exists. Every subcollection discovered by the walk is recorded
+        in the listing, including the empty ones, so a later round can derive
+        its removal candidates without state from an earlier round.
 
         Before each PROPFIND starts, on_progress is called inside the request
         task, immediately before the API request, with the collection about to
@@ -282,7 +284,8 @@ class Pan123WebDavStore(ObjectStore):
                 each collection listing starts. Defaults to None
 
         Returns:
-            ObjectListing: The objects and the Date of the first answer
+            ObjectListing: The objects, the collections and the Date of the
+                first answer
 
         Raises:
             BucketNotFound: If the base collection itself does not exist
@@ -291,6 +294,7 @@ class Pan123WebDavStore(ObjectStore):
                 not parse
         """
         objects = {}
+        folders = set()
         server_date = None
         base_date = None
         root_missing = False
@@ -340,6 +344,7 @@ class Pan123WebDavStore(ObjectStore):
             if not folder:
                 server_date = result.server_date if result.server_date else time.time()
             children = sorted(self._collect_entries(folder, result, objects))
+            folders.update(children)
             discovered += len(children)
             for child in children:
                 await nursery.start(process_dir, child, nursery)
@@ -357,6 +362,7 @@ class Pan123WebDavStore(ObjectStore):
         return ObjectListing(
             objects=objects,
             server_date=server_date if server_date is not None else time.time(),
+            folders=sorted(folders),
         )
 
     def _collect_entries(self, folder, result, objects):
