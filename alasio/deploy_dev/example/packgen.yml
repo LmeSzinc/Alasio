@@ -57,9 +57,21 @@ jobs:
       # environment replaces the command with its own and runs
       # `python -m alasio.deploy_dev.main_ci` there. --no-project keeps the
       # tool environment out of the dependencies of the mod repository.
+      # The alasio version is the pin of requirements.txt: it is read here
+      # with a regular expression because alasio is not installed yet when
+      # --with selects the version. uv runs the inline script with the Python
+      # installed by setup-uv, so the runner needs no system Python. Change the
+      # requirements path if the mod keeps its requirements file elsewhere.
       - name: Generate and publish packs
         run: |
-          uv run --no-project --python 3.14 --with "alasio[backend,pack]" \
+          ALASIO_VERSION="$(uv run --quiet --no-project --python 3.14 python -c '
+          import re, sys
+          m = re.search(r"(?im)^[ \t]*alasio(?:\[[^\]]*\])?[ \t]*==[ \t]*([0-9][0-9A-Za-z.!+_-]*)[ \t\r]*(?:$|[;#\\])", sys.stdin.read())
+          if not m:
+              sys.exit("alasio is not pinned in requirements.txt (expected alasio==<version>)")
+          print(m.group(1))
+          ' < requirements.txt)"
+          uv run --no-project --python 3.14 --with "alasio[backend,pack]==${ALASIO_VERSION}" \
             python -m alasio.deploy_dev.main_ci \
               --repo . \
               --config-file .github/packconfig.yml \
