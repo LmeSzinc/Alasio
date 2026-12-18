@@ -13,7 +13,12 @@ name: Requirements
 # The lock layout is <scope>/<major>.<minor>.txt for the pinned lock and
 # <scope>/<major>.<minor>.minimum.txt for the lowest-direct lock. The scope is
 # the extra name passed to uv (all, backend); the version is the Python
-# major.minor the lock targets.
+# major.minor the lock targets. Every lock is compiled with --generate-hashes:
+# the requirements carry the sha256 hashes of the distribution files and uv
+# verifies them on install, so a replaced file fails instead of being used.
+# --emit-index-url writes the index URLs into the lock file itself, so
+# installing it only needs `uv pip install --require-hashes -r <lock>` (the
+# index strategy still comes from UV_INDEX_STRATEGY).
 #
 # The bot never pushes to master. It force-pushes a single commit to the fixed
 # bot/requirements branch with the built-in GITHUB_TOKEN, so an already open
@@ -118,6 +123,8 @@ jobs:
               --extra-index-url "$PY38DEPS_INDEX" \
               --index-strategy "$UV_INDEX_STRATEGY" \
               --emit-index-annotation \
+              --emit-index-url \
+              --generate-hashes \
               "${resolution[@]}" \
               "$@" \
               --output-file "$output"
@@ -134,6 +141,8 @@ jobs:
               # uv keeps the pins from an existing output file, so a second
               # compile rewrites the file header with the canonical command
               # (without the upgrade flags) while keeping the new versions.
+              # The hash flags are part of the canonical command, so this pass
+              # runs with the same base arguments as the first one.
               compile_lock "$scope" "$version" "$kind"
             fi
           }
