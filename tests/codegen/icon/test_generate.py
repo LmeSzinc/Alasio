@@ -1,0 +1,167 @@
+"""
+Tests of output computation, atomic writing, idempotent generation and checks.
+"""
+import importlib
+import struct
+
+import numpy as np
+import pytest
+
+from alasio.base.image.imfile import image_encode
+from alasio.codegen.icon.const import (
+    FAVICON_FILE, ICON_ICO_FILE, ICON_PNG_FILE, MAC_APP_ICON_FILE, ORIGIN_FILE, OUTPUT_FILES, TRAY_ICO_FILE,
+    TRAY_MAC_PNG_2X_FILE, TRAY_MAC_PNG_FILE, TRAY_PNG_2X_FILE, TRAY_PNG_FILE, IconError
+)
+from alasio.codegen.icon.generate import check, compute_outputs, generate, write_if_changed
+from alasio.ext.path import PathStr
+from alasio.ext.path.atomic import atomic_read_bytes
+from alasio.ext.path.calc import joinpath
+from alasio.testing.filesystem import fs  # noqa: F401
+
+pytestmark = [
+    pytest.mark.parallel,
+]
+
+
+def make_origin_webp():
+    """Create a valid 1024x1024 lossless WebP origin image."""
+    image = np.empty((1024, 1024, 4), dtype=np.uint8)
+    image[:] = (200, 100, 50, 255)
+    return image_encode(image, ext='webp').tobytes()
+
+
+def png_size(data):
+    """Read width and height from a PNG IHDR chunk."""
+    assert data.startswith(b'\x89PNG\r\n\x1a\n')
+    return struct.unpack_from('>II', data, 16)
+
+
+def ico_widths(data):
+    """Read the raw directory widths of an ICO file."""
+    reserved, ico_type, count = struct.unpack_from('<HHH', data, 0)
+    assert (reserved, ico_type) == (0, 1)
+    return [struct.unpack_from('<B', data, 6 + index * 16)[0] for index in range(count)]
+
+
+class TestWriteIfChanged:
+    def test_writes_missing_file(self, fs):
+        assert write_if_changed('/out/icon.bin', b'new') is True
+        assert atomic_read_bytes('/out/icon.bin') == b'new'
+
+    def test_skips_identical_content(self, fs):
+        fs.create_file('/icon.bin', contents=b'same')
+        assert write_if_changed('/icon.bin', b'same') is False
+        assert atomic_read_bytes('/icon.bin') == b'same'
+
+    def test_overwrites_changed_content(self, fs):
+        fs.create_file('/icon.bin', contents=b'old')
+        assert write_if_changed('/icon.bin', b'new') is True
+        assert atomic_read_bytes('/icon.bin') == b'new'
+
+
+class TestComputeOutputs:
+    def test_all_outputs(self, fs):
+        fs.create_file('/origin.webp', contents=make_origin_webp())
+
+        outputs = compute_outputs('/origin.webp')
+
+        assert list(outputs.keys()) == list(OUTPUT_FILES)
+        assert set(outputs) == {
+            ICON_ICO_FILE, ICON_PNG_FILE, MAC_APP_ICON_FILE, TRAY_ICO_FILE, TRAY_PNG_FILE, TRAY_PNG_2X_FILE,
+            TRAY_MAC_PNG_FILE, TRAY_MAC_PNG_2X_FILE, FAVICON_FILE,
+        }
+        assert ico_widths(outputs[ICON_ICO_FILE]) == [16, 20, 24, 32, 40, 48, 64, 128, 0]
+        assert ico_widths(outputs[TRAY_ICO_FILE]) == [16, 20, 24, 32, 40, 48, 64]
+        assert png_size(outputs[ICON_PNG_FILE]) == (512, 512)
+        assert png_size(outputs[MAC_APP_ICON_FILE]) == (1024, 1024)
+        assert png_size(outputs[TRAY_PNG_FILE]) == (32, 32)
+        assert png_size(outputs[TRAY_PNG_2X_FILE]) == (64, 64)
+        assert png_size(outputs[TRAY_MAC_PNG_FILE]) == (18, 18)
+        assert png_size(outputs[TRAY_MAC_PNG_2X_FILE]) == (36, 36)
+        assert png_size(outputs[FAVICON_FILE]) == (128, 128)
+        assert all(outputs.values())
+
+
+class TestGenerateAndCheck:
+    @pytest.fixture
+    def fake_outputs(self, monkeypatch):
+        gen_module = importlib.import_module('alasio.codegen.icon.generate')
+        outputs = {
+            'webapp/resources/a.png': b'aaa',
+            'frontend/static/b.png': b'bbbb',
+        }
+        calls = []
+
+        def compute_outputs(origin_file):
+            calls.append(origin_file)
+            return dict(outputs)
+
+        monkeypatch.setattr(gen_module, 'compute_outputs', compute_outputs)
+        return outputs, calls
+
+    def test_generate_writes_then_skips(self, fs, fake_outputs):
+        outputs, calls = fake_outputs
+        root = PathStr.new(fs.root_dir.path)
+
+        first = generate(root)
+
+        expected_origin = joinpath(root, ORIGIN_FILE)
+        assert calls == [expected_origin]
+        assert first == [
+            ('webapp/resources/a.png', 3, True),
+            ('frontend/static/b.png', 4, True),
+        ]
+        assert atomic_read_bytes(joinpath(root, 'webapp/resources/a.png')) == b'aaa'
+        assert atomic_read_bytes(joinpath(root, 'frontend/static/b.png')) == b'bbbb'
+
+        second = generate(root)
+
+        assert second == [
+            ('webapp/resources/a.png', 3, False),
+            ('frontend/static/b.png', 4, False),
+        ]
+        assert calls == [expected_origin, expected_origin]
+
+    def test_generate_uses_explicit_source(self, fs, fake_outputs):
+        _, calls = fake_outputs
+
+        generate(fs.root_dir.path, origin_file='/tmp/other.webp')
+
+        assert calls == ['/tmp/other.webp']
+
+    def test_generate_does_not_write_on_compute_error(self, fs, monkeypatch):
+        gen_module = importlib.import_module('alasio.codegen.icon.generate')
+        root = PathStr.new(fs.root_dir.path)
+        target = joinpath(root, 'webapp/resources/a.png')
+        fs.create_file(target, contents=b'old')
+
+        def fail(origin_file):
+            raise IconError('bad origin')
+
+        monkeypatch.setattr(gen_module, 'compute_outputs', fail)
+        with pytest.raises(IconError, match='bad origin'):
+            generate(root)
+        assert atomic_read_bytes(target) == b'old'
+
+    def test_check_states_without_writing(self, fs, fake_outputs):
+        outputs, _ = fake_outputs
+        root = PathStr.new(fs.root_dir.path)
+        fs.create_file(joinpath(root, 'webapp/resources/a.png'), contents=b'aaa')
+
+        results = check(root)
+
+        assert results == [
+            ('webapp/resources/a.png', 'ok'),
+            ('frontend/static/b.png', 'missing'),
+        ]
+        with pytest.raises(FileNotFoundError):
+            atomic_read_bytes(joinpath(root, 'frontend/static/b.png'))
+
+        fs.create_file(joinpath(root, 'frontend/static/b.png'), contents=b'wrong')
+        results = check(root)
+        assert results == [
+            ('webapp/resources/a.png', 'ok'),
+            ('frontend/static/b.png', 'stale'),
+        ]
+        assert atomic_read_bytes(joinpath(root, 'frontend/static/b.png')) == b'wrong'
+        assert outputs['frontend/static/b.png'] == b'bbbb'
