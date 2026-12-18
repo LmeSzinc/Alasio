@@ -55,8 +55,8 @@ from typing import List
 
 import msgspec
 
-from alasio.deploy.simple_pip.cleanup_folder import CleanupByPreserved
 from alasio.deploy_dev.pack_server.publish.common import MANIFEST_KEY
+from alasio.ext.path.cleanup import CleanupByPreserved
 
 
 class SkipRetire(Exception):

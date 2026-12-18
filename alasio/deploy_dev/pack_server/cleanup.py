@@ -18,11 +18,11 @@ Usage:
 
 import os
 
-from alasio.deploy.simple_pip.cleanup_folder import CleanupByPreserved
 from alasio.deploy_dev.pack_server import progress
 from alasio.ext.path import PathStr
 from alasio.ext.path.atomic import file_remove, folder_rmtree_empty
 from alasio.ext.path.calc import subpath_to, to_posix
+from alasio.ext.path.cleanup import CleanupByPreserved
 from alasio.ext.path.validate import validate_filepath
 from alasio.logger import logger
 

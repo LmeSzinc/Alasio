@@ -2,8 +2,8 @@ import os
 
 import pytest
 
-from alasio.deploy.simple_pip import cleanup_folder
-from alasio.deploy.simple_pip.cleanup_folder import CleanupByPreserved, CleanupFolder
+from alasio.ext.path import cleanup as cleanup_folder
+from alasio.ext.path.cleanup import CleanupByPreserved, CleanupFolder
 
 pytestmark = [
     pytest.mark.parallel,

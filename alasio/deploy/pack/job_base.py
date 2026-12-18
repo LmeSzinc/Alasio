@@ -12,13 +12,13 @@ from alasio.deploy.pack.local_index import LocalIndex
 from alasio.deploy.pack.local_side import LocalSide, LocalSideRepo
 from alasio.deploy.pack.pack_model import IdxInfo
 from alasio.deploy.pack.tmp_manager import TmpManager
-from alasio.deploy.simple_pip.cleanup_folder import CleanupFolder
 from alasio.ext import env
 from alasio.ext.cache import InstanceCacheOperation, cached_property
 from alasio.ext.path import PathStr
 from alasio.ext.path.atomic import (
     atomic_read_bytes, atomic_read_stat, atomic_remove, atomic_replace, atomic_rmtree, file_remove, folder_rmtree_empty
 )
+from alasio.ext.path.cleanup import CleanupFolder
 from alasio.ext.path.makedir import BatchMakedirs
 from alasio.logger import logger
 

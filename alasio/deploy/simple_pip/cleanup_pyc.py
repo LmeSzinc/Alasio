@@ -2,10 +2,10 @@ import os
 from stat import S_IWRITE
 
 from alasio.backport import removesuffix
-from alasio.deploy.simple_pip.cleanup_folder import CleanupFolder
 from alasio.deploy.simple_pip.pyc import PYC_SUFFIX, PYCACHE
 from alasio.ext.path.atomic import IS_WINDOWS, folder_rmtree_empty
 from alasio.ext.path.calc import joinpath, normpath
+from alasio.ext.path.cleanup import CleanupFolder
 from alasio.logger import logger
 
 
