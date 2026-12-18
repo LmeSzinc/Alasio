@@ -134,20 +134,24 @@ jobs:
           cache-dependency-glob: |
             pyproject.toml
             alasio_speedup/pyproject.toml
+            .github/requirements/all/${{ matrix.python }}.txt
 
       - name: Create venv
         run: uv venv --python "${{ matrix.python }}" .venv
 
-      # py38deps is the backport index of the low python versions, the two
-      # indexes are merged so a package comes from wherever it exists
+      # The versions come from the committed lock file (pinned and compiled
+      # universal for this python version). py38deps is the backport index of
+      # the low python versions; the lock file carries --emit-index-url lines
+      # and the flags are also passed explicitly.
       - name: Install dependencies
         run: |
           uv pip install --python .venv \
+            --no-deps \
             --index-url https://pypi.org/simple \
             --extra-index-url "$PY38DEPS_INDEX" \
             --index-strategy unsafe-best-match \
-            -e ".[all]" \
-            ./alasio_speedup
+            -r ".github/requirements/all/${{ matrix.python }}.txt"
+          uv pip install --python .venv --no-deps -e . ./alasio_speedup
 
       # alasio.speedup never loads the library of the checkout, only the
       # installed copy: pip does not ship the *.dll / *.so (package-data holds
@@ -246,24 +250,26 @@ jobs:
           cache-dependency-glob: |
             pyproject.toml
             alasio_speedup/pyproject.toml
+            .github/requirements/all/${{ matrix.python }}.minimum.txt
 
       - name: Create venv
         run: uv venv --python "${{ matrix.python }}" .venv
 
-      # --resolution lowest-direct takes the lowest version of every declared
-      # dependency. A full --resolution lowest is not usable: it resolves the
-      # transitive requirements at their lowest too, which pulls pre-release era
-      # sdists (sortedcontainers 0.5.0 for trio) that do not build at all. The
-      # backport index supplies what dropped python 3.8, their floors included.
+      # The minimum lock is compiled with --resolution lowest-direct: the
+      # lowest version of every declared dependency and the highest compatible
+      # transitive dependencies. A full --resolution lowest is not usable: it
+      # resolves the transitive requirements at their lowest too, which pulls
+      # pre-release era sdists (sortedcontainers 0.5.0 for trio) that do not
+      # build at all. The backport index supplies what dropped python 3.8.
       - name: Install dependencies at their lowest version
         run: |
           uv pip install --python .venv \
-            --resolution lowest-direct \
+            --no-deps \
             --index-url https://pypi.org/simple \
             --extra-index-url "$PY38DEPS_INDEX" \
             --index-strategy unsafe-best-match \
-            -e ".[all]" \
-            ./alasio_speedup
+            -r ".github/requirements/all/${{ matrix.python }}.minimum.txt"
+          uv pip install --python .venv --no-deps -e . ./alasio_speedup
 
       - name: Install the prebuilt libraries into site-packages
         shell: bash
@@ -472,17 +478,22 @@ jobs:
           cache-dependency-glob: |
             pyproject.toml
             alasio_speedup/pyproject.toml
+            .github/requirements/all/3.14.txt
 
       - name: Create venv
         run: uv venv --python 3.14 .venv
 
-      - name: Install pack dependencies
+      # The wheel job reuses the 3.14 all lock: [all] already includes the
+      # [pack] dependencies (pyproject-metadata, packaging).
+      - name: Install dependencies
         run: |
           uv pip install --python .venv \
+            --no-deps \
             --index-url https://pypi.org/simple \
             --extra-index-url "$PY38DEPS_INDEX" \
             --index-strategy unsafe-best-match \
-            -e ".[pack]"
+            -r .github/requirements/all/3.14.txt
+          uv pip install --python .venv --no-deps -e .
 
       - uses: actions/download-artifact@v8.0.2
         with:
