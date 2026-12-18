@@ -280,6 +280,20 @@ class TestBacktracking:
         assert resolution.pins == {'demo': '1.0', 'leaf': '1.0'}
 
     @pytest.mark.trio
+    async def test_an_sdist_with_a_conditioned_extra_in_the_egg_info_record(self, network):
+        index = network.index()
+        index.add(
+            'demo', '1.0', filename='demo-1.0.tar.gz',
+            content=make_sdist(
+                'demo', '1.0', metadata_version='1.1',
+                requires_txt='[test:python_version < "3.9"]\nleaf\n'))
+        index.add('leaf', '1.0')
+
+        resolution = await resolver_of(network).resolve([root('demo', extras=['test'])])
+
+        assert resolution.pins == {'demo': '1.0', 'leaf': '1.0'}
+
+    @pytest.mark.trio
     async def test_an_sdist_that_declares_no_dependency(self, network):
         """A legacy sdist whose dependencies are only known to the build fails."""
         index = network.index()

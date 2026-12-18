@@ -120,6 +120,43 @@ class TestReadSdistMetadata:
         assert read_sdist_metadata(content, 'demo-1.0.tar.gz') == [
             'colorama; sys_platform == "win32"']
 
+    def test_a_requirement_of_an_extra_with_a_marker(self):
+        content = make_sdist(
+            'demo', '1.0', metadata_version='1.1',
+            requires_txt='[test]\ncolorama; sys_platform == "win32"\n')
+
+        assert read_sdist_metadata(content, 'demo-1.0.tar.gz') == [
+            'colorama; sys_platform == "win32" and extra == "test"']
+
+    def test_a_requirement_of_an_extra_with_a_compound_marker(self):
+        content = make_sdist(
+            'demo', '1.0', metadata_version='1.1',
+            requires_txt='[test]\ncolorama; sys_platform == "win32" or os_name == "posix"\n')
+
+        assert read_sdist_metadata(content, 'demo-1.0.tar.gz') == [
+            'colorama; (sys_platform == "win32" or os_name == "posix") and extra == "test"'
+        ]
+
+    def test_a_conditional_section_of_an_extra(self):
+        content = make_sdist(
+            'demo', '1.0', metadata_version='1.1',
+            requires_txt='[test:python_version < "3.9"]\npytest\n')
+
+        assert read_sdist_metadata(content, 'demo-1.0.tar.gz') == [
+            'pytest; python_version < "3.9" and extra == "test"']
+
+    def test_a_requirement_with_a_marker_in_a_conditional_extra_section(self):
+        content = make_sdist(
+            'demo', '1.0', metadata_version='1.1',
+            requires_txt=(
+                '[test:python_version < "3.9"]\n'
+                'colorama; sys_platform == "win32"\n'
+            ))
+
+        assert read_sdist_metadata(content, 'demo-1.0.tar.gz') == [
+            'colorama; sys_platform == "win32" and python_version < "3.9" and extra == "test"'
+        ]
+
     def test_no_static_metadata(self):
         content = make_sdist('demo', '1.0', metadata_version='1.1')
 
@@ -156,7 +193,50 @@ class TestReadSdistMetadata:
             'demo', '1.0', metadata_version='1.1',
             requires_txt='[:python_version < "3.9"]\nleaf\n')
 
-        with pytest.raises(ValueError, match='conditional section'):
+        assert read_sdist_metadata(content, 'demo-1.0.tar.gz') == [
+            'leaf; python_version < "3.9"']
+
+    def test_a_conditional_section_with_a_compound_marker(self):
+        content = make_sdist(
+            'demo', '1.0', metadata_version='1.1',
+            requires_txt='[:python_version < "3.9" or os_name == "posix"]\nleaf\n'
+        )
+
+        assert read_sdist_metadata(content, 'demo-1.0.tar.gz') == [
+            'leaf; python_version < "3.9" or os_name == "posix"']
+
+    def test_the_extra_and_condition_of_a_section_are_combined_with_and(self):
+        content = make_sdist(
+            'demo', '1.0', metadata_version='1.1',
+            requires_txt='[test:python_version < "3.9" or os_name == "posix"]\npytest\n'
+        )
+
+        assert read_sdist_metadata(content, 'demo-1.0.tar.gz') == [
+            'pytest; (python_version < "3.9" or os_name == "posix") and extra == "test"'
+        ]
+
+    def test_a_section_with_an_invalid_marker(self):
+        content = make_sdist(
+            'demo', '1.0', metadata_version='1.1',
+            requires_txt='[test:python_version <]\npytest\n')
+
+        with pytest.raises(ValueError, match='invalid marker condition'):
+            read_sdist_metadata(content, 'demo-1.0.tar.gz')
+
+    def test_a_section_with_an_empty_marker(self):
+        content = make_sdist(
+            'demo', '1.0', metadata_version='1.1',
+            requires_txt='[test:]\npytest\n')
+
+        with pytest.raises(ValueError, match='empty marker condition'):
+            read_sdist_metadata(content, 'demo-1.0.tar.gz')
+
+    def test_a_section_with_an_invalid_extra_name(self):
+        content = make_sdist(
+            'demo', '1.0', metadata_version='1.1',
+            requires_txt='[te"st]\npytest\n')
+
+        with pytest.raises(ValueError, match='invalid extra name'):
             read_sdist_metadata(content, 'demo-1.0.tar.gz')
 
     def test_a_metadata_file_of_an_impossible_size(self):

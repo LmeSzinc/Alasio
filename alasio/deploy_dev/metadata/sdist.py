@@ -12,7 +12,10 @@ that reads them statically can pin the version without building it:
 - a setuptools sdist carries ``<name>.egg-info/requires.txt``, the record of
   ``install_requires`` and of the extras the project declares. The sections of
   the file are translated back to the markers of ``Requires-Dist``: an entry of
-  the ``[extra]`` section is required by that extra.
+  the ``[extra]`` section is required by that extra, and a section header may
+  carry a marker condition (``[:python_version < "3.9"]`` for the base
+  dependencies, ``[extra:python_version < "3.9"]`` for an extra), which is
+  combined with the marker of every entry of the section.
 
 Neither file is a build: a sdist that holds neither (a ``setup.py`` that
 computes its requirements at build time, core metadata 1.1) is refused, so a
@@ -54,8 +57,8 @@ _SDIST_NAME = re.compile(
     r'^(?P<name>.+?)-(?P<version>[^-]+?)(?:' + '|'.join(
         re.escape(suffix) for suffix in SDIST_SUFFIXES) + r')$')
 
-# The section header of an egg-info requires.txt, e.g. '[extra]' or
-# '[:python_version < "3.9"]'
+# The section header of an egg-info requires.txt, e.g. '[extra]',
+# '[:python_version < "3.9"]' or '[extra:python_version < "3.9"]'
 _REQUIRES_SECTION = re.compile(r'^\[(?P<section>.+)\]\s*$')
 
 
@@ -211,33 +214,37 @@ def _requires_of_requires_txt(content, filename):
     The Requires-Dist values of an egg-info requires.txt.
 
     The file lists one requirement per line, grouped in sections: the lines
-    before the first section are the base dependencies, and the lines of the
-    ``[extra]`` section are the dependencies of that extra, which the marker of
-    the entry writes back.
+    before the first section are the base dependencies, an ``[extra]`` section
+    holds the dependencies of that extra, and the header of a conditional
+    group carries a marker (``[:python_version < "3.9"]`` for the base
+    dependencies, ``[test:python_version < "3.9"]`` for an extra), which is
+    written back into the marker of every entry of the section.
 
     Args:
         content (str): Content of the requires.txt
         filename (str): Filename of the sdist, for the error message
 
     Returns:
-        list[str]: The requirements, e.g. ['cigam', 'pytest; extra == "test"']
+        list[str]: The requirements, e.g.
+            ['cigam', 'pytest; extra == "test"']
 
     Raises:
-        ValueError: If a line is not a requirement, or it is an include of
-            another file (which the reader does not follow)
+        ValueError: If a line is not a requirement, it is an include of
+            another file (which the reader does not follow), or a section
+            header carries an invalid marker or extra name
     """
     from packaging.requirements import InvalidRequirement, Requirement
 
     requires = []
-    sections = []
+    # (extra, condition) of the current section, None before its header
+    section = None
     for line in content.splitlines():
         line = line.strip()
         if not line or line.startswith('#'):
             continue
         match = _REQUIRES_SECTION.match(line)
         if match:
-            section = match.group('section').strip()
-            sections = _section_extras(section, filename)
+            section = _section_of(match.group('section'), filename)
             continue
         if line.startswith(('-r ', '--requirement')):
             raise ValueError(
@@ -249,40 +256,89 @@ def _requires_of_requires_txt(content, filename):
             raise ValueError(
                 f'The requires.txt of "{filename}" holds a line that is not a '
                 f'requirement: "{line}", {e}') from None
-        if not sections:
-            requires.append(str(requirement))
-            continue
-        for extra in sections:
-            requires.append(f'{requirement}; extra == "{extra}"')
+        if section is not None:
+            extra, condition = section
+            requirement.marker = _marker_of(requirement.marker, extra, condition)
+        requires.append(str(requirement))
     return requires
 
 
-def _section_extras(section, filename):
+def _section_of(section, filename):
     """
-    The extras a requires.txt section stands for.
+    The extra and the marker condition of a requires.txt section header.
 
-    A section header is an extra name (``[test]``), and setuptools also writes
-    the marker of a conditional dependency group (``[:python_version < "3.9"]``).
-    A conditional section is not an extra: its entries are required by the base
-    distribution, and the condition is read as the marker of the requirement.
+    A section header names an extra (``[test]``), a marker condition for the
+    base dependencies (``[:python_version < "3.9"]``), or both, the form
+    setuptools writes for a requirement of an extra that carries a marker
+    (``[test:python_version < "3.9"]``).
 
     Args:
         section (str): The header text without its brackets
         filename (str): Filename of the sdist, for the error message
 
     Returns:
-        list[str]: The extra names, the empty list for a section that is not
-            an extra
+        tuple[str, str]: (extra, condition), each empty when the header names
+            none
 
     Raises:
-        ValueError: If the header is a conditional section, which would need
-            the marker merged into every entry
+        ValueError: If the condition is not a valid PEP 508 marker or an
+            extra part is followed by an empty condition
     """
-    text = section.strip()
-    if not text:
-        return []
-    if text.startswith(':'):
+    from packaging.markers import InvalidMarker, Marker
+
+    header = section.strip()
+    if not header:
+        return '', ''
+    extra, sep, condition = header.partition(':')
+    extra = extra.strip()
+    condition = condition.strip()
+    if sep and not condition:
         raise ValueError(
-            f'The requires.txt of "{filename}" has the conditional section '
-            f'"[{text}]", which the reader does not evaluate')
-    return [text]
+            f'The requires.txt of "{filename}" has the section "[{header}]" with an '
+            f'empty marker condition')
+    if condition:
+        try:
+            Marker(condition)
+        except InvalidMarker as e:
+            raise ValueError(
+                f'The requires.txt of "{filename}" has the section "[{header}]" with an '
+                f'invalid marker condition: {e}') from None
+    if extra:
+        try:
+            Marker(f'extra == "{extra}"')
+        except InvalidMarker as e:
+            raise ValueError(
+                f'The requires.txt of "{filename}" has the section "[{header}]" with an '
+                f'invalid extra name: {e}') from None
+    return extra, condition
+
+
+def _marker_of(marker, extra, condition):
+    """
+    The marker of a requires.txt entry with its section combined.
+
+    The parts are joined as a conjunction, the rule PEP 508 gives a requirement
+    whose marker comes from more than one place: the marker the entry carries
+    itself, the condition of its section, and the extra the section names.
+
+    Args:
+        marker: The marker of the entry, None when it has none
+        extra (str): The extra of the section, '' when the section names none
+        condition (str): The marker condition of the section, '' when it has
+            none
+
+    Returns:
+        Marker | None: The combined marker, None when every part is empty
+    """
+    from packaging.markers import Marker
+
+    parts = []
+    if marker is not None:
+        parts.append(f'({marker})')
+    if condition:
+        parts.append(f'({condition})')
+    if extra:
+        parts.append(f'extra == "{extra}"')
+    if not parts:
+        return None
+    return Marker(' and '.join(parts))
