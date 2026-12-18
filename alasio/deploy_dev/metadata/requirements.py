@@ -7,7 +7,8 @@ happens to be installed. The names it declares are the ``Requires-Dist`` lines,
 which is the whole of the dependency information a wheel carries: the markers
 of a line are evaluated for every platform a mod is installed on and for every
 extra the caller registered, and a name is kept when one combination asks for
-it, the union over the clients.
+it, the union over the clients. A client is one of the six forks of the
+supported systems: Windows, Linux and macOS, on x64 and arm64 (see PLATFORMS).
 
 One metadata per version is enough, which is the assumption uv makes too: every
 wheel of a version carries the same ``Requires-Dist``, the platform differences
@@ -39,17 +40,19 @@ __all__ = [
 ]
 
 # The platforms a mod is installed on: (sys_platform, platform_system,
-# platform_machine) of one client. The closure takes the union of them, so a
-# dependency of any of the three is in the closure (see requirement_names).
-#
-# The machine is the one the sys_platform ships most of: the architectures a
-# marker test names are rare, and a marker that only matches another
-# architecture (e.g. platform_machine == "armv7l") is not a dependency of a
-# desktop or a server. The platform families of the pack format follow the same
-# three platforms (see the module note of alasio.deploy_dev.pack.pack_wheel).
+# platform_machine) of one client, the six forks of the supported systems:
+# Windows, Linux and macOS, on x64 and arm64. The closure takes the union of
+# them, so a dependency of any of the six is in the closure (see
+# requirement_names). The machine is the name the operating system reports to
+# Python: Windows spells arm64 "ARM64", Linux spells it "aarch64" and macOS
+# spells it "arm64", and PEP 508 compares the strings literally, so each fork
+# keeps its own spelling.
 PLATFORMS = (
     ('win32', 'Windows', 'AMD64'),
+    ('win32', 'Windows', 'ARM64'),
     ('linux', 'Linux', 'x86_64'),
+    ('linux', 'Linux', 'aarch64'),
+    ('darwin', 'Darwin', 'x86_64'),
     ('darwin', 'Darwin', 'arm64'),
 )
 
@@ -127,9 +130,9 @@ def marker_environments(target):
             'os_name': 'nt' if sys_platform == 'win32' else 'posix',
             'platform_machine': machine,
             'platform_python_implementation': 'CPython',
-            # the three fields a marker may read but no environment of a wheel
-            # records: they are empty, the same value pip evaluates a marker of
-            # a lock with
+            # no cross platform value exists for the release and the version of
+            # the OS: they are empty, the value pip evaluates a marker of a lock
+            # with, so a marker that compares them is true only against ''
             'platform_release': '',
             'platform_version': '',
             'platform_system': system,

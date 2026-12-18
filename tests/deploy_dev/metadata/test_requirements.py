@@ -111,14 +111,34 @@ class TestMarkerEnvironments:
     """The platforms the closure is the union of."""
 
     def test_every_client_platform(self):
+        """The six forks: Windows, Linux and macOS, each on x64 and arm64."""
         environments = list(marker_environments(TARGET))
 
-        assert [(env['sys_platform'], env['platform_system'], env['platform_machine'])
-                for env in environments] == list(PLATFORMS)
-        assert environments[0]['python_version'] == '3.8'
-        assert environments[0]['python_full_version'] == '3.8.20'
-        assert environments[0]['os_name'] == 'nt'
-        assert environments[1]['os_name'] == 'posix'
+        assert PLATFORMS == (
+            ('win32', 'Windows', 'AMD64'),
+            ('win32', 'Windows', 'ARM64'),
+            ('linux', 'Linux', 'x86_64'),
+            ('linux', 'Linux', 'aarch64'),
+            ('darwin', 'Darwin', 'x86_64'),
+            ('darwin', 'Darwin', 'arm64'),
+        )
+        assert [
+            (env['sys_platform'], env['os_name'], env['platform_system'], env['platform_machine'])
+            for env in environments
+        ] == [
+            ('win32', 'nt', 'Windows', 'AMD64'),
+            ('win32', 'nt', 'Windows', 'ARM64'),
+            ('linux', 'posix', 'Linux', 'x86_64'),
+            ('linux', 'posix', 'Linux', 'aarch64'),
+            ('darwin', 'posix', 'Darwin', 'x86_64'),
+            ('darwin', 'posix', 'Darwin', 'arm64'),
+        ]
+        assert [
+            (env['implementation_name'], env['platform_python_implementation'],
+             env['implementation_version'], env['python_version'], env['python_full_version'],
+             env['platform_release'], env['platform_version'])
+            for env in environments
+        ] == [('cpython', 'CPython', '3.8.20', '3.8', '3.8.20', '', '')] * 6
 
 
 class TestRequirementNames:
@@ -149,6 +169,47 @@ class TestRequirementNames:
         requires = ['a; sys_platform == "linux"', 'b; sys_platform == "freebsd"']
 
         assert requirement_names(requires, [''], TARGET) == {'a': frozenset()}
+
+    def test_the_union_of_the_platform_machines(self):
+        """Every supported architecture is in the union, an unsupported one is not."""
+        requires = [
+            'a; platform_machine == "AMD64"',
+            'b; platform_machine == "ARM64"',
+            'c; platform_machine == "x86_64"',
+            'd; platform_machine == "aarch64"',
+            'e; platform_machine == "arm64"',
+            'f; platform_machine == "armv7l"',
+        ]
+
+        assert requirement_names(requires, [''], TARGET) == {
+            name: frozenset() for name in 'abcde'}
+
+    def test_the_union_of_the_machine_and_the_system(self):
+        """A marker naming a machine and a system matches the one fork it names."""
+        requires = [
+            'a; platform_system == "Windows" and platform_machine == "ARM64"',
+            'b; platform_system == "Linux" and platform_machine == "aarch64"',
+            'c; platform_system == "Darwin" and platform_machine == "x86_64"',
+            # Windows x64 is called AMD64, an x86_64 test does not match it
+            'd; platform_system == "Windows" and platform_machine == "x86_64"',
+            'e; platform_system == "Linux" and platform_machine == "ARM64"',
+            'f; platform_machine == "arm64" and os_name == "nt"',
+        ]
+
+        assert requirement_names(requires, [''], TARGET) == {
+            'a': frozenset(), 'b': frozenset(), 'c': frozenset()}
+
+    def test_the_release_and_the_version_of_the_system_are_empty(self):
+        """No cross platform value exists for them: only a marker of '' matches."""
+        requires = [
+            'a; platform_release >= "10"',
+            'b; platform_release == ""',
+            'c; platform_version == ""',
+            'd; platform_version != ""',
+        ]
+
+        assert requirement_names(requires, [''], TARGET) == {
+            'b': frozenset(), 'c': frozenset()}
 
     def test_the_python_version_of_the_target(self):
         requires = ['a; python_version >= "3.9"', 'b; python_version < "3.9"']
