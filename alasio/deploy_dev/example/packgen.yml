@@ -57,20 +57,33 @@ jobs:
       # environment replaces the command with its own and runs
       # `python -m alasio.deploy_dev.main_ci` there. --no-project keeps the
       # tool environment out of the dependencies of the mod repository.
-      # The alasio version is the pin of requirements.txt: it is read here
-      # with a regular expression because alasio is not installed yet when
-      # --with selects the version. uv runs the inline script with the Python
-      # installed by setup-uv, so the runner needs no system Python. Change the
-      # requirements path if the mod keeps its requirements file elsewhere.
+      #
+      # The alasio version is the pin of the mod dependency file: requirements.txt,
+      # or pyproject.toml when the checkout holds no requirements.txt and keeps
+      # its dependencies in a pyproject.toml (the file the mod entry names with
+      # Update.requirements_file; change the file name here if it is another
+      # file). It is read here because alasio is not installed yet when --with
+      # selects the version; uv runs the inline script with the Python installed
+      # by setup-uv, so the runner needs no system Python.
       - name: Generate and publish packs
         run: |
+          ALASIO_DEPS=requirements.txt
+          if [ ! -f "$ALASIO_DEPS" ] && [ -f pyproject.toml ]; then
+            ALASIO_DEPS=pyproject.toml
+          fi
           ALASIO_VERSION="$(uv run --quiet --no-project --python 3.14 python -c '
           import re, sys
-          m = re.search(r"(?im)^[ \t]*alasio(?:\[[^\]]*\])?[ \t]*==[ \t]*([0-9][0-9A-Za-z.!+_-]*)[ \t\r]*(?:$|[;#\\])", sys.stdin.read())
-          if not m:
-              sys.exit("alasio is not pinned in requirements.txt (expected alasio==<version>)")
-          print(m.group(1))
-          ' < requirements.txt)"
+          text = re.sub(r"(?m)#.*$", "", sys.stdin.read())
+          versions = list(dict.fromkeys(re.findall(
+              r"(?im)(?<![\w./-])alasio(?:\[[^\]]*\])?\s*(?:==(?!=)|=(?![=>])\s*[\"\x27]?(?:==?)?)\s*(v?[0-9](?:[a-z0-9!]|[._+-](?=[a-z0-9]))*)(?![0-9a-z.!+_-])",
+              text,
+          )))
+          if not versions:
+              sys.exit("alasio is not pinned in requirements.txt or pyproject.toml (expected alasio==<version>)")
+          if len(versions) > 1:
+              sys.exit("alasio is pinned to more than one version: " + ", ".join(versions))
+          print(versions[0])
+          ' < "$ALASIO_DEPS")"
           uv run --no-project --python 3.14 --with "alasio[backend,pack]==${ALASIO_VERSION}" \
             python -m alasio.deploy_dev.main_ci \
               --repo . \
