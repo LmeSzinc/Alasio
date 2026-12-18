@@ -62,6 +62,30 @@ function findConfigFile(startPath: string): {
 }
 
 /**
+ * Adapt the configured Python executable name to the current platform.
+ *
+ * The deploy config defaults to the Windows name `./toolkit/python.exe` on
+ * every platform. One toolkit layout is shared across platforms, so the
+ * configured value may omit or include the `.exe` suffix:
+ *
+ * - Windows: the interpreter is `python.exe`, a trailing `.exe` is kept and
+ *   appended when the configured name has none;
+ * - macOS / Linux: the interpreter has no suffix, a trailing `.exe` is
+ *   dropped.
+ *
+ * @param value Configured PythonExecutable value
+ * @param platform Current platform, defaults to `process.platform`
+ * @returns Path of the Python executable for the platform
+ */
+export function platformPythonExecutable(value: string, platform: NodeJS.Platform = process.platform): string {
+  const hasExeSuffix = value.toLowerCase().endsWith(".exe");
+  if (platform === "win32") {
+    return hasExeSuffix ? value : `${value}.exe`;
+  }
+  return hasExeSuffix ? value.slice(0, -4) : value;
+}
+
+/**
  * Load the deploy config into the AppState singleton.
  *
  * On success the startup config and the persistent Webapp.Lang/Theme
@@ -110,10 +134,13 @@ export function loadConfig(): void {
   }
 
   // Resolve relative paths against the project root, never against the
-  // process working directory.
-  const pythonExecutable = path.isAbsolute(pythonExecutableRaw)
-    ? pythonExecutableRaw
-    : path.join(rootPath, pythonExecutableRaw);
+  // process working directory. The Python executable is adapted to the
+  // platform first: `./toolkit/python.exe` in the default config resolves to
+  // `./toolkit/python` on macOS and Linux.
+  const pythonExecutablePath = platformPythonExecutable(pythonExecutableRaw);
+  const pythonExecutable = path.isAbsolute(pythonExecutablePath)
+    ? pythonExecutablePath
+    : path.join(rootPath, pythonExecutablePath);
 
   // Verify Python executable exists
   if (!fs.existsSync(pythonExecutable)) {
