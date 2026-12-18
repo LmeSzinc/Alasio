@@ -2476,6 +2476,50 @@ class TestWebDavUpload:
             list(workspace.files) + [BARRIER_KEY, MANIFEST_KEY])
 
     @pytest.mark.trio
+    async def test_the_configured_readback_concurrency_bounds_the_readbacks(
+            self, workspace, fake_pan123, webdav_credentials, run_dir):
+        """ReadbackConcurrency caps the direct-link readbacks in flight."""
+        files = {
+            f'packrepo/aaaaaaaa/w{index:02d}.pack': f'content {index}'.encode()
+            for index in range(8)
+        }
+        workspace.write('aaaaaaaa', files)
+        config = write_config(
+            run_dir, make_model({'pan123': make_webdav_remote(fake_pan123)}))
+        client = fake_pan123.client()
+        [first] = await UploadRun(config, client=client).run()
+        assert first.status == STATUS_OK
+        # two WebDAV slots and two CDN slots prove the eight unchanged files:
+        # the direct link holds two reads and admits no third while they wait
+        remote = make_webdav_remote(
+            fake_pan123, Concurrency=2, ReadbackConcurrency=2)
+        config = write_config(run_dir, make_model({'pan123': remote}))
+        fake_pan123.get_gate = trio.Event()
+        fake_pan123.get_gate_keys = {f'{CHANNEL}/{relative}' for relative in files}
+        fake_pan123.direct_gate = trio.Event()
+        request_before = len(fake_pan123.requests)
+        direct_before = len(pan123_direct_keys(fake_pan123))
+        results = []
+
+        async def run():
+            results.extend(await UploadRun(config, client=client).run())
+
+        with logger.mock_capture_writer():
+            async with trio.open_nursery() as nursery:
+                nursery.start_soon(run)
+                with trio.fail_after(5):
+                    while (
+                            len(pan123_digest_keys(fake_pan123, request_before)) < 2
+                            or len(pan123_direct_keys(fake_pan123)) - direct_before < 2):
+                        await trio.sleep(0)
+                for _ in range(10):
+                    await trio.sleep(0)
+                assert len(pan123_direct_keys(fake_pan123)) - direct_before == 2
+                fake_pan123.get_gate.set()
+                fake_pan123.direct_gate.set()
+        assert [result.status for result in results] == [STATUS_OK]
+
+    @pytest.mark.trio
     async def test_the_old_generation_is_retired_with_its_collections(
             self, workspace, fake_pan123, webdav_credentials, run_dir):
         """A generation switched long ago is deleted and its empty folders go."""

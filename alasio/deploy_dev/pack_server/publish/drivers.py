@@ -269,6 +269,17 @@ class WebDavDriver(Driver):
             except ValueError as e:
                 raise ConfigError(
                     f'Publish.{name}.DirectBaseUrl is not usable: {e}') from None
+        if (isinstance(remote.ReadbackConcurrency, bool)
+                or not isinstance(remote.ReadbackConcurrency, int)):
+            raise ConfigError(
+                f'Publish.{name}.ReadbackConcurrency is not usable: '
+                f'{remote.ReadbackConcurrency!r}')
+        if (isinstance(remote.ReadbackTimeoutSeconds, bool)
+                or not isinstance(remote.ReadbackTimeoutSeconds, int)
+                or remote.ReadbackTimeoutSeconds < 1):
+            raise ConfigError(
+                f'Publish.{name}.ReadbackTimeoutSeconds is not usable: '
+                f'{remote.ReadbackTimeoutSeconds!r}')
         if (isinstance(remote.ReadbackMaxBytes, bool)
                 or not isinstance(remote.ReadbackMaxBytes, int)
                 or remote.ReadbackMaxBytes < 0):
@@ -282,7 +293,9 @@ class WebDavDriver(Driver):
 
         The Basic credential is read from the environment here; the workspace
         is the prefix of the store because a WebDAV base URL names the
-        collection that holds the workspaces directly.
+        collection that holds the workspaces directly. The concurrency override
+        applies to the WebDAV origin only: the direct-link channel keeps the
+        ReadbackConcurrency of the remote because the CDN is another host.
 
         Args:
             name (str): Name of the remote in the config, for the message
@@ -309,6 +322,7 @@ class WebDavDriver(Driver):
         if concurrency is None:
             concurrency = remote.Concurrency
         concurrency = max(1, min(int(concurrency), MAX_CONCURRENCY))
+        readback_concurrency = max(1, min(remote.ReadbackConcurrency, MAX_CONCURRENCY))
         try:
             prefix = workspace_prefix(remote, workspace)
         except ValueError as e:
@@ -325,6 +339,8 @@ class WebDavDriver(Driver):
                 concurrency=concurrency,
                 direct_base_url=remote.DirectBaseUrl or None,
                 readback_max_bytes=remote.ReadbackMaxBytes,
+                readback_timeout=remote.ReadbackTimeoutSeconds,
+                cdn_concurrency=readback_concurrency,
             )
         except ValueError as e:
             raise ConfigError(

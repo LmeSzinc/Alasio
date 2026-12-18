@@ -51,8 +51,9 @@ class GitOverCdnModel(Struct):
     The fields are the ones of PackRepoModel that matter here: the repo, the
     lookback window, and the remotes. The remotes are the same RemoteConfig
     union, so Driver / Bucket / Region / Prefix / GraceSeconds / Concurrency /
-    TimeoutSeconds mean what they mean on the pack server, and the credentials
-    are read from the environment, never written here.
+    TimeoutSeconds / ReadbackConcurrency / ReadbackTimeoutSeconds mean what they mean
+    on the pack server, and the credentials are read from the environment,
+    never written here.
 
     An empty Publish map publishes nowhere: the run only generates the local
     workspace, and another machine publishes it, the same as --no-publish.

@@ -416,7 +416,7 @@ class RemoteBase(Struct, forbid_unknown_fields=True):
     The publish settings every remote has, whatever its driver
     """
     Concurrency: Annotated[int, Meta(extra={"help": [
-        "Concurrent transfers in flight to this remote, 1 to 16",
+        "Concurrent transfers in flight to the origin of this remote, 1 to 16",
         "Past 16 the queue only moves into the connection pool, the uplink is the limit",
     ]})] = 8
     GraceSeconds: Annotated[int, Meta(ge=1, extra={"help": [
@@ -483,6 +483,16 @@ class WebDavRemote(RemoteBase, tag='webdav', tag_field='Driver'):
         "Must include the uid and the extra pack/ collection below BaseUrl",
         "Must be http(s) and carry no query, fragment or credentials",
     ]})] = ""
+    ReadbackConcurrency: Annotated[int, Meta(extra={"help": [
+        "Concurrent direct-link readbacks in flight to the CDN, 1 to 16",
+        "Separate from Concurrency: the CDN is another host with its own budget",
+        "Only used when DirectBaseUrl enables the direct-link channel",
+    ]})] = 8
+    ReadbackTimeoutSeconds: Annotated[int, Meta(ge=1, extra={"help": [
+        "Read/write timeout of one direct-link readback in seconds",
+        "Separate from TimeoutSeconds, which covers one WebDAV request",
+        "Only used when DirectBaseUrl enables the direct-link channel",
+    ]})] = 30
     ReadbackMaxBytes: Annotated[int, Meta(ge=0, extra={"help": [
         "Maximum bytes read back per file through the direct link; 0 disables it",
         "It is only the upper bound of the readback channel, not a static split:",
@@ -551,6 +561,8 @@ class PackRepoModel(Struct):
         "      Driver: 'webdav'",
         "      BaseUrl: 'https://webdav.123pan.cn/webdav'",
         "      DirectBaseUrl: 'https://vip.123pan.cn/{uid}/pack'",
+        "      ReadbackConcurrency: 8",
+        "      ReadbackTimeoutSeconds: 30",
         "      ReadbackMaxBytes: 1048576",
         "      EnvPrefix: 'ALASIO_123PAN_WEBDAV'",
         "      123pan credentials are read from ALASIO_123PAN_WEBDAV_USERNAME / ALASIO_123PAN_WEBDAV_PASSWORD",

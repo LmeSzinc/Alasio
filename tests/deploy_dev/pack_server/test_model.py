@@ -380,7 +380,7 @@ Publish:
   cos-main:
     # Driver selects the variant of this entry
     Driver: cos
-    # Concurrent transfers in flight to this remote, 1 to 16
+    # Concurrent transfers in flight to the origin of this remote, 1 to 16
     # Past 16 the queue only moves into the connection pool, the uplink is the limit
     Concurrency: 8
     # Retire grace of this remote in seconds
@@ -412,7 +412,7 @@ Publish:
   nas:
     # Driver selects the variant of this entry
     Driver: webdav
-    # Concurrent transfers in flight to this remote, 1 to 16
+    # Concurrent transfers in flight to the origin of this remote, 1 to 16
     # Past 16 the queue only moves into the connection pool, the uplink is the limit
     Concurrency: 8
     # Retire grace of this remote in seconds
@@ -442,6 +442,14 @@ Publish:
     # Must include the uid and the extra pack/ collection below BaseUrl
     # Must be http(s) and carry no query, fragment or credentials
     DirectBaseUrl: ''
+    # Concurrent direct-link readbacks in flight to the CDN, 1 to 16
+    # Separate from Concurrency: the CDN is another host with its own budget
+    # Only used when DirectBaseUrl enables the direct-link channel
+    ReadbackConcurrency: 8
+    # Read/write timeout of one direct-link readback in seconds
+    # Separate from TimeoutSeconds, which covers one WebDAV request
+    # Only used when DirectBaseUrl enables the direct-link channel
+    ReadbackTimeoutSeconds: 30
     # Maximum bytes read back per file through the direct link; 0 disables it
     # It is only the upper bound of the readback channel, not a static split:
     # WebDAV proves the largest pending objects and CDN the smallest ones
