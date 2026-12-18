@@ -90,7 +90,7 @@ class Repo:
         gen.commit()
     """
 
-    def __init__(self, repo, config, client=None, find_links_url=None):
+    def __init__(self, repo, config, client=None):
         """
         Args:
             repo (GitRepo | MockGitRepo): Git repo of the config, cloned and
@@ -103,10 +103,6 @@ class Repo:
                 test. Its lifetime belongs to the caller. Defaults to None, the
                 steps create the client of their own, through the proxy of the
                 config Env when it is set (see RepoBase.fetch_client)
-            find_links_url (str, optional): Url the folder of the wheels is
-                served at, written into the command of the flat page, e.g.
-                'https://packs.example/pack/Author_Repo_master/wheel'. Defaults
-                to None, the page then writes no command
 
         Raises:
             ValueError: If the config makes a folder name that is not a single
@@ -114,7 +110,7 @@ class Repo:
         """
         self.base = RepoBase(repo, config, client)
         self.wheel = RepoWheel(self.base)
-        self.pypi = RepoPypi(self.base, self.wheel, find_links_url=find_links_url)
+        self.pypi = RepoPypi(self.base, self.wheel)
         self.dep = RepoDep(self.base)
         self.pack = RepoPack(self.base, self.dep)
         self.export = ReleaseExport(self.base, self.pack, self.dep)

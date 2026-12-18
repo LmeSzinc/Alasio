@@ -15,7 +15,9 @@ This step writes the pages on top of them:
 A page lists the wheels of the run and links every one with its `#sha256=`, so
 pip verifies what it downloads, and the pages are written from the run rather
 than read back from the folder, so a page never lists a file the folder does
-not hold.
+not hold. The pages are one file of the workspace for every remote: every link
+is relative and the command of the flat page names the page itself, never the
+url of a remote.
 
 The three pages are three readers:
 
@@ -77,20 +79,15 @@ class RepoPypi:
         pypi.pages   # the pages of the run, the files the cleanup keeps
     """
 
-    def __init__(self, base, wheel, find_links_url=None):
+    def __init__(self, base, wheel):
         """
         Args:
             base (RepoBase): Workspace and declarations of the repo
             wheel (RepoWheel): The step that published the wheels, its
                 publish_files is the input of the pages
-            find_links_url (str, optional): Url the folder of the wheels is
-                served at, written into the command of the flat page. None for
-                a run that does not know it, the page then writes no command.
-                Defaults to None
         """
         self.base = base
         self.wheel = wheel
-        self.find_links_url = find_links_url
         # the pages written by run(), the files the run keeps
         self.pages = []
 
@@ -189,10 +186,11 @@ class RepoPypi:
         """
         The command a reader of the flat page copies.
 
+        The page is the same file on every remote of the workspace, so it
+        cannot name one url: the reader replaces the placeholder with the url
+        of this page in the address bar, which is itself a find-links page.
+
         Returns:
-            str: The pip install line of the folder, None when the run does not
-                know the url the folder is served at
+            str: The pip install line of the folder, with a placeholder url
         """
-        if not self.find_links_url:
-            return None
-        return f'pip install --no-index --find-links {self.find_links_url} <package>'
+        return 'pip install --no-index --find-links <url-of-this-page> <package>'

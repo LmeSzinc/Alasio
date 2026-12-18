@@ -16,6 +16,7 @@ import re
 
 import pytest
 
+from alasio.deploy_dev.pack_server.model import CosRemote, WebDavRemote
 from alasio.deploy_dev.pack_server.repo_base import RepoBase
 from alasio.deploy_dev.pack_server.repo_pypi import FLAT_PAGE, RepoPypi
 from alasio.deploy_dev.pack_server.repo_wheel import RepoWheel
@@ -36,9 +37,6 @@ WORKSPACE = 'pack/Author_Repo_master'
 
 # folder of the pages and of the wheels a client installs with pip
 WHEEL_ROOT = f'{WORKSPACE}/wheel'
-
-# the url the folder is served at, the command of the flat page of the tests
-FIND_LINKS_URL = 'https://packs.example/pack/Author_Repo_master/wheel'
 
 # the wheels of the provided pins of the tests: a compiled extension of two
 # platforms, and a wheel of pure python
@@ -108,19 +106,17 @@ class PypiFlow:
     module run the two steps on their own, in the same order.
     """
 
-    def __init__(self, repo, config=None, client=None, find_links_url=None):
+    def __init__(self, repo, config=None, client=None):
         """
         Args:
             repo (MockGitRepo): Git repo to publish
             config (PackRepoModel, optional): Config of the repo. Defaults to
                 None, the config of the tests
             client (httpx2.AsyncClient, optional): Client of the mock mirror
-            find_links_url (str, optional): Url of the folder for the command
-                of the flat page
         """
         self.base = RepoBase(repo, config if config is not None else make_config(), client)
         self.wheel = RepoWheel(self.base)
-        self.pypi = RepoPypi(self.base, self.wheel, find_links_url=find_links_url)
+        self.pypi = RepoPypi(self.base, self.wheel)
 
     def run(self):
         """Publish the wheels of the provided pins, then write their pages."""
@@ -295,24 +291,33 @@ class TestFlatPage:
         for filename in MSGS_WHEELS:
             assert f'href="msgspec/0.22.0/{filename}#sha256=' in page
 
-    def test_command_with_the_url(self, fs, run_dir, mirror):
-        register_provided_wheels(mirror)
-        PypiFlow(
-            make_provided_repo(), client=mirror.client, find_links_url=FIND_LINKS_URL).run()
-
-        page = page_file(run_dir, 'flat.html').atomic_read_text()
-        assert (
-            f'      <pre><code>pip install --no-index --find-links {FIND_LINKS_URL} '
-            f'&lt;package&gt;</code></pre>\n') in page
-
-    def test_no_command_without_the_url(self, fs, run_dir, mirror):
-        """A run that does not know the url writes no command, not a broken one."""
+    def test_command_refers_to_the_page(self, fs, run_dir, mirror):
+        """The page is one file for every remote: the command names the page, not a host."""
         register_provided_wheels(mirror)
         PypiFlow(make_provided_repo(), client=mirror.client).run()
 
         page = page_file(run_dir, 'flat.html').atomic_read_text()
-        assert '<pre>' not in page
-        assert 'pip install' not in page
+        assert (
+            '      <pre><code>pip install --no-index --find-links '
+            '&lt;url-of-this-page&gt; &lt;package&gt;</code></pre>\n') in page
+
+    def test_command_does_not_depend_on_the_remotes(self, fs, run_dir, mirror):
+        """The flat page bytes do not change with the remotes of the config."""
+        register_provided_wheels(mirror)
+        config = make_config()
+        PypiFlow(make_provided_repo(), config=config, client=mirror.client).run()
+        before = page_file(run_dir, 'flat.html').atomic_read_text()
+
+        config.Publish = {
+            'cos-main': CosRemote(Bucket='alasio-1250000000', Region='ap-guangzhou'),
+            'pan123': WebDavRemote(BaseUrl='https://webdav.123pan.cn/webdav'),
+        }
+        PypiFlow(make_provided_repo(), config=config, client=mirror.client).run()
+
+        after = page_file(run_dir, 'flat.html').atomic_read_text()
+        assert after == before
+        assert 'alasio-1250000000' not in before
+        assert 'webdav.123pan.cn' not in before
 
     def test_page_is_not_on_a_pep503_path(self, fs, run_dir, mirror):
         """The flat page names no simple api and sits next to the find-links page."""
@@ -344,6 +349,10 @@ class TestFlow:
         assert page_file(run_dir, 'flat.html').isfile()
         assert page_file(run_dir, 'httpx', 'index.html').isfile()
         assert page_file(run_dir, 'msgspec', 'index.html').isfile()
+        assert (
+            '      <pre><code>pip install --no-index --find-links '
+            '&lt;url-of-this-page&gt; &lt;package&gt;</code></pre>\n') in page_file(
+            run_dir, 'flat.html').atomic_read_text()
 
     def test_failed_run_keeps_the_index_of_the_previous_version(self, fs, run_dir, mirror):
         """A run that fails keeps serving the version latest.pack names, index included."""
