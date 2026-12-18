@@ -35,7 +35,7 @@ from alasio.logger import logger
 from alasio.testing.filesystem import fs  # noqa: F401
 from tests.deploy_dev.pack_server.publish.conftest import (
     BARRIER_KEY, BROKEN_VALUE_CONFIG, CHANNEL, REMOTE, REMOTE_PREFIX, age_objects, make_model, make_remote, make_store,
-    write_config, write_text_config
+    prewarm, write_config, write_text_config
 )
 from tests.deploy_dev.store.pan123webdav.fake_pan123webdav import FakePan123WebDav
 
@@ -969,6 +969,7 @@ class TestProgress:
         store = make_store(make_remote(), CHANNEL, credentials_env)
         upload = make_upload(workspace, store)
         try:
+            await prewarm(upload.local)
             with logger.mock_capture_writer() as capture:
                 result = await upload.run()
         finally:
@@ -977,7 +978,10 @@ class TestProgress:
         assert result.uploaded == 5
         assert upload.total == 5
         assert capture.concat() == f"""\
+INFO | Update publish
 INFO |   LIST    1/1              {CHANNEL}
+INFO | Update listing done
+INFO | Update sync
 INFO |   PUT     1/5       21.00B packrepo/aaaaaaaa/full.pack
 INFO |   PUT     2/5       11.00B packrepo/aaaaaaaa/update_00000001.pack
 INFO |   PUT     3/5       11.00B wheel/msgspec/0.22.0/msgspec-0.22.0-py3-none-any.whl
@@ -992,6 +996,7 @@ INFO |   PUT     5/5    {pretty_size(manifest_size).rjust(SIZE_COLUMN)} manifest
         store = make_store(make_remote(), CHANNEL, credentials_env)
         upload = make_upload(workspace, store)
         try:
+            await prewarm(upload.local)
             await upload.run()
             with logger.mock_capture_writer() as capture:
                 result = await upload.run()
@@ -1001,7 +1006,10 @@ INFO |   PUT     5/5    {pretty_size(manifest_size).rjust(SIZE_COLUMN)} manifest
         assert result.uploaded == 0
         assert upload.total == 5
         assert capture.concat() == f"""\
+INFO | Update publish
 INFO |   LIST    1/1              {CHANNEL}
+INFO | Update listing done
+INFO | Update sync
 INFO |   SAME    1/5       21.00B packrepo/aaaaaaaa/full.pack
 INFO |   SAME    2/5       11.00B packrepo/aaaaaaaa/update_00000001.pack
 INFO |   SAME    3/5       11.00B wheel/msgspec/0.22.0/msgspec-0.22.0-py3-none-any.whl
@@ -1016,6 +1024,7 @@ INFO |   SAME    5/5    {pretty_size(manifest_size).rjust(SIZE_COLUMN)} manifest
         store = make_store(make_remote(), CHANNEL, credentials_env)
         upload = make_upload(workspace, store)
         try:
+            await prewarm(upload.local)
             with logger.mock_capture_writer() as capture:
                 result = await upload.run(dry_run=True)
         finally:
@@ -1024,7 +1033,10 @@ INFO |   SAME    5/5    {pretty_size(manifest_size).rjust(SIZE_COLUMN)} manifest
         assert result.status == STATUS_DRY_RUN
         assert upload.total == 5
         assert capture.concat() == f"""\
+INFO | Update publish
 INFO |   LIST    1/1              {CHANNEL}
+INFO | Update listing done
+INFO | Update sync
 INFO |   WOULD PUT    1/5       21.00B packrepo/aaaaaaaa/full.pack
 INFO |   WOULD PUT    2/5       11.00B packrepo/aaaaaaaa/update_00000001.pack
 INFO |   WOULD PUT    3/5       11.00B wheel/msgspec/0.22.0/msgspec-0.22.0-py3-none-any.whl
@@ -1729,24 +1741,29 @@ class TestPan123ListProgress:
             self, workspace, fake_pan123):
         """The listing lines are static: sorted collections with consecutive numbers."""
         store = fake_pan123.store(prefix=CHANNEL, concurrency=1)
+        local = LocalGeneration(workspace.workspace, workspace.latest, concurrency=1)
         try:
+            await prewarm(local)
             await make_upload(
-                workspace, store, remote_name='pan123', concurrency=1).run()
+                workspace, store, remote_name='pan123', concurrency=1, local=local).run()
             with logger.mock_capture_writer() as capture:
                 result = await make_upload(
-                    workspace, store, remote_name='pan123', concurrency=1).run()
+                    workspace, store, remote_name='pan123', concurrency=1, local=local).run()
         finally:
             await store.aclose()
         assert result.status == STATUS_OK
         assert capture.concat() == f"""\
+INFO | Update publish
 INFO |   LIST    1/1              {CHANNEL}
 INFO |   LIST    2/3              packrepo
 INFO |   LIST    3/4              wheel
 INFO |   LIST    4/5              packrepo/aaaaaaaa
 INFO |   LIST    5/5              wheel/msgspec
 INFO |   LIST    6/6              wheel/msgspec/0.22.0
+INFO | Update listing done
 INFO |   VARI                     packrepo/latest.pack  the stored object
 INFO |   VARI                     manifest.json  the stored object
+INFO | Update sync
 INFO |   VARI    1/5              packrepo/aaaaaaaa/full.pack  the stored object
 INFO |   SAME    1/5       21.00B packrepo/aaaaaaaa/full.pack
 INFO |   VARI    2/5              packrepo/aaaaaaaa/update_00000001.pack  the stored object
@@ -1768,18 +1785,24 @@ class TestCosListProgress:
         """A paginated listing prints LIST lines before each page request."""
         store = make_store(make_remote(), CHANNEL, credentials_env)
         store.PAGE_SIZE = 2
+        local = LocalGeneration(workspace.workspace, workspace.latest, concurrency=1)
         try:
-            await make_upload(workspace, store, remote_name='cos-main', concurrency=1).run()
+            await prewarm(local)
+            await make_upload(
+                workspace, store, remote_name='cos-main', concurrency=1, local=local).run()
             with logger.mock_capture_writer() as capture:
                 result = await make_upload(
-                    workspace, store, remote_name='cos-main', concurrency=1).run()
+                    workspace, store, remote_name='cos-main', concurrency=1, local=local).run()
         finally:
             await store.aclose()
         assert result.status == STATUS_OK
         assert capture.concat() == f"""\
+INFO | Update publish
 INFO |   LIST    1/1              {CHANNEL}
 INFO |   LIST    2/2              {CHANNEL}
 INFO |   LIST    3/3              {CHANNEL}
+INFO | Update listing done
+INFO | Update sync
 INFO |   SAME    1/5       21.00B packrepo/aaaaaaaa/full.pack
 INFO |   SAME    2/5       11.00B packrepo/aaaaaaaa/update_00000001.pack
 INFO |   SAME    3/5       11.00B wheel/msgspec/0.22.0/msgspec-0.22.0-py3-none-any.whl
@@ -1845,7 +1868,7 @@ class TestConcurrentSync:
     @pytest.mark.trio
     async def test_absent_and_resized_keys_use_the_listing_driven_path(
             self, workspace, fake_pan123):
-        """An absent key uploads; a resized key is proven then replaced."""
+        """An absent key uploads; a resized key is written without a proof."""
         wheel = 'wheel/msgspec/0.22.0/msgspec-0.22.0-py3-none-any.whl'
         resized = 'packrepo/aaaaaaaa/full.pack'
         missing = 'packrepo/aaaaaaaa/update_00000001.pack'
@@ -1859,19 +1882,20 @@ class TestConcurrentSync:
         finally:
             await store.aclose()
         assert result.status == STATUS_OK
-        # candidates are built from the listing alone: the resized key is proven
-        # too and its local size decides PUT after the proof comes back
-        assert calls == [[resized, wheel]]
+        # the resized key is decided on the local side: its local size differs
+        # from the listing, compare() writes it whatever a proof answers, so
+        # only the wheel is passed to verify_many()
+        assert calls == [[wheel]]
         assert result.uploaded == 4
         assert result.skipped == 1
         assert fake_pan123.file(f'{CHANNEL}/{missing}').data == workspace.files[missing]
         assert fake_pan123.file(f'{CHANNEL}/{resized}').data == workspace.files[resized]
         assert fake_pan123.file(f'{CHANNEL}/{wheel}').data == workspace.files[wheel]
-        # both candidates fit the free WebDAV slots: the proofs and every write
-        # proof go through the 302 digest, the direct link is never asked
+        # the wheel proof and every write proof go through the 302 digest, the
+        # resized key has no proof request at all, the direct link is never asked
         assert pan123_direct_keys(fake_pan123) == []
         assert sorted(pan123_digest_keys(fake_pan123)) == sorted([
-            resized, resized, wheel, missing, BARRIER_KEY, MANIFEST_KEY])
+            resized, wheel, missing, BARRIER_KEY, MANIFEST_KEY])
 
     @pytest.mark.trio
     async def test_same_entries_follow_the_log_order_when_proofs_finish_out_of_order(
@@ -2010,9 +2034,8 @@ class TestConcurrentSync:
         assert entries == [1, 2, 3, 4, 5]
 
     @pytest.mark.trio
-    async def test_network_proof_runs_while_local_files_are_still_reading(
-            self, workspace, fake_pan123):
-        """The proof starts from the listing; a pending local read blocks only its own result."""
+    async def test_local_warmup_runs_beside_network_work(self, workspace, fake_pan123):
+        """A pending local read holds its content batch; the network work goes on."""
         store = fake_pan123.store(prefix=CHANNEL)
         first = await make_upload(
             workspace, store, remote_name='pan123', concurrency=MAX_CONCURRENCY).run()
@@ -2046,10 +2069,10 @@ class TestConcurrentSync:
                 async with trio.open_nursery() as nursery:
                     nursery.start_soon(run)
                     with trio.fail_after(5):
-                        # the barrier, the contract and all three candidates were
-                        # proven through the WebDAV digest while the local read of
-                        # the blocked key is still pending
-                        while len(pan123_digest_keys(fake_pan123, before)) < 5:
+                        # while the wheel read is pending, the network work that
+                        # does not depend on that file has already gone out: the
+                        # listing and the barrier and manifest proofs
+                        while len(pan123_digest_keys(fake_pan123, before)) < 2:
                             await trio.sleep(0)
                     assert not all_done.is_set()
                     await trio.testing.wait_all_tasks_blocked()
@@ -2058,7 +2081,7 @@ class TestConcurrentSync:
                         line for line in lines
                         if blocked in line and ('SAME' in line or 'PUT' in line)
                     ]
-                    # the batch summary waits for the pending decision line
+                    # the content batch waits for the pending local read too
                     assert 'readback:' not in capture.concat(), capture.concat()
                     gate.set()
                     with trio.fail_after(5):
@@ -2168,13 +2191,14 @@ class TestConcurrentSync:
             int(number) for line in lines
             for number in re.findall(r'\b(?:SAME|PUT)\s+(\d+)/6\b', line))
         assert result_entries == list(range(1, 7))
-        # the three candidates fit the free WebDAV slots: they are proven by
-        # the 302 digest and the direct link is never asked
+        # the resized full.pack is decided on the local side: its local size is
+        # different from the listing, so no proof is sent; the unchanged update
+        # pack and the same-size changed wheel are proven by the 302 digest (the
+        # wheel again for its write proof), the direct link is never asked
         assert pan123_direct_keys(fake_pan123) == []
         assert sorted(pan123_digest_keys(fake_pan123, before)) == sorted([
             BARRIER_KEY,
             MANIFEST_KEY,
-            'packrepo/aaaaaaaa/full.pack',
             'packrepo/aaaaaaaa/full.pack',
             'packrepo/aaaaaaaa/update_00000001.pack',
             'packrepo/aaaaaaaa/extra.pack',

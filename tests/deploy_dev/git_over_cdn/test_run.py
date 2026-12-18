@@ -529,6 +529,9 @@ def real_generation(monkeypatch):
 
     monkeypatch.setattr(GitOverCdnRun, '_generate', generate)
     monkeypatch.setattr(GitOverCdnRun, '_plan', plan)
+    # the whole log of a run is asserted: the local generation is warmed in
+    # prepare(), so the completion line stays out of the capture
+    publish_fixtures.prewarm_upload_runs(monkeypatch)
 
 
 def generate_workspace(config):
@@ -640,7 +643,10 @@ def upload_log():
 INFO | UPLOAD
 ---------------------- PUBLISH LMESZINC_AZURLANEAUTOSCRIPT_MASTER -> COS-MAIN ----------------------
 INFO | PUBLISH LMESZINC_AZURLANEAUTOSCRIPT_MASTER -> COS-MAIN
+INFO | Update publish
 INFO |   LIST    1/1              {CHANNEL}
+INFO | Update listing done
+INFO | Update sync
 INFO |   PUT     1/4      341.00B c1/c0.zip
 INFO |   PUT     2/4      114.00B c1/info.json
 INFO | [cos-main] {CHANNEL}: version=c1 4 to upload (747.00B), 0 unchanged, 0 to retire (0.00B)
@@ -661,7 +667,10 @@ def upload_plan_log():
 INFO | UPLOAD
 ---------------------- PUBLISH LMESZINC_AZURLANEAUTOSCRIPT_MASTER -> COS-MAIN ----------------------
 INFO | PUBLISH LMESZINC_AZURLANEAUTOSCRIPT_MASTER -> COS-MAIN
+INFO | Update publish
 INFO |   LIST    1/1              {CHANNEL}
+INFO | Update listing done
+INFO | Update sync
 INFO |   WOULD PUT    1/4      341.00B c1/c0.zip
 INFO |   WOULD PUT    2/4      114.00B c1/info.json
 INFO | [cos-main] {CHANNEL}: version=c1 4 to upload (747.00B), 0 unchanged, 0 to retire (0.00B)

@@ -479,16 +479,20 @@ class ChannelUpload:
         compare, write it if it differs — so the lines follow the manifest.
         In concurrent mode the listing decides which keys need a proof: a key
         absent from the listing or already carrying an MD5 is decided without a
-        network proof, and the other keys are collected into one verify_many()
-        batch built from the listing alone (without waiting for the local
-        files). Each result is handled in a task of its own. The handler logs its
-        decision and signals `task_status.started()`, so the result loop asks the
-        batch for the next result only after that line: the batch summary written
+        network proof, and the others are decided with their local file: the
+        local warmup started before the listing and runs in the background with
+        the network work, so awaiting the read of one key waits for that file
+        only. A key whose local size differs from the size the listing reported
+        is written again whatever a proof answers (compare() decides it on the
+        size alone), so it takes the local path and the rate-limited proof
+        request is not sent; only the keys of the same size are collected into
+        one verify_many() batch. Each result is handled in a task of its own.
+        The handler logs its decision and signals `task_status.started()`, so
+        the result loop asks the batch for the next result only after that
+        line: the batch summary written
         when `verify_many()` ends follows every SAME / WOULD PUT line. An upload
         keeps running in the task after the signal, concurrently with the
-        remaining results. Local reads started by `LocalGeneration.start()` and
-        network proofs of `verify_many()` run in their own tasks throughout, so
-        local IO and network IO stay parallel.
+        remaining results.
 
         Args:
             relatives (List[str]): Keys of the content files, in manifest order
@@ -557,6 +561,17 @@ class ChannelUpload:
                     if info is None or info.md5:
                         # absent from the listing, or the listing carries the
                         # MD5 of the content: decided without a proof request
+                        nursery.start_soon(resolve_local, relative, info)
+                        continue
+                    # await this key's local read: it is usually already warm
+                    # (the warmup runs in the background since before the
+                    # listing), and only this key waits for it: the warmup
+                    # readers of the other files keep running beside it
+                    item = await self.local.item(relative)
+                    if item.size != info.size:
+                        # a different size is written again whatever a proof
+                        # answers (compare() decides on the size alone): decide
+                        # it on the local side and save the rate-limited proof
                         nursery.start_soon(resolve_local, relative, info)
                         continue
                     # the verification line is reported by verify_many() when
@@ -740,10 +755,12 @@ class ChannelUpload:
         Returns:
             UploadResult: The result of the pair
         """
+        logger.info('Update publish')
         await self.local.prepare()
         async with trio.open_nursery() as nursery:
             self.local.start(nursery)
             listing = await self.snapshot
+            logger.info('Update listing done')
 
             # the barrier and the contract are decided before the content
             # starts: whether this run switches the version changes what is
@@ -777,6 +794,7 @@ class ChannelUpload:
             barrier_number = len(manifest.files)
             contract_number = barrier_number + 1
 
+            logger.info('Update sync')
             rows = await self._sync(content, dry_run=dry_run)
             uploaded = [item for outcome, item in rows if outcome == COMPARE_UPLOAD]
             # every entry of the report that is not written is unchanged: the

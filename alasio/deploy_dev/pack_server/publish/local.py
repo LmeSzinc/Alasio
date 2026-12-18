@@ -13,9 +13,12 @@ otherwise re-read 4.5 GB from the disk for the third mirror.
 Reading is split from deciding, because the two have very different latencies:
 the disk reads a hundred files while the mirror answers its first request, and
 the uploader should not wait for either. `prepare()` creates one slot per file
-of the generation, `warmup()` reads them in the order of the manifest beside the
-caller (the caller starts it in a nursery of its own), and `item()` waits for
-the file it is about to publish and only for that one. An `UploadItem` is
+of the generation, `warmup()` reads them beside the caller (the caller starts it
+in a nursery of its own), and `item()` waits for the file it is about to publish
+and only for that one. The barrier and the contract, the two files the body
+decides on before the content, head the queue: their reads start first, so the
+body's first `item()` calls wait for two files and not for the whole disk while
+the rest of the generation keeps reading in the background. An `UploadItem` is
 therefore never read twice, and a mirror waits for the file it needs, not for
 the generation.
 
@@ -38,6 +41,7 @@ from alasio.ext.path import PathStr
 from alasio.ext.path.atomic import atomic_read_bytes
 from alasio.ext.path.calc import subpath_to, to_posix
 from alasio.ext.path.validate import validate_filepath
+from alasio.logger import logger
 
 
 class UploadItem(msgspec.Struct):
@@ -125,6 +129,10 @@ class LocalGeneration:
         # the files the running warmup has to read, in queue order, see
         # prepare() and warmup()
         self._pending = deque()
+        # the reads one start() handed to the warmup tasks, and how many of
+        # them settled: the last one to settle logs the completion
+        self._queued = 0
+        self._settled = 0
 
     @cached_property
     def barrier_key(self):
@@ -234,9 +242,16 @@ class LocalGeneration:
 
         The record is read first: a workspace whose two records do not name
         one generation is refused before a single file of it is read.
+
+        The queue starts with the barrier and the contract: they are the two
+        files the body decides on before the content, so they are read first
+        and the body's awaits on them do not wait for the whole disk. The
+        content files follow in manifest order.
         """
         manifest = await self.record
-        self._pending = deque(self._queue(list(manifest.files) + [MANIFEST_KEY]))
+        order = [self.barrier_key, MANIFEST_KEY] + [
+            relative for relative in manifest.files if relative != self.barrier_key]
+        self._pending = deque(self._queue(order))
 
     def start(self, nursery):
         """
@@ -252,6 +267,8 @@ class LocalGeneration:
         Args:
             nursery (trio.Nursery): The nursery of the calling block
         """
+        self._queued = len(self._pending)
+        self._settled = 0
         for _ in range(min(self.concurrency, len(self._pending))):
             nursery.start_soon(self.warmup)
 
@@ -267,8 +284,8 @@ class LocalGeneration:
 
         The order matters because the slots exist from prepare(): the first
         `item()` of the run waits for the head of the queue, not for the whole
-        disk, and the reads its caller needs first are the ones that start
-        first.
+        disk, and the reads its caller needs first (the barrier and the
+        contract) are at the head of the queue.
 
         A queue position is not a file number: the tasks of a nursery are
         scheduled by trio, so which reader takes which file is the scheduler's
@@ -276,15 +293,24 @@ class LocalGeneration:
         """
         while self._pending:
             relative, slot = self._pending.popleft()
+            settled = False
             # the failure is stored on the slot instead of raised: a missing
             # file is the concern of the mirror that publishes it, and the
             # other files of the generation are still readable
             try:
                 slot.item = await self._read(relative)
+                settled = True
             except SkipChannel as e:
                 slot.error = e
+                settled = True
             finally:
                 slot.done.set()
+                # a read cancelled with the run did not settle: the next run
+                # queues it again and it is no part of the completion count
+                if settled:
+                    self._settled += 1
+                    if self._settled == self._queued:
+                        logger.info('Update warmup done')
 
     def _queue(self, order):
         """

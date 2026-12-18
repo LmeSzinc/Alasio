@@ -387,10 +387,13 @@ class TestLocalIo:
         # generation, not about the two files that name it
         await local.prepare()
         monkeypatch.setattr(builtins, 'open', spy)
-        async with trio.open_nursery() as nursery:
-            local.start(nursery)
-            for relative in ALL_FILES:
-                await local.item(relative)
+        # the warmup logs when it is done: the capture writer keeps that line
+        # off the disk, so the spy sees the files of the generation only
+        with logger.mock_capture_writer():
+            async with trio.open_nursery() as nursery:
+                local.start(nursery)
+                for relative in ALL_FILES:
+                    await local.item(relative)
 
         assert sorted(opened) == sorted(
             PathStr.new(relative).name for relative in ALL_FILES)

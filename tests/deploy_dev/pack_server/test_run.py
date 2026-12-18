@@ -422,6 +422,9 @@ def real_generation(monkeypatch, mirror):
 
     monkeypatch.setattr(PackRun, '_generate', generate)
     monkeypatch.setattr(PackRun, '_plan', plan)
+    # most tests of this file assert the log of a run: the local generation is
+    # warmed in prepare(), so the completion line stays out of the capture
+    publish_fixtures.prewarm_upload_runs(monkeypatch)
 
 
 def generate_workspace(config, mirror):
@@ -571,7 +574,10 @@ def upload_log():
 INFO | UPLOAD
 ----------------------------- PUBLISH LMESZINC_REPO_MASTER -> COS-MAIN -----------------------------
 INFO | PUBLISH LMESZINC_REPO_MASTER -> COS-MAIN
+INFO | Update publish
 INFO |   LIST    1/1              {CHANNEL}
+INFO | Update listing done
+INFO | Update sync
 INFO |   PUT     1/5      892.00B packdep/alasio/2.0.3/full.pack
 INFO |   PUT     2/5       1.09KB packdep/httpx/0.28.1/full.pack
 INFO |   PUT     3/5      761.00B packrepo/{VERSION}/full.pack
@@ -593,7 +599,10 @@ def upload_plan_log():
 INFO | UPLOAD
 ----------------------------- PUBLISH LMESZINC_REPO_MASTER -> COS-MAIN -----------------------------
 INFO | PUBLISH LMESZINC_REPO_MASTER -> COS-MAIN
+INFO | Update publish
 INFO |   LIST    1/1              {CHANNEL}
+INFO | Update listing done
+INFO | Update sync
 INFO |   WOULD PUT    1/5      892.00B packdep/alasio/2.0.3/full.pack
 INFO |   WOULD PUT    2/5       1.09KB packdep/httpx/0.28.1/full.pack
 INFO |   WOULD PUT    3/5      761.00B packrepo/{VERSION}/full.pack
@@ -808,8 +817,11 @@ def webdav_upload_log(fake_pan123):
 INFO | UPLOAD
 {header}
 INFO | PUBLISH LMESZINC_REPO_MASTER -> PAN123
+INFO | Update publish
 INFO |   LIST    1/1              {CHANNEL}
 WARNING | Request to "{missing}" failed (attempt 1/3): HTTPStatusError: Client error '404 Not Found' for url '{missing}'
+INFO | Update listing done
+INFO | Update sync
 INFO |   PUT     1/5      892.00B packdep/alasio/2.0.3/full.pack
 INFO |   PUT     2/5       1.09KB packdep/httpx/0.28.1/full.pack
 INFO |   PUT     3/5      761.00B packrepo/{VERSION}/full.pack
@@ -855,6 +867,7 @@ class TestWebDavWholeRun:
         monkeypatch.setenv(f'{WEBDAV_ENV}_PASSWORD', fake_pan123.password)
         config = read_config(run_dir)
         await trio.to_thread.run_sync(generate_workspace, config, mirror)
+        publish_fixtures.prewarm_upload_runs(monkeypatch)
         with logger.mock_capture_writer() as first_capture:
             [first] = await PackRun(config, client=fake_pan123.client()).run_config(
                 steps=RunSteps(action=STEP_UPLOAD))
@@ -904,8 +917,11 @@ INFO | Config "{config.file}": the generation is skipped
 INFO | UPLOAD
 ------------------------------ PUBLISH LMESZINC_REPO_MASTER -> PAN123 ------------------------------
 INFO | PUBLISH LMESZINC_REPO_MASTER -> PAN123
+INFO | Update publish
+INFO | Update listing done
 INFO |   VARI                     packrepo/latest.pack  the stored object
 INFO |   VARI                     manifest.json  the stored object
+INFO | Update sync
 INFO |   VARI                     packdep/httpx/0.28.1/full.pack  the stored object
 INFO |   VARI                     packdep/alasio/2.0.3/full.pack  the stored object
 INFO |   VARI                     packrepo/{VERSION}/full.pack  the stored object
@@ -933,6 +949,7 @@ INFO |   SAME    5/5      311.00B manifest.json  manifest
         monkeypatch.setenv(f'{WEBDAV_ENV}_PASSWORD', fake_pan123.password)
         config = read_config(run_dir)
         await trio.to_thread.run_sync(generate_workspace, config, mirror)
+        publish_fixtures.prewarm_upload_runs(monkeypatch)
         with logger.mock_capture_writer() as first_capture:
             [first] = await PackRun(config, client=fake_pan123.client()).run_config(
                 steps=RunSteps(action=STEP_UPLOAD))
@@ -983,8 +1000,11 @@ INFO | Config "{config.file}": the generation is skipped
 INFO | UPLOAD
 ------------------------------ PUBLISH LMESZINC_REPO_MASTER -> PAN123 ------------------------------
 INFO | PUBLISH LMESZINC_REPO_MASTER -> PAN123
+INFO | Update publish
+INFO | Update listing done
 INFO |   VARI                     packrepo/latest.pack  the stored object
 INFO |   VARI                     manifest.json  the stored object
+INFO | Update sync
 INFO |   VARI                     packdep/httpx/0.28.1/full.pack  the stored object
 INFO |   VARI                     packdep/alasio/2.0.3/full.pack  the stored object
 INFO |   VARI                     packrepo/{VERSION}/full.pack  the stored object
