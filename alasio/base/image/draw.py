@@ -22,28 +22,80 @@ def show_as_pillow(image):
         raise ImageNotSupported(f'shape={image.shape}')
 
 
-def resize(image, size):
+def image_resize(image, size, interpolation=cv2.INTER_NEAREST, pretty_rgba=False):
     """
     Resize image like pillow image.resize(), but implement in opencv.
-    Nearest neighbor interpolation is used.
+
+    By default this is a plain cv2.resize(). When ``pretty_rgba`` is True and
+    the image is uint8 RGBA, the color is premultiplied by alpha before the
+    resize and divided back afterwards, so the hidden RGB of transparent pixels
+    does not bleed into the edge of the visible artwork. All image buffers of
+    the RGBA path are created by OpenCV, dead buffers are reused through
+    ``dst`` in place.
 
     Args:
         image (np.ndarray):
         size: (x, y)
+        interpolation (int): OpenCV interpolation flag. Defaults to
+            cv2.INTER_NEAREST.
+        pretty_rgba (bool): True to premultiply alpha when resizing uint8 RGBA
+            images. Defaults to False, every image is a plain cv2.resize().
 
     Returns:
         np.ndarray:
+
+    Raises:
+        ImageNotSupported: If pretty_rgba is True, the image is RGBA and is
+            not uint8
     """
-    return cv2.resize(image, size, interpolation=cv2.INTER_NEAREST)
+    if not pretty_rgba or image_channel(image) != 4:
+        return cv2.resize(image, size, interpolation=interpolation)
+    if image.dtype != np.uint8:
+        raise ImageNotSupported(f'RGBA image_resize requires uint8, got {image.dtype}')
+
+    width, height = size
+
+    # Split the RGBA image into RGB and alpha planes, allocated by OpenCV
+    rgb = cv2.cvtColor(image, cv2.COLOR_BGRA2BGR)
+    alpha = cv2.extractChannel(image, 3)
+
+    # Normalize alpha to [0, 1] float32 in place. The 1x1 float32 matrix makes
+    # cv2.transform multiply by 1 / 255 in float32 arithmetic; cv2.multiply
+    # with a scalar computes in double precision and would round a few alpha
+    # values by one float32 ulp differently from the original numpy code.
+    alpha_float = cv2.multiply(alpha, 1.0, dtype=cv2.CV_32F)
+    scale_1_255 = np.array([[np.float32(1.0 / 255.0)]], dtype=np.float32)
+    cv2.transform(alpha_float, scale_1_255, dst=alpha_float)
+
+    # Premultiply the 8-bit RGB by float32 alpha; the product overwrites the
+    # replicated alpha buffer, which is no longer needed afterwards
+    alpha_rgb = cv2.merge((alpha_float, alpha_float, alpha_float))
+    cv2.multiply(rgb, alpha_rgb, dst=alpha_rgb, dtype=cv2.CV_32F)
+
+    premultiplied_small = cv2.resize(alpha_rgb, (width, height), interpolation=interpolation)
+    alpha_small = cv2.resize(alpha_float, (width, height), interpolation=interpolation)
+    # Clamp zero alpha to a tiny floor so the divide below does not produce inf.
+    # 1e-12 is far below any positive alpha that can survive downsampling and
+    # converts back to 0 in uint8, so the alpha channel is unchanged.
+    cv2.max(alpha_small, 1e-12, dst=alpha_small)
+
+    # Divide the premultiplied color back in place, reusing its own buffer
+    alpha_small_rgb = cv2.merge((alpha_small, alpha_small, alpha_small))
+    cv2.divide(premultiplied_small, alpha_small_rgb, dst=premultiplied_small)
+    rgb_u8 = cv2.convertScaleAbs(premultiplied_small)
+    alpha_u8 = cv2.convertScaleAbs(alpha_small, alpha=255.0)
+    return cv2.merge((rgb_u8, alpha_u8))
 
 
-def resize_maxpx(image, maxpx):
+def image_resize_maxpx(image, maxpx, interpolation=cv2.INTER_NEAREST):
     """
     Resize image to maximum width or height
 
     Args:
         image (np.ndarray):
         maxpx: Maximum width or height
+        interpolation (int): OpenCV interpolation flag passed to image_resize.
+            Defaults to cv2.INTER_NEAREST.
 
     Returns:
         np.ndarray:
@@ -66,7 +118,7 @@ def resize_maxpx(image, maxpx):
             w = 1
         h = maxpx
 
-    return cv2.resize(image, (w, h), interpolation=cv2.INTER_NEAREST)
+    return image_resize(image, (w, h), interpolation=interpolation)
 
 
 def image_paste(image, background, origin):

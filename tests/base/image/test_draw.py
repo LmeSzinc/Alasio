@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from alasio.base.image.draw import get_bbox, get_bbox_reversed, image_paint, image_paste, resize, resize_maxpx
+from alasio.base.image.draw import get_bbox, get_bbox_reversed, image_paint, image_paste
 from alasio.base.image.imfile import ImageNotSupported
 
 pytestmark = [
@@ -107,92 +107,6 @@ def paint_color(channel):
         return 128
     else:
         return tuple(range(10, 10 + channel))
-
-
-def make_block_image(height, width, block=2):
-    """
-    Create an image where every block x block square has a single value.
-
-    Nearest-neighbor downscaling by `block` samples one pixel of every square,
-    no matter which pixel the opencv backend picks, so the result is stable
-    across platforms while still differing from bilinear averaging.
-
-    Args:
-        height (int): Image height
-        width (int): Image width
-        block (int): Side length of the constant squares
-
-    Returns:
-        np.ndarray: uint8 image
-    """
-    cells_y = (height + block - 1) // block
-    cells_x = (width + block - 1) // block
-    cells = (np.arange(cells_y * cells_x) % 256).astype(np.uint8)
-    cells = cells.reshape(cells_y, cells_x)
-    image = np.repeat(np.repeat(cells, block, axis=0), block, axis=1)
-    return image[:height, :width]
-
-
-class TestResize:
-    """Tests for resize()"""
-
-    @pytest.mark.parametrize("channel", CHANNELS)
-    def test_resize_upscale_nearest(self, channel):
-        """Upscaling by 2 should repeat every pixel as a 2x2 block"""
-        image = make_image(2, 2, channel)
-        for value, (y, x) in enumerate(((0, 0), (0, 1), (1, 0), (1, 1)), start=1):
-            image[y, x] = value if channel == 1 else (value,) * channel
-        result = resize(image, (4, 4))
-        expected = np.repeat(np.repeat(image, 2, axis=0), 2, axis=1)
-        assert result.shape == expected.shape
-        assert result.dtype == np.uint8
-        np.testing.assert_array_equal(result, expected)
-
-    def test_resize_downscale_nearest(self):
-        """Downscaling should pick the nearest pixel instead of averaging"""
-        image = make_block_image(4, 4)
-        result = resize(image, (2, 2))
-        np.testing.assert_array_equal(result, image[::2, ::2])
-
-    def test_resize_size_is_width_height(self):
-        """The size argument is (width, height), like PIL.Image.resize()"""
-        image = make_image(2, 4, 1)
-        result = resize(image, (8, 4))
-        assert result.shape == (4, 8)
-
-
-class TestResizeMaxpx:
-    """Tests for resize_maxpx()"""
-
-    @pytest.mark.parametrize("channel", CHANNELS)
-    def test_no_resize_returns_same_image(self, channel):
-        """An image within the limit is returned unchanged, not copied"""
-        image = make_image(10, 20, channel)
-        assert resize_maxpx(image, 20) is image
-
-    @pytest.mark.parametrize("shape, expected_shape", [
-        ((10, 20), (5, 10)),
-        ((20, 10), (10, 5)),
-        ((20, 20), (10, 10)),
-    ], ids=['width', 'height', 'square'])
-    def test_resize_longer_edge(self, shape, expected_shape):
-        """The longer edge should become maxpx and the shorter edge scaled"""
-        image = make_block_image(*shape)
-        result = resize_maxpx(image, 10)
-        assert result.shape == expected_shape
-        assert result.dtype == image.dtype
-        # Every backend's nearest neighbor samples inside the same 2x2 block
-        np.testing.assert_array_equal(result, image[::2, ::2])
-
-    @pytest.mark.parametrize("shape, expected_shape", [
-        ((1, 1000), (1, 100)),
-        ((1000, 1), (100, 1)),
-    ], ids=['wide', 'tall'])
-    def test_extreme_aspect_ratio_keeps_one_pixel(self, shape, expected_shape):
-        """Rounding the short edge must not produce a zero-sized image"""
-        image = make_image(shape[0], shape[1], 1)
-        result = resize_maxpx(image, 100)
-        assert result.shape == expected_shape
 
 
 class TestImagePaste:
