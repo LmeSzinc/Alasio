@@ -1453,6 +1453,27 @@ class TestYamlConfigFromSource:
         assert config.read_only is True
         assert not fs.exists('/config.yaml')
 
+    def test_source_and_formatted_text(self, fs):
+        """The source is kept, and formatted_text matches what write() writes."""
+        source = b'port: 9090\nname: custom\n'
+        config = YamlConfig.from_source(source, CommentedConfig, '/config.yaml')
+        assert config.source == source
+        assert config.formatted_text() == """\
+# line 1
+# line 2
+port: 9090
+# server name
+name: custom
+"""
+        writer = YamlConfig('/written.yaml', CommentedConfig)
+        writer.write_data(config.data)
+        assert open('/written.yaml', encoding='utf-8').read() == config.formatted_text()
+
+    def test_file_config_has_no_source(self, fs):
+        """A config read from a file has no source bytes to compare."""
+        fs.create_file('/config.yaml', contents='port: 9090\n')
+        assert YamlConfig('/config.yaml', Config).source is None
+
     def test_invalid_value_falls_back_to_default(self, fs):
         config = YamlConfig.from_source(b'port: not-a-number\nname: custom\n', Config, '/config.yaml')
         assert config.data == Config(port=8080, name='custom')

@@ -19,8 +19,11 @@ All three path arguments and the trigger commit are required and have no
 default. The run is refused before any step, generate included, when the
 trigger commit is not the checkout HEAD or not the head of the branch the
 config names: the config, the generated version and the published channel
-always belong to the triggering commit. The CI entry has its own argument
-parser and does not accept the arguments of `main.py`.
+always belong to the triggering commit. The config blob must also be the
+formatted output of its model, see PackRepoModel / GitOverCdnModel: a model
+change that leaves the committed file different (new fields or help comments)
+is refused until the file is updated with `python -m alasio.deploy_dev.example.update`.
+The CI entry has its own argument parser and does not accept the arguments of `main.py`.
 
 Usage:
     python -m alasio.deploy_dev.main_ci \\
@@ -50,7 +53,7 @@ from alasio.deploy_dev.git_over_cdn.model import GitOverCdnConfig
 from alasio.deploy_dev.main import SERVERS
 from alasio.deploy_dev.pack_server.gate import RunDirError, check_work_dir
 from alasio.deploy_dev.pack_server.model import (
-    STEPS, ConfigError, PackRepoConfig, RunSteps, read_config_type_source, require_valid
+    STEPS, ConfigError, PackRepoConfig, RunSteps, read_config_type_source, require_formatted, require_valid
 )
 from alasio.deploy_dev.pack_server.publish.lock import ChannelLock
 from alasio.deploy_dev.pack_server.run import config_log_name
@@ -557,6 +560,9 @@ def main(argv=None):
         config = repo.get_pack_config(args.config_file, commit=head)
         kind = config.TYPE
         require_valid(config)
+        # a file written by an older model or edited by hand is refused so the
+        # operator updates it and commits the change
+        require_formatted(config)
         repo.check_branch_head(config.data.Repo.Branch, trigger)
         repo.check_lookback_branches(
             config.data.Lookback.LookbackBranch, config.data.Repo.Branch)

@@ -453,6 +453,8 @@ class YamlConfig(Generic[T_model]):
             read or validate, empty before the data is read and if none.
             Exceptions are read failures such as FileNotFoundError,
             UnicodeDecodeError and yaml.YAMLError
+        source (bytes | str | None): Raw yaml content the config was built
+            from, None for a config read from a file, see from_source
 
     Args:
         file (str): YAML file path
@@ -467,6 +469,9 @@ class YamlConfig(Generic[T_model]):
         # True for a config built from raw bytes, e.g. a blob read from git:
         # it has no file to write back, _write() refuses
         self.read_only = False
+        # the raw content a config built from source was read from, None for
+        # a config read from a file
+        self.source = None
         # Model must be a msgspec struct
         if not isinstance(model, type) or not issubclass(model, Struct):
             raise TypeError(f'Model must be a subclass of msgspec.Struct, got {model!r}')
@@ -502,6 +507,7 @@ class YamlConfig(Generic[T_model]):
         config.model = model
         config.errors = []
         config.read_only = True
+        config.source = source
         data, errors = parse_yaml_config(source, model)
         config.errors = errors
         if errors:
@@ -638,6 +644,21 @@ class YamlConfig(Generic[T_model]):
         # the help map describes the model, so the cost of it follows the model
         # and not the size of the file, a list documents its element type once
         return insert_comments(text, build_help_map(self.model))
+
+    def formatted_text(self):
+        """
+        Format the data of the config into the yaml text the model writes
+
+        The text carries every field of the model with its value and the help
+        comments above the fields, the same text write() writes. A config
+        built from source has no file, so this is the text its source is
+        compared with, e.g. to tell whether a committed config file is the
+        formatted output of the current model.
+
+        Returns:
+            str: Yaml text of the config data
+        """
+        return self._format_data(self.data)
 
     def need_write(self, template=False):
         """

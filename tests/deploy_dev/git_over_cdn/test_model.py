@@ -14,7 +14,7 @@ from msgspecerror import ErrorType
 
 from alasio.deploy_dev.git_over_cdn.model import GitOverCdnConfig, GitOverCdnModel
 from alasio.deploy_dev.pack_server.model import (
-    ConfigError, CosRemote, LookbackConfig, RepoConfig, WebDavRemote, require_valid
+    ConfigError, CosRemote, LookbackConfig, RepoConfig, WebDavRemote, require_formatted, require_valid
 )
 from alasio.ext.file.yamlconfig import ANY_KEY, build_help_map
 from alasio.ext.file.yamlfile import yaml_loads
@@ -295,6 +295,15 @@ Publishh:
         assert error.loc == ('Publishh',)
         with pytest.raises(ConfigError, match='Publishh'):
             require_valid(config)
+
+    def test_a_git_config_must_be_formatted(self):
+        """A git config read from source passes the format check only when current."""
+        config = GitOverCdnConfig.from_source(VALID.encode('utf-8'), 'git.yaml')
+        with pytest.raises(ConfigError, match='not the formatted output'):
+            require_formatted(config)
+        formatted = config.formatted_text().encode('utf-8')
+        config = GitOverCdnConfig.from_source(formatted, 'git.yaml')
+        assert require_formatted(config) is None
 
     def test_write_template(self, fs, run_dir):
         """The template is written, an up to date one is left alone, and it has no Output."""

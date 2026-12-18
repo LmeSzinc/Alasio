@@ -8,14 +8,20 @@ arguments and checkout contract of the CI entry.
 import msgspec
 import pytest
 
+from alasio.deploy_dev.example.update import main as update_main, update_config
+from alasio.deploy_dev.git_over_cdn.model import GitOverCdnConfig
 from alasio.deploy_dev.pack_server import model as model_module
 from alasio.deploy_dev.pack_server.gate import check_run_dir
-from alasio.deploy_dev.pack_server.model import CosRemote, PackRepoConfig, PackRepoModel, WebDavRemote, require_valid
+from alasio.deploy_dev.pack_server.model import (
+    ConfigError, CosRemote, PackRepoConfig, PackRepoModel, WebDavRemote, require_valid
+)
 from alasio.deploy_dev.pack_server.publish.drivers import DRIVERS
 from alasio.ext import env
 from alasio.ext.file.yamlconfig import build_help_map, insert_comments
 from alasio.ext.file.yamlfile import yaml_dumps, yaml_loads
 from alasio.ext.path import PathStr
+from alasio.ext.path.atomic import atomic_read_bytes
+from alasio.logger import logger
 from alasio.testing.filesystem import fs  # noqa: F401
 
 pytestmark = [
@@ -143,3 +149,97 @@ class TestPackGen:
             'ALASIO_123PAN_WEBDAV_USERNAME',
             'ALASIO_123PAN_WEBDAV_PASSWORD',
         }
+
+
+MINIMAL_PACK = b"""\
+Type: pack
+Repo:
+  Remote: https://github.com/LmeSzinc/AzurLaneAutoScript
+  Author: LmeSzinc
+  Repo: AzurLaneAutoScript
+  Branch: master
+"""
+
+MINIMAL_GIT = b"""\
+Type: git
+Repo:
+  Remote: https://github.com/LmeSzinc/AzurLaneAutoScript
+  Author: LmeSzinc
+  Repo: AzurLaneAutoScript
+  Branch: master
+"""
+
+
+class TestUpdateConfig:
+    """update.py rewrites one deploy config to the current model format."""
+
+    def test_the_example_packconfig_is_up_to_date(self, fs):
+        """The shipped example is already the formatted output of the model."""
+        fs.create_file('/packconfig.yml', contents=PACKCONFIG_BYTES)
+        assert update_config('/packconfig.yml') is False
+        assert atomic_read_bytes('/packconfig.yml') == PACKCONFIG_BYTES
+
+    def test_a_pack_config_is_rewritten_once(self, fs):
+        """A valid config that differs from the model output is rewritten once."""
+        fs.create_file('/packconfig.yml', contents=MINIMAL_PACK)
+        with logger.mock_capture_writer() as capture:
+            assert update_config('/packconfig.yml') is True
+        assert capture.concat() == 'INFO | Write config /packconfig.yml\n'
+        expected = PackRepoConfig.from_source(MINIMAL_PACK, '/packconfig.yml').formatted_text()
+        assert open('/packconfig.yml', encoding='utf-8').read() == expected
+        with logger.mock_capture_writer() as capture:
+            assert update_config('/packconfig.yml') is False
+        assert capture.concat() == ''
+
+    def test_a_git_config_is_rewritten_once(self, fs):
+        """A git-over-cdn config is updated with the git model format."""
+        fs.create_file('/git.yml', contents=MINIMAL_GIT)
+        with logger.mock_capture_writer() as capture:
+            assert update_config('/git.yml') is True
+        assert capture.concat() == 'INFO | Write config /git.yml\n'
+        expected = GitOverCdnConfig.from_source(MINIMAL_GIT, '/git.yml').formatted_text()
+        assert open('/git.yml', encoding='utf-8').read() == expected
+        assert 'Type: git' in expected
+        assert update_config('/git.yml') is False
+
+    @pytest.mark.parametrize('extra, match', [
+        (b'Lookback:\n  Parent: parent-1\n', 'Parent'),
+        (b'Publishh:\n  cos-main:\n    Driver: cos\n', 'Publishh'),
+    ])
+    def test_an_invalid_config_is_not_overwritten(self, fs, extra, match):
+        """A file the model refuses stays as it is, never replaced by defaults."""
+        content = MINIMAL_PACK + extra
+        fs.create_file('/packconfig.yml', contents=content)
+        with logger.mock_capture_writer():
+            with pytest.raises(ConfigError, match=match):
+                update_config('/packconfig.yml')
+        assert atomic_read_bytes('/packconfig.yml') == content
+
+    def test_line_endings_are_rewritten(self, fs):
+        """A CRLF file holding the current text is still written, to the LF model text."""
+        text = PackRepoConfig.from_source(MINIMAL_PACK, '/packconfig.yml').formatted_text()
+        content = text.replace('\n', '\r\n').encode('utf-8')
+        fs.create_file('/packconfig.yml', contents=content)
+        with logger.mock_capture_writer() as capture:
+            assert update_config('/packconfig.yml') is True
+        assert capture.concat() == 'INFO | Write config /packconfig.yml\n'
+        assert atomic_read_bytes('/packconfig.yml') == text.encode('utf-8')
+        assert update_config('/packconfig.yml') is False
+
+    def test_a_missing_file_is_refused(self, fs):
+        """A path that does not exist is reported as a ConfigError."""
+        with pytest.raises(ConfigError, match='Cannot read deploy config'):
+            update_config('/missing.yml')
+
+    def test_main_returns_zero_and_updates(self, fs):
+        """The command line entry updates the file, and stays zero when current."""
+        fs.create_file('/packconfig.yml', contents=MINIMAL_PACK)
+        with logger.mock_capture_writer():
+            assert update_main(['/packconfig.yml']) == 0
+        assert update_main(['/packconfig.yml']) == 0
+
+    def test_main_reports_a_config_error(self, fs, capsys):
+        """A config the model refuses returns exit code 2 with the reason on stderr."""
+        fs.create_file('/broken.yml', contents=b'Type: wheel\n')
+        assert update_main(['/broken.yml']) == 2
+        assert "Unknown Type 'wheel'" in capsys.readouterr().err

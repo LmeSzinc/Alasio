@@ -354,6 +354,7 @@ class FakeConfig:
     TYPE = 'pack'
     file = 'pack.yaml'
     errors = []
+    source = b''
 
     class data:
         workspace_name = 'Author_Repo_master'
@@ -363,6 +364,9 @@ class FakeConfig:
 
         class Lookback:
             LookbackBranch = []
+
+    def formatted_text(self):
+        return ''
 
 
 class FakeRepoCI:
@@ -761,6 +765,31 @@ class TestMain:
                 ci_module.main(PATHS)
         assert e.value.code == 2
         assert capture.fd.any_contains('bad config')
+        assert FakeRunner.calls == []
+
+    def test_a_formatted_config_passes(self, ci_env, monkeypatch):
+        """A config blob that is the formatted output of the model runs."""
+        config = PackRepoConfig.from_source(PACK_CONFIG, 'pack.yaml')
+        source = config.formatted_text().encode('utf-8')
+        ci_env.refs['refs/heads/dev'] = TRIGGER
+        monkeypatch.setattr(
+            ci_env, 'get_pack_config',
+            lambda config_file, commit=None: PackRepoConfig.from_source(source, 'pack.yaml'))
+        with logger.mock_capture_writer():
+            ci_module.main(PATHS)
+        assert FakeRunner.calls[2][0] == 'run'
+
+    def test_a_config_not_in_the_model_format_exits_two(self, ci_env, monkeypatch):
+        """A config blob that differs from the formatted output of the model is refused."""
+        monkeypatch.setattr(
+            ci_env, 'get_pack_config',
+            lambda config_file, commit=None: PackRepoConfig.from_source(PACK_CONFIG, 'pack.yaml'))
+        with logger.mock_capture_writer() as capture:
+            with pytest.raises(SystemExit) as e:
+                ci_module.main(PATHS)
+        assert e.value.code == 2
+        assert capture.fd.any_contains('is not the formatted output of the current model')
+        assert capture.fd.any_contains('python -m alasio.deploy_dev.example.update pack.yaml')
         assert FakeRunner.calls == []
 
     def test_an_unknown_config_key_exits_two(self, ci_env, monkeypatch):

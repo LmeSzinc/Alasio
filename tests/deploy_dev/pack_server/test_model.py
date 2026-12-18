@@ -15,7 +15,7 @@ from alasio.deploy_dev.pack_server import model
 from alasio.deploy_dev.pack_server.gate import RunDirError, check_run_dir
 from alasio.deploy_dev.pack_server.model import (
     STEP_GENERATE, STEP_UPLOAD, STEPS, ConfigError, EnvConfig, LookbackConfig, PackRepoConfig, PackRepoModel,
-    RepoConfig, RunSteps, require_valid
+    RepoConfig, RunSteps, require_formatted, require_valid
 )
 from alasio.ext import env
 from alasio.ext.file.yamlconfig import ANY_KEY, build_help_map
@@ -89,6 +89,49 @@ def iter_help_line(help_map=None):
         if help_text is None or ANY_KEY in path:
             continue
         yield from ([help_text] if isinstance(help_text, str) else help_text)
+
+
+class TestRequireFormatted:
+    """A config read from source must be the formatted output of its model."""
+
+    SOURCE = b"""\
+Type: pack
+Repo:
+  Remote: https://github.com/LmeSzinc/AzurLaneAutoScript
+  Author: LmeSzinc
+  Repo: AzurLaneAutoScript
+  Branch: master
+"""
+
+    def test_a_formatted_source_passes(self):
+        """The formatted text of the model is accepted as it is."""
+        config = PackRepoConfig.from_source(self.SOURCE, '.github/packconfig.yml')
+        source = config.formatted_text().encode('utf-8')
+        formatted = PackRepoConfig.from_source(source, '.github/packconfig.yml')
+        assert require_formatted(formatted) is None
+
+    def test_a_different_source_is_refused(self):
+        """A source that differs from the formatted output names the update command."""
+        config = PackRepoConfig.from_source(self.SOURCE, '.github/packconfig.yml')
+        with pytest.raises(ConfigError) as e:
+            require_formatted(config)
+        message = str(e.value)
+        assert 'not the formatted output of the current model' in message
+        assert 'python -m alasio.deploy_dev.example.update .github/packconfig.yml' in message
+
+    def test_a_crlf_source_passes(self):
+        """The line endings of a checkout do not refuse an otherwise current file."""
+        text = PackRepoConfig.from_source(self.SOURCE, 'pack.yaml').formatted_text()
+        source = text.replace('\n', '\r\n').encode('utf-8')
+        config = PackRepoConfig.from_source(source, 'pack.yaml')
+        assert require_formatted(config) is None
+
+    def test_a_file_config_is_refused(self, fs, run_dir):
+        """The check needs the source; a config read from a file has none."""
+        fs.create_file(config_file(run_dir), contents=self.SOURCE)
+        config = PackRepoConfig(FILE)
+        with pytest.raises(ConfigError, match='not read from source'):
+            require_formatted(config)
 
 
 class TestLookbackConfig:

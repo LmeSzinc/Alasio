@@ -176,6 +176,48 @@ def require_valid(config):
         raise ConfigError(f'Cannot read "{config.file}": {reasons}')
 
 
+def require_formatted(config):
+    """
+    Refuse a config whose source is not the formatted output of its model.
+
+    A deploy config is kept in the repository as the formatted output of its
+    model: every field with its value and the help comments of every field. A
+    model that adds a field or changes the help of a field makes a config
+    written by an earlier version differ; the CI entry refuses such a file
+    before any step, so the file is updated and committed instead of drifting
+    silently from the model.
+
+    The comparison ignores the newline style of the source: a checkout with
+    CRLF line endings holds the same text as the LF text the model writes.
+    Update a file with ``python -m alasio.deploy_dev.example.update <file>``
+    or call update_config() of the same module from a config generator.
+
+    Args:
+        config (YamlConfig): Config read from source, see YamlConfig.from_source
+
+    Raises:
+        ConfigError: If the config was not read from source, or its source
+            differs from the formatted text of the current model
+    """
+    source = config.source
+    if source is None:
+        raise ConfigError(
+            f'Cannot check the format of "{config.file}": the config was not read from source')
+    if isinstance(source, str):
+        old = source
+    else:
+        try:
+            old = source.decode('utf-8')
+        except UnicodeDecodeError:
+            old = None
+    if old is not None and old.replace('\r\n', '\n').replace('\r', '\n') == config.formatted_text():
+        return
+    raise ConfigError(
+        f'Config "{config.file}" is not the formatted output of the current model: '
+        f'run "python -m alasio.deploy_dev.example.update {config.file}" to update it, '
+        f'then commit the change')
+
+
 def read_config_type_source(source, source_name='<config>'):
     """
     Read the Type of a config from raw yaml bytes, and nothing else.

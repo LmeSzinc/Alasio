@@ -3,8 +3,8 @@ from copy import deepcopy
 from alasio.config.entry.mod_entry import ModEntry
 from alasio.config_dev.gen_index import IndexGenerator
 from alasio.config_dev.parse.base import args_yaml_postprocess
+from alasio.ext import env
 from alasio.ext.deep import deep_set
-from alasio.ext.env import set_project_root
 from alasio.logger import logger
 
 CHAPTER_MAP = {
@@ -42,7 +42,7 @@ class Generator(IndexGenerator):
 
 
 if __name__ == '__main__':
-    set_project_root(__file__, up=4)
+    env.set_project_root(__file__, up=4)
     logger.mute(fd=True)
     # The entry of the mod, for the generation itself: module/config/_index/
     # mod_entry.py, which every other module of the mod imports, is written by
@@ -52,3 +52,13 @@ if __name__ == '__main__':
     logger.info(f'ModEntry: {entry.data}')
     self = Generator(entry)
     self.generate()
+
+    # Update the deploy config of this mod to the current model format when the
+    # configs are generated, so a change of the pack config format (a new field
+    # or a changed help comment) is noticed and written at once instead of
+    # failing the next CI run. A mod that keeps its deploy config elsewhere
+    # passes its path to update_config() here; this example updates the example
+    # packconfig of the library.
+    from alasio.deploy_dev.example.update import update_config
+
+    update_config(env.PROJECT_ROOT.joinpath('alasio/deploy_dev/example/packconfig.yml'))

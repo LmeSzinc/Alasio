@@ -6,10 +6,12 @@
 #
 # The entry generates the versions from the git objects of the checkout and
 # publishes the pack channel of the config. It refuses a shallow clone, a
-# partial clone, a checkout without tags and a checkout that misses a lookback
-# branch: the checkout settings below are the contract of the run. Keep the
-# push branch and the concurrency group aligned with Repo.Branch and the
-# workspace of packconfig.yml.
+# partial clone, a checkout without tags, a checkout that misses a lookback
+# branch and a config that is not the formatted output of the current model
+# (run `python -m alasio.deploy_dev.example.update .github/packconfig.yml`
+# and commit the change when alasio changes the format): the checkout settings
+# below are the contract of the run. Keep the push branch and the concurrency
+# group aligned with Repo.Branch and the workspace of packconfig.yml.
 
 name: pack
 
