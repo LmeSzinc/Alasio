@@ -219,9 +219,10 @@ class LookbackWheel:
                 parser of the dependency file the commit declares
 
         Raises:
-            ValueError: If the repo has no branch to pack, or a dependency
-                file cannot be read: not UTF-8, not a TOML document, or two
-                different versions of one name in the file
+            ValueError: If the repo has no branch to pack, a dependency file
+                is a symlink (its blob is a path, not the source), or a
+                dependency file cannot be read: not UTF-8, not a TOML
+                document, or two different versions of one name in the file
         """
         latest_commit = self.lookback.latest_commit
         # {(blob sha1, pyproject): parser} of the revisions read so far
@@ -241,6 +242,9 @@ class LookbackWheel:
                         f'LookbackWheel: no such dependency file "{path}" at the latest commit '
                         f'{commit}, declared by {MOD_ENTRY_PATH}; repo={self.repo.path}')
                 continue
+            if file.mode == _SYMLINK_MODE:
+                raise ValueError(
+                    f'{path} at commit {commit} is a symlink, not a file')
             pyproject = _is_pyproject(path)
             key = (file.sha1, pyproject)
             parser = cache.get(key)
