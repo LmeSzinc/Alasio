@@ -457,7 +457,7 @@ class RemoteBase(Struct, forbid_unknown_fields=True):
     """
     The publish settings every remote has, whatever its driver
     """
-    Concurrency: Annotated[int, Meta(extra={"help": [
+    Concurrency: Annotated[int, Meta(ge=1, le=16, extra={"help": [
         "Concurrent transfers in flight to the origin of this remote, 1 to 16",
         "Past 16 the queue only moves into the connection pool, the uplink is the limit",
     ]})] = 8
@@ -515,7 +515,7 @@ class WebDavRemote(RemoteBase, tag='webdav', tag_field='Driver'):
     mkcol (2) operation limits of the WebDAV channel: the proofs, uploads and
     MKCOLs of a publication do not queue on the channel-wide limiter itself.
     """
-    Concurrency: Annotated[int, Meta(extra={"help": [
+    Concurrency: Annotated[int, Meta(ge=1, le=16, extra={"help": [
         "Concurrent transfers in flight to the origin of this remote, 1 to 16",
         "Past 16 the queue only moves into the connection pool, the uplink is the limit",
         "For 123pan WebDAV, changing this is not recommended: the real concurrency is",
@@ -535,7 +535,7 @@ class WebDavRemote(RemoteBase, tag='webdav', tag_field='Driver'):
         "Must include the uid and the extra pack/ collection below BaseUrl",
         "Must be http(s) and carry no query, fragment or credentials",
     ]})] = ""
-    ReadbackConcurrency: Annotated[int, Meta(extra={"help": [
+    ReadbackConcurrency: Annotated[int, Meta(ge=1, le=16, extra={"help": [
         "Concurrent direct-link readbacks in flight to the CDN, 1 to 16",
         "Separate from Concurrency: the CDN is another host with its own budget",
         "Only used when DirectBaseUrl enables the direct-link channel",

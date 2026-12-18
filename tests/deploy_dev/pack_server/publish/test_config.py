@@ -333,6 +333,50 @@ class TestPublishConfig:
         with pytest.raises(ConfigError, match='TimeoutSeconds'):
             require_valid(config)
 
+    @pytest.mark.parametrize('value', [0, 17, -1])
+    def test_a_concurrency_out_of_range_is_refused(self, fs, run_dir, value):
+        """A Concurrency outside 1..16 falls back to the default and require_valid() refuses it."""
+        config = write_config(run_dir, make_model({REMOTE: make_remote(Concurrency=value)}))
+        assert config.data.Publish[REMOTE].Concurrency == 8
+        with pytest.raises(ConfigError, match='Concurrency'):
+            require_valid(config)
+
+    @pytest.mark.parametrize('value', [1, 16])
+    def test_a_concurrency_on_the_bound_is_accepted(self, fs, run_dir, value):
+        """Both ends of 1..16 are usable values of Concurrency and ReadbackConcurrency."""
+        config = write_config(run_dir, make_model({
+            REMOTE: make_remote(Concurrency=value),
+            'nas': WebDavRemote(
+                BaseUrl='https://nas.example/dav/pack',
+                Concurrency=value,
+                ReadbackConcurrency=value),
+        }))
+        assert config.data.Publish[REMOTE].Concurrency == value
+        assert config.data.Publish['nas'].Concurrency == value
+        assert config.data.Publish['nas'].ReadbackConcurrency == value
+        assert require_valid(config) is None
+
+    @pytest.mark.parametrize('value', [0, 17, -1])
+    def test_a_webdav_concurrency_out_of_range_is_refused(self, fs, run_dir, value):
+        """A WebDav Concurrency outside 1..16 falls back to 10 and require_valid() refuses it."""
+        config = write_config(run_dir, make_model({
+            'nas': WebDavRemote(BaseUrl='https://nas.example/dav/pack', Concurrency=value),
+        }))
+        assert config.data.Publish['nas'].Concurrency == 10
+        with pytest.raises(ConfigError, match='Concurrency'):
+            require_valid(config)
+
+    @pytest.mark.parametrize('value', [0, 17, -1])
+    def test_a_readback_concurrency_out_of_range_is_refused(self, fs, run_dir, value):
+        """A ReadbackConcurrency outside 1..16 falls back to 8 and require_valid() refuses it."""
+        config = write_config(run_dir, make_model({
+            'nas': WebDavRemote(
+                BaseUrl='https://nas.example/dav/pack', ReadbackConcurrency=value),
+        }))
+        assert config.data.Publish['nas'].ReadbackConcurrency == 8
+        with pytest.raises(ConfigError, match='ReadbackConcurrency'):
+            require_valid(config)
+
 
 class TestCredentials:
     """The environment variables of a remote."""
