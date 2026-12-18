@@ -101,7 +101,10 @@ pack = [
     # 0.12.1 is the last release supporting Python 3.8
     "pyproject-metadata>=0.11.0,<=0.12.1",
     # PEP 440 version and PEP 503 name normalization
-    "packaging>=23.2",
+    # 26.0 is the first version whose marker evaluator treats an invalid
+    # version in a comparison as unmatched instead of raising InvalidVersion;
+    # the metadata closure evaluates markers with an empty platform_release
+    "packaging>=26.0",
 ]
 test = [
     # pytest 7 added MonkeyPatch, and pytest 7 is the last version that supports py3.7
