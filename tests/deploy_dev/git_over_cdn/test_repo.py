@@ -437,11 +437,6 @@ INFO | Plan of stale files for "{CHANNEL}": nothing to remove
         fourth = repo.commit({'a.txt': b'fourth\n'}, parent=third)
         repo.update_ref('refs/heads/master', fourth)
         workspace = first_gen.base.workspace
-        zip_size = pretty_size(os.stat(first_gen.base.zip_file(second)).st_size).rjust(SIZE_COLUMN)
-        info_size = pretty_size(
-            os.stat(workspace.joinpath(third).joinpath('info.json')).st_size).rjust(SIZE_COLUMN)
-        stale_size = pretty_size(
-            os.stat(workspace.joinpath('.repo').joinpath('b.txt')).st_size).rjust(SIZE_COLUMN)
 
         with logger.mock_capture_writer() as capture:
             kept, missing = make_gen(repo).plan()
@@ -466,9 +461,9 @@ INFO |   WOULD WRITE    3/4              manifest.json
 INFO |   WOULD WRITE    4/4              latest.json  barrier
 ------------------------------------------- STALE FILES --------------------------------------------
 INFO | STALE FILES
-INFO |   WOULD DEL    1/4    {stale_size} .repo/b.txt
-INFO |   WOULD DEL    2/4    {zip_size} {third}/{second}.zip
-INFO |   WOULD DEL    3/4    {info_size} {third}/info.json
+INFO |   WOULD DEL    1/4              .repo/b.txt
+INFO |   WOULD DEL    2/4              {third}/{second}.zip
+INFO |   WOULD DEL    3/4              {third}/info.json
 INFO |   WOULD DEL    4/4              {third}  folder
 INFO | Plan of stale files for "{CHANNEL}": 4 to remove
 """

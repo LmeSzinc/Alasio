@@ -138,12 +138,13 @@ class TestRun:
         assert not workspace.joinpath('notes.txt').exists()
 
         # the removal is a progress report: one numbered line per entry, the key
-        # relative to the workspace, the size of a file and the folder mark
+        # relative to the workspace and the folder mark; the cleanup takes no
+        # stat per entry, so the line carries no size
         assert capture.concat() == """\
-INFO |   DEL     1/4        1.00B c0/old.zip
+INFO |   DEL     1/4              c0/old.zip
 INFO |   DEL     2/4              c0  folder
-INFO |   DEL     3/4        1.00B c1/stale.zip
-INFO |   DEL     4/4        1.00B notes.txt
+INFO |   DEL     3/4              c1/stale.zip
+INFO |   DEL     4/4              notes.txt
 INFO | Cleaned up "workspace": 2 files kept, 4 removed
 """
 
@@ -159,13 +160,13 @@ INFO | Cleaned up "workspace": 2 files kept, 4 removed
         assert not workspace.joinpath('c1').exists()
         assert not workspace.joinpath('notes.txt').exists()
         assert capture.concat() == """\
-INFO |   DEL     1/7        1.00B c0/old.zip
+INFO |   DEL     1/7              c0/old.zip
 INFO |   DEL     2/7              c0  folder
-INFO |   DEL     3/7        1.00B c1/keep.zip
-INFO |   DEL     4/7        1.00B c1/stale.zip
+INFO |   DEL     3/7              c1/keep.zip
+INFO |   DEL     4/7              c1/stale.zip
 INFO |   DEL     5/7              c1  folder
-INFO |   DEL     6/7        1.00B latest.json
-INFO |   DEL     7/7        1.00B notes.txt
+INFO |   DEL     6/7              latest.json
+INFO |   DEL     7/7              notes.txt
 INFO | Cleaned up "workspace": 0 files kept, 7 removed
 """
 
@@ -199,13 +200,13 @@ INFO | Cleaned up "workspace": 0 files kept, 7 removed
         # removal walked them, then the one it could not remove, named by its key
         # of the workspace and left to the next run
         assert log == """\
-INFO |   DEL     1/7        1.00B c0/old.zip
+INFO |   DEL     1/7              c0/old.zip
 INFO |   DEL     2/7              c0  folder
-INFO |   DEL     3/7        1.00B c1/keep.zip
-INFO |   DEL     4/7        1.00B c1/stale.zip
+INFO |   DEL     3/7              c1/keep.zip
+INFO |   DEL     4/7              c1/stale.zip
 INFO |   DEL     5/7              c1  folder
-INFO |   DEL     6/7        1.00B latest.json
-INFO |   DEL     7/7        1.00B notes.txt
+INFO |   DEL     6/7              latest.json
+INFO |   DEL     7/7              notes.txt
 WARNING | Failed to remove stale file "notes.txt"
 INFO | Cleaned up "workspace": 0 files kept, 6 removed, 1 left to the next run
 """
@@ -214,3 +215,39 @@ INFO | Cleaned up "workspace": 0 files kept, 6 removed, 1 left to the next run
         assert not workspace.joinpath('c0').exists()
         assert not workspace.joinpath('c1').exists()
         assert removed == 6
+
+    def test_a_failed_removal_is_reported_before_the_next_entry(
+            self, fs, workspace, monkeypatch):
+        """Each DEL line precedes its own removal, and a failure follows its line.
+
+        The line is written through the on_progress of the entry right before
+        its removal starts: the warning of an entry that could not be removed
+        comes before the line of the next entry, not after the whole plan.
+        """
+        stale = workspace.joinpath('c0').joinpath('old.zip')
+        original = cleanup.file_remove
+
+        def fail(file):
+            if str(file) == str(stale):
+                return False
+            return original(file)
+
+        monkeypatch.setattr(cleanup, 'file_remove', fail)
+        with logger.mock_capture_writer() as capture:
+            removed = WorkspaceCleanup(workspace).run()
+
+        assert capture.concat() == """\
+INFO |   DEL     1/7              c0/old.zip
+WARNING | Failed to remove stale file "c0/old.zip"
+INFO |   DEL     2/7              c0  folder
+WARNING | Failed to remove stale folder "c0"
+INFO |   DEL     3/7              c1/keep.zip
+INFO |   DEL     4/7              c1/stale.zip
+INFO |   DEL     5/7              c1  folder
+INFO |   DEL     6/7              latest.json
+INFO |   DEL     7/7              notes.txt
+INFO | Cleaned up "workspace": 0 files kept, 5 removed, 2 left to the next run
+"""
+        assert stale.isfile()
+        assert workspace.joinpath('c0').isdir()
+        assert removed == 5

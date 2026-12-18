@@ -16,6 +16,7 @@ Usage:
     cleanup.run()
 """
 
+import functools
 import os
 
 from alasio.deploy_dev.pack_server import progress
@@ -157,13 +158,18 @@ class WorkspaceCleanup:
         # one unit: the removal runs in its order, a folder that still holds a
         # file is kept
         entries = list(cleaner.get_cleanup_entries())
-        report_removal(self.workspace, entries)
+        total = len(entries)
         removed = 0
         failed = 0
         # a file before its folder: the removal runs in the order of the
         # report, and a folder that still holds a file is kept
-        for path, is_dir in entries:
-            if _remove_stale_entry(self.workspace, path, is_dir):
+        for number, (path, is_dir) in enumerate(entries, start=1):
+            # the line is written in on_progress right before the removal of the
+            # entry starts, like a store delete reports its request, so a
+            # failed removal is followed by its warning before the next entry
+            on_progress = functools.partial(
+                _report_entry, self.workspace, path, is_dir, 'DEL', number, total)
+            if _remove_stale_entry(self.workspace, path, is_dir, on_progress=on_progress):
                 removed += 1
             else:
                 failed += 1
@@ -214,13 +220,18 @@ class WorkspaceCleanup:
 
 def report_removal(workspace, entries, dry_run=False):
     """
-    Log the entries of a removal, one line of the progress report each.
+    Log the entries of a removal plan, one line of the progress report each.
 
     The line is the one the publication writes for the keys it retires, so a
-    run and its plan read the same way, and the local removal reads like the
-    remote one: `DEL     3/12      1.20MB c1/stale.zip`, `WOULD DEL` for a plan.
-    A folder is the removal of the whole subtree, and carries no size: the size
-    of a subtree is the sum of its files, which this line does not walk.
+    run and its plan read the same way: `DEL     3/12              c1/stale.zip`,
+    `WOULD DEL` for a plan, a folder carrying the folder mark. A local entry
+    carries no size: the cleanup removes what the walk named and takes no stat
+    per entry for its report, while the size column stays as blank placeholder
+    spaces to keep the keys aligned.
+
+    A run does not call this for its entries: WorkspaceCleanup.run() logs each
+    line through the on_progress of the entry right before its removal starts,
+    so a failed removal is reported after its own line, not after the plan.
 
     Args:
         workspace (str | PathStr): Folder the keys are relative to
@@ -231,20 +242,33 @@ def report_removal(workspace, entries, dry_run=False):
     action = 'WOULD DEL' if dry_run else 'DEL'
     entries = list(entries)
     total = len(entries)
-    for index, (path, is_dir) in enumerate(entries, start=1):
-        size = None
-        if not is_dir:
-            try:
-                size = os.stat(path).st_size
-            except OSError:
-                # the entry went away between the plan and this line
-                size = None
-        progress.step(
-            action, progress.key_of(workspace, path), size,
-            note='folder' if is_dir else '', number=index, total=total)
+    for number, (path, is_dir) in enumerate(entries, start=1):
+        _report_entry(workspace, path, is_dir, action, number, total)
 
 
-def _remove_stale_entry(workspace, path, is_dir):
+def _report_entry(workspace, path, is_dir, action, number, total):
+    """
+    Log one entry of a removal, as a line of the progress report.
+
+    The line carries no size: the entry is already named by the walk and its
+    removal is the work, a stat per entry for the report would be IO the
+    removal does not need. progress.step() keeps the size column as blank
+    placeholder spaces, so the key stays aligned with lines that carry a size.
+
+    Args:
+        workspace (str | PathStr): Folder the key is relative to
+        path (str): Absolute path of the entry
+        is_dir (bool): True for a folder, False for a file
+        action (str): 'DEL' or 'WOULD DEL'
+        number (int): Entry number, starting at 1
+        total (int): Number of entries of the removal
+    """
+    progress.step(
+        action, progress.key_of(workspace, path), None,
+        note='folder' if is_dir else '', number=number, total=total)
+
+
+def _remove_stale_entry(workspace, path, is_dir, on_progress=None):
     """
     Remove one entry of the cleanup plan, without raising.
 
@@ -268,6 +292,9 @@ def _remove_stale_entry(workspace, path, is_dir):
             message names it by
         path (str): Absolute path of the entry
         is_dir (bool): True to remove an empty folder, False for a file
+        on_progress (Callable[[], None]): Called once immediately before the
+            removal of the entry is attempted. None when the caller needs no
+            progress. Defaults to None
 
     Returns:
         bool: True when the path is gone, False when it is still there, which
@@ -275,6 +302,8 @@ def _remove_stale_entry(workspace, path, is_dir):
     """
     kind = 'folder' if is_dir else 'file'
     key = progress.key_of(workspace, path)
+    if on_progress is not None:
+        on_progress()
     try:
         if is_dir:
             removed = folder_rmtree_empty(path)

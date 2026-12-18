@@ -239,6 +239,42 @@ WARNING | Failed to remove stale folder "folder": \
             assert _remove_stale_entry('/data', '/data/stale.pack', is_dir=False) is True
         assert capture.concat() == ''
 
+    @pytest.mark.parametrize('is_dir', [False, True])
+    def test_on_progress_is_called_once_before_the_removal(self, fs, is_dir):
+        """The callback runs right before the entry is removed, and only once."""
+        path = '/data/folder' if is_dir else '/data/stale.pack'
+        if is_dir:
+            fs.create_dir(path)
+        else:
+            fs.create_file(path, contents=b'x')
+        calls = []
+
+        def on_progress():
+            calls.append(os.path.exists(path))
+
+        assert _remove_stale_entry('/data', path, is_dir=is_dir, on_progress=on_progress) is True
+        assert calls == [True]
+        assert not os.path.exists(path)
+
+    def test_on_progress_is_called_once_when_the_removal_fails(self, fs, monkeypatch):
+        """A refused removal still reports its entry once, before the warning."""
+        fs.create_file('/data/stale.pack', contents=b'x')
+        calls = []
+
+        def locked(file):
+            raise PermissionError(13, 'The process cannot access the file', file)
+
+        monkeypatch.setattr(cleanup, 'file_remove', locked)
+        with logger.mock_capture_writer() as capture:
+            assert _remove_stale_entry(
+                '/data', '/data/stale.pack', is_dir=False,
+                on_progress=lambda: calls.append(True)) is False
+        assert calls == [True]
+        assert capture.concat() == f"""\
+WARNING | Failed to remove stale file "stale.pack": \
+[Errno 13] The process cannot access the file: '/data/stale.pack'
+"""
+
 
 class TestTouch:
     """The record of the files a run uses: only the files of the workspace."""

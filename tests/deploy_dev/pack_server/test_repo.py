@@ -909,16 +909,16 @@ INFO | Write local manifest: "{join_path(run_dir, WORKSPACE, '.manifest.json')}"
 INFO | Write manifest: "{join_path(run_dir, WORKSPACE, 'manifest.json')}"
 ------------------------------------------- STALE FILES --------------------------------------------
 INFO | STALE FILES
-INFO |   DEL     1/11       5.00B .wheel_cache/demo/1.0/demo-1.0-py3-none-any.whl
+INFO |   DEL     1/11             .wheel_cache/demo/1.0/demo-1.0-py3-none-any.whl
 INFO |   DEL     2/11             .wheel_cache/demo/1.0  folder
 INFO |   DEL     3/11             .wheel_cache/demo  folder
-INFO |   DEL     4/11       5.00B .wheel_cache/httpx/0.26.0/index.html
+INFO |   DEL     4/11             .wheel_cache/httpx/0.26.0/index.html
 INFO |   DEL     5/11             .wheel_cache/httpx/0.26.0  folder
-INFO |   DEL     6/11       5.00B notes.txt
-INFO |   DEL     7/11       5.00B packdep/httpx/0.26.0/full.pack
+INFO |   DEL     6/11             notes.txt
+INFO |   DEL     7/11             packdep/httpx/0.26.0/full.pack
 INFO |   DEL     8/11             packdep/httpx/0.26.0  folder
-INFO |   DEL     9/11       5.00B packdep/httpx/0.28.1/update_0.26.0.pack
-INFO |   DEL    10/11       5.00B packrepo/c2/full.pack
+INFO |   DEL     9/11             packdep/httpx/0.28.1/update_0.26.0.pack
+INFO |   DEL    10/11             packrepo/c2/full.pack
 INFO |   DEL    11/11             packrepo/c2  folder
 INFO | Cleaned up "Author_Repo_master": 43 files kept, 11 removed
 INFO | Repo "Author_Repo_master" committed
@@ -983,9 +983,9 @@ INFO | Repo "Author_Repo_master" committed
 
         log = capture.concat()
         assert log == commit_header(run_dir) + """\
-INFO |   DEL     1/2        5.00B packdep/httpx/0.26.0/full.pack
-INFO |   DEL     2/2              packdep/httpx/0.26.0  folder
+INFO |   DEL     1/2              packdep/httpx/0.26.0/full.pack
 WARNING | Failed to remove stale file "packdep/httpx/0.26.0/full.pack"
+INFO |   DEL     2/2              packdep/httpx/0.26.0  folder
 WARNING | Failed to remove stale folder "packdep/httpx/0.26.0"
 INFO | Cleaned up "Author_Repo_master": 43 files kept, 0 removed, 2 left to the next run
 INFO | Repo "Author_Repo_master" committed
@@ -1021,10 +1021,10 @@ INFO | Repo "Author_Repo_master" committed
 
         log = capture.concat()
         assert log == commit_header(run_dir) + f"""\
-INFO |   DEL     1/2        5.00B packdep/httpx/0.26.0/full.pack
-INFO |   DEL     2/2              packdep/httpx/0.26.0  folder
+INFO |   DEL     1/2              packdep/httpx/0.26.0/full.pack
 WARNING | Failed to remove stale file "packdep/httpx/0.26.0/full.pack": \
 [Errno 13] The process cannot access the file: '{stale}'
+INFO |   DEL     2/2              packdep/httpx/0.26.0  folder
 WARNING | Failed to remove stale folder "packdep/httpx/0.26.0"
 INFO | Cleaned up "Author_Repo_master": 43 files kept, 0 removed, 2 left to the next run
 INFO | Repo "Author_Repo_master" committed
@@ -1054,7 +1054,7 @@ INFO | Repo "Author_Repo_master" committed
             commit_log(capture, make_repo(), make_config(), mirror.client)
 
         assert capture.concat() == commit_header(run_dir) + f"""\
-INFO |   DEL     1/2        5.00B packrepo/c2/full.pack
+INFO |   DEL     1/2              packrepo/c2/full.pack
 INFO |   DEL     2/2              packrepo/c2  folder
 WARNING | Failed to remove stale folder "packrepo/c2": \
 [Errno 13] The process cannot access the file: '{stale}'
@@ -1093,7 +1093,7 @@ INFO | Repo "Author_Repo_master" committed
         # the entry another process removed first is gone, not a failed removal:
         # the report is the one of a complete run
         assert log == commit_header(run_dir) + """\
-INFO |   DEL     1/2        5.00B packdep/httpx/0.26.0/full.pack
+INFO |   DEL     1/2              packdep/httpx/0.26.0/full.pack
 INFO |   DEL     2/2              packdep/httpx/0.26.0  folder
 INFO | Cleaned up "Author_Repo_master": 43 files kept, 2 removed
 INFO | Repo "Author_Repo_master" committed
@@ -1131,7 +1131,7 @@ INFO | Repo "Author_Repo_master" committed
         assert log == commit_header(run_dir) + f"""\
 WARNING | Failed to list the folder of the workspace "packrepo/c2": \
 [Errno 13] Access is denied: '{blocked}'
-INFO |   DEL     1/2        5.00B packdep/httpx/0.26.0/full.pack
+INFO |   DEL     1/2              packdep/httpx/0.26.0/full.pack
 INFO |   DEL     2/2              packdep/httpx/0.26.0  folder
 INFO | Cleaned up "Author_Repo_master": 43 files kept, 2 removed
 INFO | Repo "Author_Repo_master" committed
