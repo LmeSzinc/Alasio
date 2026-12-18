@@ -17,11 +17,12 @@ alasio.deploy_dev.compile.resolver for the constraints and the markers):
   files of a version that has non yanked ones are skipped (PEP 592 lets a
   client install a yanked file only when the version is pinned exactly, a
   resolution has no reason to pick one);
-- the sources are tried in order, and a version is served by the first source
-  that publishes an installable wheel of it. The preference is what makes the
-  ``# from`` annotation of a lock stable: the official index serves a file
-  when it can, a backport index only supplies the interpreters the official
-  one dropped.
+- the sources are tried in the order the caller gives them, and a version is
+  served by the first source that publishes an installable wheel of it. The
+  resolver passes the extra indexes before the primary one, so a version both
+  publish is served by the extra index in the ``# from`` annotation of the
+  lock, and the primary index only supplies the versions the extra indexes do
+  not carry (the versions themselves are compared across every index).
 
 Usage:
     from alasio.deploy_dev.compile.candidates import versions_of
@@ -53,7 +54,9 @@ class Index(Struct, frozen=True):
         url (str): Base url, no trailing slash, the identity of the index
         text (str): The url as the dependency file declares it, which is the
             form the lock file writes (``--extra-index-url``, ``# from``)
-        primary (bool): True for the index a lock takes its files from first
+        primary (bool): True for the primary index (the official one, or the
+            one a project declares default), which the resolver tries after
+            the extra indexes
     """
     url: str
     text: str
