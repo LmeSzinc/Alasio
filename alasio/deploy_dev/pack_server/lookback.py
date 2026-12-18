@@ -295,7 +295,7 @@ bounded by it, it is not a lookback version at all, see latest_commit.
         Tags are sorted by the tagger time, the newest tag first, and are
         limited by the count and the day of the tags. A tag that points to a
         blob / tree instead of a commit is skipped, a nested tag object is
-        resolved to the commit it points to. A tag of a commit newer than
+        resolved to the commit it points to. A tag of a commit older than
         StopCommit is skipped too, and it does not count towards MaxTagCount.
 
         Args:
