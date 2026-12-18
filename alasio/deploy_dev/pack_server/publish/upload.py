@@ -87,7 +87,7 @@ class GenerationRun:
             dry_run (bool): Print the plan and write nothing. Defaults to False
 
         Returns:
-            list[UploadResult]: One result per remote, in a stable order
+            list[UploadResult]: One result per remote, in the order of the Publish map
 
         Raises:
             ConfigError: If a requested remote is not in the config
@@ -165,26 +165,28 @@ class GenerationRun:
 
     def _select_remotes(self, remotes):
         """
-        The remotes this run publishes to.
+        The remotes this run publishes to, in the order the config names them.
 
         Args:
             remotes (Iterable[str]): Remote names of the call, None for every
                 remote of the config
 
         Returns:
-            list[str]: Names of the remotes, sorted
+            list[str]: Names of the remotes, in the order of the Publish map
 
         Raises:
             ConfigError: If a requested remote is not in the config
         """
         configured = self.remotes
-        wanted = set(remotes) if remotes else set(configured)
+        if not remotes:
+            return list(configured)
+        wanted = set(remotes)
         unknown = sorted(wanted - set(configured))
         if unknown:
             where = f' of "{self.source}"' if self.source else ''
             raise ConfigError(
                 f'No remote named {", ".join(unknown)} in Publish{where}')
-        return sorted(wanted)
+        return [name for name in configured if name in wanted]
 
 
 class UploadRun(GenerationRun):
@@ -239,7 +241,7 @@ class UploadRun(GenerationRun):
             dry_run (bool): Print the plan and write nothing. Defaults to False
 
         Returns:
-            list[UploadResult]: One result per remote, in a stable order
+            list[UploadResult]: One result per remote, in the order of the Publish map
 
         Raises:
             ConfigError: If a remote of the config is not usable, or a

@@ -1536,7 +1536,7 @@ class TestRun:
         run = UploadRun(config, client=credentials_env.client())
         with pytest.raises(PublishRunError) as caught:
             await run.run()
-        assert [pair[1] for pair in caught.value.failed] == ['backup']
+        assert [pair[1] for pair in caught.value.failed] == [REMOTE]
         # the other remote was published before the run reported the failure
         assert keys_of(credentials_env)
 
@@ -1564,7 +1564,18 @@ class TestRun:
         config = write_config(
             run_dir, make_model(remotes={REMOTE: make_remote(), 'backup': make_remote()}))
         results = await UploadRun(config, client=credentials_env.client()).run(remotes=[])
-        assert [result.remote for result in results] == ['backup', REMOTE]
+        assert [result.remote for result in results] == [REMOTE, 'backup']
+        assert [result.status for result in results] == [STATUS_OK, STATUS_OK]
+
+    @pytest.mark.trio
+    async def test_remotes_are_published_in_the_config_order(
+            self, workspace, credentials_env, run_dir):
+        """The remotes are published in the order the Publish map names them, not sorted."""
+        config = write_config(
+            run_dir, make_model(remotes={'zeta': make_remote(), 'alpha': make_remote()}))
+        assert list(config.data.Publish) == ['zeta', 'alpha']
+        results = await UploadRun(config, client=credentials_env.client()).run()
+        assert [result.remote for result in results] == ['zeta', 'alpha']
         assert [result.status for result in results] == [STATUS_OK, STATUS_OK]
 
     @pytest.mark.trio
