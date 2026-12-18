@@ -73,8 +73,8 @@ class DeletePlan(msgspec.Struct):
     What one retire round would remove, and the collections it would leave empty.
 
     Attributes:
-        keys (List[str]): Keys to delete, sorted
-        folders (List[str]): Collections that hold none of the kept keys, deepest
+        keys (List[str]): Keys to delete, depth first (the order of the plan)
+        folders (List[str]): Collections that hold none of the kept keys, depth
             first; empty for a store without collections
         size (int): Bytes the deleted keys hold
         within_grace (bool): Whether the contract of the mirror is younger than
@@ -160,7 +160,7 @@ def build_delete_plan(
     cleaner.register_preserved(keep)
     entries = cleaner.get_cleanup_entries()
 
-    plan.keys = sorted(path for path, is_dir in entries if not is_dir)
+    plan.keys = [path for path, is_dir in entries if not is_dir]
     plan.size = sum(listing.objects[relative].size for relative in plan.keys)
 
     if capabilities_dirs:
