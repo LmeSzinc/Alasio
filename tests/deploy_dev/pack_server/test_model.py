@@ -158,6 +158,27 @@ class TestLookbackConfig:
         first.AdditionalCommit.append('abc')
         assert LookbackConfig().AdditionalCommit == []
 
+    @pytest.mark.parametrize('field', [
+        'MaxCommitCount',
+        'MaxCommitDay',
+        'MaxTagCount',
+        'MaxTagDay',
+    ])
+    def test_a_negative_bound_is_refused(self, field):
+        """A negative bound would silently give an empty window, so the model refuses it."""
+        with pytest.raises(msgspec.ValidationError):
+            msgspec.convert({field: -1}, type=LookbackConfig)
+
+    @pytest.mark.parametrize('field', [
+        'MaxCommitCount',
+        'MaxCommitDay',
+        'MaxTagCount',
+        'MaxTagDay',
+    ])
+    def test_zero_is_allowed(self, field):
+        """Zero means no limit, a value the model accepts."""
+        assert getattr(msgspec.convert({field: 0}, type=LookbackConfig), field) == 0
+
 
 class TestEnvConfig:
     """The environment of the machine the pack server runs on."""
@@ -417,6 +438,29 @@ INFO | Write config {run_dir}/config/LmeSzinc_AzurLaneAutoScript.yaml
         assert error.type is ErrorType.INVALID_ENUM_VALUE
         assert error.loc == ('Lookback', 'Parent')
         assert config.data.Lookback.Parent == 'parent-all'
+
+    @pytest.mark.parametrize('field, default', [
+        ('MaxCommitCount', 0),
+        ('MaxCommitDay', 90),
+        ('MaxTagCount', 0),
+        ('MaxTagDay', 365),
+    ])
+    def test_a_negative_lookback_bound_is_refused(self, fs, run_dir, field, default):
+        """A negative Lookback bound falls back and require_valid() refuses it."""
+        fs.create_file(config_file(run_dir), contents=f"""\
+Repo:
+  Remote: https://github.com/LmeSzinc/AzurLaneAutoScript
+  Author: LmeSzinc
+  Repo: AzurLaneAutoScript
+  Branch: master
+Lookback:
+  {field}: -1
+""")
+        with logger.mock_capture_writer():
+            config = PackRepoConfig(FILE)
+        assert getattr(config.data.Lookback, field) == default
+        with pytest.raises(ConfigError, match=field):
+            require_valid(config)
 
     def test_read_valid_file_keeps_content(self, fs, run_dir):
         """A valid file is not written back, the comments are added only when needed."""

@@ -398,16 +398,16 @@ class LookbackConfig(Struct, forbid_unknown_fields=True):
     Generate update packs from lookback commits to latest commit.
     The strictest restriction below will be followed
     """
-    MaxCommitCount: Annotated[int, Meta(extra={"help": [
+    MaxCommitCount: Annotated[int, Meta(ge=0, extra={"help": [
         "Lookback commits with maximum count, 0 for no limit, example: 0",
     ]})] = 0
-    MaxCommitDay: Annotated[int, Meta(extra={"help": [
+    MaxCommitDay: Annotated[int, Meta(ge=0, extra={"help": [
         "Lookback commits before X days at maximum, 0 for no limit, example: 90",
     ]})] = 90
-    MaxTagCount: Annotated[int, Meta(extra={"help": [
+    MaxTagCount: Annotated[int, Meta(ge=0, extra={"help": [
         "Lookback tags with maximum count, 0 for no limit, example: 0",
     ]})] = 0
-    MaxTagDay: Annotated[int, Meta(extra={"help": [
+    MaxTagDay: Annotated[int, Meta(ge=0, extra={"help": [
         "Lookback tags before X days at maximum, 0 for no limit, example: 365",
     ]})] = 365
     Parent: Annotated[Literal['parent-0', 'parent-all'], Meta(extra={"help": [
