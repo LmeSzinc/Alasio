@@ -4,6 +4,7 @@ import {
   IPC_BACKEND_LOG_SUBSCRIBE,
   IPC_BACKEND_READY,
   IPC_BACKEND_START,
+  IPC_CONFIG_RELOAD,
   IPC_CONFIRM_CLOSE,
   IPC_EMBEDDED_ROUTE_GET_SYNC,
   IPC_EMBEDDED_ROUTE_SET,
@@ -85,6 +86,10 @@ const api = {
 
   // Backend lifecycle
   startBackend: () => ipcRenderer.invoke(IPC_BACKEND_START),
+  // Config reload from the error page retry: resolves true when deploy.yaml
+  // loaded and the app left the error route, false when the request was
+  // ignored or the config is still invalid.
+  reloadConfig: () => ipcRenderer.invoke(IPC_CONFIG_RELOAD) as Promise<boolean>,
   // Subscribe to the startup log stream: resolves with the full buffered
   // snapshot (chronological order, oldest first); lines recorded after
   // the subscription arrive through onBackendLog pushes.

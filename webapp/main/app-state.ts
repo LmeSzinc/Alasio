@@ -49,13 +49,17 @@ class AppState {
   displayTheme: "light" | "dark" = "light";
 
   private listeners = new Set<() => void>();
+  private initialized = false;
 
   /**
    * Called once after app ready: registers the nativeTheme listener and
    * derives the initial display values. nativeTheme must not be touched
-   * before app ready.
+   * before app ready. Subsequent calls are ignored; use refreshFromConfig()
+   * to re-derive after deploy.yaml was reloaded.
    */
   init(): void {
+    if (this.initialized) return;
+    this.initialized = true;
     nativeTheme.on("updated", () => {
       // The listener only follows the os while the config delegates to it.
       if (this.configTheme !== "system") return;
@@ -139,6 +143,17 @@ class AppState {
   private applyAndBroadcast(): void {
     this.deriveDisplay();
     this.broadcastPrefs();
+    this.notify();
+  }
+
+  /**
+   * Re-derive the display values from the current config values and notify
+   * listeners. Used after deploy.yaml was reloaded in place (error page
+   * retry), where the config fields were written directly by loadConfig()
+   * instead of through setLang/setTheme.
+   */
+  refreshFromConfig(): void {
+    this.deriveDisplay();
     this.notify();
   }
 

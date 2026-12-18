@@ -70,6 +70,20 @@ export function initSharedState(config: { backendPort: number; route: RouteType;
 }
 
 /**
+ * Apply the startup config values that can change when deploy.yaml is
+ * reloaded from the error page (the backend port and the first-time setup
+ * flag) and push them to the renderer.
+ *
+ * Args:
+ *     config (object): Loaded startup config values
+ */
+export function setStartupConfig(config: { backendPort: number; isFirstTimeSetup: boolean }) {
+  state.backendPort = config.backendPort;
+  state.isFirstTimeSetup = config.isFirstTimeSetup;
+  notifyRenderer();
+}
+
+/**
  * Set the backend startup status. Called by startBackend() on every
  * launch attempt ("starting" at the beginning of an attempt, "failed"
  * when it settles with an error, "success" when it settles without one),

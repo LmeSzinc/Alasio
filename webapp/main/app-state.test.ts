@@ -262,3 +262,48 @@ describe("TestSystemThemeListener", () => {
     expect(seen).toEqual([]);
   });
 });
+
+describe("TestRefreshFromConfig", () => {
+  it("re-derives the display values from the config and notifies", async () => {
+    const { appState } = await loadAppState(false);
+    appState.init();
+    const seen: string[] = [];
+    appState.onChange(() => seen.push(`${appState.displayLang}/${appState.displayTheme}`));
+
+    appState.configLang = "zh-CN";
+    appState.configTheme = "dark";
+    appState.refreshFromConfig();
+
+    expect(appState.displayLang).toBe("zh-CN");
+    expect(appState.displayTheme).toBe("dark");
+    expect(nativeThemeStub.themeSource).toBe("dark");
+    expect(seen).toEqual(["zh-CN/dark"]);
+  });
+
+  it("returns to the os values when the config becomes 'system'", async () => {
+    const { appState } = await loadAppState(true);
+    appState.configLang = "ja-JP";
+    appState.configTheme = "light";
+    appState.init();
+    expect(appState.displayTheme).toBe("light");
+
+    appState.configLang = "system";
+    appState.configTheme = "system";
+    appState.refreshFromConfig();
+
+    expect(appState.displayLang).toBe("en-US");
+    expect(appState.displayTheme).toBe("dark");
+    expect(nativeThemeStub.themeSource).toBe("system");
+  });
+});
+
+describe("TestInit", () => {
+  it("registers the nativeTheme listener only once", async () => {
+    const { appState } = await loadAppState(false);
+
+    appState.init();
+    appState.init();
+
+    expect(stubState.listeners).toHaveLength(1);
+  });
+});

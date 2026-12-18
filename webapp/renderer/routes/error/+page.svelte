@@ -5,6 +5,7 @@
   import { useSharedState } from "$lib/useSharedState.svelte";
 
   const sharedState = useSharedState();
+  let retrying = $state(false);
 
   const errorMessage = $derived.by(() => {
     const key = sharedState.errorKey;
@@ -14,6 +15,18 @@
     if (key === "GuiPyNotFound") return t.Error.GuiPyNotFound();
     return t.Error.UnknownError();
   });
+
+  // Ask the main process to reload deploy.yaml. On success the shared state
+  // route changes and the app leaves the error page; on failure the error
+  // payload is republished with the new error type and path.
+  async function retry() {
+    retrying = true;
+    try {
+      await window.electronAPI.reloadConfig();
+    } finally {
+      retrying = false;
+    }
+  }
 </script>
 
 <div class="dotbg flex h-full items-center justify-center bg-background text-foreground">
@@ -34,7 +47,7 @@
     </Card.Content>
 
     <Card.Footer>
-      <Button onclick={() => location.reload()} class="h-10 w-full text-lg font-semibold">
+      <Button onclick={retry} disabled={retrying} class="h-10 w-full text-lg font-semibold">
         {t.Error.Retry()}
       </Button>
     </Card.Footer>

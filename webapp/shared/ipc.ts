@@ -21,6 +21,9 @@ export const IPC_WINDOW_CONFIRM_CLOSE = "window:confirm-close";
 export const IPC_WINDOW_IS_MAXIMIZED = "window:is-maximized";
 export const IPC_SHARED_STATE_GET = "shared-state:get";
 export const IPC_BACKEND_START = "backend:start";
+// Error page retry: reload deploy.yaml. Only handled while the app is in the
+// config error state; once the backend is running the request is ignored.
+export const IPC_CONFIG_RELOAD = "config:reload";
 // Subscribe to the startup log stream: the invoke reply replays the full
 // buffered startup log (chronological), lines recorded after the
 // subscription arrive through the IPC_BACKEND_LOG push channel.

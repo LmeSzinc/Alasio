@@ -137,14 +137,37 @@ function parseDeployConfig(content: string): DeployConfig {
 }
 
 /**
+ * Reset every field loadConfig() derives from deploy.yaml.
+ *
+ * loadConfig() can be called again from the error page retry, so a failed or
+ * moved config must never keep values from a previous load.
+ */
+function resetConfigState(): void {
+  appState.pythonExecutable = "";
+  appState.rootPath = "";
+  appState.backendHost = "0.0.0.0";
+  appState.backendPort = 22267;
+  appState.isFirstTimeSetup = false;
+  appState.templatePath = undefined;
+  appState.deployPath = undefined;
+  appState.configError = undefined;
+  appState.configLang = "system";
+  appState.configTheme = "system";
+  appState.dpiScaling = true;
+}
+
+/**
  * Load the deploy config into the AppState singleton.
  *
  * On success the startup config and the persistent Webapp.Lang/Theme
  * values are written into appState and appState.configError is cleared.
- * On failure only appState.configError is set; the caller routes to the
- * error page.
+ * On failure the config fields keep their defaults (previous values are
+ * cleared first) and only appState.configError is set; the caller routes to
+ * the error page. The function is safe to call again to reload deploy.yaml.
  */
 export function loadConfig(): void {
+  resetConfigState();
+
   // Start from the directory of the electron binary and walk upward to locate
   // the project root. process.cwd() must not be used: the app may be started
   // by a scheduled task with an unrelated working directory, which would make

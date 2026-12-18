@@ -89,17 +89,17 @@ function seedAppState(): void {
   appState.dpiScaling = false;
 }
 
-function expectAppStateUntouched(): void {
-  expect(appState.pythonExecutable).toBe("existing-python");
-  expect(appState.rootPath).toBe("existing-root");
-  expect(appState.backendHost).toBe("existing-host");
-  expect(appState.backendPort).toBe(12345);
-  expect(appState.isFirstTimeSetup).toBe(true);
-  expect(appState.templatePath).toBe("existing-template");
-  expect(appState.deployPath).toBe("existing-deploy");
-  expect(appState.configLang).toBe("zh-CN");
-  expect(appState.configTheme).toBe("dark");
-  expect(appState.dpiScaling).toBe(false);
+function expectConfigStateReset(): void {
+  expect(appState.pythonExecutable).toBe("");
+  expect(appState.rootPath).toBe("");
+  expect(appState.backendHost).toBe("0.0.0.0");
+  expect(appState.backendPort).toBe(22267);
+  expect(appState.isFirstTimeSetup).toBe(false);
+  expect(appState.templatePath).toBeUndefined();
+  expect(appState.deployPath).toBeUndefined();
+  expect(appState.configLang).toBe("system");
+  expect(appState.configTheme).toBe("system");
+  expect(appState.dpiScaling).toBe(true);
 }
 
 function resetAppState(): void {
@@ -253,7 +253,7 @@ describe("TestLoadConfigDiscovery", () => {
     loadConfig();
 
     expect(appState.configError).toEqual({ type: "ConfigNotFound", currentPath: START_DIR });
-    expectAppStateUntouched();
+    expectConfigStateReset();
   });
 });
 
@@ -272,7 +272,7 @@ describe("TestLoadConfigErrors", () => {
     loadConfig();
 
     expect(appState.configError).toEqual({ type: "PythonNotConfigured", currentPath: START_DIR });
-    expectAppStateUntouched();
+    expectConfigStateReset();
   });
 
   it("reports ConfigNotFound when the config file cannot be read", () => {
@@ -286,7 +286,7 @@ describe("TestLoadConfigErrors", () => {
     loadConfig();
 
     expect(appState.configError).toEqual({ type: "ConfigNotFound", currentPath: START_DIR });
-    expectAppStateUntouched();
+    expectConfigStateReset();
   });
 
   it.each([
@@ -303,7 +303,7 @@ describe("TestLoadConfigErrors", () => {
     loadConfig();
 
     expect(appState.configError).toEqual({ type: "PythonNotConfigured", currentPath: START_DIR });
-    expectAppStateUntouched();
+    expectConfigStateReset();
   });
 
   it.each([
@@ -322,7 +322,7 @@ describe("TestLoadConfigErrors", () => {
     loadConfig();
 
     expect(appState.configError).toEqual({ type: "PythonNotConfigured", currentPath: START_DIR });
-    expectAppStateUntouched();
+    expectConfigStateReset();
   });
 
   it("reports PythonNotFound when the adapted interpreter does not exist", () => {
@@ -336,7 +336,7 @@ describe("TestLoadConfigErrors", () => {
     loadConfig();
 
     expect(appState.configError).toEqual({ type: "PythonNotFound", currentPath: START_DIR });
-    expectAppStateUntouched();
+    expectConfigStateReset();
   });
 
   it("reports GuiPyNotFound when gui.py is missing", () => {
@@ -348,7 +348,7 @@ describe("TestLoadConfigErrors", () => {
     loadConfig();
 
     expect(appState.configError).toEqual({ type: "GuiPyNotFound", currentPath: START_DIR });
-    expectAppStateUntouched();
+    expectConfigStateReset();
   });
 });
 
@@ -509,7 +509,7 @@ Webapp:
     expect(appState.backendPort).toBe(22267);
   });
 
-  it("ignores non-string webapp values and keeps the previous ones", () => {
+  it("leaves the webapp defaults when values have the wrong type", () => {
     setPlatform("linux");
     putFile(
       DEPLOY_PATH,
@@ -527,17 +527,17 @@ Webapp:
     putFile(GUI_PATH);
     appState.configLang = "en-US";
     appState.configTheme = "light";
-    appState.dpiScaling = true;
+    appState.dpiScaling = false;
 
     loadConfig();
 
     expect(appState.configError).toBeUndefined();
-    expect(appState.configLang).toBe("en-US");
-    expect(appState.configTheme).toBe("light");
+    expect(appState.configLang).toBe("system");
+    expect(appState.configTheme).toBe("system");
     expect(appState.dpiScaling).toBe(true);
   });
 
-  it("ignores a non-mapping webapp section", () => {
+  it("leaves the webapp defaults when the section is not a mapping", () => {
     setPlatform("linux");
     putFile(DEPLOY_PATH, pythonYaml("./toolkit/python.exe", "Webapp: dark\n"));
     putProjectFile("toolkit/python");
@@ -549,12 +549,12 @@ Webapp:
     loadConfig();
 
     expect(appState.configError).toBeUndefined();
-    expect(appState.configLang).toBe("zh-CN");
-    expect(appState.configTheme).toBe("dark");
-    expect(appState.dpiScaling).toBe(false);
+    expect(appState.configLang).toBe("system");
+    expect(appState.configTheme).toBe("system");
+    expect(appState.dpiScaling).toBe(true);
   });
 
-  it("ignores invalid webapp values and keeps the previous ones", () => {
+  it("leaves the webapp defaults when values are invalid", () => {
     setPlatform("linux");
     putFile(
       DEPLOY_PATH,
@@ -571,17 +571,17 @@ Webapp:
     putFile(GUI_PATH);
     appState.configLang = "en-US";
     appState.configTheme = "light";
-    appState.dpiScaling = true;
+    appState.dpiScaling = false;
 
     loadConfig();
 
     expect(appState.configError).toBeUndefined();
-    expect(appState.configLang).toBe("en-US");
-    expect(appState.configTheme).toBe("light");
+    expect(appState.configLang).toBe("system");
+    expect(appState.configTheme).toBe("system");
     expect(appState.dpiScaling).toBe(true);
   });
 
-  it("ignores empty webapp values and keeps the previous ones", () => {
+  it("leaves the webapp defaults when values are empty", () => {
     setPlatform("linux");
     putFile(
       DEPLOY_PATH,
@@ -597,11 +597,91 @@ Webapp:
     putFile(GUI_PATH);
     appState.configLang = "ja-JP";
     appState.configTheme = "dark";
+    appState.dpiScaling = false;
 
     loadConfig();
 
     expect(appState.configError).toBeUndefined();
-    expect(appState.configLang).toBe("ja-JP");
-    expect(appState.configTheme).toBe("dark");
+    expect(appState.configLang).toBe("system");
+    expect(appState.configTheme).toBe("system");
+    expect(appState.dpiScaling).toBe(true);
+  });
+});
+
+describe("TestLoadConfigReload", () => {
+  it("loads a fixed config after a failed load", () => {
+    setPlatform("linux");
+    loadConfig();
+    expect(appState.configError).toEqual({ type: "ConfigNotFound", currentPath: START_DIR });
+
+    putFile(DEPLOY_PATH, pythonYaml("./toolkit/python.exe", "Backend:\n  Port: 23456\n"));
+    putProjectFile("toolkit/python");
+    putFile(GUI_PATH);
+
+    loadConfig();
+
+    expect(appState.configError).toBeUndefined();
+    expect(appState.pythonExecutable).toBe(path.join(ROOT, "toolkit", "python"));
+    expect(appState.rootPath).toBe(ROOT);
+    expect(appState.backendPort).toBe(23456);
+    expect(appState.deployPath).toBe(DEPLOY_PATH);
+  });
+
+  it("clears a previously loaded config when the reload fails", () => {
+    setPlatform("linux");
+    putFile(
+      DEPLOY_PATH,
+      pythonYaml(
+        "./toolkit/python.exe",
+        `Backend:
+  Host: 127.0.0.1
+  Port: 23456
+Webapp:
+  Lang: zh-CN
+  Theme: dark
+  DpiScaling: false
+`,
+      ),
+    );
+    putProjectFile("toolkit/python");
+    putFile(GUI_PATH);
+    loadConfig();
+    expect(appState.configError).toBeUndefined();
+
+    virtualFiles.delete(DEPLOY_PATH);
+    virtualFiles.delete(GUI_PATH);
+    loadConfig();
+
+    expect(appState.configError).toEqual({ type: "ConfigNotFound", currentPath: START_DIR });
+    expectConfigStateReset();
+  });
+
+  it("drops values the new config no longer defines", () => {
+    setPlatform("linux");
+    putFile(
+      DEPLOY_PATH,
+      pythonYaml(
+        "./toolkit/python.exe",
+        `Backend:
+  Port: 23456
+Webapp:
+  Lang: zh-CN
+  Theme: dark
+  DpiScaling: false
+`,
+      ),
+    );
+    putProjectFile("toolkit/python");
+    putFile(GUI_PATH);
+    loadConfig();
+
+    putFile(DEPLOY_PATH, pythonYaml("./toolkit/python.exe"));
+    loadConfig();
+
+    expect(appState.configError).toBeUndefined();
+    expect(appState.backendPort).toBe(22267);
+    expect(appState.configLang).toBe("system");
+    expect(appState.configTheme).toBe("system");
+    expect(appState.dpiScaling).toBe(true);
   });
 });
