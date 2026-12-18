@@ -31,9 +31,9 @@ not name: the value of a map the operator keys, and the element of a sequence.
 A step of a path the map does not name is looked up through that segment, which
 is how a key of a map is told from a field of the model.
 
-:func:`iter_yaml_rows` then yields the key path of every line of the text, with
-``ANY_KEY`` for the rows of a sequence element, and
-:func:`insert_comments_iter` writes the comment of a path above its line::
+:func:`iter_yaml_rows` then yields the key path, the line and the value of
+every line of the text, with ``ANY_KEY`` for the rows of a sequence element,
+and :func:`insert_comments_iter` writes the comment of a path above its line::
 
     text = insert_comments(text, build_help_map(Model))
 
@@ -145,6 +145,21 @@ def build_help_map(model):
     api of msgspec, and the help texts with the adapters of msgspecerror, so
     neither side of the read depends on the shape msgspec happens to keep.
 
+    A union of tagged structs that is the value of a level the model does not
+    name documents each variant below a branch named by its tag value, a
+    sibling of the ``ANY_KEY`` fallback branch at the same level, so the
+    hierarchy of the map stays the hierarchy of the document. A union may mix
+    the tagged structs with types that have no fields, e.g. int or None, those
+    have no branch: ::
+
+        ('Publish', ANY_KEY, 'Concurrency'): <generic, the later variant wins>
+        ('Publish', 'cos', 'Concurrency'): <CosRemote help>
+        ('Publish', 'webdav', 'Concurrency'): <WebDavRemote help>
+
+    insert_comments_iter() reads the tag value the text declares and reads the
+    branch of that value; a value with no branch of its own reads the
+    ``ANY_KEY`` fallback branch.
+
     Args:
         model (type | Struct): Class of a msgspec.Struct, or an instance of
             one, whose class is the model
@@ -204,6 +219,18 @@ def _collect_help(out, node, path, seen):
         # and the variable length tuple, whose item type is ``item_type``
         _collect_unnamed_help(out, [node.item_type], path, seen)
     elif kind is UnionType:
+        if path and path[-1] is ANY_KEY:
+            # a tagged union at an unnamed level documents each variant under
+            # its tag value, a sibling of the ANY_KEY fallback branch; a union
+            # may mix tagged structs with other types, those have no branch
+            for variant in node.types:
+                unwrapped = variant
+                while type(unwrapped) is Metadata:
+                    unwrapped = unwrapped.type
+                if type(unwrapped) is StructType and unwrapped.tag_field and unwrapped.tag is not None:
+                    branch = path[:-1] + (str(unwrapped.tag),)
+                    out.setdefault(branch, None)
+                    _collect_help(out, variant, branch, seen)
         # the file holds one of the variants, they document the same path
         for variant in node.types:
             _collect_help(out, variant, path, seen)
@@ -259,9 +286,11 @@ def iter_yaml_rows(text):
         text (str): yaml text
 
     Yields:
-        tuple: (path, row), path is None for a line that holds no key of a
-            mapping, e.g. a scalar element of a sequence, the content of a
-            block scalar, a comment or an empty line. row is the line as it is
+        tuple: (path, row, value), path is None for a line that holds no key of
+            a mapping, e.g. a scalar element of a sequence, the content of a
+            block scalar, a comment or an empty line. row is the line as it is,
+            value is the text after the key, '' when the line holds no key or
+            the key opens a nested mapping, a sequence or a block scalar
     """
     # Stack of (column, key) of the open mappings and sequences
     stack: "deque[tuple[int, object]]" = deque()
@@ -272,17 +301,17 @@ def iter_yaml_rows(text):
         indent = len(line) - len(stripped)
         if not stripped:
             # Empty line, doesn't close a mapping or a block scalar
-            yield None, line
+            yield None, line, ''
             continue
         if block_column is not None:
             if indent > block_column:
                 # Content of the block scalar
-                yield None, line
+                yield None, line, ''
                 continue
             block_column = None
         if stripped.startswith('#'):
             # Comment of the text, it is replaced by the ones of the model
-            yield None, line
+            yield None, line, ''
             continue
         # A sequence item is an unnamed level, possibly nested, e.g.
         # '- - Name: a'. The column of the content moves past every dash, so
@@ -312,7 +341,7 @@ def iter_yaml_rows(text):
             # dash, not past the column of its indicator
             if REGEX_MULTILINE_STRING.match(content):
                 block_column = item_column
-            yield None, line
+            yield None, line, ''
             continue
         while stack and column <= stack[-1][0]:
             stack.pop()
@@ -320,7 +349,7 @@ def iter_yaml_rows(text):
         stack.append((column, key))
         if REGEX_MULTILINE_STRING.match(rest):
             block_column = column
-        yield path, line
+        yield path, line, rest
 
 
 def resolve_help(help_map, path):
@@ -359,19 +388,43 @@ def resolve_help(help_map, path):
 
 def insert_comments_iter(rows, help_map):
     """
-    Iterate (path, row) pairs, yield the comment lines of keys that have
-    help text before the row
+    Iterate (path, row, value) triples, yield the comment lines of keys that
+    have help text before the row
+
+    The first scalar value of an element names the branch of a tagged union
+    the element is (see build_help_map): a row below the element reads the
+    branch of that value, a sibling of the ANY_KEY fallback branch.
 
     Args:
-        rows (Iterable): (path, row) pairs from ``iter_yaml_rows()``
+        rows (Iterable): (path, row, value) triples from ``iter_yaml_rows()``
         help_map (dict): Map built by ``build_help_map``
 
     Yields:
         str: Comment lines of the rows that have help text, and the rows
     """
-    for path, row in rows:
+    # concrete path of a struct -> (first key of the struct, branch path named
+    # by its tag value, None when the struct is not a tagged variant). A
+    # sequence element shares its path with its siblings: a key that opens the
+    # struct again starts the next element and its tag is read anew.
+    structs = {}
+    for path, row, value in rows:
         if path:
-            help_text = resolve_help(help_map, path)
+            parent = path[:-1]
+            key = path[-1]
+            cached = structs.get(parent)
+            if cached is not None and cached[0] != key:
+                branch = cached[1]
+            else:
+                branch = None
+                if value and parent:
+                    candidate = parent[:-1] + (value,)
+                    # the tag field is written first: its value names a branch,
+                    # a sibling of the ANY_KEY fallback branch of its level
+                    if candidate + (key,) in help_map:
+                        branch = candidate
+                structs[parent] = (key, branch)
+            lookup = branch + (key,) if branch is not None else path
+            help_text = resolve_help(help_map, lookup)
             if help_text is not None:
                 # format_i18n returns a list of lines for multiline help, str for single line
                 comments = [help_text] if isinstance(help_text, str) else help_text
