@@ -763,6 +763,19 @@ class TestMain:
         assert capture.fd.any_contains('bad config')
         assert FakeRunner.calls == []
 
+    def test_an_unknown_config_key_exits_two(self, ci_env, monkeypatch):
+        """A typo of a config key is a ConfigError before any step, exit code 2."""
+        source = PACK_CONFIG + b'Publishh:\n  cos-main:\n    Driver: cos\n'
+        monkeypatch.setattr(
+            ci_env, 'get_pack_config',
+            lambda config_file, commit=None: PackRepoConfig.from_source(source, 'pack.yaml'))
+        with logger.mock_capture_writer() as capture:
+            with pytest.raises(SystemExit) as e:
+                ci_module.main(PATHS)
+        assert e.value.code == 2
+        assert capture.fd.any_contains('Publishh')
+        assert FakeRunner.calls == []
+
     def test_runtime_error_exits_one(self, ci_env, monkeypatch):
         """A failure inside the run is a retryable failure, exit code 1."""
 

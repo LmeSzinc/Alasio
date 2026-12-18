@@ -15,7 +15,7 @@ from alasio.deploy_dev.pack_server import model
 from alasio.deploy_dev.pack_server.gate import RunDirError, check_run_dir
 from alasio.deploy_dev.pack_server.model import (
     STEP_GENERATE, STEP_UPLOAD, STEPS, ConfigError, EnvConfig, LookbackConfig, PackRepoConfig, PackRepoModel,
-    RepoConfig, RunSteps
+    RepoConfig, RunSteps, require_valid
 )
 from alasio.ext import env
 from alasio.ext.file.yamlconfig import ANY_KEY, build_help_map
@@ -257,8 +257,8 @@ Lookback:
         assert config.data.Lookback.Parent == 'parent-0'
         assert config.data.Lookback.AdditionalCommit == ['4f3a8b2c1d5e6f708192a3b4c5d6e7f8091a2b3c']
 
-    def test_stale_python_deps_is_ignored(self, fs, run_dir):
-        """A PythonDeps group of a config of an earlier version is ignored, no fallback error."""
+    def test_stale_python_deps_is_refused(self, fs, run_dir):
+        """A group of an earlier version is an unknown field, not a silent drop."""
         fs.create_file(config_file(run_dir), contents="""\
 Repo:
   Remote: https://github.com/LmeSzinc/AzurLaneAutoScript
@@ -270,10 +270,79 @@ PythonDeps:
     - requirements.txt
   PypiMirror: https://mirrors.aliyun.com/pypi/simple
 """)
-        config = PackRepoConfig(FILE)
-        assert config.errors == []
+        with logger.mock_capture_writer():
+            config = PackRepoConfig(FILE)
+        assert len(config.errors) == 1
+        error, = config.errors
+        assert error.type is ErrorType.UNKNOWN_FIELD
+        assert error.loc == ('PythonDeps',)
         # the dependency file and the mirrors are declared by the mod entry
         assert not hasattr(config.data, 'PythonDeps')
+        with pytest.raises(ConfigError, match='PythonDeps'):
+            require_valid(config)
+
+    def test_a_typo_of_a_section_is_refused(self):
+        """A typo of a top-level key is refused instead of publishing nowhere."""
+        content = """\
+Type: pack
+Repo:
+  Remote: https://github.com/LmeSzinc/AzurLaneAutoScript
+  Author: LmeSzinc
+  Repo: AzurLaneAutoScript
+  Branch: master
+Publishh:
+  cos-main:
+    Driver: cos
+    Bucket: alasio-1250000000
+    Region: ap-guangzhou
+"""
+        config = PackRepoConfig.from_source(content.encode(), '.github/packconfig.yml')
+        assert config.data.Publish == {}
+        assert len(config.errors) == 1
+        error, = config.errors
+        assert error.type is ErrorType.UNKNOWN_FIELD
+        assert error.loc == ('Publishh',)
+        with pytest.raises(ConfigError, match='Publishh'):
+            require_valid(config)
+
+    def test_a_typo_of_a_lookback_key_is_refused(self, fs, run_dir):
+        """A typo of a key of Lookback is refused instead of silently dropping the branches."""
+        fs.create_file(config_file(run_dir), contents="""\
+Repo:
+  Remote: https://github.com/LmeSzinc/AzurLaneAutoScript
+  Author: LmeSzinc
+  Repo: AzurLaneAutoScript
+  Branch: master
+Lookback:
+  LookbackBranchh:
+    - dev
+""")
+        with logger.mock_capture_writer():
+            config = PackRepoConfig(FILE)
+        assert config.data.Lookback.LookbackBranch == []
+        error, = config.errors
+        assert error.type is ErrorType.UNKNOWN_FIELD
+        assert error.loc == ('Lookback', 'LookbackBranchh')
+        with pytest.raises(ConfigError, match='LookbackBranchh'):
+            require_valid(config)
+
+    def test_a_typo_of_a_repo_key_is_refused(self, fs, run_dir):
+        """A typo of a key of Repo is refused instead of packing another branch."""
+        fs.create_file(config_file(run_dir), contents="""\
+Repo:
+  Remote: https://github.com/LmeSzinc/AzurLaneAutoScript
+  Author: LmeSzinc
+  Repo: AzurLaneAutoScript
+  Branchh: dev
+""")
+        with logger.mock_capture_writer():
+            config = PackRepoConfig(FILE)
+        assert config.data.Repo.Branch == 'master'
+        error, = config.errors
+        assert error.type is ErrorType.UNKNOWN_FIELD
+        assert error.loc == ('Repo', 'Branchh')
+        with pytest.raises(ConfigError, match='Branchh'):
+            require_valid(config)
 
     def test_read_invalid_parent_rule(self, fs, run_dir):
         """A parent rule that is not one of the model values falls back to the default."""

@@ -44,7 +44,7 @@ from alasio.ext.path.validate import validate_filename, validate_resolve_filepat
 from alasio.logger import logger
 
 
-class GitOverCdnModel(Struct):
+class GitOverCdnModel(Struct, forbid_unknown_fields=True):
     """
     Config of one repo of the git-over-cdn server.
 
@@ -57,6 +57,10 @@ class GitOverCdnModel(Struct):
 
     An empty Publish map publishes nowhere: the run only generates the local
     workspace, and another machine publishes it, the same as --no-publish.
+
+    Every section refuses a key it does not declare: a typo of a key is an
+    error in `errors` instead of a silent fallback to the default, so a run
+    refuses the file rather than generating on a value nobody wrote.
     """
     Type: ConfigTypeField = 'git'
     Repo: RepoConfig = field(default_factory=RepoConfig)
@@ -128,9 +132,10 @@ class GitOverCdnConfig(YamlConfig):
     Author, Repo, Remote and Branch must not be empty: every user of the config
     needs them, so the check lives here and the users do not check them again.
     A config with an empty one raises ConfigError, the created or repaired file
-    stays on the disk for the operator to fill. A key of an earlier version of
-    the config that the model no longer declares, e.g. Output, is ignored by
-    msgspec and does not make the whole file invalid.
+    stays on the disk for the operator to fill. A key the model does not
+    declare, e.g. a typo or a group of an earlier version like Output, is
+    recorded in ``errors`` like any other value the model refuses, and
+    require_valid() refuses the file.
 
     Usage:
         config = GitOverCdnConfig('LmeSzinc_AzurLaneAutoScript_master.yaml')

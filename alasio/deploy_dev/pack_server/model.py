@@ -332,7 +332,7 @@ def check_config_type_source(source, expected, source_name='<config>'):
     _check_config_type_value(type_value, expected, source_name)
 
 
-class RepoConfig(Struct):
+class RepoConfig(Struct, forbid_unknown_fields=True):
     """
     Clone repo to repo/{config file name}
     set git remote "origin" to {Remote}
@@ -351,7 +351,7 @@ class RepoConfig(Struct):
     ]})] = "master"
 
 
-class LookbackConfig(Struct):
+class LookbackConfig(Struct, forbid_unknown_fields=True):
     """
     Generate update packs from lookback commits to latest commit.
     The strictest restriction below will be followed
@@ -397,7 +397,7 @@ class LookbackConfig(Struct):
     ]})] = ""
 
 
-class EnvConfig(Struct):
+class EnvConfig(Struct, forbid_unknown_fields=True):
     """
     The environment of the machine the pack server runs on
     """
@@ -505,7 +505,7 @@ class WebDavRemote(RemoteBase, tag='webdav', tag_field='Driver'):
 RemoteConfig = Union[CosRemote, WebDavRemote]
 
 
-class PackRepoModel(Struct):
+class PackRepoModel(Struct, forbid_unknown_fields=True):
     """
     1. Workspace is always `pack/{Author}_{Repo}_{Branch}`
     2. Generate full packs and update packs for repo
@@ -538,6 +538,10 @@ class PackRepoModel(Struct):
     output of the server, so the server downloading from it would be a chicken
     and egg problem. The machine of the server reaches the indexes itself, or
     through `Env.Proxy` when it cannot.
+
+    Every section refuses a key it does not declare: a typo of a key is an
+    error in `errors` instead of a silent fallback to the default, so a run
+    refuses the file rather than generating on a value nobody wrote.
     """
     Type: ConfigTypeField = 'pack'
     Repo: RepoConfig = field(default_factory=RepoConfig)

@@ -10,9 +10,12 @@ Repo, Remote or Branch.
 """
 import msgspec
 import pytest
+from msgspecerror import ErrorType
 
 from alasio.deploy_dev.git_over_cdn.model import GitOverCdnConfig, GitOverCdnModel
-from alasio.deploy_dev.pack_server.model import ConfigError, CosRemote, LookbackConfig, RepoConfig, WebDavRemote
+from alasio.deploy_dev.pack_server.model import (
+    ConfigError, CosRemote, LookbackConfig, RepoConfig, WebDavRemote, require_valid
+)
 from alasio.ext.file.yamlconfig import ANY_KEY, build_help_map
 from alasio.ext.file.yamlfile import yaml_loads
 from alasio.logger import logger
@@ -258,19 +261,40 @@ Lookback:
         assert 'the file holds invalid values' in message
         assert 'MaxCommitDay' in message
 
-    def test_stale_output_group_is_ignored(self, fs, run_dir):
-        """An Output group of an earlier version is ignored, the rest of the file is still read."""
+    def test_stale_output_group_is_refused(self, fs, run_dir):
+        """An Output group of an earlier version is an unknown field and refuses the config."""
         fs.create_file(config_file(run_dir), contents=VALID + """\
 Output:
   KeepVersions: 3
 """)
-        with logger.mock_capture_writer() as capture:
+        with logger.mock_capture_writer():
             config = GitOverCdnConfig(FILE)
-        assert capture.concat() == ''
-        assert config.errors == []
         assert config.data.Repo.Author == 'LmeSzinc'
         # the model declares no output group, so the value reached nothing
         assert not hasattr(config.data, 'Output')
+        error, = config.errors
+        assert error.type is ErrorType.UNKNOWN_FIELD
+        assert error.loc == ('Output',)
+        with pytest.raises(ConfigError, match='Output'):
+            require_valid(config)
+
+    def test_an_unknown_section_is_refused(self, fs, run_dir):
+        """A typo of a top-level key is refused instead of publishing nowhere."""
+        fs.create_file(config_file(run_dir), contents=VALID + """\
+Publishh:
+  cos-main:
+    Driver: cos
+    Bucket: alasio-1250000000
+    Region: ap-guangzhou
+""")
+        with logger.mock_capture_writer():
+            config = GitOverCdnConfig(FILE)
+        assert config.data.Publish == {}
+        error, = config.errors
+        assert error.type is ErrorType.UNKNOWN_FIELD
+        assert error.loc == ('Publishh',)
+        with pytest.raises(ConfigError, match='Publishh'):
+            require_valid(config)
 
     def test_write_template(self, fs, run_dir):
         """The template is written, an up to date one is left alone, and it has no Output."""
