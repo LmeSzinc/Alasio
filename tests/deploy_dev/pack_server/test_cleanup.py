@@ -141,8 +141,8 @@ class TestRun:
         # relative to the workspace, the size of a file and the folder mark
         assert capture.concat() == """\
 INFO |   DEL     1/4        1.00B c0/old.zip
-INFO |   DEL     2/4        1.00B c1/stale.zip
-INFO |   DEL     3/4              c0  folder
+INFO |   DEL     2/4              c0  folder
+INFO |   DEL     3/4        1.00B c1/stale.zip
 INFO |   DEL     4/4        1.00B notes.txt
 INFO | Cleaned up "workspace": 2 files kept, 4 removed
 """
@@ -160,9 +160,9 @@ INFO | Cleaned up "workspace": 2 files kept, 4 removed
         assert not workspace.joinpath('notes.txt').exists()
         assert capture.concat() == """\
 INFO |   DEL     1/7        1.00B c0/old.zip
-INFO |   DEL     2/7        1.00B c1/keep.zip
-INFO |   DEL     3/7        1.00B c1/stale.zip
-INFO |   DEL     4/7              c0  folder
+INFO |   DEL     2/7              c0  folder
+INFO |   DEL     3/7        1.00B c1/keep.zip
+INFO |   DEL     4/7        1.00B c1/stale.zip
 INFO |   DEL     5/7              c1  folder
 INFO |   DEL     6/7        1.00B latest.json
 INFO |   DEL     7/7        1.00B notes.txt
@@ -200,9 +200,9 @@ INFO | Cleaned up "workspace": 0 files kept, 7 removed
         # of the workspace and left to the next run
         assert log == """\
 INFO |   DEL     1/7        1.00B c0/old.zip
-INFO |   DEL     2/7        1.00B c1/keep.zip
-INFO |   DEL     3/7        1.00B c1/stale.zip
-INFO |   DEL     4/7              c0  folder
+INFO |   DEL     2/7              c0  folder
+INFO |   DEL     3/7        1.00B c1/keep.zip
+INFO |   DEL     4/7        1.00B c1/stale.zip
 INFO |   DEL     5/7              c1  folder
 INFO |   DEL     6/7        1.00B latest.json
 INFO |   DEL     7/7        1.00B notes.txt

@@ -437,7 +437,8 @@ class ObjectStore:
 
         Args:
             relatives (Iterable[str]): Relative keys of the collections that
-                are candidates for removal, deepest first
+                are candidates for removal, depth first (a folder before its
+                parent)
             on_progress (Callable[[str], None]): Called once with the relative
                 key of a candidate when the store starts handling it, after the
                 wait for a removal slot and before the first request of that

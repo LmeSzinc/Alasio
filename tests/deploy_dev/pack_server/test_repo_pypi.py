@@ -442,12 +442,12 @@ INFO | STALE FILES
 INFO |   DEL     1/10     420.00B .wheel_cache/msgspec/0.22.0/index.html
 INFO |   DEL     2/10      58.00B .wheel_cache/msgspec/0.22.0/msgspec-0.22.0-cp38-cp38-manylinux_2_17_x86_64.whl
 INFO |   DEL     3/10      46.00B .wheel_cache/msgspec/0.22.0/msgspec-0.22.0-cp38-cp38-win_amd64.whl
-INFO |   DEL     4/10      58.00B wheel/msgspec/0.22.0/msgspec-0.22.0-cp38-cp38-manylinux_2_17_x86_64.whl
-INFO |   DEL     5/10      46.00B wheel/msgspec/0.22.0/msgspec-0.22.0-cp38-cp38-win_amd64.whl
-INFO |   DEL     6/10             .wheel_cache/msgspec/0.22.0  folder
-INFO |   DEL     7/10             wheel/msgspec/0.22.0  folder
-INFO |   DEL     8/10     612.00B wheel/msgspec/index.html
-INFO |   DEL     9/10             .wheel_cache/msgspec  folder
+INFO |   DEL     4/10             .wheel_cache/msgspec/0.22.0  folder
+INFO |   DEL     5/10             .wheel_cache/msgspec  folder
+INFO |   DEL     6/10      58.00B wheel/msgspec/0.22.0/msgspec-0.22.0-cp38-cp38-manylinux_2_17_x86_64.whl
+INFO |   DEL     7/10      46.00B wheel/msgspec/0.22.0/msgspec-0.22.0-cp38-cp38-win_amd64.whl
+INFO |   DEL     8/10             wheel/msgspec/0.22.0  folder
+INFO |   DEL     9/10     612.00B wheel/msgspec/index.html
 INFO |   DEL    10/10             wheel/msgspec  folder
 INFO | Cleaned up "Author_Repo_master": 31 files kept, 10 removed
 INFO | Repo "Author_Repo_master" committed

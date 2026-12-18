@@ -123,8 +123,9 @@ class CleanupFolder:
         Get the folders to remove.
 
         Returns:
-            list[str]: Paths of the folders, the deepest first, so a
-                folder is removed before its parent folder. The root of
+            list[str]: Paths of the folders, depth first: a folder after its
+                own subfolders and before its parent folder, so each branch
+                is removed as one unit. The root of
                 the caller (the empty string, "/" or "C:/") is never
                 listed, the caller removes the folders with os.rmdir(): a
                 folder that is not empty fails the removal and is kept
@@ -161,9 +162,9 @@ class CleanupFolder:
                 if parent in folders:
                     break
                 folders.add(parent)
-        # The deepest first, a folder is removed before its parent folder,
-        # the path breaks the ties for a deterministic order
-        return sorted(folders - occupied, key=lambda path: (-path.count('/'), path))
+        # The branches in depth-first order: every entry below a folder comes
+        # before the folder, siblings are ordered by path
+        return sorted(folders - occupied, key=_removal_order)
 
 
 class CleanupByPreserved:
@@ -278,7 +279,7 @@ class CleanupByPreserved:
 
     def get_cleanup_entries(self):
         """
-        Get the entries to remove, the deepest first.
+        Get the entries to remove, depth first.
 
         The entries are the files that are not preserved, the folders that go
         with their content, and the folders that only become empty once their
@@ -286,10 +287,13 @@ class CleanupByPreserved:
         folder empty, the folder goes after the file. The caller removes them
         in the order of the answer, a file before its folder and a folder
         before its parent folder, with file_remove() and folder_rmtree_empty().
+        A folder's subtree is one unit of the order: every entry below a folder
+        comes before the folder, and the folder comes before the next sibling
+        branch.
 
         Returns:
             list[tuple[str, bool]]: (Path, True for a folder) of the entries to
-                remove, the deepest first, each path once
+                remove, depth first, each path once
         """
         # the folders that hold a preserved entry, all the way up: they are
         # kept, and so is everything below a preserved folder
@@ -301,17 +305,38 @@ class CleanupByPreserved:
 
         # every file that is left goes, the preserved ones were dropped by the
         # registration; the folders the caller registered are removed after
-        # them, the deepest first, a folder that still holds a preserved file
-        # is in kept and is left alone
+        # them, a folder that still holds a preserved file is in kept and is
+        # left alone
         files = set(self._files)
         emptied = {folder for folder in self._folders if folder not in kept}
 
         entries = [(path, False) for path in files]
         entries.extend((path, True) for path in emptied)
-        # the deepest first: a file before its folder, a folder before its
-        # parent folder, the path breaks the ties for a deterministic order
-        entries.sort(key=lambda entry: (-entry[0].count('/'), entry[0]))
+        # depth first: a file before its folder, a folder before its parent
+        # folder, and every branch removed as one unit
+        entries.sort(key=lambda entry: _removal_order(entry[0]))
         return entries
+
+
+def _removal_order(path):
+    """
+    The sort key of a removal: depth first, a branch as one unit.
+
+    Every entry below a folder comes before the folder, and the folder comes
+    before the next sibling branch of its parent. Siblings are ordered by
+    their path. The key replaces the '/' separator with '\x00' and appends
+    '\x01': a path segment cannot contain '\x00', so every descendant of a
+    folder follows the folder's prefix with '\x00' and sorts before the
+    folder itself, whose prefix ends with '\x01'. A plain string is compared
+    in C without building a tuple per segment.
+
+    Args:
+        path (str): Normalized path of a file or a folder
+
+    Returns:
+        str: Sort key of the path
+    """
+    return path.replace('/', '\x00') + '\x01'
 
 
 def _is_below(path, folders):

@@ -153,8 +153,9 @@ class WorkspaceCleanup:
         cleaner.register_preserved_folder(blocked)
         cleaner.register_preserved(
             {self.workspace.joinpath(path) for path in self._touched})
-        # the answer is the deepest first, a file before its folder: the
-        # removal runs in its order, a folder that still holds a file is kept
+        # the answer is depth first, a file before its folder and a branch as
+        # one unit: the removal runs in its order, a folder that still holds a
+        # file is kept
         entries = list(cleaner.get_cleanup_entries())
         report_removal(self.workspace, entries)
         removed = 0
@@ -184,13 +185,13 @@ class WorkspaceCleanup:
         a warning, and preserved with its content.
 
         Returns:
-            list[tuple[str, bool]]: (absolute path, is_dir), deepest first
+            list[tuple[str, bool]]: (absolute path, is_dir), depth first
         """
         return list(self._entries())
 
     def _entries(self):
         """
-        The entries of the cleanup, deepest first.
+        The entries of the cleanup, depth first.
 
         Returns:
             list[tuple[str, bool]]: (absolute path, is_dir), the files before

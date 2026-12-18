@@ -910,16 +910,16 @@ INFO | Write manifest: "{join_path(run_dir, WORKSPACE, 'manifest.json')}"
 ------------------------------------------- STALE FILES --------------------------------------------
 INFO | STALE FILES
 INFO |   DEL     1/11       5.00B .wheel_cache/demo/1.0/demo-1.0-py3-none-any.whl
-INFO |   DEL     2/11       5.00B .wheel_cache/httpx/0.26.0/index.html
-INFO |   DEL     3/11       5.00B packdep/httpx/0.26.0/full.pack
-INFO |   DEL     4/11       5.00B packdep/httpx/0.28.1/update_0.26.0.pack
-INFO |   DEL     5/11             .wheel_cache/demo/1.0  folder
-INFO |   DEL     6/11             .wheel_cache/httpx/0.26.0  folder
-INFO |   DEL     7/11             packdep/httpx/0.26.0  folder
-INFO |   DEL     8/11       5.00B packrepo/c2/full.pack
-INFO |   DEL     9/11             .wheel_cache/demo  folder
-INFO |   DEL    10/11             packrepo/c2  folder
-INFO |   DEL    11/11       5.00B notes.txt
+INFO |   DEL     2/11             .wheel_cache/demo/1.0  folder
+INFO |   DEL     3/11             .wheel_cache/demo  folder
+INFO |   DEL     4/11       5.00B .wheel_cache/httpx/0.26.0/index.html
+INFO |   DEL     5/11             .wheel_cache/httpx/0.26.0  folder
+INFO |   DEL     6/11       5.00B notes.txt
+INFO |   DEL     7/11       5.00B packdep/httpx/0.26.0/full.pack
+INFO |   DEL     8/11             packdep/httpx/0.26.0  folder
+INFO |   DEL     9/11       5.00B packdep/httpx/0.28.1/update_0.26.0.pack
+INFO |   DEL    10/11       5.00B packrepo/c2/full.pack
+INFO |   DEL    11/11             packrepo/c2  folder
 INFO | Cleaned up "Author_Repo_master": 43 files kept, 11 removed
 INFO | Repo "Author_Repo_master" committed
 """

@@ -335,7 +335,7 @@ store 层把 API 聚合为 `ObjectStore`，并绑定 workspace 前缀。
   `self.store.CAPABILITIES.dirs` 决定退役计划是否产出待删目录。`build_delete_plan()` 复用
   `alasio.ext.path.cleanup.CleanupByPreserved`：把本轮 listing 的
   `objects` / `folders` 注册为现有条目，把 `keep`（当前与上一代清单文件 + `manifest.json`）
-  注册为保留内容，文件和目录候选都来自 `get_cleanup_entries()` 的安全删除顺序（最深优先）；
+  注册为保留内容，文件和目录候选都来自 `get_cleanup_entries()` 的安全删除顺序（深度优先，一个分支作为整体连续删除）；
   不再自己推导祖先目录。`_retire()` 在 `keys` 为空但 `folders` 非空时仍调用 `remove_dirs()`，
   因此上一轮删除失败的空目录会在下一轮自动重试。
 

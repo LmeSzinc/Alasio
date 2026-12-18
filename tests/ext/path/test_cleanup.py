@@ -452,11 +452,11 @@ class TestRepeatable:
 
 
 class TestSorting:
-    def test_deepest_first_and_deterministic(self):
-        """The folders are returned the deepest first, the path orders the folders of the same depth."""
+    def test_depth_first_and_deterministic(self):
+        """The branches are depth first: a child folder before its parent, sibling branches by path."""
         cleaner = CleanupFolder()
         cleaner.register_folder({'a', 'b', 'b/c', 'd/e'})
-        assert cleaner.get_cleanup_folders() == ['b/c', 'd/e', 'a', 'b', 'd']
+        assert cleaner.get_cleanup_folders() == ['a', 'b/c', 'b', 'd/e', 'd']
 
 
 class TestWalkStopsEarly:
@@ -561,8 +561,8 @@ class TestCleanupByPreservedEntries:
                 'E:/ProgramData/Pycharm/Alas2026/pack/Author_Repo_master/a/c',
             ],
         ) == [
-            ('E:/ProgramData/Pycharm/Alas2026/pack/Author_Repo_master/a/c/d.py', False),
             ('E:/ProgramData/Pycharm/Alas2026/pack/Author_Repo_master/a/b.py', False),
+            ('E:/ProgramData/Pycharm/Alas2026/pack/Author_Repo_master/a/c/d.py', False),
             ('E:/ProgramData/Pycharm/Alas2026/pack/Author_Repo_master/a/c', True),
             ('E:/ProgramData/Pycharm/Alas2026/pack/Author_Repo_master/a', True),
             ('E:/ProgramData/Pycharm/Alas2026/pack/Author_Repo_master/e.txt', False),
@@ -584,8 +584,8 @@ class TestCleanupByPreservedEntries:
             ],
             ['E:/ProgramData/Pycharm/Alas2026/pack/Author_Repo_master/a/keep.py'],
         ) == [
-            ('E:/ProgramData/Pycharm/Alas2026/pack/Author_Repo_master/a/sub/gone.py', False),
             ('E:/ProgramData/Pycharm/Alas2026/pack/Author_Repo_master/a/gone.py', False),
+            ('E:/ProgramData/Pycharm/Alas2026/pack/Author_Repo_master/a/sub/gone.py', False),
             ('E:/ProgramData/Pycharm/Alas2026/pack/Author_Repo_master/a/sub', True),
             ('E:/ProgramData/Pycharm/Alas2026/pack/Author_Repo_master/b/gone.py', False),
             ('E:/ProgramData/Pycharm/Alas2026/pack/Author_Repo_master/b', True),
@@ -646,8 +646,8 @@ class TestCleanupByPreservedEntries:
             ('E:/ProgramData/Pycharm/Alas2026/pack/Author_Repo_master/folder', True),
         ]
 
-    def test_deepest_first(self):
-        """The answer is the deepest first, a file before its folder."""
+    def test_depth_first(self):
+        """A file before its folder, a folder before its parent, siblings by path."""
         result = entries(
             [
                 'E:/ProgramData/Pycharm/Alas2026/pack/Author_Repo_master/a/b/c.txt',
@@ -658,13 +658,55 @@ class TestCleanupByPreservedEntries:
                 'E:/ProgramData/Pycharm/Alas2026/pack/Author_Repo_master/a/b',
             ],
         )
-        # the depth decides first, the path breaks the ties: a file is always
-        # removed before its own folder, the folders of one depth in name order
+        # depth first: a file is always removed before its own folder and the
+        # folder before its parent, siblings follow in path order
         assert result == [
             ('E:/ProgramData/Pycharm/Alas2026/pack/Author_Repo_master/a/b/c.txt', False),
             ('E:/ProgramData/Pycharm/Alas2026/pack/Author_Repo_master/a/b', True),
             ('E:/ProgramData/Pycharm/Alas2026/pack/Author_Repo_master/a/d.txt', False),
             ('E:/ProgramData/Pycharm/Alas2026/pack/Author_Repo_master/a', True),
+        ]
+
+    def test_a_branch_is_removed_as_one_unit(self):
+        """One branch is finished before the next sibling branch starts."""
+        result = entries(
+            [
+                '/env/folderA/sub/file.py',
+                '/env/folderB/sub/file.py',
+            ],
+            [
+                '/env/folderA',
+                '/env/folderA/sub',
+                '/env/folderB',
+                '/env/folderB/sub',
+            ],
+        )
+        assert result == [
+            ('/env/folderA/sub/file.py', False),
+            ('/env/folderA/sub', True),
+            ('/env/folderA', True),
+            ('/env/folderB/sub/file.py', False),
+            ('/env/folderB/sub', True),
+            ('/env/folderB', True),
+        ]
+
+    def test_sibling_order_is_the_plain_path_order(self):
+        """A branch ends before the next sibling: a space in a sibling name does not reorder it."""
+        result = entries(
+            [
+                '/env/a/file.py',
+                '/env/a b/file.py',
+            ],
+            [
+                '/env/a',
+                '/env/a b',
+            ],
+        )
+        assert result == [
+            ('/env/a/file.py', False),
+            ('/env/a', True),
+            ('/env/a b/file.py', False),
+            ('/env/a b', True),
         ]
 
     def test_many_paths(self):
@@ -686,18 +728,18 @@ class TestCleanupByPreservedEntries:
             'E:/ProgramData/Pycharm/Alas2026/pack/Author_Repo_master/b/two.py',
         }) == [
             ('E:/ProgramData/Pycharm/Alas2026/pack/Author_Repo_master/c/three.py', False),
-            ('E:/ProgramData/Pycharm/Alas2026/pack/Author_Repo_master/d/gone.py', False),
             ('E:/ProgramData/Pycharm/Alas2026/pack/Author_Repo_master/c', True),
+            ('E:/ProgramData/Pycharm/Alas2026/pack/Author_Repo_master/d/gone.py', False),
             ('E:/ProgramData/Pycharm/Alas2026/pack/Author_Repo_master/d', True),
         ]
         assert entries(files, folders, {
             'E:/ProgramData/Pycharm/Alas2026/pack/Author_Repo_master/c/three.py': None,
         }) == [
             ('E:/ProgramData/Pycharm/Alas2026/pack/Author_Repo_master/a/one.py', False),
-            ('E:/ProgramData/Pycharm/Alas2026/pack/Author_Repo_master/b/two.py', False),
-            ('E:/ProgramData/Pycharm/Alas2026/pack/Author_Repo_master/d/gone.py', False),
             ('E:/ProgramData/Pycharm/Alas2026/pack/Author_Repo_master/a', True),
+            ('E:/ProgramData/Pycharm/Alas2026/pack/Author_Repo_master/b/two.py', False),
             ('E:/ProgramData/Pycharm/Alas2026/pack/Author_Repo_master/b', True),
+            ('E:/ProgramData/Pycharm/Alas2026/pack/Author_Repo_master/d/gone.py', False),
             ('E:/ProgramData/Pycharm/Alas2026/pack/Author_Repo_master/d', True),
         ]
         assert entries(files, folders, [
@@ -705,18 +747,18 @@ class TestCleanupByPreservedEntries:
             'E:/ProgramData/Pycharm/Alas2026/pack/Author_Repo_master/c/three.py',
         ]) == [
             ('E:/ProgramData/Pycharm/Alas2026/pack/Author_Repo_master/b/two.py', False),
-            ('E:/ProgramData/Pycharm/Alas2026/pack/Author_Repo_master/d/gone.py', False),
             ('E:/ProgramData/Pycharm/Alas2026/pack/Author_Repo_master/b', True),
+            ('E:/ProgramData/Pycharm/Alas2026/pack/Author_Repo_master/d/gone.py', False),
             ('E:/ProgramData/Pycharm/Alas2026/pack/Author_Repo_master/d', True),
         ]
         assert entries(files, folders, (
             'E:/ProgramData/Pycharm/Alas2026/pack/Author_Repo_master/a/one.py',
         )) == [
             ('E:/ProgramData/Pycharm/Alas2026/pack/Author_Repo_master/b/two.py', False),
-            ('E:/ProgramData/Pycharm/Alas2026/pack/Author_Repo_master/c/three.py', False),
-            ('E:/ProgramData/Pycharm/Alas2026/pack/Author_Repo_master/d/gone.py', False),
             ('E:/ProgramData/Pycharm/Alas2026/pack/Author_Repo_master/b', True),
+            ('E:/ProgramData/Pycharm/Alas2026/pack/Author_Repo_master/c/three.py', False),
             ('E:/ProgramData/Pycharm/Alas2026/pack/Author_Repo_master/c', True),
+            ('E:/ProgramData/Pycharm/Alas2026/pack/Author_Repo_master/d/gone.py', False),
             ('E:/ProgramData/Pycharm/Alas2026/pack/Author_Repo_master/d', True),
         ]
 

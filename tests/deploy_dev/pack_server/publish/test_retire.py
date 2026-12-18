@@ -279,7 +279,7 @@ class TestKeep:
         plan = build_delete_plan(
             files_of('bbbbbbbb') + ['wheel/msgspec/0.22.0/msgspec-0.22.0-py3-none-any.whl'],
             files_of('bbbbbbbb'), listing, GRACE, NOW, BARRIER_KEY, capabilities_dirs=True)
-        assert plan.folders == ['wheel/msgspec/0.21.0', 'packrepo/aaaaaaaa']
+        assert plan.folders == ['packrepo/aaaaaaaa', 'wheel/msgspec/0.21.0']
 
     def test_a_store_without_folders_has_no_folders_to_remove(self):
         """A flat store is told nothing about collections."""

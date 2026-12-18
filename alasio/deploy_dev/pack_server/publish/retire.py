@@ -153,7 +153,7 @@ def build_delete_plan(
 
     # the tree the mirror holds and the entries it preserves: a preserved file
     # keeps its folder and every parent folder alive, every other file and
-    # collection is a removal candidate, the deepest first
+    # collection is a removal candidate, depth first (a branch as one unit)
     cleaner = CleanupByPreserved()
     cleaner.register_file(listing.objects)
     cleaner.register_folder(listing.folders)

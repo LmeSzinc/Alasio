@@ -828,7 +828,8 @@ class Pan123WebDavStore(ObjectStore):
         stalling an unrelated tree.
 
         Args:
-            relatives (Iterable[str]): Relative folder keys, deepest first
+            relatives (Iterable[str]): Relative folder keys, depth first (a
+                folder before its parent)
             on_progress (Callable[[str], None]): Called once with the relative
                 key of each candidate right before its check and delete start,
                 after the removal slot is acquired. Defaults to None
