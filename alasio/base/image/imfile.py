@@ -168,13 +168,15 @@ def crop(image, area, copy=True):
         return image
 
 
-def cvt_color_decode(image, area=None):
+def cvt_color_decode(image, area=None, keep_alpha=False):
     """
     Convert color from opencv to RGB or grayscale
 
     Args:
         image (np.ndarray):
         area (tuple):
+        keep_alpha (bool): True to keep the alpha channel of a 4 channel
+            image as RGBA instead of dropping it to RGB. Defaults to False.
 
     Returns:
         np.ndarray
@@ -193,6 +195,8 @@ def cvt_color_decode(image, area=None):
         elif channel == 4:
             # RGBA
             image = crop(image, area, copy=False)
+            if keep_alpha:
+                return cv2.cvtColor(image, cv2.COLOR_BGRA2RGBA)
             return cv2.cvtColor(image, cv2.COLOR_BGRA2RGB)
         else:
             raise ImageNotSupported(f'shape={image.shape}')
@@ -206,16 +210,21 @@ def cvt_color_decode(image, area=None):
             return image
         elif channel == 4:
             # RGBA
+            if keep_alpha:
+                cv2.cvtColor(image, cv2.COLOR_BGRA2RGBA, dst=image)
+                return image
             return cv2.cvtColor(image, cv2.COLOR_BGRA2RGB)
         else:
             raise ImageNotSupported(f'shape={image.shape}')
 
 
-def image_decode(data, area=None):
+def image_decode(data, area=None, keep_alpha=False):
     """
     Args:
         data (np.ndarray):
         area (tuple):
+        keep_alpha (bool): True to keep the alpha channel of a 4 channel
+            image as RGBA instead of dropping it to RGB. Defaults to False.
 
     Returns:
         np.ndarray
@@ -235,7 +244,7 @@ def image_decode(data, area=None):
     if not shape:
         raise ImageBroken('Empty image after cv2.imdecode')
 
-    return cvt_color_decode(image, area=area)
+    return cvt_color_decode(image, area=area, keep_alpha=keep_alpha)
 
 
 def _gif_open_error(file):
@@ -337,14 +346,17 @@ def gif_load(file, area=None):
     return frames
 
 
-def image_load(file, area=None):
+def image_load(file, area=None, keep_alpha=False):
     """
-    Load an image using pure opencv and drop alpha channel.
+    Load an image using pure opencv, dropping the alpha channel unless
+    keep_alpha is True.
     If file is gif, will only read first frame
 
     Args:
         file (str):
         area (tuple):
+        keep_alpha (bool): True to keep the alpha channel of a 4 channel
+            image as RGBA instead of dropping it to RGB. Defaults to False.
 
     Returns:
         np.ndarray:
@@ -363,7 +375,7 @@ def image_load(file, area=None):
     data = np.frombuffer(content, dtype=np.uint8)
     if not data.size:
         raise ImageBroken(f'Image with size=0: {file}')
-    return image_decode(data, area=area)
+    return image_decode(data, area=area, keep_alpha=keep_alpha)
 
 
 def cvt_color_encode(image):

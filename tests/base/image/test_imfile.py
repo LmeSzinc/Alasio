@@ -527,6 +527,16 @@ class TestCvtColorDecode:
         rgb = cvt_color_decode(BGRA_PIXELS.copy())
         np.testing.assert_array_equal(rgb, BGRA_PIXELS[:, :, [2, 1, 0]])
 
+    def test_bgra_to_rgba_keep_alpha(self):
+        """A 4 channel image is converted from BGRA to RGBA with keep_alpha"""
+        rgba = cvt_color_decode(BGRA_PIXELS.copy(), keep_alpha=True)
+        np.testing.assert_array_equal(rgba, BGRA_PIXELS[:, :, [2, 1, 0, 3]])
+
+    def test_bgra_to_rgba_keep_alpha_area(self):
+        """The area is cropped before the BGRA to RGBA conversion"""
+        rgba = cvt_color_decode(BGRA_PIXELS.copy(), area=(1, 0, 2, 2), keep_alpha=True)
+        np.testing.assert_array_equal(rgba, BGRA_PIXELS[:, 1:2, [2, 1, 0, 3]])
+
     def test_grayscale_unchanged(self):
         """A grayscale image is returned unchanged"""
         gray = cvt_color_decode(GRAY_PIXELS.copy())
@@ -583,6 +593,11 @@ class TestImageDecode:
         decoded = image_decode(np.frombuffer(encode_raw(BGRA_PIXELS), dtype=np.uint8))
         np.testing.assert_array_equal(decoded, BGRA_PIXELS[:, :, [2, 1, 0]])
 
+    def test_bgra_png_keep_alpha(self):
+        """A BGRA png is decoded to RGBA with keep_alpha"""
+        decoded = image_decode(np.frombuffer(encode_raw(BGRA_PIXELS), dtype=np.uint8), keep_alpha=True)
+        np.testing.assert_array_equal(decoded, BGRA_PIXELS[:, :, [2, 1, 0, 3]])
+
     def test_grayscale_png(self):
         """A grayscale png is decoded to a 2D grayscale image"""
         decoded = image_decode(np.frombuffer(encode_raw(GRAY_PIXELS), dtype=np.uint8))
@@ -632,6 +647,12 @@ class TestImageLoad:
         fs.create_file(path, contents=image_encode(image, ext='png').tobytes())
         loaded = image_load(path, area=(3, 2, 15, 10))
         np.testing.assert_array_equal(loaded, image[2:10, 3:15])
+
+    def test_load_png_keep_alpha(self, fs):
+        """An RGBA png keeps its alpha channel with keep_alpha"""
+        fs.create_file('/images/a.png', contents=encode_raw(BGRA_PIXELS))
+        loaded = image_load('/images/a.png', keep_alpha=True)
+        np.testing.assert_array_equal(loaded, BGRA_PIXELS[:, :, [2, 1, 0, 3]])
 
     def test_load_uppercase_extension(self, fs):
         """The extension of a png does not need to be lowercase"""
