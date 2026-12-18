@@ -251,7 +251,7 @@ sortedcontainers==2.4.0
 starlette==1.10.0 ; python_full_version < '3.11'
     # via alasio (pyproject.toml)
     # from https://py38deps.github.io/py38deps/simple/
-starlette==1.11.0 ; python_full_version >= '3.11'
+starlette==1.11.1 ; python_full_version >= '3.11'
     # via alasio (pyproject.toml)
     # from https://pypi.org/simple
 taskgroup==0.2.2 ; python_full_version < '3.11'
