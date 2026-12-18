@@ -24,6 +24,7 @@ from alasio.ext.path import PathStr
 from alasio.ext.path.atomic import file_remove, folder_rmtree_empty
 from alasio.ext.path.calc import subpath_to, to_posix
 from alasio.ext.path.cleanup import CleanupByPreserved
+from alasio.ext.path.iter import iter_entry
 from alasio.ext.path.validate import validate_filepath
 from alasio.logger import logger
 
@@ -358,16 +359,17 @@ def _read_tree(root):
     Read the paths of the files and of the folders of a tree, in one walk.
 
     The paths are absolute and '/'-separated, the form CleanupByPreserved
-    registers and answers. One os.scandir per folder, with the DirEntry objects
-    it already carries, so the kind of an entry costs no call of its own.
+    registers and answers. Each folder is listed once through iter_entry(),
+    which owns the os.scandir handle and yields the DirEntry objects it already
+    carries, so the kind of an entry costs no call of its own.
 
     The walk never raises: it runs after the version is published, so a folder
     the file system refuses to list (an access control list, a scanner holding
     the folder, a network mount that went away) must not undo the publication.
-    The folders to read are a stack rather than a recursion, so the failure of
-    one folder is answered where it happens and the other folders are still
-    read: an error inside a generator like iter_entry() unwinds the whole walk
-    with it.
+    The folders to read are a stack rather than a recursion: iter_entry() is
+    called one folder at a time, so the failure of one folder is answered where
+    it happens and the other folders are still read, while a recursive walk
+    would unwind the whole one with it.
 
     Args:
         root (str): Root folder of the tree
@@ -385,22 +387,7 @@ def _read_tree(root):
     while pending:
         folder = pending.pop()
         try:
-            entries = os.scandir(folder)
-        except (FileNotFoundError, NotADirectoryError):
-            # the folder vanished between its listing and this walk, or the
-            # entry is not a folder any more: nothing of it is left to read. A
-            # vanished folder is the tree of a previous run, and its parent is
-            # removed if the removal left it empty
-            continue
-        except OSError as e:
-            logger.warning(
-                f'Failed to list the folder of the workspace "{progress.key_of(root, folder)}": {e}')
-            blocked.append(folder.replace(os.sep, '/'))
-            continue
-        # os.scandir() holds an OS level directory handle, close it before the
-        # next folder is read
-        with entries:
-            for entry in entries:
+            for entry in iter_entry(folder):
                 path = entry.path.replace(os.sep, '/')
                 try:
                     is_dir = entry.is_dir(follow_symlinks=False)
@@ -414,4 +401,15 @@ def _read_tree(root):
                     pending.append(entry.path)
                 else:
                     files.append(path)
+        except (FileNotFoundError, NotADirectoryError):
+            # the folder vanished between its listing and this walk, or the
+            # entry is not a folder any more: nothing of it is left to read. A
+            # vanished folder is the tree of a previous run, and its parent is
+            # removed if the removal left it empty
+            continue
+        except OSError as e:
+            logger.warning(
+                f'Failed to list the folder of the workspace "{progress.key_of(root, folder)}": {e}')
+            blocked.append(folder.replace(os.sep, '/'))
+            continue
     return files, folders, blocked
