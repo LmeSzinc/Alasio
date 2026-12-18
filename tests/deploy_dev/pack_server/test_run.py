@@ -27,6 +27,7 @@ from types import SimpleNamespace
 import pytest
 import trio
 
+import alasio.deploy_dev.pack_server.publish.upload as upload_module
 import alasio.deploy_dev.pack_server.run as run_module
 from alasio.codegen.pypisite.flat.gen import STYLE_FILE
 from alasio.deploy_dev.pack_server.model import (
@@ -44,7 +45,8 @@ from alasio.testing.filesystem import fs  # noqa: F401
 from tests.deploy_dev.pack_server.conftest import BUILTIN_GITATTRIBUTES, PAGE_SHEET, use_memory_lock
 from tests.deploy_dev.pack_server.publish import conftest as publish_fixtures
 from tests.deploy_dev.pack_server.publish.conftest import (
-    AUTHOR, BRANCH, BROKEN_VALUE_CONFIG, CHANNEL, REPO, Generation, make_model, make_remote, write_text_config
+    AUTHOR, BRANCH, BROKEN_VALUE_CONFIG, CHANNEL, ENV_PREFIX, REPO, Generation, make_model, make_remote,
+    write_text_config
 )
 from tests.deploy_dev.pack_server.test_repo import make_repo, register_wheels
 from tests.deploy_dev.store.pan123webdav.fake_pan123webdav import FakePan123WebDav
@@ -232,7 +234,7 @@ class TestTheClone:
 
 
 class TestPackRun:
-    """Generate then publish, for the one config the caller read."""
+    """Generate then publish, for the one config the caller read, and the upload alone."""
 
     @pytest.mark.trio
     async def test_the_two_halves_see_the_config_object(self, run_dir, credentials_env,
@@ -325,6 +327,57 @@ Repo:
         with pytest.raises(ConfigError, match='declares Type "git"'):
             read_config(run_dir)
         assert credentials_env.objects == {}
+
+    @pytest.mark.trio
+    @pytest.mark.parametrize('remotes', [
+        {},
+        {'cos-main': make_remote(Concurrency=1)},
+    ])
+    @pytest.mark.parametrize('steps', [
+        RunSteps(action=STEP_UPLOAD),
+        RunSteps(dry_run=STEP_UPLOAD),
+    ])
+    @pytest.mark.parametrize('credentials', [False, True])
+    @pytest.mark.parametrize('workspace_exists', [False, True])
+    async def test_an_upload_without_a_barrier_is_skipped(
+            self, run_dir, fake_cos, monkeypatch, remotes, steps, credentials, workspace_exists):
+        """An upload of a workspace with no barrier logs a warning and returns None.
+
+        The step has nothing to publish until a generation writes the barrier:
+        the skip happens before the store is created, so missing credentials
+        are not a configuration error and no request is sent, even when the
+        config publishes nowhere.
+        """
+        if credentials:
+            monkeypatch.setenv(f'{ENV_PREFIX}_SECRET_ID', fake_cos.secret_id)
+            monkeypatch.setenv(f'{ENV_PREFIX}_SECRET_KEY', fake_cos.secret_key)
+        else:
+            monkeypatch.delenv(f'{ENV_PREFIX}_SECRET_ID', raising=False)
+            monkeypatch.delenv(f'{ENV_PREFIX}_SECRET_KEY', raising=False)
+        write_config(run_dir, remotes=remotes)
+        if workspace_exists:
+            workspace_of().makedirs(exist_ok=True)
+        config = read_config(run_dir)
+        created = []
+
+        def fail_create_store(*args, **kwargs):
+            created.append((args, kwargs))
+            raise AssertionError('create_store must not be called without a barrier')
+
+        monkeypatch.setattr(upload_module, 'create_store', fail_create_store)
+        with logger.mock_capture_writer() as capture:
+            result = await PackRun(config, client=fake_cos.client()).run_config(steps=steps)
+        assert result is None
+        assert created == []
+        assert fake_cos.requests == []
+        expected = f'INFO | Config "{config.file}": the generation is skipped\n'
+        if steps.plans(STEP_UPLOAD):
+            expected += (
+                f'INFO | Config "{config.file}": the upload is planned, nothing is written\n')
+        expected += (
+            f'WARNING | Config "{config.file}": the workspace holds no barrier, '
+            f'the upload is skipped\n')
+        assert capture.concat() == expected
 
 
 # one transfer in flight, so the lines of a publication come in the order of the

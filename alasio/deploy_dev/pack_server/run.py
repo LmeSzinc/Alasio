@@ -134,7 +134,8 @@ class PackRun:
 
         Returns:
             list[UploadResult] | None: The publication result of every remote,
-                None when the upload step was not run
+                None when the upload step was not run or the workspace holds
+                no barrier
 
         Raises:
             ConfigError: If the config or a remote is not usable
@@ -218,7 +219,7 @@ class PackRun:
 
         Returns:
             list[UploadResult] | None: The result of every remote, None when the
-                step was not asked for
+                step was not asked for or the workspace holds no barrier
         """
         config = self.config
         if steps.skips(STEP_UPLOAD):
@@ -227,5 +228,14 @@ class PackRun:
         plan = steps.plans(STEP_UPLOAD)
         if plan:
             logger.info(f'Config "{config.file}": the upload is planned, nothing is written')
-        return await UploadRun(config, latest=latest, client=self.client).run(
-            remotes=remotes, dry_run=plan)
+        upload = UploadRun(config, latest=latest, client=self.client)
+        try:
+            _ = upload.latest.info
+        except FileNotFoundError:
+            # a plan of an upload of a generation that does not exist is not a
+            # failure: there is nothing to publish until a run generates it
+            logger.warning(
+                f'Config "{config.file}": the workspace holds no barrier, '
+                f'the upload is skipped')
+            return None
+        return await upload.run(remotes=remotes, dry_run=plan)
