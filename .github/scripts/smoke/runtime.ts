@@ -285,9 +285,13 @@ export function shellExe(stage: string, platform: Platform): string {
 export function shellArgs(platform: Platform, port: number): string[] {
   const argv = ["--window=tray", `--remote-debugging-port=${port}`];
   if (platform === "linux") {
-    // CI runners may not provide a usable /dev/shm: Chromium aborts the
-    // renderer while creating shared memory instead of falling back on its own.
-    argv.push("--disable-dev-shm-usage");
+    // app.commandLine.appendSwitch("no-sandbox") in the main script runs after
+    // the browser process already started its zygote sandbox lane on Linux;
+    // the sandboxed renderer then cannot create shared memory (ESRCH). The
+    // launch command line is read before the zygote starts, so the switches go
+    // there. --disable-dev-shm-usage keeps the shared memory files in the
+    // temp directory instead of /dev/shm.
+    argv.push("--no-sandbox", "--disable-dev-shm-usage");
   }
   return argv;
 }
