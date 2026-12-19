@@ -1,10 +1,11 @@
 import * as path from "path";
-import { app, ipcMain } from "electron";
+import { app, dialog, ipcMain } from "electron";
 import { IPC_BACKEND_LOG_SUBSCRIBE, IPC_BACKEND_START, IPC_CONFIG_RELOAD } from "../shared/ipc";
 import { appState } from "./app-state";
 import { registerTokenInjection, setBackendStatusCallback, startBackend, subscribeBackendLogs } from "./backend";
 import { loadConfig } from "./config";
 import { reloadConfigFromError } from "./config-reload";
+import { devShmErrorMessage, shouldReportDevShmCrash } from "./dev-shm";
 import { setupEmbeddedRouteIPC } from "./embedded-route";
 import { getMainWindow } from "./main-window";
 import { registerAppProtocol } from "./protocol";
@@ -36,6 +37,34 @@ app.disableHardwareAcceleration();
 app.commandLine.appendSwitch("no-sandbox");
 app.commandLine.appendSwitch("disable-http-cache");
 app.commandLine.appendSwitch("no-proxy-server");
+
+let devShmCrashReported = false;
+
+/**
+ * Report a /dev/shm failure after a Chromium process crashed.
+ *
+ * The directory is only checked here, on the crash path: a normal startup
+ * does no probe. A renderer that aborts while creating shared memory leaves
+ * the window hidden forever, so report the cause on stderr and in an error
+ * dialog instead of failing silently.
+ *
+ * Args:
+ *     reason (str): Crash reason of the process-gone event
+ */
+function reportDevShmCrash(reason: string): void {
+  if (devShmCrashReported) return;
+  const devShmReason = shouldReportDevShmCrash(
+    reason,
+    process.platform,
+    app.commandLine.hasSwitch("disable-dev-shm-usage"),
+  );
+  if (!devShmReason) return;
+  devShmCrashReported = true;
+  const message = devShmErrorMessage(devShmReason);
+  console.error(message);
+  dialog.showErrorBox("Alasio", message);
+  app.exit(1);
+}
 
 // Wire backend startup status into shared state so the loading/setup
 // pages can show the running/failure states. Injected here (instead of
@@ -79,6 +108,15 @@ if (!gotTheLock) {
       if (!win.isVisible()) win.show();
       win.focus();
     }
+  });
+
+  // A renderer or GPU process that aborts while creating shared memory is the
+  // visible symptom of an unusable /dev/shm on Linux.
+  app.on("web-contents-created", (_event, contents) => {
+    contents.on("render-process-gone", (_event, details) => reportDevShmCrash(details.reason));
+  });
+  app.on("child-process-gone", (_event, details) => {
+    if (details.type === "GPU") reportDevShmCrash(details.reason);
   });
 
   app.whenReady().then(async () => {

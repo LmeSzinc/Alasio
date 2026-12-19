@@ -20,6 +20,7 @@ import {
   runAsar,
   runSubstep,
   sha256File,
+  shellArgs,
   shellAsar,
   shellExe,
   snapshotProcesses,
@@ -257,7 +258,7 @@ async function attachNewShell(ctx: SmokeContext): Promise<void> {
   const relaunched: ShellRun = {
     tag: "relaunched",
     exe: shellExe(ctx.stage, ctx.platform),
-    argv: ["--window=tray", `--remote-debugging-port=${ctx.port}`],
+    argv: shellArgs(ctx.platform, ctx.port),
     wsUrl: body.webSocketDebuggerUrl,
   };
   await attachToShell(ctx, relaunched);

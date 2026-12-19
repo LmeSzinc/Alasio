@@ -282,6 +282,16 @@ export function shellExe(stage: string, platform: Platform): string {
   }
 }
 
+export function shellArgs(platform: Platform, port: number): string[] {
+  const argv = ["--window=tray", `--remote-debugging-port=${port}`];
+  if (platform === "linux") {
+    // CI runners may not provide a usable /dev/shm: Chromium aborts the
+    // renderer while creating shared memory instead of falling back on its own.
+    argv.push("--disable-dev-shm-usage");
+  }
+  return argv;
+}
+
 export function shellAsar(stage: string, platform: Platform): string {
   if (platform === "macos") {
     return path.join(stage, "Alasio.app", "Contents", "Resources", "app.asar");

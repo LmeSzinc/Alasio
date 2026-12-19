@@ -13,6 +13,7 @@ import {
   formatError,
   readStageLogs,
   sha256File,
+  shellArgs,
   shellAsar,
   shellExe,
   snapshotProcesses,
@@ -105,7 +106,7 @@ export async function startShell(ctx: SmokeContext, tag: string): Promise<ShellR
   await startXvfb(ctx);
   const exe = shellExe(ctx.stage, ctx.platform);
   if (!fs.existsSync(exe)) throw new Error(`shell executable is missing: ${exe}`);
-  const argv = ["--window=tray", `--remote-debugging-port=${ctx.port}`];
+  const argv = shellArgs(ctx.platform, ctx.port);
   const env: NodeJS.ProcessEnv = { ...process.env };
   if (ctx.platform === "linux" && ctx.display) env.DISPLAY = ctx.display;
   const proc = spawnCaptured(exe, argv, { cwd: ctx.stage, env, label: `shell ${tag}` });
