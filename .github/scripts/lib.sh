@@ -187,7 +187,7 @@ toolkit_probe() {
   local py="$1" expected="${2:-}" mode="${3:-full}" tk tk_dir
   tk_dir="$(dirname "$py")"
   tk="$(native_path "$tk_dir")"
-  (cd "$tk_dir" && "$py" - "$expected" "$tk" "$mode" <<'PY'
+  (cd "$tk_dir" && PYTHONDONTWRITEBYTECODE=1 "$py" - "$expected" "$tk" "$mode" <<'PY'
 import json
 import os
 import sys
@@ -239,7 +239,7 @@ bundled_asar_path() {
   local tk="$1" py rel abs_tk
   py="$(toolkit_python "$tk")"
   abs_tk="$(cd "$tk" && pwd)"
-  rel="$(cd "$abs_tk" && "$py" - <<'PY'
+  rel="$(cd "$abs_tk" && PYTHONDONTWRITEBYTECODE=1 "$py" - <<'PY'
 import os
 import alasio
 print(os.path.relpath(
@@ -249,6 +249,22 @@ print(os.path.relpath(
 PY
   )"
   printf '%s/%s\n' "$abs_tk" "$rel"
+}
+
+# Clean the release root with the release cleanup module (tests, docs,
+# caches, extra electron files) using the toolkit interpreter, before the
+# final 7z is packed. The module is imported from the toolkit site-packages:
+# the command runs from the release root, which has no alasio/ package.
+# Args:
+#     $1: release root
+release_cleanup() {
+  local root="$1" py
+  py="$(toolkit_python "$root/toolkit")"
+  [ -f "$py" ] || die "toolkit Python is missing: $py"
+  # PYTHONDONTWRITEBYTECODE keeps the cleanup from writing new __pycache__
+  (cd "$root" && PYTHONDONTWRITEBYTECODE=1 "$py" -m alasio.deploy_dev.release.cleanup --root "$(native_path "$root")") ||
+    die "release cleanup failed: $root"
+  say "release cleanup OK: $root"
 }
 
 # Validate the toolkit directory of a release root.

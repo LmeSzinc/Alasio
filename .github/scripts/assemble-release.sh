@@ -9,9 +9,11 @@
 #   - the project source extracted next to it (git archive HEAD, without the
 #     root alasio/ package, without ExampleMod and without config/deploy.yaml);
 #   - toolkit/ assembled by toolkit-assemble.sh.
-# This script validates that layout, packs the release folder (its name is the
-# top-level directory inside the archive), extracts the archive into a clean
-# directory and verifies the round-trip.
+# This script validates that layout, aligns the installed app.asar with the
+# wheel's bundled one, cleans the release root with the release cleanup module
+# (tests, docs, caches, extra electron files), packs the release folder (its
+# name is the top-level directory inside the archive), extracts the archive
+# into a clean directory and verifies the round-trip.
 #
 # Run with (from the repository root):
 #   bash .github/scripts/assemble-release.sh \
@@ -84,6 +86,12 @@ bundled_asar="$(bundled_asar_path "$release/toolkit")"
 [ -f "$bundled_asar" ] || die "the wheel carries no bundled app.asar: $bundled_asar"
 cp "$bundled_asar" "$asar"
 say "installed app.asar aligned with the bundled one: sha256=$(sha256_of "$asar")"
+
+# Remove test suites, docs, caches and extra electron files before packing.
+# This is the last step that touches the release root: nothing runs the
+# toolkit interpreter afterwards (its probe sets PYTHONDONTWRITEBYTECODE), so
+# no __pycache__ lands in the archive.
+release_cleanup "$release"
 
 find_seven_zip
 say "7-Zip command: $SEVENZIP"

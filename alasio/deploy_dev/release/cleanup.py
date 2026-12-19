@@ -1,3 +1,4 @@
+import argparse
 import os
 
 from alasio.config.entry.mod_entry import ModEntry
@@ -268,15 +269,14 @@ RUNTIME_REQUIRED = (
 )
 
 
-def check_runtime_required(root: PathStr):
+def check_runtime_required(site_packages: PathStr):
     """
     Check files that are imported at runtime, but are easy to remove by mistake
 
     Args:
-        root: path to the release folder
+        site_packages: path to the toolkit site-packages folder
     """
-    print(f'Check runtime required files: {root}')
-    site_packages = root / 'toolkit/Lib/site-packages'
+    print(f'Check runtime required files: {site_packages}')
     missing = []
     for package, files in RUNTIME_REQUIRED:
         if not (site_packages / package).exists():
@@ -440,31 +440,91 @@ def cleanup_electron(root: PathStr, gui_language=None):
     cleanup_electron_locales(root, gui_language)
 
 
+def find_toolkit_paths(root: PathStr):
+    """
+    Find the standard library and site-packages of the bundled toolkit
+
+    The toolkit layout differs between the platforms:
+    - Windows: toolkit/Lib, site-packages at toolkit/Lib/site-packages
+    - POSIX: toolkit/lib/pythonX.Y, site-packages at
+      toolkit/lib/pythonX.Y/site-packages
+
+    Args:
+        root: path to the release folder
+
+    Returns:
+        tuple[PathStr, PathStr]: The standard library folder and the
+            site-packages folder, both inside the toolkit. Falls back to the
+            Windows layout when no toolkit is found, so the cleanup functions
+            that depend on them have nothing to remove.
+    """
+    toolkit = root / 'toolkit'
+    lib = toolkit / 'Lib'
+    if (lib / 'os.py').exists():
+        return lib, lib / 'site-packages'
+    for path in iter_folders(toolkit / 'lib', recursive=False):
+        path = PathStr.new(path)
+        if path.name.startswith('python') and (path / 'os.py').exists():
+            return path, path / 'site-packages'
+    return lib, lib / 'site-packages'
+
+
 def cleanup(root: str):
     root = PathStr.new(root)
+    toolkit = root / 'toolkit'
 
     # python
     cleanup_pycache(root)
     cleanup_pdb(root)
-    cleanup_python_lib(root / 'toolkit/Lib')
-    cleanup_tcl(root / 'toolkit/tcl')
-    site_packages = root / 'toolkit/Lib/site-packages'
+    lib, site_packages = find_toolkit_paths(root)
+    cleanup_python_lib(lib)
+    # The tcl runtime lives in toolkit/tcl on Windows and in toolkit/lib on
+    # POSIX; the other layout does not exist and is skipped
+    tcl_root = toolkit / 'tcl'
+    if not tcl_root.exists():
+        tcl_root = toolkit / 'lib'
+    if tcl_root.exists():
+        cleanup_tcl(tcl_root)
     cleanup_python_packages(site_packages)
     cleanup_license(site_packages)
     # The standard library ships documentation too, e.g. the CREDITS.txt and
     # the NEWS.txt of idlelib, the README of distutils
-    cleanup_doc_files(root / 'toolkit/Lib')
+    cleanup_doc_files(lib)
     cleanup_empty_folders(site_packages)
     # find_test_file(site_packages)
 
     # electron
+    # macOS keeps the shell in Alasio.app and its Electron files (the license
+    # texts) in Contents/Resources; Windows and Linux have them at the root
+    bundle_resources = root / 'Alasio.app/Contents/Resources'
+    if bundle_resources.exists():
+        cleanup_electron(bundle_resources)
     cleanup_electron(root)
-    cleanup_electron(root / 'toolkit/WebApp')
+    cleanup_electron(toolkit / 'WebApp')
 
     # verify
-    check_runtime_required(root)
+    check_runtime_required(site_packages)
+
+
+def main(argv=None):
+    """
+    Command line entry of the release cleanup
+
+    Args:
+        argv (list[str]): Command line arguments. Defaults to None,
+            sys.argv[1:]
+    """
+    parser = argparse.ArgumentParser(
+        description='Cleanup a release folder before packing it into an archive',
+    )
+    parser.add_argument(
+        '--root',
+        required=True,
+        help='path to the release folder',
+    )
+    args = parser.parse_args(argv)
+    cleanup(args.root)
 
 
 if __name__ == '__main__':
-    cleanup(r'D:\AlasRelease\AzurLaneAutoScript')
-    # cleanup(r'D:\AlasRelease\StarRailCopilot')
+    main()
