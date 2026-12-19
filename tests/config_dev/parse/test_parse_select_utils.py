@@ -4,16 +4,14 @@ Unit tests of the dt="secondary-select" width model and validator.
 The dt-specific pipeline tests live in tests/config_dev/parse/parse_args/, these
 tests call validate_secondary_select_width() directly, so its contract is pinned
 independently of the yaml pipeline: the msgspec Struct rejects unknown columns,
-wrong types and values outside 0~5, and missing columns fall back to the
-defaults.
+wrong types and values outside 0~5, and columns left at their defaults are
+omitted.
 """
 
 import pytest
 
 from alasio.config_dev.parse.base import DefinitionError
-from alasio.config_dev.parse.parse_select_utils import (
-    SECONDARY_SELECT_DEFAULT_WIDTH, SecondarySelectWidth, validate_secondary_select_width
-)
+from alasio.config_dev.parse.parse_select_utils import SecondarySelectWidth, validate_secondary_select_width
 
 
 def _assert_error(func, *args, message):
@@ -39,19 +37,23 @@ class TestSecondarySelectWidthModel:
         width = SecondarySelectWidth()
         assert width.group == 0.65
         assert width.option == 1
-        assert SECONDARY_SELECT_DEFAULT_WIDTH == {'group': 0.65, 'option': 1}
 
 
 class TestValidateWidthDict:
     @pytest.mark.parametrize('width, expected', [
-        ({}, {'group': 0.65, 'option': 1}),
+        ({}, {}),
         ({'group': 1, 'option': 2}, {'group': 1, 'option': 2}),
         ({'group': 1.5, 'option': 2.5}, {'group': 1.5, 'option': 2.5}),
         ({'group': 0, 'option': 5}, {'group': 0, 'option': 5}),
         ({'group': 0.0, 'option': 5.0}, {'group': 0.0, 'option': 5.0}),
-        ({'group': 1}, {'group': 1, 'option': 1}),
-        ({'option': 2.5}, {'group': 0.65, 'option': 2.5}),
-    ], ids=['empty', 'int', 'float', 'min-max', 'float-min-max', 'group-only', 'option-only'])
+        ({'group': 1}, {'group': 1}),
+        ({'option': 2.5}, {'option': 2.5}),
+        ({'option': 1}, {}),
+        ({'group': 1, 'option': 1}, {'group': 1}),
+    ], ids=[
+        'empty', 'int', 'float', 'min-max', 'float-min-max', 'group-only', 'option-only',
+        'option-default', 'option-default-omitted',
+    ])
     def test_valid_dict(self, width, expected):
         assert validate_secondary_select_width(width) == expected
 
@@ -101,11 +103,15 @@ class TestValidateWidthDict:
 
 
 class TestValidateWidthScalar:
-    @pytest.mark.parametrize('width', [0, 1, 5, 0.0, 0.5, 1.5, 5.0], ids=['0', '1', '5', '0.0', '0.5', '1.5', '5.0'])
+    @pytest.mark.parametrize('width', [0, 5, 0.0, 0.5, 1.0, 1.5, 5.0], ids=['0', '5', '0.0', '0.5', '1.0', '1.5', '5.0'])
     def test_valid_scalar(self, width):
         result = validate_secondary_select_width(width)
         assert result == width
         assert type(result) is type(width)
+
+    def test_default_scalar_is_empty_dict(self):
+        """A scalar of the default option width is all defaults."""
+        assert validate_secondary_select_width(1) == {}
 
     @pytest.mark.parametrize('width, message', [
         (-1, '"width" is invalid, Expected `int` >= 0'),

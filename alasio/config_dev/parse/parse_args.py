@@ -15,7 +15,7 @@ from alasio.config_dev.parse.parse_filter_utils import (
     validate_filter_order_select, validate_filter_regex
 )
 from alasio.config_dev.parse.parse_range import parse_range
-from alasio.config_dev.parse.parse_select_utils import SECONDARY_SELECT_DEFAULT_WIDTH, validate_secondary_select_width
+from alasio.config_dev.parse.parse_select_utils import validate_secondary_select_width
 
 """
 The following dicts require manual maintain
@@ -377,12 +377,15 @@ def preprocess_arg(arg: dict) -> dict:
                   'filter-order-select', 'filter-order-pair', 'filter-order-group', 'filter-regex']:
             arg['layout'] = 'vert'
     # Only dt="secondary-select" validates its width; other datatypes pass
-    # "width" through untouched to the frontend.
-    if dt == 'secondary-select':
-        if 'width' in arg:
-            arg['width'] = validate_secondary_select_width(arg['width'])
+    # "width" through untouched to the frontend. The validated width omits the
+    # columns equal to the defaults, an all-default width comes back as an
+    # empty dict and is dropped: the frontend falls back to the defaults.
+    if dt == 'secondary-select' and 'width' in arg:
+        width = validate_secondary_select_width(arg['width'])
+        if width == {}:
+            arg.pop('width')
         else:
-            arg['width'] = dict(SECONDARY_SELECT_DEFAULT_WIDTH)
+            arg['width'] = width
 
     return arg
 
@@ -454,7 +457,9 @@ class ArgData(Struct, omit_defaults=True, forbid_unknown_fields=True):
     layout: Union[Literal['hori', 'vert', 'vert-rev', 'desc'], UnsetType] = UNSET
     # Width of the frontend input, relative to one input box width (1 = one
     # input box). Only dt="secondary-select" validates it (see
-    # parse_select_utils.py); other datatypes pass it through untouched.
+    # parse_select_utils.py); other datatypes pass it through untouched. A
+    # dt="secondary-select" width omits the default columns and stays UNSET
+    # when every column is the default, the frontend falls back to them.
     width: Any = UNSET
 
     # Msgspec constraints

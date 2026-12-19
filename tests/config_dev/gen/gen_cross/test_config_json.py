@@ -148,6 +148,51 @@ Task:
   }
 }"""
 
+    def test_secondary_select_width_partial_payload(self, fs):
+        """Only the configured column is written, the default one is omitted."""
+        gen = make_cross(fs, {
+            'main': """\
+Group:
+  args:
+    Server:
+      dt: secondary-select
+      value: cn-1
+      option_dict:
+        cn: [cn-0, cn-1]
+      width:
+        group: 1
+""",
+        }, {
+            'main': """\
+Task:
+  groups:
+    Group:
+  displays:
+    - [{info: Group}, Group]
+""",
+        })
+        assert nav_config_json(gen, 'main') == """\
+{
+  "card-Task-Group": {
+    "_info": {"group": "Group", "arg": "_info", "card": "card-Task-Group"},
+    "Group": {
+      "Server": {
+        "task": "Task",
+        "group": "Group",
+        "arg": "Server",
+        "dt": "secondary-select",
+        "value": "cn-1",
+        "option_dict": {
+          "cn": ["cn-0", "cn-1"]
+        },
+        "width": {
+          "group": 1
+        }
+      }
+    }
+  }
+}"""
+
     def test_input_line_gets_the_vert_layout(self, fs):
         """dt=input-line takes the whole width, the payload carries its vert layout."""
         gen = make_cross(fs, {
@@ -184,8 +229,8 @@ Task:
   }
 }"""
 
-    def test_secondary_select_default_width_payload(self, fs):
-        """An unset width defaults to group 0.65 and option 1."""
+    def test_secondary_select_default_width_is_not_in_payload(self, fs):
+        """An unset width is not written, the frontend applies the default columns."""
         gen = make_cross(fs, {
             'main': """\
 Group:
@@ -218,10 +263,6 @@ Task:
         "value": "cn-1",
         "option_dict": {
           "cn": ["cn-0", "cn-1"]
-        },
-        "width": {
-          "group": 0.65,
-          "option": 1
         }
       }
     }
