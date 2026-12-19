@@ -1,5 +1,11 @@
 appId: com.alasio.app
 productName: Alasio
+# Keep the executable name identical on all three platforms. Without this,
+# electron-builder defaults Linux to the lowercase package.json name
+# ("alasio"), which differs from the Windows/macOS product name and collides
+# with the root alasio/ package directory of the project source in the release
+# tree.
+executableName: Alasio
 directories:
   output: release
   buildResources: resources
@@ -44,7 +50,10 @@ win:
   icon: resources/app-icon.ico
 mac:
   target:
-    - dmg
+    # A loose .app is shipped inside the 7z release next to the project
+    # sources and toolkit; an installer image would only wrap the same bundle
+    # and hide the app.asar layout the shell update replaces in place.
+    - dir
   # A macOS app icon follows the system grid: the artwork sits in a squircle
   # inset from the canvas, so a full-bleed icon renders larger than its
   # neighbours in the dock. app-icon-mac.png is generated on that grid (see
@@ -73,5 +82,8 @@ mac:
       - es
 linux:
   target:
-    - AppImage
+    # Loose directory, not an AppImage: the mounted AppImage is read-only, so
+    # neither the project root lookup (config.ts) nor the in-place app.asar
+    # update can work from it.
+    - dir
   icon: resources/app-icon.png
