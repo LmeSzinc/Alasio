@@ -496,9 +496,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # Windows arm64 has no uv managed Python 3.8-3.10: Python 3.12.16 is
+          # Windows arm64 has no uv managed Python 3.8-3.10: Python 3.12 is
           # the first line with win_arm64 wheels for the backend dependencies
-          # (PyYAML has no cp311 win_arm64 wheel).
+          # (PyYAML has no cp311 win_arm64 wheel). 3.12.15 is the newest 3.12
+          # build the pinned uv offers for windows-aarch64.
           - platform: windows
             arch: x64
             runner: windows-2022
@@ -508,7 +509,7 @@ jobs:
             arch: arm64
             runner: windows-11-arm
             builder_platform: win
-            toolkit_python: "3.12.16"
+            toolkit_python: "3.12.15"
           - platform: linux
             arch: x64
             runner: ubuntu-22.04
