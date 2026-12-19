@@ -555,9 +555,14 @@ jobs:
       # ELECTRON_SKIP_BINARY_DOWNLOAD is not set. The postinstall downloads the
       # binary of the native runner arch, matching electronDist and the
       # electron-builder arch below.
+      #
+      # side-effects-cache is off: the restored pnpm store caches the output of
+      # electron's postinstall with its symlinks stored as regular copies, so
+      # the dereferenced Electron.app fails the macOS framework symlink check of
+      # shell-archive.sh. Running the postinstall again extracts a real bundle.
       - name: Install webapp dependencies
         working-directory: webapp
-        run: pnpm install --frozen-lockfile
+        run: pnpm install --frozen-lockfile --config.side-effects-cache=false
 
       - name: Check version sync
         working-directory: webapp
