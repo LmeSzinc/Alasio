@@ -171,6 +171,37 @@ class TestForksSingleton:
             is same['darwin_x64'].get_unsorted_tags()
         )
 
+    def test_select_a_subset_of_the_forks(self):
+        selected = Forks.select(['darwin_arm64', 'windows_x64'])
+
+        assert [fork.name for fork in selected] == ['windows_x64', 'darwin_arm64']
+
+    @pytest.mark.parametrize('forks, message', [
+        (['windows_98'], 'Unknown fork'),
+        ([], 'No fork selected'),
+    ])
+    def test_an_invalid_selection(self, forks, message):
+        with pytest.raises(CompileError, match=message):
+            Forks.select(forks)
+
+    def test_the_environments_of_a_subset(self):
+        environments = Forks.environments(TARGET, ['darwin_arm64', 'windows_x64'])
+
+        assert list(environments) == ['windows_x64', 'darwin_arm64']
+        assert environments is Forks.environments(
+            TargetPython(py_version_info=(3, 8, 20)), ['windows_x64', 'darwin_arm64'])
+        assert environments['windows_x64'] is ENVIRONMENTS['windows_x64']
+
+    def test_the_targets_of_a_subset(self):
+        targets = Forks.targets(TARGET, ['darwin_arm64'])
+
+        assert list(targets) == ['darwin_arm64']
+        assert targets['darwin_arm64'] is Forks.targets(TARGET)['darwin_arm64']
+        assert targets['darwin_arm64'].get_unsorted_tags() is (
+            Forks.targets(TARGET)['darwin_arm64'].get_unsorted_tags())
+        assert targets is Forks.targets(
+            TargetPython(py_version_info=(3, 8, 20)), ['darwin_arm64'])
+
 
 class TestSimplifyMarker:
     """The marker simplification over the forks of a compile."""

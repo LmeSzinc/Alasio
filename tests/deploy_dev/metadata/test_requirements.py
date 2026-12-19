@@ -216,6 +216,17 @@ class TestRequirementNames:
 
         assert requirement_names(requires, [''], TARGET) == {'b': frozenset()}
 
+    def test_the_environments_given(self):
+        linux = [
+            environment for environment in marker_environments(TARGET)
+            if environment['sys_platform'] == 'linux'
+        ]
+
+        assert requirement_names(
+            ['a; sys_platform == "win32"', 'b; sys_platform == "linux"'],
+            [''], TARGET, environments=linux,
+        ) == {'b': frozenset()}
+
     def test_an_invalid_requirement_is_reported(self):
         with logger.mock_capture_writer() as capture:
             names = requirement_names(['not a requirement !'], [''], TARGET)

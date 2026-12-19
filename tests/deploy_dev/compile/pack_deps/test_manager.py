@@ -369,3 +369,25 @@ class TestSyncApi:
         manager.register('demo')
 
         assert manager.resolve()['demo'].decision == DECISION_PACK
+
+
+class TestForks:
+    """The forks the closure of the pack_deps tool is walked for."""
+
+    def test_an_unknown_fork(self, mod_root, index):
+        with pytest.raises(PackDepsError, match='Unknown fork'):
+            manager_of(index, forks=['windows_98'])
+
+    @pytest.mark.trio
+    async def test_the_closure_of_a_fork_subset(self, mod_root, index):
+        write_requirements(mod_root, {'demo': '1.0', 'winonly': '1.0'})
+        index.add('demo', '1.0', requires=['winonly; sys_platform == "win32"'])
+        index.add('winonly', '1.0')
+
+        linux = manager_of(index, forks=['linux_x64'])
+        linux.register('demo', recursive=True)
+        assert set(await linux.resolve_async()) == {'demo'}
+
+        every = manager_of(index)
+        every.register('demo', recursive=True)
+        assert set(await every.resolve_async()) == {'demo', 'winonly'}

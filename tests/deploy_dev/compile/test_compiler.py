@@ -606,3 +606,45 @@ demo==1.5
 
         assert result.pins == {'cffi': '2.0', 'demo': '1.0'}
         assert result.markers == {'cffi': '', 'demo': ''}
+
+
+class TestForksSubset:
+    """The forks a project declares it supports."""
+
+    @pytest.mark.trio
+    async def test_a_dependency_of_a_subset_of_the_forks(self, project, network):
+        """A wheel of one architecture is enough when the project names only it."""
+        write_pyproject(project, pyproject('demo'))
+        network.index().add('demo', '1.0', requires=['onnxruntime'])
+        network.index().add(
+            'onnxruntime', '1.0', filename='onnxruntime-1.0-cp38-cp38-win_amd64.whl')
+
+        with pytest.raises(CompileError, match='installable on every required system'):
+            await compiler_of(project, network).compile_async()
+
+        result = await compiler_of(project, network, forks=['windows_x64']).compile_async()
+
+        assert result.pins == {'demo': '1.0', 'onnxruntime': '1.0'}
+        assert result.markers == {'demo': '', 'onnxruntime': ''}
+
+    @pytest.mark.trio
+    async def test_the_markers_are_simplified_over_the_subset(self, project, network):
+        write_pyproject(project, pyproject('demo'))
+        network.index().add('demo', '1.0', requires=['colorama; sys_platform == "win32"'])
+        network.index().add('colorama', '0.4.6')
+
+        result = await compiler_of(project, network, forks=['linux_x64']).compile_async()
+
+        assert result.pins == {'demo': '1.0'}
+
+        result = await compiler_of(
+            project, network, forks=['windows_x64', 'linux_x64']).compile_async()
+
+        assert result.pins == {'colorama': '0.4.6', 'demo': '1.0'}
+        assert result.markers == {'colorama': 'sys_platform == "win32"', 'demo': ''}
+
+    def test_an_unknown_fork(self, project, network):
+        write_pyproject(project, pyproject('demo'))
+
+        with pytest.raises(CompileError, match='Unknown fork'):
+            compiler_of(project, network, forks=['windows_98'])

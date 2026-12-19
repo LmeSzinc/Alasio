@@ -270,7 +270,8 @@ class Resolver:
     """
 
     def __init__(self, provider, indexes, target, existing=None, resolution='highest',
-                 sources=None, max_candidates=MAX_CANDIDATES, max_backtracks=MAX_BACKTRACKS):
+                 sources=None, max_candidates=MAX_CANDIDATES, max_backtracks=MAX_BACKTRACKS,
+                 forks=None):
         """
         Args:
             provider (MetadataProvider): The reader of the index pages and the
@@ -289,6 +290,8 @@ class Resolver:
                 MAX_CANDIDATES
             max_backtracks (int): The backtracking steps one resolution may
                 take. Defaults to MAX_BACKTRACKS
+            forks (Iterable[str] | None): Names of the forks the lock resolves
+                for, None for every fork of Forks.forks. Defaults to None
         """
         if resolution not in ('highest', 'lowest'):
             raise ValueError(
@@ -303,8 +306,8 @@ class Resolver:
         self.max_backtracks = max(int(max_backtracks), 0)
         # the forks of the compile: the PEP 508 environments of the markers
         # and the wheel tag targets of the candidates
-        self.environments = Forks.environments(target)
-        self.targets = Forks.targets(target)
+        self.environments = Forks.environments(target, forks)
+        self.targets = Forks.targets(target, forks)
         self._marker_forks = {}  # {marker text: frozenset[str] of fork names}
         # the answers of the run, the provider caches the requests themselves
         self._pages = {}        # {name: [(Index, PackageIndex)]}

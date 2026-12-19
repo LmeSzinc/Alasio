@@ -626,7 +626,7 @@ class MetadataProvider:
         """
         return self._capabilities.get(source or DEFAULT_INDEX)
 
-    async def closure(self, roots, resolve, target):
+    async def closure(self, roots, resolve, target, environments=None):
         """
         Walk the dependency closure of some roots, every node at once.
 
@@ -647,6 +647,9 @@ class MetadataProvider:
                 name, ``(version, source)``, or None when the lock the caller
                 reads does not pin it
             target (TargetPython): The interpreter the markers are evaluated for
+            environments (Iterable[dict[str, str]] | None): PEP 508
+                environments the markers are evaluated against, None for every
+                fork of marker_environments(target). Defaults to None
 
         Returns:
             ClosureResult: The metadata of the walk, the names it reached, the
@@ -690,7 +693,8 @@ class MetadataProvider:
                 result.errors[name] = str(e)
                 return
             result.metadata[name] = meta
-            for child, wanted in requirement_names(meta.requires_dist, new, target).items():
+            for child, wanted in requirement_names(
+                    meta.requires_dist, new, target, environments=environments).items():
                 nursery.start_soon(visit, nursery, child, wanted, True)
 
         async with trio.open_nursery() as nursery:

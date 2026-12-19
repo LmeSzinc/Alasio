@@ -142,7 +142,7 @@ def marker_environments(target):
         }
 
 
-def requirement_names(requires, extras, target):
+def requirement_names(requires, extras, target, environments=None):
     """
     The distribution names a ``Requires-Dist`` list asks for.
 
@@ -156,12 +156,18 @@ def requirement_names(requires, extras, target):
         extras (Iterable[str]): Extras of the registered root, the base
             dependencies are the empty extra
         target (TargetPython): The interpreter the closure is resolved for
+        environments (Iterable[dict[str, str]] | None): PEP 508 environments
+            the markers are evaluated against, None for every fork of
+            marker_environments(target). Defaults to None
 
     Returns:
         dict[str, frozenset[str]]: PEP 503 name -> extras the requirement asked
             for, in the order the metadata lists the names
     """
-    environments = list(marker_environments(target))
+    if environments is None:
+        environments = list(marker_environments(target))
+    else:
+        environments = list(environments)
     extras = list(dict.fromkeys(extras))
     names = {}
     for text in requires:

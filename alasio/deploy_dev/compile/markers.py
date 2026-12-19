@@ -244,7 +244,40 @@ class Forks:
         return frozenset(fork.name for fork in cls.forks)
 
     @classmethod
-    def environments(cls, target):
+    def select(cls, forks=None):
+        """
+        The forks of a compile, a subset of the six by name.
+
+        The subset keeps the order of Forks.forks whatever order the names are
+        given in, so a lock compiled for a subset is reproducible. The empty
+        subset is refused: a compile resolves at least one system.
+
+        Args:
+            forks (Iterable[str] | None): Names of the forks, e.g. the six names
+                of Forks.forks. Defaults to None, every fork
+
+        Returns:
+            Tuple[Fork, ...]: The forks, in the order of Forks.forks
+
+        Raises:
+            CompileError: If a name is not one of the forks, or no fork is given
+        """
+        if forks is None:
+            return cls.forks
+        names = set(forks)
+        unknown = sorted(name for name in names if name not in cls.names)
+        if unknown:
+            raise CompileError(
+                f'Unknown fork {", ".join(repr(name) for name in unknown)}: '
+                f'the forks are {", ".join(fork.name for fork in cls.forks)}')
+        if not names:
+            raise CompileError(
+                f'No fork selected: a compile resolves at least one of '
+                f'{", ".join(fork.name for fork in cls.forks)}')
+        return tuple(fork for fork in cls.forks if fork.name in names)
+
+    @classmethod
+    def environments(cls, target, forks=None):
         """
         The PEP 508 environments of the forks of a compile.
 
@@ -252,52 +285,83 @@ class Forks:
         the compile (the target version, CPython); the system keys are those
         of the forks, see
         alasio.deploy_dev.metadata.requirements.marker_environments. Built
-        once per Python version and kept on the class: the environments
-        depend on the version of the target only.
+        once per Python version and fork subset and kept on the class: the
+        environments depend on the version of the target and the forks only.
 
         Args:
             target (TargetPython): The interpreter the lock is compiled for
+            forks (Iterable[str] | None): Names of the forks, None for every
+                fork, see select
 
         Returns:
             dict[str, dict[str, str]]: Fork name -> environment, in the order
-                of Forks.forks. The mapping belongs to the class
+                of the selected forks. The mapping belongs to the class
+
+        Raises:
+            CompileError: If a name is not one of the forks, or no fork is given
         """
-        key = target.py_version_info
+        selected = cls.select(forks)
+        names = tuple(fork.name for fork in selected)
+        key = (target.py_version_info, names)
         environments = cls._environments.get(key)
         if environments is None:
-            environments = dict(zip(
-                (fork.name for fork in cls.forks), marker_environments(target)))
+            all_names = tuple(fork.name for fork in cls.forks)
+            full = cls._environments.get((target.py_version_info, all_names))
+            if full is None:
+                full = dict(zip(
+                    (fork.name for fork in cls.forks), marker_environments(target)))
+                cls._environments[(target.py_version_info, all_names)] = full
+            if names == all_names:
+                environments = full
+            else:
+                environments = {name: full[name] for name in names}
             cls._environments[key] = environments
         return environments
 
     @classmethod
-    def targets(cls, target):
+    def targets(cls, target, forks=None):
         """
         The wheel tags targets of the forks of a compile.
 
-        Built once per Python version and kept on the class: the targets
-        depend on the version of the target only, and the compatibility tags
-        of a target are read on their first use, so a process that compiles
-        the same version reuses the same target objects and tag sets.
+        Built once per Python version and fork subset and kept on the class:
+        the targets depend on the version of the target and the forks only, and
+        the compatibility tags of a target are read on their first use, so a
+        process that compiles the same version reuses the same target objects
+        and tag sets.
 
         Args:
             target (TargetPython): The interpreter the lock is compiled for
+            forks (Iterable[str] | None): Names of the forks, None for every
+                fork, see select
 
         Returns:
-            dict[str, TargetPython]: Fork name -> target, in the order of
-                Forks.forks. The mapping belongs to the class
+            dict[str, TargetPython]: Fork name -> target, in the order of the
+                selected forks. The mapping belongs to the class
+
+        Raises:
+            CompileError: If a name is not one of the forks, or no fork is given
         """
-        key = target.py_version_info
+        selected = cls.select(forks)
+        names = tuple(fork.name for fork in selected)
+        key = (target.py_version_info, names)
         targets = cls._targets.get(key)
         if targets is None:
-            targets = {
-                fork.name: TargetPython(
-                    platforms=list(fork.platforms),
-                    py_version_info=target.py_version_info,
-                    implementation='cp',
-                )
-                for fork in cls.forks
-            }
+            all_names = tuple(fork.name for fork in cls.forks)
+            full = cls._targets.get((target.py_version_info, all_names))
+            if full is None:
+                full = {
+                    fork.name: TargetPython(
+                        platforms=list(fork.platforms),
+                        py_version_info=target.py_version_info,
+                        implementation='cp',
+                    )
+                    for fork in cls.forks
+                }
+                cls._targets[(target.py_version_info, all_names)] = full
+            if names == all_names:
+                targets = full
+            else:
+                targets = {name: full[name] for name in names}
             cls._targets[key] = targets
         return targets
 

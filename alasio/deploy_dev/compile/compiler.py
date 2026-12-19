@@ -145,7 +145,7 @@ class RequirementsCompile:
     """
 
     def __init__(self, root='', client=None, proxy='', target=None, resolution='highest',
-                 output='', header='', dest='', provider=None, entry=None):
+                 output='', header='', dest='', provider=None, entry=None, forks=None):
         """
         Args:
             root (str): Root folder of the project. Defaults to '',
@@ -171,9 +171,13 @@ class RequirementsCompile:
                 aclose()
             entry (ModEntry, optional): The declaration ``pack_deps``
                 maintains. Defaults to None, the entry of the project root
+            forks (Iterable[str] | None): Names of the forks the lock resolves
+                for, a subset of Forks.forks, e.g. ['windows_x64', 'linux_x64'].
+                Defaults to None, every fork
 
         Raises:
-            CompileError: If no project root is given or set
+            CompileError: If no project root is given or set, or a fork name is
+                not one of Forks.forks
         """
         if not root:
             if not env.PROJECT_ROOT:
@@ -186,6 +190,7 @@ class RequirementsCompile:
         self.target = target if target is not None else TargetPython()
         self.resolution = resolution
         self.header = header
+        self.forks = tuple(fork.name for fork in Forks.select(forks))
         self._output = output
         self.dest = dest or str(self.root.joinpath('temp/compile'))
         self._given_provider = provider
@@ -238,7 +243,8 @@ class RequirementsCompile:
         if entry is None:
             entry = ModEntry(self.root)
         return PackDepsManager(
-            entry=entry, client=self.client, proxy=self.proxy, provider=self.provider)
+            entry=entry, client=self.client, proxy=self.proxy, provider=self.provider,
+            forks=self.forks)
 
     def aclose(self):
         """
@@ -531,7 +537,7 @@ class RequirementsCompile:
         """
         roots = requirements_of_pyproject(
             self.data, extras=extras, all_extras=all_extras, groups=groups,
-            environments=Forks.environments(self.target))
+            environments=Forks.environments(self.target, self.forks))
         if not roots:
             raise CompileError(
                 f'"{self.path_pyproject}" declares no dependency, there is nothing to compile')
@@ -544,7 +550,7 @@ class RequirementsCompile:
         # it holds answer the pack_deps of the same run
         resolver = Resolver(
             self.provider, self.indexes, self.target, existing=existing,
-            resolution=self.resolution, sources=self.sources)
+            resolution=self.resolution, sources=self.sources, forks=self.forks)
         resolution = await resolver.resolve(roots)
         text = requirements_text(
             self.name, resolution, self.indexes, header=self.header)

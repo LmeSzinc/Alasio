@@ -53,6 +53,8 @@ from alasio.deploy.httpclient.probe_mirrors import AllMirrorsFailedError
 from alasio.deploy.pip_download._target_python import TargetPython
 from alasio.deploy.pip_download.pypi_file import WheelNotFoundError
 from alasio.deploy.simple_pip.parse_req import Requirements
+from alasio.deploy_dev.compile.errors import CompileError
+from alasio.deploy_dev.compile.markers import Forks
 from alasio.deploy_dev.compile.pack_deps.resolve import (
     DECISION_PACK, DECISION_PIP, REASON_FORCED, REASON_INDEX, REASON_NO_WHEEL, PackDepDecision, decide, decision_text,
     wheels_of
@@ -121,7 +123,7 @@ class PackDepsManager:
     # metadata, and both are small requests
     CONCURRENT = 8
 
-    def __init__(self, entry=None, client=None, proxy='', provider=None):
+    def __init__(self, entry=None, client=None, proxy='', provider=None, forks=None):
         """
         Args:
             entry (ModEntry, optional): The declaration to maintain. Defaults to
@@ -135,10 +137,14 @@ class PackDepsManager:
                 tool: the pages and the METADATA the compile read are already
                 in its caches, so the run costs no request for them. Defaults
                 to None, a provider of this run, closed with it
+            forks (Iterable[str] | None): Names of the forks the closure is
+                walked for, a subset of Forks.forks. Defaults to None, every
+                fork
 
         Raises:
             PackDepsError: If the interpreter is not CPython (the wheel tags are
-                matched against a CPython target), or no project root is set
+                matched against a CPython target), no project root is set, or a
+                fork name is not one of Forks.forks
         """
         implementation = sys.implementation.name
         if implementation != 'cpython':
@@ -153,6 +159,10 @@ class PackDepsManager:
         self.client = client
         self.proxy = proxy
         self._given_provider = provider
+        try:
+            self.forks = tuple(fork.name for fork in Forks.select(forks))
+        except CompileError as e:
+            raise PackDepsError(str(e)) from None
         # The folder a fetcher would write a wheel into. The tool reads every
         # file in memory (see alasio.deploy_dev.metadata), so nothing is written
         # today; the fetcher still takes the folder
@@ -354,7 +364,9 @@ class PackDepsManager:
                 ClosureRoot(node.name, frozenset(node.extras), node.recursive)
                 for node in self._roots
             ]
-            closure = await provider.closure(roots, self._pin_of, self.target)
+            closure = await provider.closure(
+                roots, self._pin_of, self.target,
+                environments=list(Forks.environments(self.target, self.forks).values()))
             self._errors = dict(closure.errors)
             self._report_missing(closure.missing)
             decisions = await self._decide_all(closure.names)
