@@ -6,7 +6,6 @@ handshake, the OPEN, the writes of the device and the close.
 """
 
 import threading
-import time
 
 import pytest
 
@@ -59,12 +58,11 @@ class TestProtocolRoundTrip:
                 assert stream._recv_buffer_size == 10
                 # the first write fills the buffer and is left unacknowledged
                 assert adbd.wait_for(lambda: stream._pending_size > 0)
-                # the device had every chance to send a second one, and can not
-                time.sleep(0.3)
+                # the device waits for the acknowledgement and records the
+                # stall; a device that could keep writing would send a second
+                # write instead
+                assert adbd.wait_for(lambda: stream.remote_id in adbd.write_stalls)
                 assert adbd.stream_writes == 1
-                # it is blocked on the acknowledgement, not out of output
-                assert stream.remote_id in adbd.write_stalls
-
                 # the reader takes the output, the device resumes and finishes
                 data = stream.recv_until_close(timeout=5)
             finally:
