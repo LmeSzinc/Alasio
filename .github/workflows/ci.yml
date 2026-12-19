@@ -619,7 +619,11 @@ jobs:
           rm -f "$release/config/deploy.yaml"
           test -f "$release/gui.py"
           test -f "$release/config/deploy.template.yaml"
-          test ! -e "$release/alasio"
+          # MSYS2 bash appends .exe to a bare path: `test -e "$release/alasio"`
+          # resolves to the shell's Alasio.exe on the case-insensitive Windows
+          # filesystem, so check the directory and its package marker instead
+          test ! -d "$release/alasio"
+          test ! -e "$release/alasio/__init__.py"
           test ! -e "$release/ExampleMod"
           test ! -e "$release/config/deploy.yaml"
 
