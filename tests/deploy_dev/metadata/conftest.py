@@ -7,9 +7,31 @@ Nothing reaches the network and nothing reaches the disk.
 """
 import pytest
 
+from alasio.logger.writer import LogWriter
 from tests.deploy_dev.pypi_mock import INDEX_URL, MockIndex
 
 __all__ = ['INDEX_URL', 'index']
+
+
+@pytest.fixture(autouse=True)
+def mute_log_file():
+    """
+    Keep the tests from opening log files in the project log directory.
+
+    The provider tests read the mock index pages through the real fetcher
+    without the in-memory filesystem: their index page downloads would create
+    log/{date}__main__.txt in the repository. The in-memory filesystem fixture
+    redirects the writes already, this also covers the tests that do not use
+    it.
+
+    The log assertions keep working: the tests capture with
+    logger.mock_capture_writer(), which swaps the writer in front of the
+    (muted) file target.
+    """
+    LogWriter().mute(fd=True)
+    yield
+    # Drop whatever fd the test left cached (real or fake) before unmuting
+    LogWriter().close_fd()
 
 
 @pytest.fixture

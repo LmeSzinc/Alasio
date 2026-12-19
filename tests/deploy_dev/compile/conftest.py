@@ -13,6 +13,7 @@ import pytest
 
 from alasio.ext import env
 from alasio.ext.path import PathStr
+from alasio.logger.writer import LogWriter
 from alasio.testing.filesystem import fs  # noqa: F401
 from tests.deploy_dev.pypi_mock import INDEX_URL, MockIndex, make_wheel, metadata_text
 
@@ -34,6 +35,28 @@ MOCK_INDEX_URL = 'https://backport.example/simple'
 
 # The project of the tests, the name a direct pin is annotated with
 PROJECT_NAME = 'demo_project'
+
+
+@pytest.fixture(autouse=True)
+def mute_log_file():
+    """
+    Keep the tests from opening log files in the project log directory.
+
+    Every log line of the test process (pytest's module name is "__main__")
+    would create log/{date}__main__.txt in the repository: the resolver and
+    provider tests read the mock indexes without the in-memory filesystem,
+    and their index page downloads and decisions would land in the real log.
+    The in-memory filesystem fixture redirects the writes already, this also
+    covers the tests that do not use it.
+
+    The log assertions keep working: the tests capture with
+    logger.mock_capture_writer(), which swaps the writer in front of the
+    (muted) file target.
+    """
+    LogWriter().mute(fd=True)
+    yield
+    # Drop whatever fd the test left cached (real or fake) before unmuting
+    LogWriter().close_fd()
 
 
 class MockNetwork:
