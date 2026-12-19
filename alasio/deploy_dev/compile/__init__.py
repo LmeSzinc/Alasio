@@ -14,9 +14,11 @@ is the manager, and a compile followed by it in the same process reads every
 index page and every METADATA once.
 
 The rules are the ones of this project rather than the ones of uv: a wheel of
-the target platform (never an sdist, never a build), no URL or git dependency,
-one platform per lock, and the versions a previous lock pinned are preferred
-while they still satisfy the declarations.
+the target platforms (never a build), no URL or git dependency, one Python
+version per lock (the target), the six forks of the supported systems (Windows,
+Linux and macOS on x64 and arm64) in one lock with system markers, one version
+per name, and the versions a previous lock pinned are preferred while they
+still satisfy the declarations.
 
 Usage:
     from alasio.deploy_dev.compile import RequirementsCompile
@@ -30,27 +32,29 @@ Usage:
 from alasio.deploy_dev.compile.candidates import Candidate, Index, versions_of
 from alasio.deploy_dev.compile.compiler import DEFAULT_INDEX, REQUIREMENTS_FILE, CompileResult, RequirementsCompile
 from alasio.deploy_dev.compile.errors import CompileError
-from alasio.deploy_dev.compile.requirement import (
-    RequirementSpec, compile_environment, dependencies_of, requirements_of_pyproject
-)
+from alasio.deploy_dev.compile.markers import Fork, Forks, marker_forks, simplify_marker
+from alasio.deploy_dev.compile.requirement import RequirementSpec, dependencies_of, requirements_of_pyproject
 from alasio.deploy_dev.compile.resolver import PROJECT_ORIGIN, Resolution, Resolver
 from alasio.deploy_dev.compile.writer import requirements_text
 
 __all__ = [
     'DEFAULT_INDEX',
+    'Forks',
     'PROJECT_ORIGIN',
     'REQUIREMENTS_FILE',
     'Candidate',
     'CompileError',
     'CompileResult',
+    'Fork',
     'Index',
     'RequirementSpec',
     'RequirementsCompile',
     'Resolution',
     'Resolver',
-    'compile_environment',
     'dependencies_of',
+    'marker_forks',
     'requirements_of_pyproject',
     'requirements_text',
+    'simplify_marker',
     'versions_of',
 ]

@@ -3,35 +3,38 @@ The versions of a distribution a compile may pick, read from its index pages.
 
 An index page lists every file of a distribution, not its versions: the
 versions are the grouping of the files by the version in their filename. A
-version is a candidate of a compile when it publishes a wheel the target
-interpreter can install, which is the whole of the filter (see
-alasio.deploy_dev.compile.resolver for the constraints and the markers):
+                                                                                                                                                                                                            version is a candidate of a compile when it publishes a wheel at least one
+fork of the compile can install, or a source distribution (pip builds it on
+the forks a wheel does not cover), see
+``alasio.deploy_dev.compile.markers.Forks``:
 
 - a wheel of the distribution, of the version, its filename parsed by
   ``Wheel``: the enumerator never downloads a file, and the ``Requires-Python``
   and yanked attributes come from the link of the page;
-- a wheel the target can install, by tag: a version that only publishes
-  wheels of another interpreter or platform is not a candidate, because the
-  lock has to install;
+- a wheel the fork can install, by tag: a version that only publishes wheels
+  of other interpreters or platforms is not installable on those forks, and a
+  version no fork can install is not a candidate;
 - a version whose files are all yanked is not a candidate, and the yanked
   files of a version that has non yanked ones are skipped (PEP 592 lets a
   client install a yanked file only when the version is pinned exactly, a
   resolution has no reason to pick one);
 - the sources are tried in the order the caller gives them, and a version is
-  served by the first source that publishes an installable wheel of it. The
-  resolver passes the extra indexes before the primary one, so a version both
-  publish is served by the extra index in the ``# from`` annotation of the
-  lock, and the primary index only supplies the versions the extra indexes do
-  not carry (the versions themselves are compared across every index);
+  served by the first source that publishes an installable wheel of it on
+  every fork it is installable on (a source that only covers some of the forks
+  is the fallback), so a version both publish is served by the extra index in
+  the ``# from`` annotation of the lock, and the primary index only supplies
+  the versions the extra indexes do not carry (the versions themselves are
+  compared across every index);
 - two spellings of one PEP 440 version (``1.0`` and ``1.0.0``) are one
-  candidate: a wheel wins over a source distribution, then the index earlier in
-  the pages serves it, then the spelling read first.
+  candidate: a wheel wins over a source distribution, then the candidate
+  covering more forks, then the index earlier in the pages serves it, then the
+  spelling read first.
 
 Usage:
     from alasio.deploy_dev.compile.candidates import versions_of
 
-    candidates = versions_of('httpx2', [Index(...), Index(...)], target)
-    candidates[0].version, candidates[0].source, candidates[0].wheels
+    candidates = versions_of('httpx2', [Index(...), Index(...)], targets)
+    candidates[0].version, candidates[0].source, candidates[0].forks
 """
 
 from typing import Tuple
@@ -44,9 +47,10 @@ from alasio.deploy.pip_download._utils import check_requires_python
 from alasio.deploy.pip_download._version import InvalidVersion, Version
 from alasio.deploy.pip_download._wheel import InvalidWheelFilename, Wheel, is_pure_wheel
 from alasio.deploy_dev.metadata.sdist import is_sdist, sdist_name_of
+from alasio.ext.cache import cached_property
 from alasio.logger import logger
 
-__all__ = ['Candidate', 'Index', 'is_prerelease', 'versions_of']
+__all__ = ['Candidate', 'Index', 'versions_of']
 
 
 class Index(Struct, frozen=True):
@@ -81,60 +85,57 @@ class Index(Struct, frozen=True):
         return cls(url=url.rstrip('/'), text=url, primary=primary)
 
 
-class Candidate(Struct, frozen=True):
+class Candidate(Struct, frozen=True, dict=True):
     """
     One version of a distribution a compile may pick.
 
     Attributes:
         version (str): Version text, as the filenames spell it
         source (str): Base url of the index that serves the version
-        wheels (Tuple[str, ...]): Filenames of the wheels the target can
-            install, the preferred one first. Empty when the version only
-            publishes a source distribution
-        pure (bool): True when one of them is a pure python wheel, which is
-            what the pack channel builds a pack from
-        sdist (bool): True when the version publishes no wheel the target can
-            install: pip builds its source distribution, and the metadata is
-            read from the archive
+        wheels (Tuple[str, ...]): Filenames of the wheels of the chosen index,
+            the preferred one first. Empty when the version only publishes a
+            source distribution
+        forks (Tuple[str, ...]): Names of the forks the version is installable
+            on, in the order of the targets given to versions_of
+        pure (bool): True when one of the wheels is a pure python wheel, which
+            is what the pack channel builds a pack from
+        sdist (bool): True when a fork needs the source distribution (the
+            version publishes no wheel the fork can install, pip builds it)
     """
     version: str
     source: str
     wheels: Tuple[str, ...]
+    forks: Tuple[str, ...] = ()
     pure: bool = False
     sdist: bool = False
 
-    @property
+    @cached_property
     def key(self):
         """
+        The version, parsed on the first read and cached on the candidate.
+
+        The sorting of a resolution and the prerelease check read the same
+        candidate, so the version is parsed once per candidate.
+
         Returns:
             Version: The version, for the ordering of a resolution
         """
         return Version(self.version)
 
-    @property
+    @cached_property
     def prerelease(self):
         """
+        Whether the version is one a resolution only picks when it is asked for.
+
+        A prerelease (``1.0rc1``) and a development release (``1.0.dev1``) are
+        both excluded from a resolution that does not name one, which is the
+        rule of PEP 440 and of pip. Cached on the candidate, the answer is
+        asked once per candidate by the resolver.
+
         Returns:
             bool: True when the version is a prerelease or a development release
         """
-        return is_prerelease(self.key)
-
-
-def is_prerelease(version):
-    """
-    Whether a version is one a resolution only picks when it is asked for.
-
-    A prerelease (``1.0rc1``) and a development release (``1.0.dev1``) are both
-    excluded from a resolution that does not name one, which is the rule of
-    PEP 440 and of pip.
-
-    Args:
-        version (Version): The version to check
-
-    Returns:
-        bool: True for a prerelease or a development release
-    """
-    return version.is_prerelease
+        return self.key.is_prerelease
 
 
 def _requires_python_ok(link, target):
@@ -163,27 +164,64 @@ def _requires_python_ok(link, target):
         return True
 
 
-def versions_of(name, pages, target):
+def _best_source(source_wheels, forks, rank):
+    """
+    The index that serves a version, the one covering its forks best.
+
+    The first index (in the page order) that serves the version on every fork
+    it is installable on wins; when no index covers every fork, the index
+    covering the most forks, the earlier one on a tie.
+
+    Args:
+        source_wheels (dict[str, dict[str, list]]): Source url -> fork -> wheels
+        forks (frozenset[str]): The forks the version is installable on
+        rank (dict[str, int]): Index url -> position in the page order
+
+    Returns:
+        str | None: The base url of the index, None when no index has a wheel
+    """
+    sources = list(source_wheels)
+    for source in sorted(sources, key=lambda source: rank[source]):
+        if forks == frozenset(source_wheels[source]):
+            return source
+    if not sources:
+        return None
+    return min(sources, key=lambda source: (-len(source_wheels[source]), rank[source]))
+
+
+def versions_of(name, pages, targets):
     """
     The versions of a distribution a compile may pick, highest first.
+
+    A version is a candidate when at least one fork can install it: through a
+    wheel the fork supports, or through the source distribution (pip builds
+    it). The forks it is installable on are the ``forks`` of the candidate.
 
     Args:
         name (str): Distribution name, any case and separator style
         pages (Iterable[Tuple[Index, PackageIndex]]): The pages of the
             indexes, in the order they are preferred
-        target (TargetPython): The interpreter the lock is compiled for
+        targets (dict[str, TargetPython]): Fork name -> the interpreter the
+            fork installs for, in the order of the forks
 
     Returns:
         list[Candidate]: The candidates, highest version first. A version is
-            in the list once, served by the first page that publishes an
-            installable wheel of it
+            in the list once, served by the index that covers its forks best
     """
     dist = canonicalize_name(name)
-    tags = target.get_unsorted_tags()
-    # {(version, source): [(wheel, yanked)]}, the files the target can install
+    fork_names = tuple(targets)
+    tags = {fork: target.get_unsorted_tags() for fork, target in targets.items()}
+    # the Requires-Python is the same python version for every fork
+    any_target = next(iter(targets.values()))
+    # {(version, source): {fork: [(wheel, yanked)]}}, the wheels each fork
+    # supports
     files = {}
     # {(version, source): filename} of the source distributions
     sdists = {}
+    # the version texts in the order the pages spell them, the first spelling
+    # read of an equivalent version is the one the candidate keeps
+    order = []
+    seen = set()
     # the Requires-Python of a page is one value repeated by every file of it:
     # the check is parsed once per value, not once per file
     compatible = {}
@@ -194,7 +232,7 @@ def versions_of(name, pages, target):
             return True
         known = compatible.get(value)
         if known is None:
-            known = compatible[value] = _requires_python_ok(link, target)
+            known = compatible[value] = _requires_python_ok(link, any_target)
         return known
 
     for index, page in pages:
@@ -214,6 +252,9 @@ def versions_of(name, pages, target):
                 # takes part through its non yanked files only
                 if link.is_yanked:
                     continue
+                if parsed[1] not in seen:
+                    seen.add(parsed[1])
+                    order.append(parsed[1])
                 sdists[(parsed[1], index.url)] = filename
                 continue
             if not link.is_wheel:
@@ -226,67 +267,107 @@ def versions_of(name, pages, target):
                 continue
             if not allows(link):
                 continue
-            if not wheel.supported(tags):
+            supported = [fork for fork in fork_names if wheel.supported(tags[fork])]
+            if not supported:
                 continue
-            files.setdefault((wheel.version, index.url), []).append(
-                (wheel, bool(link.is_yanked)))
+            for fork in supported:
+                files.setdefault((wheel.version, index.url), {}).setdefault(
+                    fork, []).append((wheel, bool(link.is_yanked)))
+            if wheel.version not in seen:
+                seen.add(wheel.version)
+                order.append(wheel.version)
 
-    # a version is served by the first index that publishes a non yanked wheel
-    # of it the target can install: the preference is the order of the pages
+    # the non yanked wheels of a version each source serves for each fork
+    # {version: {source: {fork: [wheel]}}}
+    version_sources = {}
+    for (version, source), by_fork in files.items():
+        wheels = {}
+        for fork, entries in by_fork.items():
+            # the yanked files of a version are never picked, a source that
+            # only publishes yanked wheels of the version does not serve it
+            kept = [wheel for wheel, is_yanked in entries if not is_yanked]
+            if kept:
+                kept.sort(
+                    key=lambda wheel: (not is_pure_wheel(wheel.file_tags), wheel.filename))
+                wheels[fork] = kept
+        if wheels:
+            version_sources.setdefault(version, {})[source] = wheels
+
+    # the sources that publish a source distribution of a version
+    # {version: [source]}
+    sdist_sources = {}
+    for version, source in sdists:
+        sdist_sources.setdefault(version, []).append(source)
+
+    # a version is served by the index that covers its forks best: the
+    # preference is the order of the pages
     rank = {index.url: position for position, (index, _) in enumerate(pages)}
-    chosen = {}
-    for (version, source), entries in files.items():
-        # the yanked files of a version are never picked, a source that only
-        # publishes yanked wheels of the version does not serve it
-        wheels = [wheel for wheel, is_yanked in entries if not is_yanked]
-        if not wheels:
-            continue
-        current = chosen.get(version)
-        if current is not None and rank[source] >= rank[current[0]]:
-            continue
-        wheels.sort(
-            key=lambda wheel: (not is_pure_wheel(wheel.file_tags), wheel.filename))
-        chosen[version] = (source, wheels)
-
-    # a version that publishes no wheel the target can install is still
-    # installable from its source distribution: pip builds it, and the reader
-    # takes the dependencies from the archive (see metadata.sdist)
-    for (version, source), _ in sdists.items():
-        current = chosen.get(version)
-        if current is not None and rank[source] >= rank[current[0]]:
-            continue
-        if current is not None and current[1]:
-            # an index that publishes a wheel of the version is preferred over
-            # one that only publishes the sdist
-            continue
-        chosen[version] = (source, [])
-
     out = {}
-    for version, (source, wheels) in chosen.items():
+    for version in order:
+        if version not in version_sources and version not in sdist_sources:
+            continue
+        source_wheels = version_sources.get(version, {})
+        has_sdist = version in sdist_sources
+        if has_sdist:
+            # pip builds the source distribution on every fork
+            forks = frozenset(fork_names)
+        else:
+            forks = frozenset(
+                fork for wheels in source_wheels.values() for fork in wheels)
+        if not forks:
+            continue
+        source = _best_source(source_wheels, forks, rank)
+        if source is None:
+            # no index publishes a wheel the forks can install: the source
+            # distribution is the file pip builds (see metadata.sdist)
+            source = min(sdist_sources[version], key=lambda source: rank[source])
+            wheels = []
+        else:
+            wheels = []
+            seen = set()
+            for fork in fork_names:
+                for wheel in source_wheels[source].get(fork, ()):
+                    if wheel.filename in seen:
+                        continue
+                    seen.add(wheel.filename)
+                    wheels.append(wheel)
+            wheels.sort(
+                key=lambda wheel: (not is_pure_wheel(wheel.file_tags), wheel.filename))
         try:
             key = Version(version)
         except InvalidVersion:
             logger.debug(f'Ignoring an invalid version of "{name}": {version!r}')
             continue
+        entry = (
+            source,
+            wheels,
+            forks,
+            has_sdist and not forks.issubset(frozenset(source_wheels.get(source, ()))),
+            version,
+        )
         current = out.get(key)
         # two spellings of one PEP 440 version (e.g. 1.0 and 1.0.0) are one
         # version of the distribution: a wheel is preferred over a source
-        # distribution, then the index earlier in the pages, then the first
-        # spelling read
+        # distribution, then the candidate covering more forks, then the index
+        # earlier in the pages, then the first spelling read
         if current is not None:
-            current_source, current_wheels = current
-            if (not current_wheels, rank[current_source]) <= (not wheels, rank[source]):
+            current_source, current_wheels, current_forks, _current_sdist, _ = current
+            if (
+                (not current_wheels, -len(current_forks), rank[current_source])
+                <= (not wheels, -len(forks), rank[source])
+            ):
                 continue
-        out[key] = (source, wheels)
+        out[key] = entry
     candidates = [
         Candidate(
-            version=str(key),
+            version=version,
             source=source,
             wheels=tuple(wheel.filename for wheel in wheels),
+            forks=tuple(fork for fork in fork_names if fork in forks),
             pure=any(is_pure_wheel(wheel.file_tags) for wheel in wheels),
-            sdist=not wheels,
+            sdist=sdist,
         )
-        for key, (source, wheels) in out.items()
+        for source, wheels, forks, sdist, version in out.values()
     ]
     candidates.sort(key=lambda candidate: candidate.key, reverse=True)
     return candidates

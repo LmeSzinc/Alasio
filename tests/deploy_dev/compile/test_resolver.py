@@ -978,3 +978,174 @@ class TestIndexes:
 
         pages = [url for url in network.requests if url.endswith('/')]
         assert len(pages) == len(set(pages))
+
+
+class TestForkMarkers:
+    """The system markers of the pins, and the forks of the compile."""
+
+    @pytest.mark.trio
+    async def test_a_dependency_of_one_system_carries_its_marker(self, network):
+        index = network.index()
+        index.add('demo', '1.0', requires=['colorama; sys_platform == "win32"'])
+        index.add('colorama', '0.4.6')
+
+        resolution = await resolver_of(network).resolve([root('demo')])
+
+        assert resolution.pins == {'demo': '1.0', 'colorama': '0.4.6'}
+        assert resolution.markers == {
+            'demo': '', 'colorama': 'sys_platform == "win32"'}
+
+    @pytest.mark.trio
+    async def test_a_dependency_of_every_system_has_no_marker(self, network):
+        index = network.index()
+        index.add('demo', '1.0', requires=[
+            'colorama; sys_platform != "emscripten"',
+            'cffi; implementation_name != "pypy" and os_name == "nt"',
+        ])
+        index.add('colorama', '0.4.6')
+        index.add('cffi', '2.1.1')
+
+        resolution = await resolver_of(network).resolve([root('demo')])
+
+        assert resolution.markers == {
+            'demo': '', 'colorama': '', 'cffi': 'os_name == "nt"'}
+
+    @pytest.mark.trio
+    async def test_the_condition_of_a_parent_applies_to_its_children(self, network):
+        index = network.index()
+        index.add('demo', '1.0', requires=['winlib; os_name == "nt"'])
+        index.add('winlib', '1.0', requires=['cffi'])
+        index.add('cffi', '2.1.1')
+
+        resolution = await resolver_of(network).resolve([root('demo')])
+
+        assert resolution.pins == {'demo': '1.0', 'winlib': '1.0', 'cffi': '2.1.1'}
+        assert resolution.markers == {
+            'demo': '', 'winlib': 'os_name == "nt"', 'cffi': 'os_name == "nt"'}
+
+    @pytest.mark.trio
+    async def test_the_conditions_of_two_parents_are_disjoined(self, network):
+        index = network.index()
+        index.add('demo', '1.0', requires=['a', 'b'])
+        index.add('a', '1.0', requires=['shared; sys_platform == "win32"'])
+        index.add('b', '1.0', requires=['shared; sys_platform == "darwin"'])
+        index.add('shared', '1.0')
+
+        resolution = await resolver_of(network).resolve([root('demo')])
+
+        assert resolution.markers['shared'] == (
+            'sys_platform == "darwin" or sys_platform == "win32"')
+
+    @pytest.mark.trio
+    async def test_an_unconditional_requirement_drops_the_marker(self, network):
+        index = network.index()
+        index.add('demo', '1.0', requires=['a', 'b'])
+        index.add('a', '1.0', requires=['shared; sys_platform == "win32"'])
+        index.add('b', '1.0', requires=['shared'])
+        index.add('shared', '1.0')
+
+        resolution = await resolver_of(network).resolve([root('demo')])
+
+        assert resolution.markers['shared'] == ''
+
+    @pytest.mark.trio
+    async def test_a_marker_of_the_python_version_is_evaluated(self, network):
+        index = network.index()
+        index.add('demo', '1.0', requires=['tomli; python_version < "3.11"'])
+        index.add('tomli', '2.0')
+
+        resolution = await resolver_of(network).resolve([root('demo')])
+        assert resolution.pins == {'demo': '1.0', 'tomli': '2.0'}
+        assert resolution.markers == {'demo': '', 'tomli': ''}
+
+        target = TargetPython(py_version_info=(3, 12, 3))
+        resolution = await resolver_of(network, target=target).resolve([root('demo')])
+        assert resolution.pins == {'demo': '1.0'}
+
+    @pytest.mark.trio
+    async def test_a_dependency_no_version_installs_on_every_system(self, network):
+        """The pin serves every fork: a Windows-only wheel is not a pin for all."""
+        index = network.index()
+        index.add('demo', '1.0', requires=['cffi'])
+        index.add('cffi', '2.0', filename='cffi-2.0-cp38-cp38-win_amd64.whl')
+
+        with pytest.raises(CompileError, match='installable on every required system'):
+            await resolver_of(network).resolve([root('demo')])
+
+    @pytest.mark.trio
+    async def test_a_windows_dependency_with_a_windows_wheel(self, network):
+        """A dependency needed on one system only is served by its wheel there."""
+        index = network.index()
+        index.add(
+            'demo', '1.0',
+            requires=['cffi; sys_platform == "win32" and platform_machine == "ARM64"'])
+        index.add('cffi', '2.0', filename='cffi-2.0-cp38-cp38-win_arm64.whl')
+
+        resolution = await resolver_of(network).resolve([root('demo')])
+
+        assert resolution.pins == {'demo': '1.0', 'cffi': '2.0'}
+        assert resolution.markers['cffi'] == (
+            'sys_platform == "win32" and platform_machine == "ARM64"')
+
+    @pytest.mark.trio
+    async def test_one_version_serves_the_forks_with_their_platform_wheels(self, network):
+        index = network.index()
+        index.add(
+            'demo', '1.0',
+            requires=['compiled; sys_platform == "win32" or sys_platform == "linux"'])
+        for filename in (
+            'compiled-1.0-cp38-cp38-win_amd64.whl',
+            'compiled-1.0-cp38-cp38-win_arm64.whl',
+            'compiled-1.0-cp38-cp38-manylinux_2_17_x86_64.whl',
+            'compiled-1.0-cp38-cp38-manylinux_2_17_aarch64.whl',
+        ):
+            index.add('compiled', '1.0', filename=filename)
+
+        resolution = await resolver_of(network).resolve([root('demo')])
+
+        assert resolution.pins == {'demo': '1.0', 'compiled': '1.0'}
+        assert resolution.markers['compiled'] == (
+            'sys_platform == "win32" or sys_platform == "linux"')
+
+    @pytest.mark.trio
+    async def test_constraints_of_two_systems_with_no_common_version(self, network):
+        """One version per name: Windows and Linux cannot take two versions."""
+        index = network.index()
+        index.add('demo', '1.0', requires=[
+            'shared<2; sys_platform == "win32"',
+            'shared>=2; sys_platform == "linux"',
+        ])
+        index.add('shared', '1.0')
+        index.add('shared', '2.0')
+
+        with pytest.raises(CompileError, match='No version of "shared"'):
+            await resolver_of(network).resolve([root('demo')])
+
+    @pytest.mark.trio
+    async def test_constraints_of_two_systems_with_a_common_version(self, network):
+        index = network.index()
+        index.add('demo', '1.0', requires=[
+            'shared>=1; sys_platform == "win32"',
+            'shared<2; sys_platform == "linux"',
+        ])
+        index.add('shared', '1.0')
+        index.add('shared', '1.5')
+        index.add('shared', '2.0')
+
+        resolution = await resolver_of(network).resolve([root('demo')])
+
+        assert resolution.pins['shared'] == '1.5'
+        assert resolution.markers['shared'] == (
+            'sys_platform == "linux" or sys_platform == "win32"')
+
+    @pytest.mark.trio
+    async def test_a_platform_wheel_added_by_a_later_parent_is_checked(self, network):
+        """The pinned version has to install on the forks a later requirement adds."""
+        index = network.index()
+        index.add('demo', '1.0', requires=['a', 'b'])
+        index.add('a', '1.0', requires=['cffi; platform_machine == "ARM64"'])
+        index.add('b', '1.0', requires=['cffi'])
+        index.add('cffi', '2.0', filename='cffi-2.0-cp38-cp38-win_arm64.whl')
+
+        with pytest.raises(CompileError, match='installable on every required system'):
+            await resolver_of(network).resolve([root('demo')])

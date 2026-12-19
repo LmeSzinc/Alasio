@@ -8,7 +8,9 @@ declaration, resolves the versions, writes the lock and reads it back.
 import pytest
 
 from alasio.deploy.pip_download._target_python import TargetPython
+from alasio.deploy.simple_pip.parse_req import Requirements
 from alasio.deploy_dev.compile import CompileError, RequirementsCompile
+from alasio.ext.cache import InstanceCacheOperation
 from alasio.ext.path.atomic import atomic_read_text
 from alasio.logger import logger
 from alasio.testing.filesystem import fs  # noqa: F401
@@ -494,3 +496,113 @@ class TestReport:
 
         assert capture.fd.any_contains('Compiled 1 pin(s): 1 added, 0 changed, 0 removed')
         assert capture.fd.any_contains('Added: demo')
+
+
+class TestSystemMarkers:
+    """The system markers the lock carries, and the forks of the compile."""
+
+    @pytest.mark.trio
+    async def test_a_lock_of_the_six_forks(self, project, network):
+        write_pyproject(project, pyproject('demo>=1'))
+        network.index().add('demo', '1.5', requires=[
+            'colorama; sys_platform == "win32"',
+            'cffi; implementation_name != "pypy" and os_name == "nt"',
+            "tomli; python_version >= '3.11'",
+        ])
+        network.index().add('colorama', '0.4.6')
+        network.index().add('cffi', '2.1.1')
+
+        result = await compiler_of(project, network).compile_async()
+
+        assert result.pins == {'cffi': '2.1.1', 'colorama': '0.4.6', 'demo': '1.5'}
+        assert result.markers == {
+            'cffi': 'os_name == "nt"',
+            'colorama': 'sys_platform == "win32"',
+            'demo': '',
+        }
+        assert atomic_read_text(project.joinpath('requirements.txt')) == f"""\
+{HEADER}
+
+cffi==2.1.1 ; os_name == "nt"
+    # via demo
+    # from {INDEX_URL}
+colorama==0.4.6 ; sys_platform == "win32"
+    # via demo
+    # from {INDEX_URL}
+demo==1.5
+    # via demo-project (pyproject.toml)
+    # from {INDEX_URL}
+"""
+
+    @pytest.mark.trio
+    async def test_the_client_installs_the_pins_of_its_system(self, project, network):
+        write_pyproject(project, pyproject('demo>=1'))
+        network.index().add('demo', '1.5', requires=[
+            'colorama; sys_platform == "win32"',
+            'cffi; implementation_name != "pypy" and os_name == "nt"',
+        ])
+        network.index().add('colorama', '0.4.6')
+        network.index().add('cffi', '2.1.1')
+        await compiler_of(project, network).compile_async()
+        text = atomic_read_text(project.joinpath('requirements.txt'))
+
+        def pins_of(environment):
+            parser = Requirements(text)
+            InstanceCacheOperation.set(parser, 'system_environment', environment)
+            return parser.dict_deps_for()
+
+        assert pins_of({
+            'sys_platform': 'linux', 'os_name': 'posix',
+            'platform_system': 'Linux', 'platform_machine': 'x86_64',
+        }) == {'demo': '1.5'}
+        assert pins_of({
+            'sys_platform': 'win32', 'os_name': 'nt',
+            'platform_system': 'Windows', 'platform_machine': 'AMD64',
+        }) == {'demo': '1.5', 'colorama': '0.4.6', 'cffi': '2.1.1'}
+
+    @pytest.mark.trio
+    async def test_a_platform_wheel_of_one_fork_is_no_pin_for_every_fork(
+            self, project, network):
+        write_pyproject(project, pyproject('demo'))
+        network.index().add('demo', '1.0', requires=['cffi'])
+        network.index().add('cffi', '2.0', filename='cffi-2.0-cp38-cp38-win_amd64.whl')
+
+        with pytest.raises(CompileError, match='installable on every required system'):
+            await compiler_of(project, network).compile_async()
+
+    @pytest.mark.trio
+    async def test_a_root_marker_of_one_fork(self, project, network):
+        write_pyproject(project, pyproject(
+            'demo', "pywin32; sys_platform == 'win32'"))
+        network.index().add('demo', '1.0')
+        network.index().add('pywin32', '306')
+
+        result = await compiler_of(project, network).compile_async()
+
+        assert result.markers == {'demo': '', 'pywin32': 'sys_platform == "win32"'}
+        assert "pywin32==306 ; sys_platform == \"win32\"\n" in atomic_read_text(
+            project.joinpath('requirements.txt'))
+
+    @pytest.mark.trio
+    async def test_a_marker_the_client_cannot_evaluate_is_refused(self, project, network):
+        write_pyproject(project, pyproject('demo'))
+        network.index().add('demo', '1.0', requires=[
+            "cffi; sys_platform in 'win32 darwin'",
+        ])
+        network.index().add('cffi', '2.0')
+
+        with pytest.raises(CompileError, match='Unsupported system marker'):
+            await compiler_of(project, network).compile_async()
+
+    @pytest.mark.trio
+    async def test_a_marker_resolved_away_is_no_error(self, project, network):
+        write_pyproject(project, pyproject('demo'))
+        network.index().add('demo', '1.0', requires=[
+            "cffi; sys_platform not in ''",
+        ])
+        network.index().add('cffi', '2.0')
+
+        result = await compiler_of(project, network).compile_async()
+
+        assert result.pins == {'cffi': '2.0', 'demo': '1.0'}
+        assert result.markers == {'cffi': '', 'demo': ''}

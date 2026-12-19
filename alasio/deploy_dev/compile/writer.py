@@ -6,13 +6,17 @@ the pack_deps tool already read (alasio.deploy.simple_pip.parse_req):
 
 ```
 name==version
+name==version ; os_name == "nt"
     # via
     #   parent1
     #   parent2
     # from https://pypi.org/simple
 ```
 
-- a pin is one line, ``name==version``, the names sorted by name;
+- a pin is one line, ``name==version``, the names sorted by name; a pin that
+  only applies on some systems carries the system marker the metadata of the
+  distribution declares (see `alasio.deploy_dev.compile.markers`), written
+  after `` ; `` the way uv writes it;
 - ``# via`` is who asked for the pin: the project itself
   (``<project> (pyproject.toml)``) or the distributions that require it, which
   is the annotation the lock is read back with;
@@ -43,7 +47,8 @@ def requirements_text(project, resolution, indexes=(), header=''):
     Args:
         project (str): PEP 503 normalized name of the project, the annotation
             of a pin the project declares itself
-        resolution (Resolution): The pins, their sources and their parents
+        resolution (Resolution): The pins, their sources, their parents and
+            the system marker of each pin
         indexes (Iterable[Index]): The indexes of the compile, the primary
             first, used for the text of ``--extra-index-url`` and ``# from``.
             Defaults to (), no index to declare
@@ -71,7 +76,11 @@ def requirements_text(project, resolution, indexes=(), header=''):
         lines.append('')
 
     for name in sorted(resolution.pins):
-        lines.append(f'{name}=={resolution.pins[name]}')
+        pin = f'{name}=={resolution.pins[name]}'
+        marker = resolution.markers.get(name, '')
+        if marker:
+            pin += f' ; {marker}'
+        lines.append(pin)
         parents = _parents_of(project, resolution.parents.get(name, ()))
         if len(parents) == 1:
             lines.append(f'    # via {parents[0]}')

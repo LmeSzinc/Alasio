@@ -409,7 +409,7 @@ _OFFICIAL_INDEX = 'https://pypi.org/simple'
 # The client trusts the fixed versions the server generated for its Python
 # version: a condition on any other key (python_version, implementation_name,
 # extra, ...) is unknown to the client and the pin still applies.
-_SYSTEM_ENVIRONMENT_KEYS = ('sys_platform', 'os_name', 'platform_system', 'platform_machine')
+SYSTEM_ENVIRONMENT_KEYS = ('sys_platform', 'os_name', 'platform_system', 'platform_machine')
 
 # The tokens of the restricted system marker grammar, compiled once: a lock of
 # many marked pins tokenizes the same markers over and over.
@@ -477,7 +477,7 @@ def _system_operand(tokens, index):
     if kind == 'string':
         return ('value', value[1:-1]), index + 1
     if kind == 'word':
-        role = 'key' if value in _SYSTEM_ENVIRONMENT_KEYS else 'unknown'
+        role = 'key' if value in SYSTEM_ENVIRONMENT_KEYS else 'unknown'
         return (role, value), index + 1
     raise _MarkerSyntax
 
@@ -715,13 +715,13 @@ class Requirements:
             return True
         # a marker without a system key anywhere is unknown to the client,
         # whatever its syntax, and the system values are not read for it
-        if not any(key in text for key in _SYSTEM_ENVIRONMENT_KEYS):
+        if not any(key in text for key in SYSTEM_ENVIRONMENT_KEYS):
             return None
         tokens = _marker_tokens(text)
         if tokens is None:
             return None
         if not any(
-            kind == 'word' and value in _SYSTEM_ENVIRONMENT_KEYS
+            kind == 'word' and value in SYSTEM_ENVIRONMENT_KEYS
             for kind, value in tokens
         ):
             return None

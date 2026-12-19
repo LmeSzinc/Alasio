@@ -17,8 +17,11 @@ and the compiler that resolves one carry the same value:
   nothing (``numpy``, ``av>=12.3``, ``httpx2==2.16.0``), and ``specifiers`` is
   its parsed form, read once per requirement;
 - ``marker`` is the PEP 508 marker text, '' when the requirement applies
-  everywhere. A marker is evaluated when the requirement is added, against the
-  interpreter the lock is compiled for, so a marker never reaches the resolver;
+  everywhere. A marker is simplified when the requirement is added, against
+  the forks the lock is compiled for (see :mod:`alasio.deploy_dev.compile.markers`):
+  the Python version and the CPython implementation are fixed by the compile,
+  so only the system condition the metadata declares stays in the text, and a
+  requirement whose marker holds on no fork is dropped;
 - ``origin`` is who declared the requirement: the project itself
   (``pyproject.toml``) or the distribution that requires the name, which is
   what the ``# via`` annotation of a lock is made of;
@@ -32,8 +35,8 @@ requirement text rules are the ones of the client
 tables of a pyproject.toml, poetry constraints included, are read by
 alasio.deploy_dev.pack_server.parse_dep (see pyproject_specs). This module
 adds what a compile needs on top of them: the origin of a requirement (and the
-PEP 503 name of a dependency of a distribution), and the evaluation of a marker
-against the environment of the compile.
+PEP 503 name of a dependency of a distribution), and the simplification of a
+marker against the forks of the compile.
 
 A URL, git or local path dependency has no version to resolve and no index to
 read a METADATA from: it is refused rather than guessed, see :class:`CompileError`.
@@ -41,22 +44,21 @@ read a METADATA from: it is refused rather than guessed, see :class:`CompileErro
 Usage:
     from alasio.deploy_dev.compile.requirement import RequirementSpec, dependencies_of
 
-    roots = requirements_of_pyproject(data, extras=['backend'], environment=env)
-    children = dependencies_of(meta.requires_dist, ['', 'http2'], environment, 'httpx2')
+    roots = requirements_of_pyproject(data, extras=['backend'], environments=environments)
+    children = dependencies_of(meta.requires_dist, ['', 'http2'], environments, 'httpx2')
 """
 
 
 from msgspec.structs import replace
-from packaging.markers import InvalidMarker, Marker, default_environment
 from packaging.utils import canonicalize_name
 
 from alasio.deploy.simple_pip.parse_req import RequirementSpec
 from alasio.deploy_dev.compile.errors import CompileError
+from alasio.deploy_dev.compile.markers import simplify_marker
 from alasio.deploy_dev.pack_server.parse_dep import pyproject_specs
 
 __all__ = [
     'RequirementSpec',
-    'compile_environment',
     'dependencies_of',
     'requirements_of_pyproject',
 ]
@@ -66,81 +68,29 @@ __all__ = [
 PROJECT_ORIGIN = 'pyproject.toml'
 
 
-def compile_environment(target):
-    """
-    The PEP 508 environment a lock is compiled for.
-
-    The platforms are the ones of the running machine, exactly like
-    ``uv pip compile`` without ``--universal``: the lock is compiled on the
-    machine that will install it, so a dependency that exists for one platform
-    only is in the lock of that platform only. The python version is the one
-    of the target, which may differ from the interpreter running the tool.
-
-    Args:
-        target (TargetPython): The interpreter the lock is compiled for
-
-    Returns:
-        dict[str, str]: The environment, the keys of PEP 508
-    """
-    environment = default_environment()
-    major, minor, micro = target.py_version_info[:3]
-    environment['implementation_name'] = 'cpython'
-    environment['implementation_version'] = f'{major}.{minor}.{micro}'
-    environment['platform_python_implementation'] = 'CPython'
-    environment['python_full_version'] = f'{major}.{minor}.{micro}'
-    environment['python_version'] = f'{major}.{minor}'
-    return environment
-
-
-def _evaluate(marker, environment, extras):
-    """
-    Whether a marker matches one of the extras being expanded.
-
-    Args:
-        marker (str): PEP 508 marker text, '' for none
-        environment (dict[str, str]): The environment of the compile
-        extras (Iterable[str]): Extras being expanded, the base dependencies
-            are the empty extra
-
-    Returns:
-        bool: True when the requirement applies
-
-    Raises:
-        CompileError: If the marker does not parse
-    """
-    if not marker:
-        return True
-    try:
-        parsed = Marker(marker)
-    except InvalidMarker as e:
-        raise CompileError(f'Invalid environment marker "{marker}": {e}') from None
-    for extra in extras:
-        if parsed.evaluate({**environment, 'extra': extra}):
-            return True
-    return False
-
-
-def dependencies_of(requires, extras, environment, origin):
+def dependencies_of(requires, extras, environments, origin):
     """
     The dependencies a distribution declares, for the extras being expanded.
 
-    The markers are evaluated here, once, against the environment the lock is
-    compiled for: what a resolver sees is a list of requirements that all
-    apply, which is why a marker never reaches the resolver. The name of each
-    requirement is normalized, because the METADATA writes it as it was
-    published (``PyYAML``, ``zope.interface``).
+    The markers are simplified here, once, against the forks the lock is
+    compiled for (see simplify_marker): what a resolver sees is a list of
+    requirements that apply on at least one fork, each with the system marker
+    text it was declared with. The name of each requirement is normalized,
+    because the METADATA writes it as it was published (``PyYAML``,
+    ``zope.interface``).
 
     Args:
         requires (Iterable[str]): The ``Requires-Dist`` values of a METADATA
         extras (Iterable[str]): Extras being expanded, the base dependencies
             are the empty extra
-        environment (dict[str, str]): The environment of the compile
+        environments (dict[str, dict[str, str]]): Fork name -> PEP 508
+            environment, see Forks.environments
         origin (str): The distribution that declares them, the parent of the
             requirements
 
     Returns:
-        list[RequirementSpec]: The dependencies that apply, in the order the
-            metadata declares them
+        list[RequirementSpec]: The dependencies that apply on at least one
+            fork, in the order the metadata declares them
 
     Raises:
         CompileError: If a requirement or a marker does not parse, or a
@@ -157,19 +107,22 @@ def dependencies_of(requires, extras, environment, origin):
             raise CompileError(
                 f'"{origin}" requires "{text}", a url, a git repository or a path, which a '
                 f'compile cannot resolve')
-        if not _evaluate(parsed.marker, environment, extras):
+        try:
+            marker, forks = simplify_marker(parsed.marker, environments, extras)
+        except CompileError as e:
+            raise CompileError(f'Invalid requirement "{text}" of "{origin}": {e}') from None
+        if not forks:
             continue
-        # the marker is evaluated here, the resolver never sees one
         out.append(replace(
             parsed,
             name=canonicalize_name(parsed.name),
-            marker='',
+            marker=marker,
             origin=origin,
         ))
     return out
 
 
-def requirements_of_pyproject(data, extras=(), all_extras=False, groups=(), environment=None):
+def requirements_of_pyproject(data, extras=(), all_extras=False, groups=(), environments=None):
     """
     The requirements a pyproject.toml declares, the roots of a compile.
 
@@ -188,9 +141,10 @@ def requirements_of_pyproject(data, extras=(), all_extras=False, groups=(), envi
             Defaults to False
         groups (Iterable[str]): Dependency groups to include. Defaults to (),
             none of them
-        environment (dict[str, str], optional): The environment the markers are
-            evaluated against, see compile_environment. Defaults to None, every
-            marker is kept for the caller to evaluate
+        environments (dict[str, dict[str, str]], optional): Fork name -> PEP
+            508 environment the markers are simplified against, see
+            Forks.environments. Defaults to None, every marker is kept for the
+            caller to evaluate
 
     Returns:
         list[RequirementSpec]: The requirements, in the declared order
@@ -206,8 +160,11 @@ def requirements_of_pyproject(data, extras=(), all_extras=False, groups=(), envi
         raise CompileError(str(e)) from None
     out = []
     for spec in parsed:
-        if environment is not None and not _evaluate(spec.marker, environment, ['']):
-            continue
+        if environments is not None:
+            marker, forks = simplify_marker(spec.marker, environments, [''])
+            if not forks:
+                continue
+            spec = replace(spec, marker=marker)
         # the name is the key of the pins, the parser keeps it as written
         out.append(replace(spec, name=canonicalize_name(spec.name), origin=PROJECT_ORIGIN))
     return out

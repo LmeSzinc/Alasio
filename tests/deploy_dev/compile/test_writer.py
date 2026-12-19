@@ -15,7 +15,7 @@ PRIMARY = Index.of('https://pypi.org/simple', primary=True)
 BACKPORT = Index.of('https://backport.example/simple/')
 
 
-def resolution_of(pins, sources=None, parents=None):
+def resolution_of(pins, sources=None, parents=None, markers=None):
     """
     A resolution of the given pins.
 
@@ -23,6 +23,7 @@ def resolution_of(pins, sources=None, parents=None):
         pins (dict[str, str]): {name: version}
         sources (dict[str, str] | None): {name: index url}
         parents (dict[str, tuple[str, ...]] | None): {name: origins}
+        markers (dict[str, str] | None): {name: system marker text}
 
     Returns:
         Resolution: The resolution
@@ -31,6 +32,7 @@ def resolution_of(pins, sources=None, parents=None):
         pins=dict(pins),
         sources=dict(sources or {}),
         parents={name: tuple(value) for name, value in (parents or {}).items()},
+        markers=dict(markers or {}),
     )
 
 
@@ -112,6 +114,37 @@ demo==1.0
         text = requirements_text('demo', resolution_of({'demo': '1.0'}))
 
         assert text == 'demo==1.0\n'
+
+    def test_a_pin_with_a_system_marker(self):
+        text = requirements_text(
+            'demo',
+            resolution_of(
+                {'demo': '1.0', 'colorama': '0.4.6', 'cffi': '2.1.1'},
+                markers={
+                    'demo': '',
+                    'colorama': 'sys_platform == "win32"',
+                    'cffi': 'implementation_name != "pypy" and os_name == "nt"',
+                },
+            ),
+        )
+
+        assert text == """\
+cffi==2.1.1 ; implementation_name != "pypy" and os_name == "nt"
+colorama==0.4.6 ; sys_platform == "win32"
+demo==1.0
+"""
+
+    def test_the_client_parser_reads_the_marker_back(self):
+        text = requirements_text(
+            'demo',
+            resolution_of({'colorama': '0.4.6'}, markers={'colorama': 'sys_platform == "win32"'}),
+        )
+
+        pins = Requirements(text).dict_deps
+        spec = Requirements(text).specs[0]
+
+        assert pins == {'colorama': '0.4.6'}
+        assert spec.marker == 'sys_platform == "win32"'
 
     def test_the_client_parser_reads_it_back(self):
         text = requirements_text(
