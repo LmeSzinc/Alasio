@@ -538,11 +538,17 @@ jobs:
         with:
           version: "10.33.2"
 
+      # Includes webapp/package.json on purpose: the `webapp` job installs the
+      # same lockfile with ELECTRON_SKIP_BINARY_DOWNLOAD=1, and its pnpm store
+      # caches electron's skipped postinstall side effect without the binary.
+      # The extra file gives this matrix its own cache key.
       - uses: actions/setup-node@v7.1.0
         with:
           node-version: 22
           cache: pnpm
-          cache-dependency-path: webapp/pnpm-lock.yaml
+          cache-dependency-path: |
+            webapp/pnpm-lock.yaml
+            webapp/package.json
 
       # The electron binary is the point of this job: unlike the `webapp` job,
       # ELECTRON_SKIP_BINARY_DOWNLOAD is not set. The postinstall downloads the
