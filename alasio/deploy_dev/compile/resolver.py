@@ -309,6 +309,9 @@ class Resolver:
         self.environments = Forks.environments(target, forks)
         self.targets = Forks.targets(target, forks)
         self._marker_forks = {}  # {marker text: frozenset[str] of fork names}
+        # the candidates whose missing forks were already reported, so a
+        # backtracking step or a second decision does not repeat the warning
+        self._warned_forks = set()  # {(name, version)}
         # the answers of the run, the provider caches the requests themselves
         self._pages = {}        # {name: [(Index, PackageIndex)]}
         self._page_errors = {}  # {name: [(Index, error)]}
@@ -733,12 +736,47 @@ class Resolver:
         """
         for name in names:
             specs = state.constraints.get(name, ())
-            candidates = self._candidates(name, specs)
+            candidates = self._candidates(name, specs, warn=True)
             if not candidates:
                 return _Conflict(name, self._no_candidate_reason(name, specs))
             decisions.append(_Decision(name, candidates))
             state.pin(name, candidates[0])
         return None
+
+    def _warn_skipped_forks(self, name, required, skipped, chosen):
+        """
+        Report the versions a constraint allows but the forks of the run do not.
+
+        A version that is preferred over the chosen one but lacks a wheel (or
+        source distribution) of a required fork is a potential downgrade of the
+        pin; the warning names the version, the missing forks and the version
+        that is selected instead. A skipped version the resolution would not
+        have chosen anyway (lower than the chosen pin when resolving highest)
+        is not reported, and each version is reported once per run.
+
+        Args:
+            name (str): PEP 503 name
+            required (frozenset[str]): The forks the name is required on
+            skipped (list[Candidate]): The candidates that failed the fork
+                filter, in the order of the resolution preference
+            chosen (Candidate): The candidate the resolution selects
+        """
+        for candidate in skipped:
+            if self.resolution == 'highest':
+                preferred = candidate.key > chosen.key
+            else:
+                preferred = candidate.key < chosen.key
+            if not preferred:
+                continue
+            key = (name, candidate.version)
+            if key in self._warned_forks:
+                continue
+            self._warned_forks.add(key)
+            missing = required - frozenset(candidate.forks)
+            logger.warning(
+                f'Skipping "{name}=={candidate.version}": not installable on every required '
+                f'system (missing {", ".join(sorted(missing))}); selecting '
+                f'"{name}=={chosen.version}"')
 
     def _no_candidate_reason(self, name, specs):
         """
@@ -1004,7 +1042,7 @@ class Resolver:
         primary = [index for index in self.indexes if index.primary]
         return extra + primary
 
-    def _candidates(self, name, specs, check_forks=True):
+    def _candidates(self, name, specs, check_forks=True, warn=False):
         """
         The candidates of one requirement, most preferred first.
 
@@ -1012,7 +1050,9 @@ class Resolver:
         moved first when it still satisfies them, and the prereleases are only
         offered when a constraint names one (PEP 440). A candidate has to be
         installable on every fork the name is required on: the pin is one
-        version for all of them.
+        version for all of them. With warn, a candidate skipped for missing
+        forks that the resolution would have preferred is reported, see
+        _warn_skipped_forks.
 
         The pages of the name are read already: the caller decided the name
         from the frontier, which read them (see _frontier).
@@ -1022,6 +1062,8 @@ class Resolver:
             specs (Iterable[RequirementSpec]): The requirements of the name
             check_forks (bool): False to skip the fork availability filter,
                 for the conflict report. Defaults to True
+            warn (bool): True to report the preferred candidates the fork
+                filter skipped. Defaults to False (the speculative walk)
 
         Returns:
             list[Candidate]: The candidates to try, most preferred first
@@ -1045,6 +1087,7 @@ class Resolver:
                 raise CompileError(str(e)) from None
 
         out = []
+        skipped = []
         for candidate in versions:
             if candidate.prerelease and not prereleases:
                 continue
@@ -1053,6 +1096,7 @@ class Resolver:
             ):
                 continue
             if check_forks and not required.issubset(candidate.forks):
+                skipped.append(candidate)
                 continue
             out.append(candidate)
         if self.resolution == 'lowest':
@@ -1066,6 +1110,8 @@ class Resolver:
                     break
         if len(out) > self.max_candidates:
             out = out[:self.max_candidates]
+        if warn and skipped and out:
+            self._warn_skipped_forks(name, required, skipped, out[0])
         return out
 
     def _versions_of(self, name):

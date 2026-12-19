@@ -494,8 +494,13 @@ class TestReport:
         with logger.mock_capture_writer() as capture:
             await compiler_of(project, network).compile_async()
 
-        assert capture.fd.any_contains('Compiled 1 pin(s): 1 added, 0 changed, 0 removed')
-        assert capture.fd.any_contains('Added: demo')
+        assert capture.concat() == f"""\
+INFO | Compiling "demo-project" for python 3.8 (1 requirement(s), resolution=highest)
+INFO | Download index page: "{INDEX_URL}/demo/"
+INFO | Write file {project.joinpath('requirements.txt')}
+INFO | Compiled 1 pin(s): 1 added, 0 changed, 0 removed, 1 index(es)
+INFO | Added: demo
+"""
 
 
 class TestSystemMarkers:

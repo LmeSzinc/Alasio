@@ -17,6 +17,7 @@ from alasio.deploy_dev.compile.resolver import PROJECT_ORIGIN, _State
 from alasio.deploy_dev.metadata import (
     MODE_PEP658, DistributionMetadata, MetadataError, MetadataProvider, SourceCapabilities
 )
+from alasio.logger import logger
 from alasio.testing.filesystem import fs  # noqa: F401
 from tests.deploy_dev.compile.conftest import INDEX_URL, MOCK_INDEX_URL
 from tests.deploy_dev.pypi_mock import MockIndex, make_sdist
@@ -1149,3 +1150,81 @@ class TestForkMarkers:
 
         with pytest.raises(CompileError, match='installable on every required system'):
             await resolver_of(network).resolve([root('demo')])
+
+    @pytest.mark.trio
+    async def test_a_lower_version_selected_for_missing_wheels_is_reported(self, network):
+        """A newer version without a wheel of a required fork warns of the downgrade."""
+        index = network.index()
+        index.add('demo', '1.0', requires=['compiled'])
+        index.add(
+            'compiled', '2.0',
+            filename='compiled-2.0-cp38-cp38-manylinux_2_17_x86_64.whl')
+        index.add('compiled', '1.0')
+
+        with logger.mock_capture_writer() as capture:
+            resolution = await resolver_of(network).resolve([root('demo')])
+
+        assert resolution.pins['compiled'] == '1.0'
+        assert capture.concat() == f"""\
+INFO | Download index page: "{INDEX_URL}/demo/"
+INFO | Download index page: "{INDEX_URL}/compiled/"
+WARNING | Skipping "compiled==2.0": not installable on every required system (missing darwin_arm64, darwin_x64, linux_arm64, windows_arm64, windows_x64); selecting "compiled==1.0"
+"""
+
+    @pytest.mark.trio
+    async def test_a_skipped_version_below_the_chosen_is_not_reported(self, network):
+        index = network.index()
+        index.add('demo', '1.0', requires=['compiled'])
+        index.add('compiled', '2.0')
+        index.add(
+            'compiled', '1.0',
+            filename='compiled-1.0-cp38-cp38-manylinux_2_17_x86_64.whl')
+
+        with logger.mock_capture_writer() as capture:
+            resolution = await resolver_of(network).resolve([root('demo')])
+
+        assert resolution.pins['compiled'] == '2.0'
+        assert capture.concat() == f"""\
+INFO | Download index page: "{INDEX_URL}/demo/"
+INFO | Download index page: "{INDEX_URL}/compiled/"
+"""
+
+    @pytest.mark.trio
+    async def test_a_dependency_of_one_system_is_checked_against_its_forks(self, network):
+        """A Windows-only dependency does not require a Linux wheel."""
+        index = network.index()
+        index.add(
+            'demo', '1.0',
+            requires=['compiled; sys_platform == "win32" and platform_machine == "AMD64"'])
+        index.add(
+            'compiled', '2.0',
+            filename='compiled-2.0-cp38-cp38-win_amd64.whl')
+        index.add('compiled', '1.0')
+
+        with logger.mock_capture_writer() as capture:
+            resolution = await resolver_of(network).resolve([root('demo')])
+
+        assert resolution.pins['compiled'] == '2.0'
+        assert capture.concat() == f"""\
+INFO | Download index page: "{INDEX_URL}/demo/"
+INFO | Download index page: "{INDEX_URL}/compiled/"
+"""
+
+    @pytest.mark.trio
+    async def test_a_skipped_lowest_version_is_reported_for_lowest_resolution(self, network):
+        index = network.index()
+        index.add('demo', '1.0', requires=['compiled'])
+        index.add(
+            'compiled', '1.0',
+            filename='compiled-1.0-cp38-cp38-manylinux_2_17_x86_64.whl')
+        index.add('compiled', '2.0')
+
+        with logger.mock_capture_writer() as capture:
+            resolution = await resolver_of(network, resolution='lowest').resolve([root('demo')])
+
+        assert resolution.pins['compiled'] == '2.0'
+        assert capture.concat() == f"""\
+INFO | Download index page: "{INDEX_URL}/demo/"
+INFO | Download index page: "{INDEX_URL}/compiled/"
+WARNING | Skipping "compiled==1.0": not installable on every required system (missing darwin_arm64, darwin_x64, linux_arm64, windows_arm64, windows_x64); selecting "compiled==2.0"
+"""

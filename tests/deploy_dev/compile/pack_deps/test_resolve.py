@@ -180,8 +180,9 @@ class TestDecide:
         assert decision.decision == DECISION_PIP
         assert decision.reason == REASON_NOT_INSTALLABLE
         assert decision.compiled_wheels == []
-        assert capture.fd.any_contains('installs on python 3.8')
-        assert capture.fd.any_contains('Requires-Python >=3.9')
+        assert capture.concat() == """\
+WARNING | No wheel of "demo==1.0" installs on python 3.8, the lock pins a version this interpreter cannot run: Requires-Python >=3.9
+"""
 
     def test_requires_python_of_a_compiled_wheel(self):
         """A build that declares a newer python is not a build of the target."""

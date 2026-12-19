@@ -232,4 +232,8 @@ class TestRequirementNames:
             names = requirement_names(['not a requirement !'], [''], TARGET)
 
         assert names == {}
-        assert capture.fd.any_contains('Skipped a requirement of a distribution')
+        assert capture.concat() == """\
+WARNING | Skipped a requirement of a distribution: "not a requirement !", Expected semicolon (after name with no version specifier) or end
+    not a requirement !
+        ^
+"""

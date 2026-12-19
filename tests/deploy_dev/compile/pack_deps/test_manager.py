@@ -18,6 +18,7 @@ from alasio.deploy_dev.compile.pack_deps.manager import PackDepsError, PackDepsM
 from alasio.deploy_dev.compile.pack_deps.resolve import (
     DECISION_PACK, DECISION_PIP, REASON_COMPILED, REASON_FORCED, REASON_INDEX
 )
+from alasio.deploy_dev.metadata import MetadataProvider
 from alasio.logger import logger
 from alasio.testing.filesystem import fs  # noqa: F401
 from tests.deploy_dev.compile.pack_deps.conftest import INDEX_URL, UNREACHABLE_INDEX, write_requirements
@@ -147,8 +148,13 @@ class TestResolve:
             decisions = await manager.resolve_async()
 
         assert set(decisions) == {'demo'}
-        assert capture.fd.any_contains('are not pinned')
-        assert capture.fd.any_contains('outside')
+        assert capture.concat() == f"""\
+INFO | Resolving the pack_deps of "example_mod" for python 3.8 (1 registered)
+INFO | Download index page: "{INDEX_URL}/demo/"
+INFO | Download metadata: "{INDEX_URL}/demo/demo-1.0-py3-none-any.whl.metadata"
+WARNING | Dependencies of the closure are not pinned in "{mod_root.joinpath('requirements.txt')}", skipped: outside
+INFO | demo==1.0 -> pack (pure-only): demo-1.0-py3-none-any.whl, index="{INDEX_URL}/demo/"
+"""
 
     @pytest.mark.trio
     async def test_the_dependencies_of_an_extra(self, mod_root, index):
@@ -202,7 +208,13 @@ class TestResolve:
 
         assert decisions['missing'].decision == DECISION_PIP
         assert decisions['missing'].reason == REASON_INDEX
-        assert capture.fd.any_contains('Failed to read the index')
+        assert capture.concat() == f"""\
+INFO | Resolving the pack_deps of "example_mod" for python 3.8 (1 registered)
+INFO | Download index page: "{INDEX_URL}/missing/"
+WARNING | Request to "{INDEX_URL}/missing/" failed (attempt 1/3): HTTPStatusError: Client error '404 Not Found' for url '{INDEX_URL}/missing/'
+WARNING | Failed to read the index of "missing": Client error '404 Not Found' for url '{INDEX_URL}/missing/'
+INFO | missing==1.0 -> pip (index-error), index="{INDEX_URL}"
+"""
 
     @pytest.mark.trio
     async def test_the_source_of_the_pin(self, mod_root, index, monkeypatch):
@@ -291,16 +303,31 @@ class TestWrite:
         entry.data.Update.pack_deps = ('compiled',)
         entry.write()
 
-        manager = manager_of(index, entry=entry)
+        provider = MetadataProvider(client=index.client)
+        for name in ('demo', 'compiled', 'old'):
+            await provider.page(name, INDEX_URL)
+
+        manager = manager_of(index, entry=entry, provider=provider)
         manager.register('demo')
         manager.register('compiled')
         manager.register('old')
         with logger.mock_capture_writer() as capture:
             changed = await manager.write_async()
+        await provider.aclose()
 
         assert changed is True
         assert ModEntry(mod_root).data.Update.pack_deps == ('demo', 'old')
-        assert capture.fd.any_contains('Removed: compiled')
+        assert capture.concat() == f"""\
+INFO | Resolving the pack_deps of "example_mod" for python 3.8 (3 registered)
+INFO | compiled==3.0 -> pip (no-pure-wheel): compiled-3.0-cp38-cp38-win_amd64.whl, index="{INDEX_URL}/compiled/"
+INFO | demo==1.0 -> pack (pure-only): demo-1.0-py3-none-any.whl, index="{INDEX_URL}/demo/"
+INFO | old==1.0 -> pack (pure-only): old-1.0-py3-none-any.whl, index="{INDEX_URL}/old/"
+INFO | Write config {entry.file}
+INFO | Write file {entry.file}
+INFO | pack_deps of "example_mod": 2 distribution(s), 2 added, 1 removed
+INFO | Added: demo, old
+INFO | Removed: compiled
+"""
 
     @pytest.mark.trio
     async def test_the_second_run_writes_nothing(self, mod_root, index):
@@ -341,8 +368,14 @@ class TestWrite:
                 await manager.write_async()
 
         assert list(manager.errors) == ['demo']
-        assert capture.fd.any_contains('Failed to read the dependencies of "demo==1.0"')
-        assert capture.fd.any_contains('is incomplete')
+        assert capture.concat() == f"""\
+INFO | Resolving the pack_deps of "example_mod" for python 3.8 (1 registered)
+INFO | Download index page: "{INDEX_URL}/demo/"
+WARNING | Failed to read the metadata of "demo-1.0-py3-none-any.whl": File is not a zip file
+WARNING | Failed to read the dependencies of "demo==1.0": Cannot read the metadata of "demo==1.0": File is not a zip file
+INFO | demo==1.0 -> pack (pure-only): demo-1.0-py3-none-any.whl, index="{INDEX_URL}/demo/"
+ERROR | The closure of 1 distribution(s) is incomplete, write() refuses it: demo
+"""
         assert ModEntry(mod_root).data.Update.pack_deps == ()
 
     @pytest.mark.trio
