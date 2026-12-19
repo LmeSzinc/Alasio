@@ -164,7 +164,7 @@ def _requires_python_ok(link, target):
         return True
 
 
-def _best_source(source_wheels, forks, rank):
+def _best_source(coverage, forks, rank):
     """
     The index that serves a version, the one covering its forks best.
 
@@ -173,20 +173,20 @@ def _best_source(source_wheels, forks, rank):
     covering the most forks, the earlier one on a tie.
 
     Args:
-        source_wheels (dict[str, dict[str, list]]): Source url -> fork -> wheels
+        coverage (dict[str, frozenset[str]]): Source url -> the forks the
+            index can serve the version on
         forks (frozenset[str]): The forks the version is installable on
         rank (dict[str, int]): Index url -> position in the page order
 
     Returns:
-        str | None: The base url of the index, None when no index has a wheel
+        str: The base url of the index
     """
-    sources = list(source_wheels)
-    for source in sorted(sources, key=lambda source: rank[source]):
-        if forks == frozenset(source_wheels[source]):
-            return source
-    if not sources:
-        return None
-    return min(sources, key=lambda source: (-len(source_wheels[source]), rank[source]))
+    complete = [
+        source for source, covered in coverage.items() if forks <= covered]
+    if complete:
+        return min(complete, key=lambda source: rank[source])
+    return min(
+        coverage, key=lambda source: (-len(coverage[source]), rank[source]))
 
 
 def versions_of(name, pages, targets):
@@ -299,40 +299,41 @@ def versions_of(name, pages, targets):
     for version, source in sdists:
         sdist_sources.setdefault(version, []).append(source)
 
-    # a version is served by the index that covers its forks best: the
+    # a version is served by one index, the one covering its forks best: the
     # preference is the order of the pages
     rank = {index.url: position for position, (index, _) in enumerate(pages)}
+    all_forks = frozenset(fork_names)
     out = {}
     for version in order:
-        if version not in version_sources and version not in sdist_sources:
-            continue
         source_wheels = version_sources.get(version, {})
-        has_sdist = version in sdist_sources
-        if has_sdist:
-            # pip builds the source distribution on every fork
-            forks = frozenset(fork_names)
-        else:
-            forks = frozenset(
-                fork for wheels in source_wheels.values() for fork in wheels)
+        sources_sdist = set(sdist_sources.get(version, ()))
+        if not source_wheels and not sources_sdist:
+            continue
+        # the forks each index can serve the version on: the forks its wheels
+        # cover, or every fork when it publishes a source distribution (pip
+        # builds the source distribution on every fork)
+        coverage = {
+            source: frozenset(wheels) for source, wheels in source_wheels.items()
+        }
+        for source in sources_sdist:
+            coverage[source] = all_forks
+        forks = frozenset().union(*coverage.values())
         if not forks:
             continue
-        source = _best_source(source_wheels, forks, rank)
-        if source is None:
-            # no index publishes a wheel the forks can install: the source
-            # distribution is the file pip builds (see metadata.sdist)
-            source = min(sdist_sources[version], key=lambda source: rank[source])
-            wheels = []
-        else:
-            wheels = []
-            seen = set()
-            for fork in fork_names:
-                for wheel in source_wheels[source].get(fork, ()):
-                    if wheel.filename in seen:
-                        continue
-                    seen.add(wheel.filename)
-                    wheels.append(wheel)
-            wheels.sort(
-                key=lambda wheel: (not is_pure_wheel(wheel.file_tags), wheel.filename))
+        source = _best_source(coverage, forks, rank)
+        # the pin names one index: the candidate covers the forks that index
+        # serves, a fork only another index serves is not a fork of the pin
+        forks = coverage[source]
+        wheels = []
+        seen = set()
+        for fork in fork_names:
+            for wheel in source_wheels.get(source, {}).get(fork, ()):
+                if wheel.filename in seen:
+                    continue
+                seen.add(wheel.filename)
+                wheels.append(wheel)
+        wheels.sort(
+            key=lambda wheel: (not is_pure_wheel(wheel.file_tags), wheel.filename))
         try:
             key = Version(version)
         except InvalidVersion:
@@ -342,7 +343,8 @@ def versions_of(name, pages, targets):
             source,
             wheels,
             forks,
-            has_sdist and not forks.issubset(frozenset(source_wheels.get(source, ()))),
+            source in sources_sdist and not forks.issubset(
+                frozenset(source_wheels.get(source, {}))),
             version,
         )
         current = out.get(key)

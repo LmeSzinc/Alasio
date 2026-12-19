@@ -427,3 +427,52 @@ class TestForksOfACandidate:
 
         assert candidates[0].source == MOCK_INDEX_URL
         assert candidates[0].forks == self.ALL
+
+    def test_a_source_serving_some_forks_is_not_extended_by_another(self, network):
+        """Each index serves some forks: the candidate covers the chosen one only."""
+        network.index(MOCK_INDEX_URL).add(
+            'demo', '1.0', filename='demo-1.0-cp38-cp38-win_amd64.whl')
+        network.index(MOCK_INDEX_URL).add(
+            'demo', '1.0', filename='demo-1.0-cp38-cp38-manylinux_2_17_x86_64.whl')
+        network.index(INDEX_URL).add(
+            'demo', '1.0', filename='demo-1.0-cp38-cp38-macosx_11_0_arm64.whl')
+
+        candidates = versions_of(
+            'demo', pages_of(network, 'demo', MOCK_INDEX_URL, INDEX_URL), FORK_TARGETS)
+
+        assert candidates[0].source == MOCK_INDEX_URL
+        assert candidates[0].forks == ('windows_x64', 'linux_x64')
+        assert candidates[0].wheels == (
+            'demo-1.0-cp38-cp38-manylinux_2_17_x86_64.whl',
+            'demo-1.0-cp38-cp38-win_amd64.whl',
+        )
+        assert candidates[0].sdist is False
+
+    def test_a_source_distribution_serves_every_fork_from_its_index(self, network):
+        """The extra index only has a wheel: the primary sdist serves every fork."""
+        network.index(MOCK_INDEX_URL).add(
+            'demo', '1.0', filename='demo-1.0-cp38-cp38-win_amd64.whl')
+        network.index(INDEX_URL).add('demo', '1.0', filename='demo-1.0.tar.gz')
+
+        candidates = versions_of(
+            'demo', pages_of(network, 'demo', MOCK_INDEX_URL, INDEX_URL), FORK_TARGETS)
+
+        assert candidates[0].source == INDEX_URL
+        assert candidates[0].forks == self.ALL
+        assert candidates[0].wheels == ()
+        assert candidates[0].sdist is True
+
+    def test_the_sdist_index_wins_a_tie_with_a_complete_wheel_index(self, network):
+        """The earlier index that covers every fork keeps its own wheels and sdist."""
+        network.index(MOCK_INDEX_URL).add(
+            'demo', '1.0', filename='demo-1.0-cp38-cp38-win_amd64.whl')
+        network.index(MOCK_INDEX_URL).add('demo', '1.0', filename='demo-1.0.tar.gz')
+        network.index(INDEX_URL).add('demo', '1.0')
+
+        candidates = versions_of(
+            'demo', pages_of(network, 'demo', MOCK_INDEX_URL, INDEX_URL), FORK_TARGETS)
+
+        assert candidates[0].source == MOCK_INDEX_URL
+        assert candidates[0].forks == self.ALL
+        assert candidates[0].wheels == ('demo-1.0-cp38-cp38-win_amd64.whl',)
+        assert candidates[0].sdist is True
