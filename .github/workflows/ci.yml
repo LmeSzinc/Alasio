@@ -1,14 +1,28 @@
 name: CI
 
-# speedup (3 jobs) ---> python-tests (3 OS x 7 Python = 21 jobs) ----+
-#                                                                    +---> wheel
-# frontend (1) ------------------------------------------------------+
-# webapp   (1) ------------------------------------------------------+
-# smoke    (1) ------------------------------------------------------+
+# Two lanes start together:
+#
+#  speedup (3 OS) ---> python-tests (3 OS x 7 Python = 21 jobs) ----+
+#                 \--> minimum      (3 OS x 2 Python = 6 jobs)  ----+
+#                                                                   |
+#  frontend (1) --+                                                 |
+#  webapp   (1) --+--> wheel --> webapp-package (6 jobs) -----------+
+#                  \--> smoke --------------------------------------+
+#                                                                   |
+#                                                                   +--> tag
 #
 # The accelerator libraries are compiled once per platform by the speedup job
 # and handed to the python-tests matrix as speedup-<os>, so the 21 test jobs
 # need no compiler.
+#
+# frontend and webapp start together with the speedup test lane. Once both
+# are built, their artifacts feed two jobs in parallel: wheel builds the
+# single wheel of the run (alasio-dist), and smoke loads the very same
+# frontend-build / webapp-dist in the real engine instead of building them
+# again. The packaging matrix then consumes the wheel and webapp-dist for the
+# release 7z. The final `tag` job is the wrap-up gate: it re-verifies the same
+# alasio-dist and is the only job that tags the version and dispatches the
+# release.
 
 on:
   push:
@@ -379,12 +393,276 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  # The single wheel build of a run. It waits for the frontend and webapp
+  # jobs, builds the wheel from their artifacts (frontend-build, webapp-dist)
+  # and the commit, verifies it and uploads alasio-dist. Both the packaging
+  # matrix (toolkit) and the final `tag` gate consume that artifact, so the
+  # wheel is built once and never waits for python-tests / minimum or for the
+  # release tag step. It runs in parallel with smoke once both builds exist.
+  wheel:
+    name: wheel
+    needs: [frontend, webapp]
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 1
+
+      - uses: astral-sh/setup-uv@v10.3.0
+        with:
+          version: "0.13.2"
+          python-version: "3.14"
+          enable-cache: true
+          cache-dependency-glob: |
+            pyproject.toml
+            alasio_speedup/pyproject.toml
+            .github/requirements/all/3.14.txt
+
+      - name: Create venv
+        run: uv venv --python 3.14 .venv
+
+      # The wheel job reuses the 3.14 all lock: [all] already includes the
+      # [pack] dependencies the wheel builder and verifier need.
+      - name: Install dependencies
+        run: |
+          uv pip install --python .venv \
+            --no-deps \
+            --index-url https://pypi.org/simple \
+            --extra-index-url "$PY38DEPS_INDEX" \
+            --index-strategy unsafe-best-match \
+            -r .github/requirements/all/3.14.txt
+          uv pip install --python .venv --no-deps -e .
+
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: frontend-build
+          path: frontend/build
+
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: webapp-dist
+          path: webapp/dist
+
+      - name: Build wheel
+        run: |
+          uv run --no-project --python .venv python -m alasio.deploy_dev.wheel build \
+            --root . --folder alasio --require-static
+
+      # verifies RECORD / METADATA / WHEEL, the frontend manifest and files,
+      # the app.asar layout and package.json.main, and the sdist structure
+      - name: Verify wheel
+        run: uv run --no-project --python .venv python -m alasio.deploy_dev.wheel verify dist
+
+      # The sdist is built and verified above but never published anywhere: it
+      # carries the alasio package tree only, so a wheel built from it would
+      # ship without the frontend and webapp the release wheel embeds. Only the
+      # wheel and its checksums travel: the packaging matrix installs the wheel
+      # and the final `tag` job republishes the same bytes.
+      - name: Checksums
+        run: sha256sum dist/*.whl > dist/SHA256SUMS
+
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: alasio-dist
+          path: |
+            dist/*.whl
+            dist/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 30
+
+  # Loose release matrix: Windows / Linux / macOS x x64 / arm64 on native
+  # hosted runners. Each cell prepares the two halves separately and joins
+  # them in one release folder:
+  #   - webapp shell: electron-builder `dir` target over the webapp-dist
+  #     artifact (the webapp is built once by the `webapp` job, not again per
+  #     cell), packed and round-trip verified into
+  #     work/webapp-shell-<platform>-<arch>.7z, extracted into
+  #     work/release-<platform>-<arch>/Alasio;
+  #   - project source: git archive HEAD without the root alasio/ package,
+  #     without ExampleMod (the demo mod, not distributed) and without
+  #     config/deploy.yaml (the first-run setup creates it);
+  #   - python toolkit: uv portable Python + locked backend dependencies +
+  #     alasio wheel, placed under work/release-<platform>-<arch>/Alasio/toolkit.
+  # The release folder is packed as the final 7z archive (the folder name is
+  # the top-level directory) and extracted again for verification. Only the
+  # final 7z (7 days) and the failure diagnostics (7 days) are uploaded.
+  webapp-package:
+    name: webapp-package / ${{ matrix.platform }} ${{ matrix.arch }}
+    needs: [wheel]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Windows arm64 has no uv managed Python 3.8-3.10: Python 3.12.16 is
+          # the first line with win_arm64 wheels for the backend dependencies
+          # (PyYAML has no cp311 win_arm64 wheel).
+          - platform: windows
+            arch: x64
+            runner: windows-2022
+            builder_platform: win
+            toolkit_python: "3.8.20"
+          - platform: windows
+            arch: arm64
+            runner: windows-11-arm
+            builder_platform: win
+            toolkit_python: "3.12.16"
+          - platform: linux
+            arch: x64
+            runner: ubuntu-22.04
+            builder_platform: linux
+            toolkit_python: "3.8.20"
+          - platform: linux
+            arch: arm64
+            runner: ubuntu-22.04-arm
+            builder_platform: linux
+            toolkit_python: "3.8.20"
+          - platform: macos
+            arch: x64
+            runner: macos-15-intel
+            builder_platform: mac
+            toolkit_python: "3.8.20"
+          - platform: macos
+            arch: arm64
+            runner: macos-15
+            builder_platform: mac
+            toolkit_python: "3.8.20"
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 1
+
+      - uses: pnpm/action-setup@v6.1.0
+        with:
+          version: "10.33.2"
+
+      - uses: actions/setup-node@v7.1.0
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: webapp/pnpm-lock.yaml
+
+      # The electron binary is the point of this job: unlike the `webapp` job,
+      # ELECTRON_SKIP_BINARY_DOWNLOAD is not set. The postinstall downloads the
+      # binary of the native runner arch, matching electronDist and the
+      # electron-builder arch below.
+      - name: Install webapp dependencies
+        working-directory: webapp
+        run: pnpm install --frozen-lockfile
+
+      - name: Check version sync
+        working-directory: webapp
+        run: pnpm run version:check
+
+      # The webapp is built once by the `webapp` job: reuse its dist artifact
+      # instead of running `pnpm run build` again in every matrix cell.
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: webapp-dist
+          path: webapp/dist
+
+      # Linux needs Xvfb and the Electron shared libraries for the smoke; the
+      # archive step also needs a 7z command (p7zip-full provides 7z).
+      - name: Install Linux runtime dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            p7zip-full xvfb \
+            libgtk-3-0 libnss3 libasound2 libgbm1 libxss1 libxtst6 \
+            libatk-bridge2.0-0 libatk1.0-0 libcups2 libdrm2 libxkbcommon0 \
+            libxcomposite1 libxdamage1 libxrandr2 libxfixes3 \
+            libpango-1.0-0 libcairo2
+
+      # macOS has no 7z in the base image: sevenzip provides 7zz, which keeps
+      # symlinks with -snl (the .app frameworks depend on them).
+      - name: Install macOS 7-Zip
+        if: runner.os == 'macOS'
+        run: |
+          if ! command -v 7zz >/dev/null 2>&1 && ! command -v 7z >/dev/null 2>&1; then
+            HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install sevenzip
+          fi
+
+      - uses: astral-sh/setup-uv@v10.3.0
+        with:
+          version: "0.13.2"
+
+      - name: Build the loose shell
+        working-directory: webapp
+        run: |
+          pnpm exec electron-builder --${{ matrix.builder_platform }} --${{ matrix.arch }} --dir
+          pnpm exec tsx scripts/electron-cleanup.ts
+
+      - name: Pack the webapp shell 7z (verify the round-trip)
+        run: |
+          bash .github/scripts/shell-archive.sh \
+            --arch ${{ matrix.arch }} \
+            --output "work/webapp-shell-${{ matrix.platform }}-${{ matrix.arch }}.7z" \
+            --extract "work/release-${{ matrix.platform }}-${{ matrix.arch }}/Alasio"
+
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: alasio-dist
+          path: work/wheel
+
+      # The release tree mirrors the final distribution: the project source
+      # has no root alasio/ package (the wheel in toolkit provides it), no
+      # ExampleMod (the demo mod, not distributed) and no config/deploy.yaml
+      # (the first-run setup creates it).
+      - name: Add the project source to the release folder
+        run: |
+          release="work/release-${{ matrix.platform }}-${{ matrix.arch }}/Alasio"
+          git archive --format=tar HEAD | tar -x -C "$release"
+          rm -rf "$release/alasio" "$release/ExampleMod"
+          rm -f "$release/config/deploy.yaml"
+          test -f "$release/gui.py"
+          test -f "$release/config/deploy.template.yaml"
+          test ! -e "$release/alasio"
+          test ! -e "$release/ExampleMod"
+          test ! -e "$release/config/deploy.yaml"
+
+      - name: Prepare the python toolkit
+        run: |
+          wheels=(work/wheel/alasio-*.whl)
+          test "${#wheels[@]}" -eq 1
+          bash .github/scripts/toolkit-assemble.sh \
+            --stage "work/release-${{ matrix.platform }}-${{ matrix.arch }}/Alasio" \
+            --wheel "${wheels[0]}" \
+            --python-version "${{ matrix.toolkit_python }}"
+
+      - name: Pack the release 7z (verify the round-trip)
+        run: |
+          bash .github/scripts/assemble-release.sh \
+            --release "work/release-${{ matrix.platform }}-${{ matrix.arch }}/Alasio" \
+            --output "work/alasio-${{ matrix.platform }}-${{ matrix.arch }}.7z" \
+            --extract "work/final-${{ matrix.platform }}-${{ matrix.arch }}"
+
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: alasio-${{ matrix.platform }}-${{ matrix.arch }}
+          path: work/alasio-${{ matrix.platform }}-${{ matrix.arch }}.7z
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Upload failure diagnostics
+        if: failure()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: release-logs-${{ matrix.platform }}-${{ matrix.arch }}
+          path: work/
+          if-no-files-found: ignore
+          retention-days: 7
+
   # The Content-Security-Policy is the one thing that breaks the app silently
   # and totally: a hash that does not match its inline script leaves a blank
   # window, and no unit test can see it (the browser is the judge). This job
-  # builds both pages and loads them in the real engine, the electron 22 /
-  # chromium 108 the client ships. It runs beside frontend and webapp instead
-  # of extending them: it needs the electron binary they deliberately skip.
+  # loads the built pages in the real engine, the electron 22 / chromium 108
+  # the client ships. It waits for frontend and webapp, then consumes their
+  # artifacts (frontend-build, webapp-dist) instead of rebuilding both; webapp
+  # dependencies are still installed here for the electron binary the webapp
+  # job deliberately skips. It runs in parallel with wheel.
   #
   # Windows is the platform of the product: the engine runs there unmodified,
   # with no display server and no extra shared libraries to install, so the
@@ -396,6 +674,7 @@ jobs:
   # prove the policy is enforced instead of merely absent.
   smoke:
     name: smoke
+    needs: [frontend, webapp]
     runs-on: windows-latest
     timeout-minutes: 30
     # the workflow default shell is bash (the other jobs run on ubuntu); on
@@ -414,22 +693,23 @@ jobs:
         with:
           node-version: 22
           cache: pnpm
-          cache-dependency-path: |
-            frontend/pnpm-lock.yaml
-            webapp/pnpm-lock.yaml
+          cache-dependency-path: webapp/pnpm-lock.yaml
 
-      # unlike the webapp job, the electron binary is the point of this job
-      - run: pnpm install --frozen-lockfile
-        working-directory: frontend
-
+      # unlike the webapp job, the electron binary is the point of this job;
+      # the frontend smoke scripts borrow that electron from webapp, so the
+      # frontend package itself needs no install: its build arrives below.
       - run: pnpm install --frozen-lockfile
         working-directory: webapp
 
-      - run: pnpm run build
-        working-directory: frontend
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: frontend-build
+          path: frontend/build
 
-      - run: pnpm run build
-        working-directory: webapp
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: webapp-dist
+          path: webapp/dist
 
       # the frontend smoke borrows the electron of webapp, the only copy in
       # the repo
@@ -455,9 +735,9 @@ jobs:
         run: pnpm exec vitest run main/locales.test.ts
         working-directory: webapp
 
-  wheel:
-    name: wheel
-    needs: [python-tests, minimum, frontend, webapp, smoke]
+  tag:
+    name: tag
+    needs: [python-tests, minimum, frontend, webapp, smoke, wheel, webapp-package]
     runs-on: ubuntu-22.04
     timeout-minutes: 30
     # the last step tags the version it built, the tag is the only way a
@@ -465,7 +745,6 @@ jobs:
     permissions:
       contents: write
     steps:
-      # the wheel builder reads the commit objects of .git, not the worktree
       - uses: actions/checkout@v5
         with:
           fetch-depth: 1
@@ -483,7 +762,7 @@ jobs:
       - name: Create venv
         run: uv venv --python 3.14 .venv
 
-      # The wheel job reuses the 3.14 all lock: [all] already includes the
+      # The tag job reuses the 3.14 all lock: [all] already includes the
       # [pack] dependencies (pyproject-metadata, packaging).
       - name: Install dependencies
         run: |
@@ -495,43 +774,20 @@ jobs:
             -r .github/requirements/all/3.14.txt
           uv pip install --python .venv --no-deps -e .
 
+      # The wheel is built once by the `wheel` job, the same artifact the
+      # packaging matrix consumed. This job is the final gate and does not
+      # rebuild it: it checks the checksums and re-verifies the wheel before
+      # tagging it.
       - uses: actions/download-artifact@v8.0.2
-        with:
-          name: frontend-build
-          path: frontend/build
-
-      - uses: actions/download-artifact@v8.0.2
-        with:
-          name: webapp-dist
-          path: webapp/dist
-
-      # --require-static fails when frontend/build or webapp/dist is missing,
-      # the builder itself only warns and would produce a wheel without them
-      - name: Build wheel
-        run: |
-          uv run --no-project --python .venv python -m alasio.deploy_dev.wheel build \
-            --root . --folder alasio --require-static
-
-      # verifies RECORD / METADATA / WHEEL, the frontend manifest and files,
-      # the app.asar layout and package.json.main, and the sdist structure
-      - name: Verify wheel
-        run: uv run --no-project --python .venv python -m alasio.deploy_dev.wheel verify dist
-
-      # The sdist is built and verified above but never published anywhere: it
-      # carries the alasio package tree only, so a wheel built from it would
-      # ship without the frontend and webapp the release wheel embeds. Only the
-      # exact artifact the matrix tested is distributed.
-      - name: Checksums
-        run: sha256sum dist/*.whl > dist/SHA256SUMS
-
-      - uses: actions/upload-artifact@v7.0.2
         with:
           name: alasio-dist
-          path: |
-            dist/*.whl
-            dist/SHA256SUMS
-          if-no-files-found: error
-          retention-days: 30
+          path: dist
+
+      - name: Verify checksums
+        run: sha256sum -c dist/SHA256SUMS
+
+      - name: Verify wheel
+        run: uv run --no-project --python .venv python -m alasio.deploy_dev.wheel verify dist
 
       # The tag is the release switch, and it is created here only: the last
       # job of a run in which every gate above passed and the artifacts exist.
