@@ -27,10 +27,11 @@ pytestmark = [
     pytest.mark.parallel,
 ]
 
-# The build tag of the interpreter that runs the suite: a wheel the target of
-# this run can install, whatever python the runner is (the manager resolves for
-# the running interpreter, by design)
+# The interpreter that runs the suite: the version string and the build tag
+# of a wheel the target of this run can install, whatever python the runner is
+# (the manager resolves for the running interpreter, by design)
 PY = sys.version_info[:2]
+PY_VERSION = '{0}.{1}'.format(*PY)
 COMPILED_TAG = 'cp{0}{1}-cp{0}{1}-win_amd64'.format(*PY)
 COMPILED_WHEEL = f'compiled-3.0-{COMPILED_TAG}.whl'
 
@@ -149,7 +150,7 @@ class TestResolve:
 
         assert set(decisions) == {'demo'}
         assert capture.concat() == f"""\
-INFO | Resolving the pack_deps of "example_mod" for python 3.8 (1 registered)
+INFO | Resolving the pack_deps of "example_mod" for python {PY_VERSION} (1 registered)
 INFO | Download index page: "{INDEX_URL}/demo/"
 INFO | Download metadata: "{INDEX_URL}/demo/demo-1.0-py3-none-any.whl.metadata"
 WARNING | Dependencies of the closure are not pinned in "{mod_root.joinpath('requirements.txt')}", skipped: outside
@@ -209,7 +210,7 @@ INFO | demo==1.0 -> pack (pure-only): demo-1.0-py3-none-any.whl, index="{INDEX_U
         assert decisions['missing'].decision == DECISION_PIP
         assert decisions['missing'].reason == REASON_INDEX
         assert capture.concat() == f"""\
-INFO | Resolving the pack_deps of "example_mod" for python 3.8 (1 registered)
+INFO | Resolving the pack_deps of "example_mod" for python {PY_VERSION} (1 registered)
 INFO | Download index page: "{INDEX_URL}/missing/"
 WARNING | Request to "{INDEX_URL}/missing/" failed (attempt 1/3): HTTPStatusError: Client error '404 Not Found' for url '{INDEX_URL}/missing/'
 WARNING | Failed to read the index of "missing": Client error '404 Not Found' for url '{INDEX_URL}/missing/'
@@ -318,8 +319,8 @@ class TestWrite:
         assert changed is True
         assert ModEntry(mod_root).data.Update.pack_deps == ('demo', 'old')
         assert capture.concat() == f"""\
-INFO | Resolving the pack_deps of "example_mod" for python 3.8 (3 registered)
-INFO | compiled==3.0 -> pip (no-pure-wheel): compiled-3.0-cp38-cp38-win_amd64.whl, index="{INDEX_URL}/compiled/"
+INFO | Resolving the pack_deps of "example_mod" for python {PY_VERSION} (3 registered)
+INFO | compiled==3.0 -> pip (no-pure-wheel): {COMPILED_WHEEL}, index="{INDEX_URL}/compiled/"
 INFO | demo==1.0 -> pack (pure-only): demo-1.0-py3-none-any.whl, index="{INDEX_URL}/demo/"
 INFO | old==1.0 -> pack (pure-only): old-1.0-py3-none-any.whl, index="{INDEX_URL}/old/"
 INFO | Write config {entry.file}
@@ -369,7 +370,7 @@ INFO | Removed: compiled
 
         assert list(manager.errors) == ['demo']
         assert capture.concat() == f"""\
-INFO | Resolving the pack_deps of "example_mod" for python 3.8 (1 registered)
+INFO | Resolving the pack_deps of "example_mod" for python {PY_VERSION} (1 registered)
 INFO | Download index page: "{INDEX_URL}/demo/"
 WARNING | Failed to read the metadata of "demo-1.0-py3-none-any.whl": File is not a zip file
 WARNING | Failed to read the dependencies of "demo==1.0": Cannot read the metadata of "demo==1.0": File is not a zip file
