@@ -69,7 +69,12 @@ say "archive top-level directory: $top/"
 # generates it).
 [ -f "$release/gui.py" ] || die "release root has no gui.py (project source missing): $release"
 [ -f "$release/config/deploy.template.yaml" ] || die "release root has no config/deploy.template.yaml: $release"
-[ ! -e "$release/alasio" ] || die "release root must not contain the repository alasio/ package: $release"
+[ ! -d "$release/alasio" ] || die "release root must not contain the repository alasio/ package: $release"
+# MSYS2 bash appends .exe to a bare path: `[ -e "$release/alasio" ]` resolves
+# to the shell's Alasio.exe on the case-insensitive Windows filesystem, so the
+# package marker is checked too.
+[ ! -e "$release/alasio/__init__.py" ] ||
+  die "release root must not contain the repository alasio/ package: $release"
 [ ! -e "$release/ExampleMod" ] || die "release root must not contain ExampleMod: $release"
 [ ! -e "$release/config/deploy.yaml" ] || die "release root must not contain config/deploy.yaml: $release"
 
