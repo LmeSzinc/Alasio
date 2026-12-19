@@ -382,7 +382,7 @@ def preprocess_arg(arg: dict) -> dict:
     # empty dict and is dropped: the frontend falls back to the defaults.
     if dt == 'secondary-select' and 'width' in arg:
         width = validate_secondary_select_width(arg['width'])
-        if width == {}:
+        if not width:
             arg.pop('width')
         else:
             arg['width'] = width

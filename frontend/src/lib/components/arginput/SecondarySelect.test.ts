@@ -392,6 +392,16 @@ describe("TestSecondarySelectWidth", () => {
     expect(content()?.style.width).toBe("calc(var(--bits-floating-anchor-width) * 1.65)");
     expect(grid().style.gridTemplateColumns).toBe("0.65fr 1fr");
   });
+
+  it("accepts the minimum width and falls back to the defaults below it", async () => {
+    const arg = makeArg();
+    arg.width = { group: 0.05, option: 0.04 };
+    const { target } = await mountInput(arg);
+    await openPopup(target);
+
+    expect(content()?.style.width).toBe("calc(var(--bits-floating-anchor-width) * 1.05)");
+    expect(grid().style.gridTemplateColumns).toBe("0.05fr 1fr");
+  });
 });
 
 describe("TestSecondarySelectScroll", () => {

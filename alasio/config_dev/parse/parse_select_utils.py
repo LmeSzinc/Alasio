@@ -2,7 +2,7 @@
 Widths of the dt="secondary-select" popup columns
 
 The width model is a msgspec Struct, so unknown keys, wrong types and values
-outside 0~5 are rejected by msgspec instead of manual checks. A width is
+outside 0.05~5 are rejected by msgspec instead of manual checks. A width is
 relative to one input box width (1 = one input box): a dict names the group and
 option columns, a scalar sets the option column width and keeps the group
 default. Other datatypes leave "width" untouched, see ArgData.width. The
@@ -11,6 +11,7 @@ width is not stored in the arg data: the frontend falls back to the default
 column widths for the missing ones.
 """
 
+from math import ceil
 from typing import Union
 
 import msgspec
@@ -19,11 +20,13 @@ from typing_extensions import Annotated
 
 from alasio.config_dev.parse.base import DefinitionError
 
-# Width range in input box widths
-MIN_WIDTH = 0
+# Width range in input box widths, 0 is not allowed
+MIN_WIDTH = 0.05
 MAX_WIDTH = 5
 _WIDTH_NUMBER = Union[
-    Annotated[int, msgspec.Meta(ge=MIN_WIDTH, le=MAX_WIDTH)],
+    # msgspec truncates a float lower bound of an int constraint, so the int
+    # lower bound is the smallest integer not below MIN_WIDTH
+    Annotated[int, msgspec.Meta(ge=ceil(MIN_WIDTH), le=MAX_WIDTH)],
     Annotated[float, msgspec.Meta(ge=MIN_WIDTH, le=MAX_WIDTH)],
 ]
 
@@ -61,7 +64,7 @@ def validate_secondary_select_width(width):
 
     Raises:
         DefinitionError: The width does not match SecondarySelectWidth, has an
-            unknown column, a non numeric value, or a value outside 0~5
+            unknown column, a non numeric value, or a value outside 0.05~5
     """
     try:
         converted = msgspec.convert(width, Union[SecondarySelectWidth, _WIDTH_NUMBER])

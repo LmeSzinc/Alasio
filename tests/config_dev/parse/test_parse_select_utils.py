@@ -4,7 +4,7 @@ Unit tests of the dt="secondary-select" width model and validator.
 The dt-specific pipeline tests live in tests/config_dev/parse/parse_args/, these
 tests call validate_secondary_select_width() directly, so its contract is pinned
 independently of the yaml pipeline: the msgspec Struct rejects unknown columns,
-wrong types and values outside 0~5, and columns left at their defaults are
+wrong types and values outside 0.05~5, and columns left at their defaults are
 omitted.
 """
 
@@ -44,8 +44,8 @@ class TestValidateWidthDict:
         ({}, {}),
         ({'group': 1, 'option': 2}, {'group': 1, 'option': 2}),
         ({'group': 1.5, 'option': 2.5}, {'group': 1.5, 'option': 2.5}),
-        ({'group': 0, 'option': 5}, {'group': 0, 'option': 5}),
-        ({'group': 0.0, 'option': 5.0}, {'group': 0.0, 'option': 5.0}),
+        ({'group': 0.05, 'option': 5}, {'group': 0.05, 'option': 5}),
+        ({'group': 0.05, 'option': 5.0}, {'group': 0.05, 'option': 5.0}),
         ({'group': 1}, {'group': 1}),
         ({'option': 2.5}, {'option': 2.5}),
         ({'option': 1}, {}),
@@ -58,20 +58,26 @@ class TestValidateWidthDict:
         assert validate_secondary_select_width(width) == expected
 
     @pytest.mark.parametrize('width, message', [
-        ({'group': -1}, '"width" is invalid, Expected `int` >= 0 - at `$.group`'),
-        ({'group': -0.5}, '"width" is invalid, Expected `float` >= 0.0 - at `$.group`'),
+        ({'group': -1}, '"width" is invalid, Expected `int` >= 1 - at `$.group`'),
+        ({'group': 0}, '"width" is invalid, Expected `int` >= 1 - at `$.group`'),
+        ({'group': -0.5}, '"width" is invalid, Expected `float` >= 0.05 - at `$.group`'),
+        ({'group': 0.0}, '"width" is invalid, Expected `float` >= 0.05 - at `$.group`'),
+        ({'group': 0.04}, '"width" is invalid, Expected `float` >= 0.05 - at `$.group`'),
         ({'group': 6}, '"width" is invalid, Expected `int` <= 5 - at `$.group`'),
         ({'group': 5.1}, '"width" is invalid, Expected `float` <= 5.0 - at `$.group`'),
-        ({'option': -1}, '"width" is invalid, Expected `int` >= 0 - at `$.option`'),
+        ({'option': 0.0}, '"width" is invalid, Expected `float` >= 0.05 - at `$.option`'),
         ({'option': 5.1}, '"width" is invalid, Expected `float` <= 5.0 - at `$.option`'),
-    ], ids=['group-int-low', 'group-float-low', 'group-int-high', 'group-float-high', 'option-low', 'option-high'])
+    ], ids=[
+        'group-int-low', 'group-int-zero', 'group-float-low', 'group-float-zero', 'group-float-below-min',
+        'group-int-high', 'group-float-high', 'option-low', 'option-high',
+    ])
     def test_value_out_of_range(self, width, message):
         _assert_error(validate_secondary_select_width, width, message=message)
 
     @pytest.mark.parametrize('value, message', [
-        (float('nan'), '"width" is invalid, Expected `float` >= 0.0 - at `$.group`'),
+        (float('nan'), '"width" is invalid, Expected `float` >= 0.05 - at `$.group`'),
         (float('inf'), '"width" is invalid, Expected `float` <= 5.0 - at `$.group`'),
-        (float('-inf'), '"width" is invalid, Expected `float` >= 0.0 - at `$.group`'),
+        (float('-inf'), '"width" is invalid, Expected `float` >= 0.05 - at `$.group`'),
     ], ids=['nan', 'inf', 'negative-inf'])
     def test_value_must_be_finite(self, value, message):
         _assert_error(validate_secondary_select_width, {'group': value}, message=message)
@@ -103,7 +109,7 @@ class TestValidateWidthDict:
 
 
 class TestValidateWidthScalar:
-    @pytest.mark.parametrize('width', [0, 5, 0.0, 0.5, 1.0, 1.5, 5.0], ids=['0', '5', '0.0', '0.5', '1.0', '1.5', '5.0'])
+    @pytest.mark.parametrize('width', [0.05, 5, 0.5, 1.0, 1.5, 5.0], ids=['0.05', '5', '0.5', '1.0', '1.5', '5.0'])
     def test_valid_scalar(self, width):
         result = validate_secondary_select_width(width)
         assert result == width
@@ -114,11 +120,14 @@ class TestValidateWidthScalar:
         assert validate_secondary_select_width(1) == {}
 
     @pytest.mark.parametrize('width, message', [
-        (-1, '"width" is invalid, Expected `int` >= 0'),
-        (-0.5, '"width" is invalid, Expected `float` >= 0.0'),
+        (-1, '"width" is invalid, Expected `int` >= 1'),
+        (0, '"width" is invalid, Expected `int` >= 1'),
+        (-0.5, '"width" is invalid, Expected `float` >= 0.05'),
+        (0.0, '"width" is invalid, Expected `float` >= 0.05'),
+        (0.04, '"width" is invalid, Expected `float` >= 0.05'),
         (6, '"width" is invalid, Expected `int` <= 5'),
         (5.1, '"width" is invalid, Expected `float` <= 5.0'),
-    ], ids=['int-low', 'float-low', 'int-high', 'float-high'])
+    ], ids=['int-low', 'int-zero', 'float-low', 'float-zero', 'float-below-min', 'int-high', 'float-high'])
     def test_scalar_out_of_range(self, width, message):
         _assert_error(validate_secondary_select_width, width, message=message)
 

@@ -17,11 +17,12 @@
   // Widths are measured in input box widths (1 = one input box). The option
   // column is one input width and the group column gets 0.65 of it as
   // compensation for CJK labels; unset width or a missing column keeps these
-  // defaults.
+  // defaults. 0.05 is the minimum width, 0 is not allowed.
   const DEFAULT_COLUMN_WIDTHS = { group: 0.65, option: 1 };
+  const MIN_COLUMN_WIDTH = 0.05;
 
   function widthNumber(value: unknown, fallback: number): number {
-    return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : fallback;
+    return typeof value === "number" && Number.isFinite(value) && value >= MIN_COLUMN_WIDTH ? value : fallback;
   }
 
   // A single number sets the option column, the group column keeps its default.

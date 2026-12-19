@@ -207,7 +207,7 @@ option_dict:
         ({'group': 1, 'option': 2}, {'group': 1, 'option': 2}),
         ({'group': 1.5}, {'group': 1.5}),
         ({'option': 2.5}, {'option': 2.5}),
-        ({'group': 0, 'option': 5}, {'group': 0, 'option': 5}),
+        ({'group': 0.05, 'option': 5}, {'group': 0.05, 'option': 5}),
         ({'group': 1, 'option': 1}, {'group': 1}),
     ], ids=['int', 'group-only', 'option-only', 'min-max', 'option-default-omitted'])
     def test_width_dict(self, width, expected):
@@ -222,7 +222,7 @@ width:
 """)
         assert arg.width == expected
 
-    @pytest.mark.parametrize('width', [0, 0.5, 1.0, 1.5, 2.0, 5])
+    @pytest.mark.parametrize('width', [0.05, 0.5, 1.0, 1.5, 2.0, 5])
     def test_width_scalar(self, width):
         arg = parse_arg(f"""\
 dt: secondary-select
@@ -246,12 +246,16 @@ width: 1
         assert 'width' not in arg.to_dict()
 
     @pytest.mark.parametrize('width, message', [
-        ('-1', '"width" is invalid, Expected `int` >= 0'),
+        ('-1', '"width" is invalid, Expected `int` >= 1'),
+        ('0', '"width" is invalid, Expected `int` >= 1'),
+        ('-0.5', '"width" is invalid, Expected `float` >= 0.05'),
+        ('0.0', '"width" is invalid, Expected `float` >= 0.05'),
+        ('0.04', '"width" is invalid, Expected `float` >= 0.05'),
         ('6', '"width" is invalid, Expected `int` <= 5'),
         ('"wide"', '"width" is invalid, Expected `int | float | object`, got `str`'),
         ('true', '"width" is invalid, Expected `int | float | object`, got `bool`'),
         ('[1, 2]', '"width" is invalid, Expected `int | float | object`, got `array`'),
-    ], ids=['int-low', 'int-high', 'str', 'bool', 'list'])
+    ], ids=['int-low', 'int-zero', 'float-low', 'float-zero', 'float-below-min', 'int-high', 'str', 'bool', 'list'])
     def test_invalid_width_is_reported_through_the_pipeline(self, width, message):
         with pytest.raises(DefinitionError) as e:
             parse_arg(f"""\
