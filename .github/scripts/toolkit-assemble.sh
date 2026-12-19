@@ -100,6 +100,12 @@ say "Python installation: $python_home"
 mkdir -p "$toolkit"
 cp -a "$python_home/." "$toolkit/"
 
+# The uv-installed standalone Python carries a PEP 668 EXTERNALLY-MANAGED
+# marker; the toolkit is a private distribution that installs the locked
+# dependencies into its own site-packages, so the marker is removed.
+rm -f "$toolkit/Lib/EXTERNALLY-MANAGED"
+rm -f "$toolkit"/lib/python*/EXTERNALLY-MANAGED
+
 if [ "$platform" = windows ]; then
   py="$toolkit/python.exe"
 else
@@ -112,7 +118,7 @@ else
 fi
 [ -f "$py" ] || die "toolkit Python is missing: $py"
 
-probe="$(toolkit_probe "$py" "$version")" || die "fresh toolkit probe failed"
+probe="$(toolkit_probe "$py" "$version" base)" || die "fresh toolkit probe failed"
 say "interpreter OK: $probe"
 
 # uv >= some versions require --system to install into a non-venv interpreter;

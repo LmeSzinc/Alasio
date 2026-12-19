@@ -73,8 +73,17 @@ say "archive top-level directory: $top/"
 
 verify_shell_layout "$release"
 verify_toolkit "$release/toolkit"
+
+# The installed app.asar comes from electron-builder while the bundled one is
+# packed from the same webapp/dist by the wheel builder: the two writers do not
+# guarantee identical bytes. Align the installed copy with the bundled one so a
+# fresh install starts with pending == false and does not relaunch once for
+# nothing; the smoke driver verifies the invariant.
 asar="$(shell_asar "$release")"
-say "installed app.asar sha256=$(sha256_of "$asar")"
+bundled_asar="$(bundled_asar_path "$release/toolkit")"
+[ -f "$bundled_asar" ] || die "the wheel carries no bundled app.asar: $bundled_asar"
+cp "$bundled_asar" "$asar"
+say "installed app.asar aligned with the bundled one: sha256=$(sha256_of "$asar")"
 
 find_seven_zip
 say "7-Zip command: $SEVENZIP"

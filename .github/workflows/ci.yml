@@ -639,6 +639,15 @@ jobs:
             --output "work/alasio-${{ matrix.platform }}-${{ matrix.arch }}.7z" \
             --extract "work/final-${{ matrix.platform }}-${{ matrix.arch }}"
 
+      # Round 1: first-run setup -> Start -> real entry page -> graceful close
+      # -> all processes gone. Round 2: fake app.asar update -> relaunch ->
+      # replaced archive -> real page -> no second update loop.
+      - name: Smoke the release (normal startup + fake app.asar update)
+        run: |
+          node .github/scripts/smoke/main.ts \
+            --stage "work/final-${{ matrix.platform }}-${{ matrix.arch }}/Alasio" \
+            --work-dir "work/smoke-${{ matrix.platform }}-${{ matrix.arch }}"
+
       - uses: actions/upload-artifact@v7.0.2
         with:
           name: alasio-${{ matrix.platform }}-${{ matrix.arch }}

@@ -174,26 +174,39 @@ verify_asar_csp() {
 }
 
 # Probe a toolkit interpreter: version (optional), prefix/site-packages inside
-# the toolkit, importable backend stack, bundled app.asar of the wheel.
+# the toolkit, optionally the importable backend stack and bundled app.asar of
+# the wheel (mode "full", the default); mode "base" checks only the
+# interpreter and its layout, for the fresh interpreter before dependencies
+# are installed.
 # Args:
 #     $1: toolkit python executable
 #     $2: expected version x.y.z, empty to skip the version check
+#     $3: "full" (default) or "base"
 # Prints one JSON line. Exits non-zero through the python assertions.
 toolkit_probe() {
-  local py="$1" expected="${2:-}" tk
-  tk="$(native_path "$(dirname "$py")")"
-  "$py" - "$expected" "$tk" <<'PY'
+  local py="$1" expected="${2:-}" mode="${3:-full}" tk tk_dir
+  tk_dir="$(dirname "$py")"
+  tk="$(native_path "$tk_dir")"
+  (cd "$tk_dir" && "$py" - "$expected" "$tk" "$mode" <<'PY'
 import json
 import os
 import sys
 import sysconfig
 
-expected, toolkit = sys.argv[1], os.path.realpath(sys.argv[2])
+expected, toolkit, mode = sys.argv[1], os.path.realpath(sys.argv[2]), sys.argv[3]
 version = ".".join(str(v) for v in sys.version_info[:3])
 assert not expected or version == expected, f"toolkit Python is {version}, expected {expected}"
 assert os.path.realpath(sys.prefix) == toolkit, f"toolkit prefix {sys.prefix!r} != {toolkit!r}"
 purelib = os.path.realpath(sysconfig.get_paths()["purelib"])
 assert purelib == toolkit or purelib.startswith(toolkit + os.sep), f"purelib is outside the toolkit: {purelib}"
+if mode == "base":
+    print(json.dumps({
+        "executable": sys.executable,
+        "version": version,
+        "prefix": sys.prefix,
+        "purelib": purelib,
+    }))
+    sys.exit(0)
 
 import alasio  # noqa: E402
 import hypercorn  # noqa: E402
@@ -214,6 +227,28 @@ print(json.dumps({
     "bundled_asar": bundled,
 }))
 PY
+  )
+}
+
+# Path of the bundled app.asar installed into a toolkit.
+# Args:
+#     $1: toolkit directory
+# Returns:
+#     str: POSIX path of the wheel's app.asar
+bundled_asar_path() {
+  local tk="$1" py rel abs_tk
+  py="$(toolkit_python "$tk")"
+  abs_tk="$(cd "$tk" && pwd)"
+  rel="$(cd "$abs_tk" && "$py" - <<'PY'
+import os
+import alasio
+print(os.path.relpath(
+    os.path.join(os.path.dirname(alasio.__file__), "deploy_data", "webapp", "app.asar"),
+    os.getcwd(),
+).replace(os.sep, "/"))
+PY
+  )"
+  printf '%s/%s\n' "$abs_tk" "$rel"
 }
 
 # Validate the toolkit directory of a release root.
