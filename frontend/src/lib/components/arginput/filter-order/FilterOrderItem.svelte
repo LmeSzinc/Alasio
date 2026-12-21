@@ -12,7 +12,8 @@
    * The row frame (element, drag registration, position, drop line, buttons) is
    * FilterItem.svelte; this component decides what the row shows: the label, the
    * secondary option edited in place, and the marks. The unused column adds the
-   * row with a plus button, the selected column orders it.
+   * row with a plus button, the selected column orders it. Both columns let a
+   * filter-order-select row choose its secondary option in place.
    */
   type Props = {
     /** The dnd identity of the row: rows are addressed by index, a value may repeat */
@@ -106,7 +107,7 @@
       <FilterItemMarks {duplicate} {invalid} />
     {/if}
   </div>
-  {#if ordered && secondaries.length > 0}
+  {#if secondaries.length > 0}
     <!-- The secondary option of the row, edited in place: the item of the value
          is "item-option" and the position never moves -->
     {#if secondaries.length === 1 && !secondaryInvalid}
@@ -143,7 +144,7 @@
         </Select.Content>
       </Select.Root>
     {/if}
-  {:else if ordered && reserveSecondary}
+  {:else if reserveSecondary}
     <!-- A primary item without secondary options keeps the column of the
          selector: the name and its marks end where they end on the rows above -->
     <span aria-hidden="true" class="w-2/5 shrink-0"></span>

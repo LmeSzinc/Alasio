@@ -1143,6 +1143,69 @@ describe("TestFilterOrderSecondary", () => {
     expect(arg.value).toEqual(["Chip", "BookT3-red"]);
   });
 
+  it("shows a selector on an unused row and adds the chosen secondary option", async () => {
+    const { target, arg } = await mountArg(makeSecondaryArg({ value: ["PlateT4-gun"] }));
+    await openDialog(target);
+
+    // Only BookT3 declares secondary options, Chip carries none
+    const triggers = column("unused").querySelectorAll<HTMLElement>('[data-slot="select-trigger"]');
+    expect(triggers).toHaveLength(1);
+    expect(triggers[0].textContent?.trim()).toBe("red");
+
+    triggers[0].click();
+    await settle();
+    selectOption("blue");
+    await settle();
+    expect(triggers[0].textContent?.trim()).toBe("blue");
+
+    rowButton("unused", t.Input.FilterOrderAdd(), "BookT3").click();
+    await settle();
+    footerButton(t.Input.Save()).click();
+    await settle();
+
+    expect(arg.value).toEqual(["PlateT4-gun", "BookT3-blue"]);
+  });
+
+  it("keeps the secondary option of a removed row in the unused selector", async () => {
+    const { target } = await mountArg(makeSecondaryArg({ value: ["PlateT4-general", "Chip"] }));
+    await openDialog(target);
+
+    rowButton("selected", t.Input.FilterOrderRemove(), "PlateT4").click();
+    await settle();
+
+    expect(columnLabels("unused")).toEqual(["PlateT4", "BookT3"]);
+    const triggers = column("unused").querySelectorAll<HTMLElement>('[data-slot="select-trigger"]');
+    expect(triggers).toHaveLength(2);
+    expect(triggers[0].textContent?.trim()).toBe("general");
+    expect(triggers[1].textContent?.trim()).toBe("red");
+  });
+
+  it("drags the secondary option chosen in an unused row", async () => {
+    const { target } = await mountArg(makeSecondaryArg());
+    await openDialog(target);
+
+    const trigger = column("unused").querySelector<HTMLElement>('[data-slot="select-trigger"]')!;
+    trigger.click();
+    await settle();
+    selectOption("blue");
+    await settle();
+
+    const row = column("unused").querySelector<HTMLElement>('[data-slot="filter-order-item"]')!;
+    const grip = row.querySelector<HTMLElement>(`[aria-label^="${t.Input.FilterOrderDrag()}"]`)!;
+    grip.dispatchEvent(
+      new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 0, clientX: 10, clientY: 10 }),
+    );
+    await flushEffects();
+    await flushEffects();
+
+    const overlay = document.body.querySelector<HTMLElement>('[data-slot="filter-drag-overlay"]');
+    expect(overlay).not.toBeNull();
+    expect(overlay!.textContent?.trim()).toBe("BookT3-blue");
+
+    grip.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+    await flushEffects();
+  });
+
   it("disables saving a primary that must carry a secondary option", async () => {
     // A value written before the secondary options were declared: the backend
     // drops such an item on load, the demo shows the editor handling it

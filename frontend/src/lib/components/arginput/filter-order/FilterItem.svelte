@@ -79,6 +79,17 @@
   // The id is the row, never the value: a stored value may repeat an item, and
   // two rows sharing an id would be dragged and highlighted together. The data
   // carries the index so the drop math can address the row.
+  //
+  // The drag registration keeps the data object it is given, it does not copy
+  // it: a row of the unused column of a filter-order-select changes its item
+  // when its secondary option changes without remounting, so the object has to
+  // outlive the registration and follow the props.
+  // svelte-ignore state_referenced_locally
+  const dragData = $state({ type: "item", item, index });
+  $effect(() => {
+    dragData.item = item;
+    dragData.index = index;
+  });
   // svelte-ignore state_referenced_locally
   const {
     attributes,
@@ -87,7 +98,7 @@
     setNodeRef: setDraggableNode,
   } = useDraggable({
     id: rowId,
-    data: { type: "item", item, index },
+    data: dragData,
   });
   // svelte-ignore state_referenced_locally
   const { isOver, setNodeRef: setDroppableNode } = useDroppable({

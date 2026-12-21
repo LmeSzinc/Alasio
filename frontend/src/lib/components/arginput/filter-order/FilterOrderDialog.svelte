@@ -14,7 +14,6 @@
     SECONDARY_SEPARATOR,
     appendItem,
     composeOption,
-    defaultItem,
     duplicateIndexes,
     insertRow,
     moveItem,
@@ -55,11 +54,18 @@
 
   // Working copy, only save commits it
   let draft = $state<FilterOrderItemValue[]>([]);
+  // Secondary option chosen for a primary item of the unused column of a
+  // filter-order-select, by primary item. The choice survives the row moving to
+  // the selected column and back, so the editor stays where the user left it.
+  let unusedChoices = $state<Record<string, string>>({});
   let wasOpen = $state(false);
   $effect.pre(() => {
     // Initialize the draft when the dialog opens; an external change of
     // `value` while it is open must not overwrite the pending edits
-    if (open && !wasOpen) draft = [...value];
+    if (open && !wasOpen) {
+      draft = [...value];
+      unusedChoices = {};
+    }
     wasOpen = open;
   });
 
@@ -216,6 +222,30 @@
     return hasSecondary ? (optionDict[primaryOfRow(item)] ?? []) : [];
   }
 
+  /**
+   * The secondary option shown by a row of the unused column: the option chosen
+   * in the row, or the first declared option until the user picks one. Null
+   * when the primary item declares no secondary option.
+   */
+  function unusedSecondaryOf(primary: string): string | null {
+    if (!hasSecondary) return null;
+    const secondaries = optionDict[primary] ?? [];
+    if (secondaries.length === 0) return null;
+    const chosen = unusedChoices[primary];
+    if (chosen !== undefined && secondaries.some((option) => String(option) === chosen)) return chosen;
+    return String(secondaries[0]);
+  }
+
+  /**
+   * The value a row of the unused column adds to the order: the primary item
+   * composed with the secondary option the row shows selected. A datatype
+   * without an editable secondary option adds the row as it is.
+   */
+  function unusedValue(item: FilterOrderItemValue): string {
+    if (!hasSecondary) return String(item);
+    return composeOption(String(item), unusedSecondaryOf(String(item)));
+  }
+
   /** The secondary option the row carries, null when it carries none */
   function secondaryOf(item: FilterOrderItemValue): string | null {
     return hasSecondary ? splitOption(String(item))[1] : null;
@@ -271,25 +301,30 @@
     draft = moveItem(draft, index, 1);
   }
 
+  /** Keep the secondary option of a row that leaves the order */
+  function rememberSecondary(item: FilterOrderItemValue) {
+    if (!hasSecondary) return;
+    const [primary, secondary] = splitOption(String(item));
+    if (secondary === null) return;
+    unusedChoices = { ...unusedChoices, [primary]: secondary };
+  }
+
   function onRemove(index: number) {
+    const item = draft[index];
+    if (item !== undefined) rememberSecondary(item);
     draft = removeAt(draft, index);
   }
 
-  /**
-   * The value a row of the unused column adds: a filter-order-select completes its
-   * primary item with the first secondary option, the other datatypes add the
-   * row as it is.
-   */
-  function completeItem(id: string): string {
-    if (!hasSecondary || draft.includes(id)) return id;
-    return defaultItem(primaryOf(id), optionDict);
-  }
-
-  /** A row added from the unused column, commands are added as they are */
+  /** A row added from the unused column, the row already carries the value it adds */
   function onAdd(item: FilterOrderItemValue) {
-    draft = appendItem(draft, completeItem(String(item)));
+    draft = appendItem(draft, item);
     // The row is appended at the end, which may be out of sight
     void scrollToEnd(selectedViewport);
+  }
+
+  /** Choose the secondary option a row of the unused column adds with */
+  function onUnusedSecondaryChange(primary: string, next: string) {
+    unusedChoices = { ...unusedChoices, [primary]: next };
   }
 
   /** Replace the secondary option of a row, the position of the row is kept */
@@ -305,8 +340,8 @@
    * A drop addresses rows by index, never by value: a stored value may repeat
    * an item, and dragging one of two equal rows has to move only that row.
    *
-   * A row of the unused column of a filter-order-select carries its primary item
-   * only, so it is completed with its first secondary option before the drop,
+   * A row of the unused column carries the value it adds: the primary item of a
+   * filter-order-select is composed with the secondary option chosen in the row,
    * the same as adding it with the plus button.
    */
   function onDndEnd({ active, over, position }: DndEndCallbackDetail) {
@@ -329,10 +364,12 @@
     }
 
     if (source !== undefined) {
+      const item = draft[source];
+      if (target.kind === "unused" && item !== undefined) rememberSecondary(item);
       draft = moveRow(draft, source, target);
       return;
     }
-    const item = completeItem(String(activeData?.item ?? ""));
+    const item = String(activeData?.item ?? "");
     if (!item) return;
     draft = insertRow(draft, item, target);
   }
@@ -456,12 +493,20 @@
             <!-- The rows follow the shell, see the selected column -->
           {:else}
             {#each unused as item (item)}
+              {@const secondaries = hasSecondary ? (optionDict[String(item)] ?? []) : []}
+              {@const secondary = unusedSecondaryOf(String(item))}
+              {@const value = unusedValue(item)}
               <FilterOrderItem
                 rowId={`unused-${item}`}
-                {item}
+                item={value}
                 column="unused"
                 label={labelOf(item)}
-                onAdd={() => onAdd(item)}
+                {secondary}
+                {secondaries}
+                reserveSecondary={hasSecondary}
+                secondaryLabel={(option) => arg.getLabel(option)}
+                onSecondaryChange={(next) => onUnusedSecondaryChange(String(item), next)}
+                onAdd={() => onAdd(value)}
               />
             {/each}
           {/if}
