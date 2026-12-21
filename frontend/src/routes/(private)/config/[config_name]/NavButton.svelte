@@ -1,4 +1,6 @@
 <script lang="ts">
+  import CircleCheck from "@lucide/svelte/icons/circle-check";
+  import CircleMinus from "@lucide/svelte/icons/circle-minus";
   import { type I18nTextData, i18nTextToLines } from "$lib/components/arg/utils.svelte";
   import SafeBold from "$lib/components/aside/SafeBold.svelte";
   import { SidebarRowIndicator, sidebarRowClass } from "$lib/components/sidebar-accordion";
@@ -15,11 +17,12 @@
     // The name of the card, one row or one entry per row
     name: I18nTextData;
     active: boolean;
-    // Dot on the right, marking a task that can be enabled in the scheduler:
-    // - true: the task is enabled, a gray outline circle with an inner dot in
-    //   the theme color
-    // - false: the task is disabled, a gray outline circle only
-    // - undefined: not a task, or the state is not known, no circle
+    // Mark on the right for a task that can be enabled in the scheduler:
+    // - true: the task is enabled, a translucent filled disc in the theme
+    //   color with a hollow check mark inside
+    // - false: the task is disabled, a faint filled disc in the muted color
+    //   with a hollow minus inside
+    // - undefined: not a task, or the state is not known, no mark
     scheduler?: boolean | undefined;
     onclick?: () => void;
     ondblclick?: () => void;
@@ -56,26 +59,31 @@
     {/each}
   </div>
   {#if scheduler !== undefined}
+    {@const Icon = scheduler ? CircleCheck : CircleMinus}
     <!--
-      The scheduler state of the card, a dot at the right end of the row. This
-      row and the trigger of the group above it share the metrics of
-      sidebar-accordion/row.ts: the chevron (size-4) of the trigger ends at the
-      right padding of a row, the dot (size-2.5) is laid out in the row and
-      held mr-[3px] (half a chevron minus half a dot) off the content edge, so
-      the two share a horizontal center whatever padding the metrics carry.
-      Enabled state is three layers: inner dot (theme color), gap, gray ring.
-      The inner dot is painted by the background of this same box, a child
-      element of this size has its own box on fractional device pixels
-      (0.5px at 125% display scale) and gets pixel-snapped separately, which
-      makes the dot land off-center inside the ring.
+      The scheduler state of the card, a badge at the right end of the row.
+      Every task carries a badge so the column tells tasks apart from plain
+      entries; the symbol and the color tell whether it runs: a filled disc
+      with a hollow check mark in a soft theme color when enabled, the same
+      disc with a hollow minus in a faint muted color when disabled. Lucide
+      has no filled circle-check or circle-minus, so the outline icon is
+      filled through its circle child while its symbol stroke is painted with
+      the surface color of the row (the accent of the group content, the card
+      while the row is hovered), which reads as the symbol cut out of the
+      disc. The circle drops its own stroke: at a translucent color the stroke
+      composites over the fill and darkens a ring along the edge of the disc.
+      The fixed size-4 box lines the badge up with the chevron (size-4) of
+      the group trigger above it, which ends at the right padding of a row,
+      so the two share a vertical center wherever the metrics put the edge.
     -->
-    <span
-      class={cn(
-        "mr-[3px] h-2.5 w-2.5 shrink-0 rounded-full border border-muted-foreground/60",
-        // filled disc of 2px radius, the remaining 1px inside the border is the gap
-        scheduler && "border-primary bg-[radial-gradient(circle,var(--primary)_0_2.5px,transparent_2.5px)]",
-      )}
-      aria-hidden="true"
-    ></span>
+    <span class="flex size-4 shrink-0 items-center justify-center" aria-hidden="true">
+      <Icon
+        strokeWidth={2.5}
+        class={cn(
+          "size-3 [&>circle]:fill-current [&>circle]:stroke-none [&>path]:stroke-accent group-hover/button:[&>path]:stroke-card",
+          scheduler ? "text-primary/70" : "text-muted-foreground/25",
+        )}
+      />
+    </span>
   {/if}
 </Button>
