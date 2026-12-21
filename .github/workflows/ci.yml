@@ -479,9 +479,8 @@ jobs:
   #     cell), packed and round-trip verified into
   #     work/webapp-shell-<platform>-<arch>.7z, extracted into
   #     work/release-<platform>-<arch>/Alasio;
-  #   - project source: git archive HEAD without the root alasio/ package,
-  #     without ExampleMod (the demo mod, not distributed) and without
-  #     config/deploy.yaml (the first-run setup creates it);
+  #   - project entry files: only gui.py and config/deploy.template.yaml, the
+  #     repository files the runtime reads from the project root;
   #   - python toolkit: uv portable Python + locked backend dependencies +
   #     alasio wheel, placed under work/release-<platform>-<arch>/Alasio/toolkit.
   # The release folder is packed as the final 7z archive (the folder name is
@@ -619,16 +618,16 @@ jobs:
           name: alasio-dist
           path: work/wheel
 
-      # The release tree mirrors the final distribution: the project source
-      # has no root alasio/ package (the wheel in toolkit provides it), no
-      # ExampleMod (the demo mod, not distributed) and no config/deploy.yaml
-      # (the first-run setup creates it).
-      - name: Add the project source to the release folder
+      # The release carries only the files the runtime reads from the project
+      # root: the webapp finds the root by config/deploy.template.yaml and
+      # starts gui.py, the supervisor entry. The rest of the repository (sources,
+      # tests, docs, tooling) is not exported. The wheel in toolkit provides
+      # the alasio package, ExampleMod is not distributed and config/deploy.yaml
+      # is created by the first-run setup.
+      - name: Add the project entry files to the release folder
         run: |
           release="work/release-${{ matrix.platform }}-${{ matrix.arch }}/Alasio"
-          git archive --format=tar HEAD | tar -x -C "$release"
-          rm -rf "$release/alasio" "$release/ExampleMod"
-          rm -f "$release/config/deploy.yaml"
+          git archive --format=tar HEAD gui.py config/deploy.template.yaml | tar -x -C "$release"
           test -f "$release/gui.py"
           test -f "$release/config/deploy.template.yaml"
           # MSYS2 bash appends .exe to a bare path: `test -e "$release/alasio"`

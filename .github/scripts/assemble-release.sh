@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
-# Join the separately prepared webapp shell, the project source and the python
-# toolkit (all already placed in one release folder) and pack that folder as
-# the final 7z archive.
+# Join the separately prepared webapp shell, the project entry files and the
+# python toolkit (all already placed in one release folder) and pack that
+# folder as the final 7z archive.
 #
 # The release root is prepared beforehand:
 #   - the shell 7z extracted at the root (Windows/Linux files at the root,
 #     macOS keeps Alasio.app);
-#   - the project source extracted next to it (git archive HEAD, without the
-#     root alasio/ package, without ExampleMod and without config/deploy.yaml);
+#   - the project entry files extracted next to it (gui.py and
+#     config/deploy.template.yaml, the only repository files the runtime reads);
 #   - toolkit/ assembled by toolkit-assemble.sh.
 # This script validates that layout, aligns the installed app.asar with the
 # wheel's bundled one, cleans the release root with the release cleanup module
@@ -63,11 +63,11 @@ extract="$(cd "$extract" && pwd)"
 say "platform=$platform release=$release"
 say "archive top-level directory: $top/"
 
-# Source and toolkit guards: the final tree must not carry the repository
-# alasio/ package (it would shadow the wheel in toolkit), the ExampleMod demo
-# (not part of the distribution) nor a deploy.yaml (the first-run setup
-# generates it).
-[ -f "$release/gui.py" ] || die "release root has no gui.py (project source missing): $release"
+# Entry file and toolkit guards: the final tree must carry gui.py and
+# config/deploy.template.yaml and must not carry the repository alasio/ package
+# (it would shadow the wheel in toolkit), the ExampleMod demo (not part of the
+# distribution) nor a deploy.yaml (the first-run setup generates it).
+[ -f "$release/gui.py" ] || die "release root has no gui.py (project entry file missing): $release"
 [ -f "$release/config/deploy.template.yaml" ] || die "release root has no config/deploy.template.yaml: $release"
 [ ! -d "$release/alasio" ] || die "release root must not contain the repository alasio/ package: $release"
 # MSYS2 bash appends .exe to a bare path: `[ -e "$release/alasio" ]` resolves
