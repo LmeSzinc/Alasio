@@ -24,11 +24,13 @@ import {
   encodeRegex,
   formatFilterText,
   formatTokenList,
+  hasOptionGroup,
   hasSecondary,
   hasTokens,
   insertRow,
   isGrouped,
   isOptionGroup,
+  isSelectGroup,
   isTwoLevel,
   moveItem,
   moveRow,
@@ -324,18 +326,32 @@ describe("TestValidItems", () => {
     expect([...valid]).toEqual(["BookT3-red", "BookT3-blue"]);
   });
 
-  it("lists the options themselves for a filter-order-group", () => {
-    // The value of a filter-order-group stores the option, not "item-option"
-    const valid = validItems(["BookT3"], { BookT3: ["RedT3", "BlueT3"] }, "filter-order-group", null);
+  it("lists the flat options themselves for a filter-order-group", () => {
+    // The value of a filter-order-group stores the option itself, the backend
+    // sends the flattened members of option_group as "option"
+    const valid = validItems(["RedT3", "BlueT3", "Major"], null, "filter-order-group", null);
 
-    expect([...valid]).toEqual(["RedT3", "BlueT3"]);
+    expect([...valid]).toEqual(["RedT3", "BlueT3", "Major"]);
     expect(valid.has("BookT3-RedT3")).toBe(false);
   });
 
-  it("keeps a primary without options as itself in a filter-order-group", () => {
-    const valid = validItems(["Major", "BookT3"], { BookT3: ["RedT3"] }, "filter-order-group", null);
+  it("expands the pairs of a filter-order-select-group like filter-order-select", () => {
+    const valid = validItems(
+      ["PlateT4", "BookT3", "Chip"],
+      { PlateT4: ["gun", "general"], BookT3: ["red"] },
+      "filter-order-select-group",
+      null,
+    );
 
-    expect([...valid]).toEqual(["Major", "RedT3"]);
+    expect([...valid]).toEqual(["PlateT4-gun", "PlateT4-general", "BookT3-red", "Chip"]);
+    expect(valid.has("PlateT4")).toBe(false);
+    expect(valid.has("PlateT4-red")).toBe(false);
+  });
+
+  it("keeps a primary without options as itself in a filter-order-select-group", () => {
+    const valid = validItems(["Major", "PlateT4"], { PlateT4: ["gun"] }, "filter-order-select-group", null);
+
+    expect([...valid]).toEqual(["Major", "PlateT4-gun"]);
   });
 
   it("includes the optionCommand of a filter-order-pair", () => {
@@ -376,16 +392,19 @@ describe("TestValidItems", () => {
 
 describe("TestDtPredicates", () => {
   it.each([
-    ["filter-order", false, false, false, false, false],
-    ["filter-order-select", true, true, false, false, false],
-    ["filter-order-pair", true, false, true, false, true],
-    ["filter-order-group", false, false, true, true, true],
-  ])("classifies %s", (dt, twoLevel, secondary, grouped, optionGroup, tokens) => {
+    ["filter-order", false, false, false, false, false, false, false],
+    ["filter-order-select", true, true, false, false, false, false, false],
+    ["filter-order-select-group", true, true, false, false, false, true, true],
+    ["filter-order-pair", true, false, true, false, true, false, false],
+    ["filter-order-group", false, false, false, true, true, true, false],
+  ])("classifies %s", (dt, twoLevel, secondary, grouped, optionGroup, tokens, optionGroups, selectGroup) => {
     expect(isTwoLevel(dt)).toBe(twoLevel);
     expect(hasSecondary(dt)).toBe(secondary);
     expect(isGrouped(dt)).toBe(grouped);
     expect(isOptionGroup(dt)).toBe(optionGroup);
     expect(hasTokens(dt)).toBe(tokens);
+    expect(hasOptionGroup(dt)).toBe(optionGroups);
+    expect(isSelectGroup(dt)).toBe(selectGroup);
   });
 });
 

@@ -89,8 +89,8 @@
         "arg": "TacticalFilter",
         "dt": "filter-order-group",
         "value": ["SameT4", "SameT3", "SameT2", "SameT1", "BlueT2", "YellowT2", "RedT2", "BlueT3", "YellowT3", "RedT3", "BlueT4", "YellowT4", "RedT4", "BlueT1", "YellowT1", "RedT1", "first"],
-        "option": ["BookT4", "BookT3", "BookT2", "BookT1"],
-        "option_dict": {
+        "option": ["SameT4", "RedT4", "BlueT4", "YellowT4", "SameT3", "RedT3", "BlueT3", "YellowT3", "SameT2", "RedT2", "BlueT2", "YellowT2", "SameT1", "RedT1", "BlueT1", "YellowT1"],
+        "option_group": {
           "BookT4": ["SameT4", "RedT4", "BlueT4", "YellowT4"],
           "BookT3": ["SameT3", "RedT3", "BlueT3", "YellowT3"],
           "BookT2": ["SameT2", "RedT2", "BlueT2", "YellowT2"],

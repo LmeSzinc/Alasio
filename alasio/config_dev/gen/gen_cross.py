@@ -734,6 +734,9 @@ class CrossNavGenerator:
                         option_dict = row.get('option_dict')
                         if option_dict:
                             row['option_dict'] = {k: NoIndent(v) for k, v in option_dict.items()}
+                        option_group = row.get('option_group')
+                        if option_group:
+                            row['option_group'] = {k: NoIndent(v) for k, v in option_group.items()}
                         levels = row.get('levels')
                         if levels:
                             # A level holds its tables from the most specific

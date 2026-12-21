@@ -1,7 +1,8 @@
 <script lang="ts">
   /**
-   * The header of one group of the unused column of a filter-order-pair or
-   * filter-order-group.
+   * The header of one group of the unused column: a display group of
+   * filter-order-select-group or filter-order-group (the group name of
+   * "option_group"), or the primary item of filter-order-pair.
    *
    * It is not draggable and not droppable on purpose: the header is a label of
    * the rows below it, not an entry of the value. A drop on it lands on the

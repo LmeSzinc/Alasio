@@ -2,8 +2,9 @@
 # and the default values follow that config, the datatype is the new one:
 #
 # - filter-order:      a plain order, every entry is bought once
-# - filter-order-select: an order of shelves, the shelf is bought once and the
-#                        entry carries the type the selection dialog offers
+# - filter-order-select-group: an order of shelves with display groups, the
+#                        shelf is bought once and the entry carries the type
+#                        the selection dialog offers
 # - filter-order-pair: an order of (item, type) pairs, several types of one item
 #                      may be bought
 #
@@ -38,11 +39,18 @@ GuildShop:
     # over one arg each, so the tiers are merged into one shelf here: the type
     # list is the union of them and the default is the one of the top tier.
     BuyOrder:
-      dt: filter-order-select
+      dt: filter-order-select-group
       value: >-
         PlateT4-gun > BookT3-red > PR-neptune > CatT3 > Chip > BookT2-red
         > Retrofit-cl > FoodT6 > FoodT5 > CatT2 > BoxT4-ironblood
-      option: [ PlateT4, PlateT3, PlateT2, BookT3, BookT2, PR, CatT3, CatT2, Chip, Retrofit, FoodT6, FoodT5, BoxT4, BoxT3 ]
+      option_group:
+        Equipment: [ PlateT4, PlateT3, PlateT2 ]
+        Books: [ BookT3, BookT2 ]
+        Ships: [ PR, CatT3, CatT2 ]
+        Other: [ Chip ]
+        Blueprints: [ Retrofit ]
+        Foods: [ FoodT6, FoodT5 ]
+        Boxes: [ BoxT4, BoxT3 ]
       option_dict:
         PlateT4: [ general, gun, torpedo, antiair, plane ]
         PlateT3: [ general, gun, torpedo, antiair, plane ]

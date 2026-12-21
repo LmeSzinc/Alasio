@@ -15,7 +15,13 @@
     appendItem,
     composeOption,
     duplicateIndexes,
+    hasOptionGroup,
+    hasSecondary as hasSecondaryDt,
     insertRow,
+    isGrouped as isGroupedDt,
+    isOptionGroup as isOptionGroupDt,
+    isSelectGroup,
+    isTwoLevel,
     moveItem,
     moveRow,
     primaryOf,
@@ -94,13 +100,16 @@
   // any secondary option) is not offered again.
   const options = $derived(Array.isArray(data.option) ? data.option : []);
   const optionDict = $derived(data.option_dict ?? {});
+  const displayGroups = $derived(data.option_group ?? {});
   // The dt alone tells the editor what an item is, the shape of the option
   // fields is not a hint any more
   const dt = $derived(data.dt);
-  const twoLevel = $derived(dt === "filter-order-select" || dt === "filter-order-pair");
-  const hasSecondary = $derived(dt === "filter-order-select");
-  const grouped = $derived(dt === "filter-order-pair" || dt === "filter-order-group");
-  const optionGroup = $derived(dt === "filter-order-group");
+  const twoLevel = $derived(isTwoLevel(dt));
+  const hasSecondary = $derived(hasSecondaryDt(dt));
+  const grouped = $derived(isGroupedDt(dt));
+  const optionGroup = $derived(isOptionGroupDt(dt));
+  const displayGrouped = $derived(hasOptionGroup(dt));
+  const selectGroup = $derived(isSelectGroup(dt));
   const optionCommand = $derived(Array.isArray(data.option_command) ? data.option_command.map(String) : []);
   const valid = $derived(validItems(options, optionDict, dt, optionCommand));
 
@@ -118,11 +127,10 @@
   const unused = $derived(options.filter((item) => !usedPrimaries.has(String(item))));
 
   /**
-   * One block of the unused column of a filter-order-pair or filter-order-group:
-   * a bare item, or a group of the entries of one primary item. The group
-   * header carries how many of its entries are already selected, and stays when
-   * all of them are (the count reads "0/n") so the column never loses an item
-   * it once showed.
+   * One block of the unused column of a filter-order-pair: a bare item, or a
+   * group of the entries of one primary item. The group header carries how
+   * many of its entries are already selected, and stays when all of them are
+   * (the count reads "0/n") so the column never loses an item it once showed.
    */
   type UnusedBlock =
     | { kind: "item"; key: string; value: string; label: string }
@@ -137,11 +145,8 @@
       };
 
   /**
-   * The unused column of a filter-order-pair or filter-order-group, in the
-   * option order: an item without secondary options is a bare row, an item
-   * with them is a group.
-   * The commands are the last group, they are entries of their own.
-   *
+   * The unused column of a filter-order-pair, in the option order: an item
+   * without secondary options is a bare row, an item with them is a group.
    * Every row shows the whole entry ("RetrofitT1-dd"), not just its secondary
    * option: the row is the identity of the value, so it has to read the same as
    * the row of the selected column it becomes after a drag.
@@ -153,6 +158,7 @@
    * fully used group reads "0/3" rather than "3/3".
    */
   const unusedBlocks = $derived.by<UnusedBlock[]>(() => {
+    if (!grouped) return [];
     const used = new Set(draft.map(String));
     const blocks: UnusedBlock[] = [];
     for (const item of options) {
@@ -160,9 +166,9 @@
       const secondaries = optionDict[primary];
       if (secondaries && secondaries.length > 0) {
         const rows = secondaries
-          .map((secondary) => (optionGroup ? String(secondary) : composeOption(primary, String(secondary))))
+          .map((secondary) => composeOption(primary, String(secondary)))
           .filter((value) => !used.has(value))
-          .map((value) => ({ value, label: optionGroup ? arg.getLabel(value) : fullLabelOf(value) }));
+          .map((value) => ({ value, label: fullLabelOf(value) }));
         blocks.push({
           kind: "group",
           key: primary,
@@ -183,6 +189,98 @@
         .map((command) => ({ value: command, label: command }));
       blocks.push({
         kind: "group",
+        key: "\u0000command",
+        label: t.Input.FilterOrderCommands(),
+        remaining: rows.length,
+        total: optionCommand.length,
+        rows,
+      });
+    }
+    return blocks;
+  });
+
+  /**
+   * One row of a display group block of the unused column of a
+   * filter-order-group or filter-order-select-group.
+   *
+   * A primary row of a filter-order-select-group carries the secondary option
+   * chosen in the row, like the flat unused row of a filter-order-select. An
+   * option row is the value itself, which covers the options of a
+   * filter-order-group and its commands.
+   */
+  type DisplayRow =
+    | {
+        kind: "primary";
+        key: string;
+        value: string;
+        label: string;
+        secondary: string | null;
+        secondaries: string[];
+      }
+    | { kind: "option"; key: string; value: string; label: string };
+
+  /**
+   * One display group of the unused column: the header is the group name of
+   * "option_group", the rows are the unused members of the group. The header
+   * keeps its "remaining/total" count when every member is selected.
+   */
+  type DisplayBlock = {
+    key: string;
+    label: string;
+    remaining: number;
+    total: number;
+    rows: DisplayRow[];
+  };
+
+  /**
+   * The unused column of a filter-order-group or filter-order-select-group,
+   * grouped by "option_group". The group order and the order inside a group are
+   * the declaration order; the group names never enter the value.
+   */
+  const displayBlocks = $derived.by<DisplayBlock[]>(() => {
+    if (!displayGrouped) return [];
+    const used = selectGroup ? usedPrimaries : new Set(draft.map(String));
+    const blocks: DisplayBlock[] = [];
+    for (const [groupName, members] of Object.entries(displayGroups)) {
+      const list = Array.isArray(members) ? members.map(String) : [];
+      if (selectGroup) {
+        const rows: DisplayRow[] = list
+          .filter((primary) => !used.has(primary))
+          .map((primary) => ({
+            kind: "primary" as const,
+            key: primary,
+            value: unusedValue(primary),
+            label: arg.getLabel(primary),
+            secondary: unusedSecondaryOf(primary),
+            secondaries: optionDict[primary] ?? [],
+          }));
+        blocks.push({
+          key: groupName,
+          label: arg.getLabel(groupName),
+          remaining: rows.length,
+          total: list.length,
+          rows,
+        });
+      } else {
+        const rows: DisplayRow[] = list
+          .filter((option) => !used.has(option))
+          .map((option) => ({ kind: "option" as const, key: option, value: option, label: arg.getLabel(option) }));
+        blocks.push({
+          key: groupName,
+          label: arg.getLabel(groupName),
+          remaining: rows.length,
+          total: list.length,
+          rows,
+        });
+      }
+    }
+    // The command group of a filter-order-group is its last display group; a
+    // filter-order-select-group has no commands
+    if (!selectGroup && optionCommand.length > 0) {
+      const rows: DisplayRow[] = optionCommand
+        .filter((command) => !used.has(command))
+        .map((command) => ({ kind: "option" as const, key: command, value: command, label: command }));
+      blocks.push({
         key: "\u0000command",
         label: t.Input.FilterOrderCommands(),
         remaining: rows.length,
@@ -451,7 +549,46 @@
           {t.Input.FilterOrderUnused()}
         </div>
         <FilterOrderColumn column="unused">
-          {#if grouped}
+          {#if displayGrouped}
+            {#if displayBlocks.length === 0}
+              <div class="flex min-h-16 items-center justify-center px-2 text-center text-xs text-muted-foreground">
+                {t.Input.FilterOrderUnusedEmpty()}
+              </div>
+            {:else if !rowsReady}
+              <!-- The rows follow the shell, see the selected column -->
+            {:else}
+              <!-- Every block is one display group of "option_group" in the
+                   declared order: a non-draggable header plus its unused
+                   members; a fully used group keeps its 0/n header -->
+              {#each displayBlocks as block (block.key)}
+                <FilterOrderGroupHeader label={block.label} remaining={block.remaining} total={block.total} />
+                {#each block.rows as row (row.key)}
+                  {#if row.kind === "primary"}
+                    <FilterOrderItem
+                      rowId={`unused-${row.key}`}
+                      item={row.value}
+                      column="unused"
+                      label={row.label}
+                      secondary={row.secondary}
+                      secondaries={row.secondaries}
+                      reserveSecondary={hasSecondary}
+                      secondaryLabel={(option) => arg.getLabel(option)}
+                      onSecondaryChange={(next) => onUnusedSecondaryChange(row.key, next)}
+                      onAdd={() => onAdd(row.value)}
+                    />
+                  {:else}
+                    <FilterOrderItem
+                      rowId={`unused-${row.key}`}
+                      item={row.value}
+                      column="unused"
+                      label={row.label}
+                      onAdd={() => onAdd(row.value)}
+                    />
+                  {/if}
+                {/each}
+              {/each}
+            {/if}
+          {:else if grouped}
             {#if unusedBlocks.length === 0}
               <div class="flex min-h-16 items-center justify-center px-2 text-center text-xs text-muted-foreground">
                 {t.Input.FilterOrderUnusedEmpty()}

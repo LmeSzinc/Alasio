@@ -175,13 +175,19 @@
         "task": "General",
         "group": "ShopDemo",
         "arg": "BuyOrder",
-        "dt": "filter-order-select",
+        "dt": "filter-order-select-group",
         "value": ["PlateT4-gun", "BookT3-red", "Chip"],
         "option": ["PlateT4", "BookT3", "PR", "Chip"],
         "option_dict": {
           "PlateT4": ["gun", "general", "torpedo", "antiair", "plane"],
           "BookT3": ["red", "blue", "yellow"],
           "PR": ["neptune", "monarch", "seattle", "georgia"]
+        },
+        "option_group": {
+          "Equipment": ["PlateT4"],
+          "Books": ["BookT3"],
+          "Ships": ["PR"],
+          "Other": ["Chip"]
         },
         "layout": "vert"
       }

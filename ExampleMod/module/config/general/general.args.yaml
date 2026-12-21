@@ -55,15 +55,20 @@ OldRetire:
       option: [ retire_all, retire_10 ]
 
 # A shop purchase plan: the order of the shelves, and for a shelf that opens a
-# selection dialog, which item to pick from it (dt=filter-order-select with
-# "option_dict"). The value is written "item-option", an item without a
-# secondary option (Chip) is written as itself.
+# selection dialog, which item to pick from it (dt=filter-order-select-group with
+# "option_dict"). The unused column is grouped by "option_group", the value is
+# written "item-option", an item without a secondary option (Chip) is written
+# as itself.
 ShopDemo:
   args:
     BuyOrder:
-      dt: filter-order-select
+      dt: filter-order-select-group
       value: PlateT4-gun > BookT3-red > Chip
-      option: [ PlateT4, BookT3, PR, Chip ]
+      option_group:
+        Equipment: [ PlateT4 ]
+        Books: [ BookT3 ]
+        Ships: [ PR ]
+        Other: [ Chip ]
       option_dict:
         PlateT4: [ gun, general, torpedo, antiair, plane ]
         BookT3: [ red, blue, yellow ]

@@ -351,6 +351,103 @@ Task:
   }
 }"""
 
+    def test_filter_order_select_group_payload(self, fs):
+        """The display groups are part of the payload, the option list stays flat."""
+        gen = make_cross(fs, {
+            'main': """\
+Group:
+  args:
+    Order:
+      dt: filter-order-select-group
+      value: PlateT4-gun > Chip
+      option_group:
+        Equipment: [PlateT4, Chip]
+        Books: [BookT3]
+      option_dict:
+        PlateT4: [gun, general]
+        BookT3: [red]
+""",
+        }, {
+            'main': """\
+Task:
+  groups:
+    Group:
+  displays:
+    - [{info: Group}, Group]
+""",
+        })
+        assert nav_config_json(gen, 'main') == """\
+{
+  "card-Task-Group": {
+    "_info": {"group": "Group", "arg": "_info", "card": "card-Task-Group"},
+    "Group": {
+      "Order": {
+        "task": "Task",
+        "group": "Group",
+        "arg": "Order",
+        "dt": "filter-order-select-group",
+        "value": ["PlateT4-gun", "Chip"],
+        "option": ["PlateT4", "Chip", "BookT3"],
+        "option_dict": {
+          "PlateT4": ["gun", "general"],
+          "BookT3": ["red"]
+        },
+        "option_group": {
+          "Equipment": ["PlateT4", "Chip"],
+          "Books": ["BookT3"]
+        },
+        "layout": "vert"
+      }
+    }
+  }
+}"""
+
+    def test_filter_order_group_payload(self, fs):
+        """A filter-order-group sends its display groups and the derived options."""
+        gen = make_cross(fs, {
+            'main': """\
+Group:
+  args:
+    Order:
+      dt: filter-order-group
+      value: RedT4 > first
+      option_group:
+        BookT4: [SameT4, RedT4]
+      option_command: [first]
+""",
+        }, {
+            'main': """\
+Task:
+  groups:
+    Group:
+  displays:
+    - [{info: Group}, Group]
+""",
+        })
+        assert nav_config_json(gen, 'main') == """\
+{
+  "card-Task-Group": {
+    "_info": {"group": "Group", "arg": "_info", "card": "card-Task-Group"},
+    "Group": {
+      "Order": {
+        "task": "Task",
+        "group": "Group",
+        "arg": "Order",
+        "dt": "filter-order-group",
+        "value": ["RedT4", "first"],
+        "option": ["SameT4", "RedT4"],
+        "option_group": {
+          "BookT4": ["SameT4", "RedT4"]
+        },
+        "option_command": [
+          "first"
+        ],
+        "layout": "vert"
+      }
+    }
+  }
+}"""
+
     def test_filter_regex_levels_payload(self, fs):
         """Every option of a level table sits on a line of its own, the level keeps
         its keys: a table of a hundred entries stays readable in a diff."""

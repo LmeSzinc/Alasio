@@ -15,6 +15,15 @@
     return { task: "ArgInput", group, arg: argName, dt, value, ...extra };
   }
 
+  /**
+   * Display groups of a filter-order-group or filter-order-select-group mock.
+   * The backend sends the flattened members as "option" as well, the mock
+   * derives it so the card data has the same shape as a generated payload.
+   */
+  function groups(option_group: Record<string, string[]>) {
+    return { option: Object.values(option_group).flat(), option_group };
+  }
+
   function info(group: string, name: string, help?: string): InfoData {
     return { group, arg: "_info", card: `card-${group}`, name, help };
   }
@@ -372,6 +381,65 @@
             },
           ),
         },
+        FilterOrderSelectGroup: {
+          // dt=filter-order-select-group: same value as filter-order-select
+          // ("item-option", a primary item is used once), the unused column is
+          // grouped by "option_group"; the group names never enter the value
+          SelectGroup: arg(
+            "FilterOrder",
+            "SelectGroup",
+            "filter-order-select-group",
+            ["PlateT4-gun", "BookT3-red", "Chip"],
+            {
+              name: "filter-order-select-group",
+              help: "The unused column is grouped by option_group; Chip has no secondary options",
+              ...groups({
+                Equipment: ["PlateT4", "PR"],
+                Books: ["BookT3", "CatT3"],
+                Other: ["Chip", "FoodT6"],
+              }),
+              option_dict: {
+                PlateT4: ["gun", "general", "torpedo", "antiair", "plane"],
+                PR: ["neptune", "monarch", "seattle", "georgia"],
+                BookT3: ["red", "blue", "yellow"],
+              },
+              layout: "vert",
+            },
+          ),
+          // Several groups with long group names, a primary that is not in the
+          // definition anymore (Gone-gun), an undeclared secondary
+          // (BookT2-gold), a plain item (Chip) and a long name on both levels
+          SelectGroupEdge: arg(
+            "FilterOrder",
+            "SelectGroupEdge",
+            "filter-order-select-group",
+            [
+              "PlateT4-gun",
+              "Gone-gun",
+              "BookT2-gold",
+              "Chip",
+              "PR-neptune",
+              "GearDesignPlanT3-OrdnanceTestingReportT3",
+            ],
+            {
+              name: "filter-order-select-group (edge)",
+              help: "Gone is not in option_group, BookT2-gold is not declared, Chip has no secondary options, the group names are long",
+              ...groups({
+                "Equipment / Parts": ["PlateT4", "PR", "GearDesignPlanT3"],
+                "Books / Consumables": ["BookT3", "BookT2", "CatT3"],
+                Other: ["Chip", "FoodT6"],
+              }),
+              option_dict: {
+                PlateT4: ["gun", "general", "torpedo", "antiair", "plane"],
+                PR: ["neptune", "monarch", "seattle", "georgia"],
+                BookT3: ["red", "blue", "yellow"],
+                BookT2: ["red", "blue", "yellow"],
+                GearDesignPlanT3: ["OrdnanceTestingReportT3", "DevelopmentMaterialT3"],
+              },
+              layout: "vert",
+            },
+          ),
+        },
         FilterOrderPair: {
           // dt=filter-order-pair: the whole "item-option" is the identity, so
           // several types of one item may be selected at once. The unused column
@@ -444,11 +512,11 @@
         },
         FilterOrderGroup: {
           // dt=filter-order-group: the value is the option itself ("RedT4", not
-          // "BookT4-red"), and options are unique across groups so a stored
-          // option maps back to one group. The unused column groups the
-          // unselected options under their group, the optionCommand are its last
-          // group. BookT4 is fully selected, so its header stays at 0/4 with no
-          // row under it
+          // "BookT4-red"), the display groups come from "option_group" and the
+          // options are unique across groups so a stored option maps back to
+          // one group. The unused column groups the unselected options under
+          // their display group, the optionCommand are its last group. BookT4
+          // is fully selected, so its header stays at 0/4 with no row under it
           Group: arg(
             "FilterOrder",
             "Group",
@@ -457,13 +525,13 @@
             {
               name: "filter-order-group",
               help: "Options are unique across groups and stored as themselves; BookT4 is fully selected and keeps its 0/4 header",
-              option: ["BookT4", "BookT3", "BookT2", "BookT1", "Major", "DailyChip"],
-              option_dict: {
+              ...groups({
                 BookT4: ["SameT4", "RedT4", "BlueT4", "YellowT4"],
                 BookT3: ["SameT3", "RedT3", "BlueT3", "YellowT3"],
                 BookT2: ["SameT2", "RedT2", "BlueT2", "YellowT2"],
                 BookT1: ["SameT1", "RedT1", "BlueT1", "YellowT1"],
-              },
+                Other: ["Major", "DailyChip"],
+              }),
               option_command: ["first"],
               layout: "vert",
             },
@@ -491,13 +559,13 @@
             {
               name: "filter-order-group (edge)",
               help: "RedT4 and BlueT2 repeat, Gone is not an option, reset is not a declared command, the last names are long",
-              option: ["BookT4", "BookT3", "BookT2", "BookT1", "Major", "DailyChip"],
-              option_dict: {
+              ...groups({
                 BookT4: ["SameT4", "RedT4", "BlueT4"],
                 BookT3: ["SameT3", "RedT3", "YellowT3"],
                 BookT2: ["SameT2", "BlueT2"],
                 BookT1: ["SameT1"],
-              },
+                Other: ["Major", "DailyChip"],
+              }),
               option_command: ["first"],
               layout: "vert",
             },

@@ -345,6 +345,54 @@ Group:
             'general': 'general',
         }
 
+    def test_filter_order_select_group_translates_group_names(self, fs):
+        """The display group names are translated like items and options."""
+        gen = make_generator(fs, yaml="""\
+Group:
+  args:
+    Order:
+      dt: filter-order-select-group
+      value: PlateT4-gun > Chip
+      option_group:
+        Equipment: [PlateT4, Chip]
+      option_dict:
+        PlateT4: [gun, general]
+""", i18n={
+            'Group': {'Order': {'zh-CN': {'option_i18n': {
+                'Equipment': 'Equip', 'PlateT4': 'Plate', 'gun': 'Gun',
+            }}}},
+        }, languages=('zh-CN',))
+        assert gen.i18n_data['Group']['Order']['zh-CN']['option_i18n'] == {
+            'PlateT4': 'Plate',
+            'Chip': 'Chip',
+            'Equipment': 'Equip',
+            'gun': 'Gun',
+            'general': 'general',
+        }
+
+    def test_filter_order_group_translates_group_names(self, fs):
+        """A filter-order-group translates its group names and options."""
+        gen = make_generator(fs, yaml="""\
+Group:
+  args:
+    Order:
+      dt: filter-order-group
+      value: RedT4 > first
+      option_group:
+        BookT4: [SameT4, RedT4]
+      option_command: [first]
+""", i18n={
+            'Group': {'Order': {'zh-CN': {'option_i18n': {
+                'BookT4': 'Book T4', 'RedT4': 'Red book',
+            }}}},
+        }, languages=('zh-CN',))
+        assert gen.i18n_data['Group']['Order']['zh-CN']['option_i18n'] == {
+            'SameT4': 'SameT4',
+            'RedT4': 'Red book',
+            'BookT4': 'Book T4',
+            'first': 'first',
+        }
+
     def test_help_breaks_the_inline_layout(self, fs):
         """An arg with help is written one line per field."""
         gen = make_generator(fs, yaml="""\

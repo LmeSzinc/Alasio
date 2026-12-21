@@ -190,9 +190,11 @@ describe("TestFilterOrderDemo", () => {
     const target = await mountPage();
     const invalid = `[aria-label="${t.Input.FilterOrderInvalid()}"]`;
     const rows = pillRows(target);
-    // Order, OrderEdge, Item, ItemEdge, Pair, PairEdge, Group, GroupEdge
-    expect(rows).toHaveLength(8);
+    // Order, OrderEdge, Item, ItemEdge, SelectGroup, SelectGroupEdge, Pair, PairEdge, Group, GroupEdge
+    expect(rows).toHaveLength(10);
     expect(rows.map((row) => row.querySelectorAll(invalid).length > 0)).toEqual([
+      false,
+      true,
       false,
       true,
       false,

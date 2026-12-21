@@ -485,10 +485,14 @@ class ConfigGenerator(ParseGroups, ParseTasks):
         """
         old = deep_get(self._i18n_old, [group_name, arg_name], default={})
         # Every option of the arg, in the order the editor shows them: the plain
-        # options, then the groups and the values of "option_dict" (a secondary
-        # select and a two level filter-order both hold their candidates there),
-        # then the candidates of a filter-regex level.
+        # options, then the display groups of "option_group" (their names only
+        # order and label the unused column), the groups and the values of
+        # "option_dict" (a secondary select and the two level filter-order
+        # datatypes hold their candidates there), then the commands and the
+        # candidates of a filter-regex level.
         i18n_options = list(arg.option or [])
+        if arg.option_group:
+            i18n_options.extend(arg.option_group.keys())
         if arg.option_dict:
             i18n_options.extend(arg.option_dict.keys())
             i18n_options.extend(o for options in arg.option_dict.values() for o in options)

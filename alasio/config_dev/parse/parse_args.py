@@ -12,7 +12,7 @@ from alasio.config_dev.parse.parse_arg_utils import TYPE_ARG_LITERAL, validate_o
 from alasio.config_dev.parse.parse_filter_utils import (
     TYPE_ARG_FILTER_ORDER, TYPE_ARG_FILTER_REGEX, expand_filter_order_group_items, expand_filter_order_items,
     filter_item_pattern, validate_filter_order, validate_filter_order_group, validate_filter_order_pair,
-    validate_filter_order_select, validate_filter_regex
+    validate_filter_order_select, validate_filter_order_select_group, validate_filter_regex
 )
 from alasio.config_dev.parse.parse_range import parse_range
 from alasio.config_dev.parse.parse_select_utils import validate_secondary_select_width
@@ -80,11 +80,16 @@ TYPE_DT_TO_PYTHON = {
     # filter-order-select is a two level filter-order: the primary item is the
     # identity, it is used once and carries one of its own secondary options
     'filter-order-select': 't.Tuple[str, ...]',
+    # filter-order-select-group is a filter-order-select with display groups:
+    # "option_group" groups the primary items for the editor, the value still
+    # stores "item-option" and a primary item is used once
+    'filter-order-select-group': 't.Tuple[str, ...]',
     # filter-order-pair is a two level filter-order: the whole "item-option" is
     # the identity, several options of one item may coexist
     'filter-order-pair': 't.Tuple[str, ...]',
-    # filter-order-group is an option order grouped for display: the value
-    # holds the option itself, options must be unique across groups
+    # filter-order-group is an option order grouped for display: "option_group"
+    # maps a display group to the options themselves, the value holds the option
+    # itself, options must be unique across groups
     'filter-order-group': 't.Tuple[str, ...]',
     # filter-regex is a multi level filter: "levels" declares one candidate
     # table per level, "pattern" decodes a stored item back into one value per
@@ -235,10 +240,20 @@ def preprocess_arg(arg: dict) -> dict:
         raise DefinitionError('datatype "filter" must not have "option" defined, '
                               'use "filter-order" if the value is limited to "option"')
 
+    # "option_group" is the display grouping of the two grouped filter-order
+    # datatypes, every other datatype rejects it
+    if 'option_group' in arg and dt not in ('filter-order-select-group', 'filter-order-group'):
+        raise DefinitionError(
+            f'datatype "{dt}" must not have "option_group" defined, '
+            'use "filter-order-select-group" or "filter-order-group"')
+
     # Check if literal args have option
     # dt="secondary-select" is checked in the block below, because its options
-    # may be given as "option_dict"
-    if dt in TYPE_ARG_LITERAL and dt != 'secondary-select' and 'option' not in arg:
+    # may be given as "option_dict"; the two grouped filter-order datatypes
+    # derive their "option" from "option_group" in their own branches
+    if dt in TYPE_ARG_LITERAL and dt not in (
+        'secondary-select', 'filter-order-select-group', 'filter-order-group'
+    ) and 'option' not in arg:
         raise DefinitionError(f'datatype "{dt}" must have "option" defined')
 
     # populate secondary-select
@@ -270,9 +285,10 @@ def preprocess_arg(arg: dict) -> dict:
         else:
             raise DefinitionError('dt="secondary-select" must have "option" or "option_dict" defined')
     elif dt in TYPE_ARG_FILTER_ORDER:
-        # every filter-order datatype: "option" is required (checked above with
-        # the other literal datatypes), it is the universe of items the frontend
-        # editor can add, the value is an ordered subset of it.
+        # every filter-order datatype: the flat "option" list is the universe of
+        # items the frontend editor can add, the value is an ordered subset of it.
+        # The grouped two datatypes derive "option" from "option_group" in their
+        # own branches below.
         # The value is defined as "option-A > option-B" in yaml, or as a list,
         # normalize it to a tuple before validating (filter keeps the old split
         # position, see below)
@@ -288,7 +304,7 @@ def preprocess_arg(arg: dict) -> dict:
             if 'option_dict' in arg:
                 raise DefinitionError(
                     'datatype "filter-order" must not have "option_dict" defined, '
-                    'use "filter-order-select", "filter-order-pair" or "filter-order-group"')
+                    'use "filter-order-select", "filter-order-select-group" or "filter-order-pair"')
             if 'option_command' in arg:
                 raise DefinitionError(
                     'datatype "filter-order" must not have "option_command" defined, '
@@ -305,6 +321,29 @@ def preprocess_arg(arg: dict) -> dict:
                     'datatype "filter-order-select" must not have "option_command" defined, '
                     'use "filter-order-pair" or "filter-order-group"')
             validate_filter_order_select(arg['option'], value, option_dict)
+        elif dt == 'filter-order-select-group':
+            # two levels with display groups: "option_group" maps a display
+            # group to the primary items, "option_dict" maps a primary item to
+            # its secondary options; the value is the same "item-option" as
+            # filter-order-select
+            if 'option' in arg:
+                raise DefinitionError(
+                    'datatype "filter-order-select-group" must not have "option" defined, '
+                    'declare the items in "option_group"')
+            if 'option_command' in arg:
+                raise DefinitionError(
+                    'datatype "filter-order-select-group" must not have "option_command" defined')
+            option_group = arg.get('option_group', None)
+            if not option_group:
+                raise DefinitionError(
+                    'datatype "filter-order-select-group" must have "option_group" defined')
+            option_dict = arg.get('option_dict', None)
+            if not option_dict:
+                raise DefinitionError(
+                    'datatype "filter-order-select-group" must have "option_dict" defined')
+            validate_filter_order_select_group(option_group, value, option_dict)
+            # The flat primary items are what the frontend and the literal read
+            arg['option'] = expand_filter_order_group_items(option_group)
         elif dt == 'filter-order-pair':
             # two levels, the whole "item-option" is the identity, and "option_command"
             # are entries that carry no item at all ("shortest")
@@ -315,15 +354,26 @@ def preprocess_arg(arg: dict) -> dict:
             validate_filter_order_pair(arg['option'], value, option_dict, option_command=option_command)
             if not option_command:
                 arg.pop('option_command', None)
-        else:
-            # grouped for display, the value holds the option itself; options are
-            # unique across groups, "option_command" are entries that carry no
-            # option at all ("shortest")
-            option_dict = arg.get('option_dict', None)
-            if not option_dict:
-                raise DefinitionError('datatype "filter-order-group" must have "option_dict" defined')
+        elif dt == 'filter-order-group':
+            # grouped for display, the value holds the option itself; group names
+            # order and label the unused column, options are unique across
+            # groups, "option_command" are entries that carry no option at all
+            # ("shortest")
+            if 'option' in arg:
+                raise DefinitionError(
+                    'datatype "filter-order-group" must not have "option" defined, '
+                    'declare the options in "option_group"')
+            if 'option_dict' in arg:
+                raise DefinitionError(
+                    'datatype "filter-order-group" must not have "option_dict" defined, '
+                    'use "option_group"')
+            option_group = arg.get('option_group', None)
+            if not option_group:
+                raise DefinitionError(
+                    'datatype "filter-order-group" must have "option_group" defined')
             option_command = arg.get('option_command', None)
-            validate_filter_order_group(arg['option'], value, option_dict, option_command=option_command)
+            validate_filter_order_group(option_group, value, option_command=option_command)
+            arg['option'] = expand_filter_order_group_items(option_group)
             if not option_command:
                 arg.pop('option_command', None)
     elif dt == 'filter-regex':
@@ -374,7 +424,8 @@ def preprocess_arg(arg: dict) -> dict:
     # textarea-like inputs take the whole width, they are default to vert layout
     if 'layout' not in arg:
         if dt in ['input-line', 'textarea', 'filter', 'filter-order',
-                  'filter-order-select', 'filter-order-pair', 'filter-order-group', 'filter-regex']:
+                  'filter-order-select', 'filter-order-select-group',
+                  'filter-order-pair', 'filter-order-group', 'filter-regex']:
             arg['layout'] = 'vert'
     # Only dt="secondary-select" validates its width; other datatypes pass
     # "width" through untouched to the frontend. The validated width omits the
@@ -403,12 +454,16 @@ class ArgData(Struct, omit_defaults=True, forbid_unknown_fields=True):
     # default value
     value: Any
     option: Union[list, UnsetType] = UNSET
-    # {group: [option1, option2, ...]} in secondary-select
-    # {item: [secondary option, ...]} in filter-order-select and
-    # filter-order-pair, an item of the value then carries its secondary option
-    # as "item-option"; the groups and options of a filter-order-group, an item
-    # of the value is the option itself
+    # {group: [option1, option2, ...]} in secondary-select (the group is only a
+    # navigation aid of the frontend)
+    # {item: [secondary option, ...]} in filter-order-select,
+    # filter-order-select-group and filter-order-pair, an item of the value then
+    # carries its secondary option as "item-option"
     option_dict: Union[Dict[str, list], UnsetType] = UNSET
+    # Display groups of a filter-order-select-group ({group: [primary item, ...]})
+    # or a filter-order-group ({group: [option, ...]}). The group name orders and
+    # labels the unused column of the editor, it never enters the value
+    option_group: Union[Dict[str, list], UnsetType] = UNSET
     # Items of a filter-order-pair or filter-order-group value that carry no item, e.g.
     # the "shortest" of a commission filter
     option_command: Union[List[str], UnsetType] = UNSET
@@ -562,24 +617,26 @@ class ArgData(Struct, omit_defaults=True, forbid_unknown_fields=True):
 
         A two level filter-order is a flat group of composite items, so the
         generated literal rejects a secondary option that does not belong to its
-        primary item, while a filter-order-group expands to the options themselves.
-        The "option_command" of a filter-order-pair or filter-order-group are
-        entries of their own, they are part of the literal too.
+        primary item, while a filter-order-group expands to the options
+        themselves. The display group names of "option_group" never enter the
+        literal. The "option_command" of a filter-order-pair or
+        filter-order-group are entries of their own, they are part of the literal
+        too.
 
         Returns:
             list[list]: Literal items of each group, e.g. [['a', 'b'], ['c']]
         """
+        if self.dt in ('filter-order-select', 'filter-order-pair', 'filter-order-select-group') and self.option_dict:
+            items = expand_filter_order_items(self.option, self.option_dict)
+            if self.dt == 'filter-order-pair' and self.option_command:
+                items.extend(self.option_command)
+            return [items]
+        if self.dt == 'filter-order-group':
+            items = list(self.option or [])
+            if self.option_command:
+                items.extend(self.option_command)
+            return [items]
         if self.option_dict:
-            if self.dt in ('filter-order-select', 'filter-order-pair'):
-                items = expand_filter_order_items(self.option, self.option_dict)
-                if self.dt == 'filter-order-pair' and self.option_command:
-                    items.extend(self.option_command)
-                return [items]
-            if self.dt == 'filter-order-group':
-                items = expand_filter_order_group_items(self.option, self.option_dict)
-                if self.option_command:
-                    items.extend(self.option_command)
-                return [items]
             return [options for options in self.option_dict.values()]
         return [self.option]
 

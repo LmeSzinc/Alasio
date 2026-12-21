@@ -967,9 +967,9 @@ describe("TestFilterOrderGroup", () => {
     const { target } = await mountArg(makeGroupArg({ value: ["RedT4", "BlueT3"] }));
     await openDialog(target);
 
-    expect(groupHeaders()).toEqual(["BookT4 2/3", "BookT3 1/2", `${t.Input.FilterOrderCommands()} 1/1`]);
-    // The selected option is not offered again, the bare item comes before the
-    // optionCommand; a row of a group is the option itself, like the selected row
+    expect(groupHeaders()).toEqual(["BookT4 2/3", "BookT3 1/2", "Other 1/1", `${t.Input.FilterOrderCommands()} 1/1`]);
+    // The selected option is not offered again, a row of a group is the option
+    // itself, like the selected row
     expect(columnLabels("unused")).toEqual(["SameT4", "BlueT4", "SameT3", "Major", "first"]);
   });
 
@@ -986,7 +986,7 @@ describe("TestFilterOrderGroup", () => {
     const { target } = await mountArg(makeGroupArg({ value: ["SameT4", "RedT4", "BlueT4", "BlueT3"] }));
     await openDialog(target);
 
-    expect(groupHeaders()).toEqual(["BookT4 0/3", "BookT3 1/2", `${t.Input.FilterOrderCommands()} 1/1`]);
+    expect(groupHeaders()).toEqual(["BookT4 0/3", "BookT3 1/2", "Other 1/1", `${t.Input.FilterOrderCommands()} 1/1`]);
     expect(columnLabels("unused")).toEqual(["SameT3", "Major", "first"]);
   });
 
@@ -1042,6 +1042,110 @@ describe("TestFilterOrderGroup", () => {
   });
 });
 
+describe("TestFilterOrderSelectGroup", () => {
+  it("shows the stored form on the settings page", async () => {
+    const { target } = await mountArg(makeSelectGroupArg());
+
+    expect(pillText(target)).toEqual(["PlateT4-gun", "Chip"]);
+  });
+
+  it("translates both levels of a pill, the group names stay out of the value", async () => {
+    const { target } = await mountArg(
+      makeSelectGroupArg({ option_i18n: { PlateT4: "T4 plate", gun: "Gun", Chip: "Chip", Equipment: "Equip" } }),
+    );
+
+    expect(pillText(target)).toEqual(["T4 plate-Gun", "Chip"]);
+  });
+
+  it("edits the secondary option in place and saves it", async () => {
+    const { target, arg, handleEdit } = await mountArg(makeSelectGroupArg());
+    await openDialog(target);
+    expect(columnLabels("selected")).toEqual(["PlateT4", "Chip"]);
+
+    await openSecondarySelect();
+    selectOption("general");
+    await settle();
+
+    footerButton(t.Input.Save()).click();
+    await settle();
+
+    expect(arg.value).toEqual(["PlateT4-general", "Chip"]);
+    expect(handleEdit).toHaveBeenCalledTimes(1);
+  });
+
+  it("groups the unused primaries under the display groups", async () => {
+    const { target } = await mountArg(makeSelectGroupArg());
+    await openDialog(target);
+
+    expect(groupHeaders()).toEqual(["Equipment 1/2", "Books 2/2", "Other 0/1"]);
+    expect(columnLabels("unused")).toEqual(["PR", "BookT3", "CatT3"]);
+  });
+
+  it("shows a selector on a grouped unused primary and adds the chosen option", async () => {
+    const { target, arg } = await mountArg(makeSelectGroupArg());
+    await openDialog(target);
+
+    // PR and BookT3 declare secondary options, CatT3 does not
+    const triggers = column("unused").querySelectorAll<HTMLElement>('[data-slot="select-trigger"]');
+    expect(triggers).toHaveLength(2);
+    expect(triggers[0].textContent?.trim()).toBe("neptune");
+
+    triggers[0].click();
+    await settle();
+    selectOption("monarch");
+    await settle();
+    expect(triggers[0].textContent?.trim()).toBe("monarch");
+
+    rowButton("unused", t.Input.FilterOrderAdd(), "PR").click();
+    await settle();
+    footerButton(t.Input.Save()).click();
+    await settle();
+
+    expect(arg.value).toEqual(["PlateT4-gun", "Chip", "PR-monarch"]);
+  });
+
+  it("adds a plain primary without secondary options as itself", async () => {
+    const { target, arg } = await mountArg(makeSelectGroupArg({ value: ["Chip"] }));
+    await openDialog(target);
+
+    rowButton("unused", t.Input.FilterOrderAdd(), "CatT3").click();
+    await settle();
+    footerButton(t.Input.Save()).click();
+    await settle();
+
+    expect(arg.value).toEqual(["Chip", "CatT3"]);
+  });
+
+  it("keeps the header of a display group whose primaries are all selected", async () => {
+    const { target } = await mountArg(makeSelectGroupArg({ value: ["PlateT4-gun", "PR-neptune", "Chip"] }));
+    await openDialog(target);
+
+    expect(groupHeaders()).toEqual(["Equipment 0/2", "Books 2/2", "Other 0/1"]);
+    expect(columnLabels("unused")).toEqual(["BookT3", "CatT3"]);
+  });
+
+  it("keeps the secondary option of a removed row in the grouped unused selector", async () => {
+    const { target } = await mountArg(makeSelectGroupArg({ value: ["PlateT4-general", "Chip"] }));
+    await openDialog(target);
+
+    rowButton("selected", t.Input.FilterOrderRemove(), "PlateT4").click();
+    await settle();
+
+    expect(groupHeaders()).toEqual(["Equipment 2/2", "Books 2/2", "Other 0/1"]);
+    const triggers = column("unused").querySelectorAll<HTMLElement>('[data-slot="select-trigger"]');
+    expect(triggers).toHaveLength(3);
+    expect(triggers[0].textContent?.trim()).toBe("general");
+  });
+
+  it("marks an unknown primary and an undeclared secondary and blocks saving", async () => {
+    const { target } = await mountArg(makeSelectGroupArg({ value: ["Gone-gun", "BookT2-gold", "Chip"] }));
+
+    expect(pills(target).querySelector(`[aria-label="${t.Input.FilterOrderInvalid()}"]`)).not.toBeNull();
+    await openDialog(target);
+    expect(footerButton(t.Input.Save()).disabled).toBe(true);
+  });
+});
+
 /** The arg of dt="filter-order-select", as the backend sends it */
 function makeSecondaryArg(overrides: Partial<ArgData> = {}): ArgData {
   return makeArg({
@@ -1070,12 +1174,33 @@ function makeGroupArg(overrides: Partial<ArgData> = {}): ArgData {
   return makeArg({
     dt: "filter-order-group",
     value: ["RedT4", "BlueT4", "Major", "first"],
-    option: ["BookT4", "BookT3", "Major"],
-    option_dict: {
+    option: ["SameT4", "RedT4", "BlueT4", "SameT3", "BlueT3", "Major"],
+    option_group: {
       BookT4: ["SameT4", "RedT4", "BlueT4"],
       BookT3: ["SameT3", "BlueT3"],
+      Other: ["Major"],
     },
     option_command: ["first"],
+    ...overrides,
+  });
+}
+
+/** The arg of dt="filter-order-select-group", as the backend sends it */
+function makeSelectGroupArg(overrides: Partial<ArgData> = {}): ArgData {
+  return makeArg({
+    dt: "filter-order-select-group",
+    value: ["PlateT4-gun", "Chip"],
+    option: ["PlateT4", "PR", "BookT3", "CatT3", "Chip"],
+    option_group: {
+      Equipment: ["PlateT4", "PR"],
+      Books: ["BookT3", "CatT3"],
+      Other: ["Chip"],
+    },
+    option_dict: {
+      PlateT4: ["gun", "general"],
+      PR: ["neptune", "monarch"],
+      BookT3: ["red", "blue"],
+    },
     ...overrides,
   });
 }
@@ -1203,7 +1328,8 @@ describe("TestFilterOrderSecondary", () => {
     expect(overlay!.textContent?.trim()).toBe("BookT3-blue");
 
     grip.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
-    await flushEffects();
+    // Let the sensor release its document click guard before the next test
+    await settle();
   });
 
   it("disables saving a primary that must carry a secondary option", async () => {
@@ -2371,6 +2497,6 @@ describe("TestFilterOrderDragOverlay", () => {
     expect(overlay!.parentElement?.parentElement).toBe(document.body);
 
     grip!.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
-    await flushEffects();
+    await settle();
   });
 });

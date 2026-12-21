@@ -93,7 +93,7 @@
         "task": "GuildShop",
         "group": "GuildShop",
         "arg": "BuyOrder",
-        "dt": "filter-order-select",
+        "dt": "filter-order-select-group",
         "value": ["PlateT4-gun", "BookT3-red", "PR-neptune", "CatT3", "Chip", "BookT2-red", "Retrofit-cl", "FoodT6", "FoodT5", "CatT2", "BoxT4-ironblood"],
         "option": ["PlateT4", "PlateT3", "PlateT2", "BookT3", "BookT2", "PR", "CatT3", "CatT2", "Chip", "Retrofit", "FoodT6", "FoodT5", "BoxT4", "BoxT3"],
         "option_dict": {
@@ -106,6 +106,15 @@
           "Retrofit": ["dd", "cl", "bb", "cv"],
           "BoxT4": ["eagle", "royal", "sakura", "ironblood"],
           "BoxT3": ["eagle", "royal", "sakura", "ironblood"]
+        },
+        "option_group": {
+          "Equipment": ["PlateT4", "PlateT3", "PlateT2"],
+          "Books": ["BookT3", "BookT2"],
+          "Ships": ["PR", "CatT3", "CatT2"],
+          "Other": ["Chip"],
+          "Blueprints": ["Retrofit"],
+          "Foods": ["FoodT6", "FoodT5"],
+          "Boxes": ["BoxT4", "BoxT3"]
         },
         "layout": "vert"
       }
