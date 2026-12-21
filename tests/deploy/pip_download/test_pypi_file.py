@@ -64,6 +64,9 @@ class MockIndex:
         self.dists = {}
         # dist keys whose page is a JSON page that does not parse
         self.broken_pages = set()
+        # dist keys whose wheel requests are answered with an error status:
+        # {dist key: http status code}
+        self.file_status = {}
         # (method, url) of every request, for the assertions
         self.requests = []
 
@@ -112,6 +115,18 @@ class MockIndex:
             name (str): Distribution name, the key of the page
         """
         self.broken_pages.add(name)
+
+    def refuse_files(self, name, status=403):
+        """
+        Answer every wheel request of a distribution with an HTTP status
+        error: the page still lists the wheels, the mirror just rejects the
+        files.
+
+        Args:
+            name (str): Distribution name, the key of the page
+            status (int): HTTP status code of the refusal. Defaults to 403
+        """
+        self.file_status[name] = status
 
     def page_url(self, name):
         """
@@ -186,6 +201,9 @@ class MockIndex:
             return httpx2.Response(200, content=self.page(name))
         for info in self.dists.get(name, []):
             if info['filename'] == filename:
+                status = self.file_status.get(name)
+                if status is not None:
+                    return httpx2.Response(status)
                 return httpx2.Response(200, content=info['content'])
         return httpx2.Response(404)
 
@@ -729,6 +747,82 @@ INFO | Download index page: "https://b.example/simple/httpx/"
             ('HEAD', second.page_url('httpx')),
             ('GET', second.page_url('httpx')),
         ]
+
+    @pytest.mark.trio
+    @pytest.mark.parametrize('status', [403, 404])
+    async def test_wheel_status_error_moves_to_another_mirror(
+            self, record_table, two_mirrors, dest, status):
+        """A wheel download rejected with an HTTP status error is a failure of
+        the mirror: the mirror is skipped, the page is fetched again from the
+        next candidate and the wheel is downloaded from it. The record moves
+        to the mirror that served the wheel."""
+        first, second = two_mirrors
+        content = first.register('httpx', '0.28.1')
+        first.refuse_files('httpx', status)
+        second.register('httpx', '0.28.1', content=content)
+        mirrors = {'cn': {'a': first.base, 'b': second.base}}
+        record_table.seed(
+            scene=PypiFile.SCENE, name='', digest=Mirrors.from_input(mirrors).digest, result='a')
+        pypi = PypiFile(mirrors, dest, client=make_client(first, second), target=PY38_WIN)
+        with logger.mock_capture_writer() as capture:
+            files = await pypi.download('httpx', '0.28.1', 'py3-any')
+        reason = f"Client error '{status} Forbidden'" if status == 403 else "Client error '404 Not Found'"
+        assert capture.concat() == f"""\
+INFO | Download index page: "https://a.example/simple/httpx/"
+INFO | Download wheel: "https://a.example/simple/httpx/httpx-0.28.1-py3-none-any.whl" -> "{dest}/httpx-0.28.1-py3-none-any.whl"
+WARNING | Request to "https://a.example/simple/httpx/httpx-0.28.1-py3-none-any.whl" failed (attempt 1/3): HTTPStatusError: {reason} for url 'https://a.example/simple/httpx/httpx-0.28.1-py3-none-any.whl'
+INFO | Probing `pypi` for "/httpx/": a, b
+INFO | Mirror "b" responded in 0ms
+INFO | [Mirror `pypi`] b
+INFO | Download index page: "https://b.example/simple/httpx/"
+INFO | Download wheel: "https://b.example/simple/httpx/httpx-0.28.1-py3-none-any.whl" -> "{dest}/httpx-0.28.1-py3-none-any.whl"
+"""
+        assert len(files) == 1
+        assert files[0].atomic_read_bytes() == content
+        # the recorded mirror serves its page and the wheel of it is refused
+        assert first.requests == [
+            ('GET', first.page_url('httpx')),
+            ('GET', first.file_url('httpx', 'httpx-0.28.1-py3-none-any.whl')),
+        ]
+        # the path is probed again without a, the page and the wheel of the
+        # winner are fetched
+        assert second.requests == [
+            ('HEAD', second.page_url('httpx')),
+            ('GET', second.page_url('httpx')),
+            ('GET', second.file_url('httpx', 'httpx-0.28.1-py3-none-any.whl')),
+        ]
+        assert record_table.select_one(scene=PypiFile.SCENE, name='').result == 'b'
+
+    @pytest.mark.trio
+    async def test_no_record_wheel_status_error_moves_to_another_mirror(
+            self, record_table, two_mirrors, dest):
+        """The probe of the first request selects a mirror, and a wheel
+        download of it rejected with an HTTP status makes the instance probe
+        again without it, exactly like a content failure of the work."""
+        first, second = two_mirrors
+        content = first.register('httpx', '0.28.1')
+        first.refuse_files('httpx', 403)
+        second.register('httpx', '0.28.1', content=content)
+        mirrors = {'cn': {'a': first.base, 'b': second.base}}
+        pypi = PypiFile(mirrors, dest, client=make_client(first, second), target=PY38_WIN)
+        with logger.mock_capture_writer() as capture:
+            files = await pypi.download('httpx', '0.28.1', 'py3-any')
+        assert capture.concat() == f"""\
+INFO | Probing `pypi` for "/httpx/": a, b
+INFO | Mirror "a" responded in 0ms
+INFO | [Mirror `pypi`] a
+INFO | Download index page: "https://a.example/simple/httpx/"
+INFO | Download wheel: "https://a.example/simple/httpx/httpx-0.28.1-py3-none-any.whl" -> "{dest}/httpx-0.28.1-py3-none-any.whl"
+WARNING | Request to "https://a.example/simple/httpx/httpx-0.28.1-py3-none-any.whl" failed (attempt 1/3): HTTPStatusError: Client error '403 Forbidden' for url 'https://a.example/simple/httpx/httpx-0.28.1-py3-none-any.whl'
+INFO | Probing `pypi` for "/httpx/": a, b
+INFO | Mirror "b" responded in 0ms
+INFO | [Mirror `pypi`] b
+INFO | Download index page: "https://b.example/simple/httpx/"
+INFO | Download wheel: "https://b.example/simple/httpx/httpx-0.28.1-py3-none-any.whl" -> "{dest}/httpx-0.28.1-py3-none-any.whl"
+"""
+        assert len(files) == 1
+        assert files[0].atomic_read_bytes() == content
+        assert record_table.select_one(scene=PypiFile.SCENE, name='').result == 'b'
 
 
 class TestPublicApi:

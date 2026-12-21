@@ -457,6 +457,31 @@ class PypiFile(AsyncHttpProbe):
         self.target = target if target is not None else TargetPython()
         self.html = html
 
+    def _exclude(self, failure, name):
+        """
+        The mirrors to skip when a failed path is probed again.
+
+        A content failure (the domain's own) and an HTTP status failure are
+        failures of the mirror: the mirror answered with a status error (e.g.
+        a wheel download rejected with 403 or 404), so the next attempt asks
+        another candidate instead of asking the same mirror again. Unlike the
+        base rule, status errors are excluded too: a mirror that rejects the
+        files its own page links cannot serve the flow, and a continuous
+        status error is not a blip. A transport failure stays a candidate: a
+        timeout or a reset connection may be a blip.
+
+        Args:
+            failure (Exception): The failure of the request
+            name (str): Mirror the request failed on
+
+        Returns:
+            tuple[str, ...]: Names to skip in the probe
+        """
+        import httpx2
+        if isinstance(failure, httpx2.HTTPStatusError):
+            return (name,)
+        return super()._exclude(failure, name)
+
     async def warmup(self):
         """
         Resolve the record of the machine before the first request.
@@ -487,13 +512,14 @@ class PypiFile(AsyncHttpProbe):
         of its link is skipped, the other ones are downloaded, checked against
         the hash of their link and written atomically.
 
-        The selection runs inside the work of the probed path, so a page that
-        has no wheel of the version is a failure of the mirror and not of the
-        flow: the probe layer reselects a mirror without that one and retries
-        the page once (WheelNotFoundError is a failure type of the domain, see
-        FAILURES and AsyncProbe.fetch). The page of the mirror that lacks the
-        version is a copy the index has not caught up with yet; the wheel of
-        another mirror is the same file.
+        The selection and the wheel downloads run inside the work of the
+        probed path, so every failure of the work is a failure of the mirror:
+        a page that has no wheel of the version (WheelNotFoundError, see
+        FAILURES) and a wheel download rejected with an HTTP status error (the
+        mirror links files it does not serve) reselect a mirror without the
+        failed one and retry the whole work on the winner once (see
+        AsyncProbe.fetch and _exclude). The winner is recorded by the probe,
+        so the next flow starts from the mirror that served the wheel.
 
         Args:
             name (str): Distribution name, e.g. 'numpy', any case and
@@ -517,16 +543,53 @@ class PypiFile(AsyncHttpProbe):
         """
         if mode not in DOWNLOAD_MODES:
             raise ValueError(f'Invalid download mode: {mode!r}, expected one of {DOWNLOAD_MODES}')
-        candidates = await self.get_package_index(
-            name, lambda index: select_wheels(index.links, name, version, mode, self.target))
-        if mode == DOWNLOAD_MODE_CURRENT:
-            # one interpreter installs one wheel of a version: the most
-            # preferred candidate is that installation, the other compatible
-            # wheels of the version (e.g. the pure python fallback of a
-            # compiled wheel) would never be installed, so only the first is
-            # transferred
-            candidates = candidates[:1]
-        return [(await self.get_wheel(candidate.link.url)).file for candidate in candidates]
+        dist = canonicalize_name(name)
+        # the folder of the distribution, or the file of it on a static host
+        # that does not redirect the folder to its index page
+        path = f'/{dist}/index.html' if self.html else f'/{dist}/'
+
+        async def work(mirror_name, url):
+            index = await self._get_index_on(url, path)
+            candidates = select_wheels(index.links, name, version, mode, self.target)
+            if mode == DOWNLOAD_MODE_CURRENT:
+                # one interpreter installs one wheel of a version: the most
+                # preferred candidate is that installation, the other compatible
+                # wheels of the version (e.g. the pure python fallback of a
+                # compiled wheel) would never be installed, so only the first is
+                # transferred
+                candidates = candidates[:1]
+            return [(await self.get_wheel(candidate.link.url)).file for candidate in candidates]
+
+        return await self.fetch(path, work)
+
+    async def _get_index_on(self, url, path):
+        """
+        Fetch and parse the index page of a distribution on one mirror.
+
+        Args:
+            url (str): Base url of one mirror
+            path (str): Path of the page, `/{dist}/` or `/{dist}/index.html`
+
+        Returns:
+            PackageIndex: The page of the distribution on the mirror
+
+        Raises:
+            WheelNotFoundError: If the page does not parse (the mirror cannot
+                serve the path)
+            httpx2.HTTPError: If the request fails
+        """
+        page_url = f'{url}{path}'
+        logger.info(f'Download index page: "{page_url}"')
+        response = await self._http.get(page_url, follow_redirects=True)
+        body = response.content
+        try:
+            links = parse_links(body, page_url, response.headers.get('content-type', ''))
+        except ValueError as e:
+            # a page that does not parse (a broken JSON page, a response
+            # that is not a page at all) is a page this mirror cannot serve
+            raise WheelNotFoundError(
+                f'The index page of "{page_url}" does not parse: {e}') from e
+        return PackageIndex(page_url, body, links)
 
     # ------------------------------------------------------------------
     # The index page of a distribution
@@ -554,8 +617,7 @@ class PypiFile(AsyncHttpProbe):
                 question about the page, `select(index)`, run inside the probe:
                 its answer is the answer of this call, and a failure of it is a
                 failure of the mirror, so the flow moves to another one and
-                retries once (download() selects the wheels of a version this
-                way). Defaults to None, the page itself
+                retries once. Defaults to None, the page itself
 
         Returns:
             PackageIndex | Any: The page, or the answer of select()
@@ -573,18 +635,7 @@ class PypiFile(AsyncHttpProbe):
         path = f'/{dist}/index.html' if self.html else f'/{dist}/'
 
         async def work(mirror_name, url):
-            page_url = f'{url}{path}'
-            logger.info(f'Download index page: "{page_url}"')
-            response = await self._http.get(page_url, follow_redirects=True)
-            body = response.content
-            try:
-                links = parse_links(body, page_url, response.headers.get('content-type', ''))
-            except ValueError as e:
-                # a page that does not parse (a broken JSON page, a response
-                # that is not a page at all) is a page this mirror cannot serve
-                raise WheelNotFoundError(
-                    f'The index page of "{page_url}" does not parse: {e}') from e
-            index = PackageIndex(page_url, body, links)
+            index = await self._get_index_on(url, path)
             return index if select is None else select(index)
 
         return await self.fetch(path, work)
