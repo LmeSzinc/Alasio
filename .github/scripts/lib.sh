@@ -314,7 +314,10 @@ pack_dir_contents() {
 #     $3: output archive (absolute path)
 pack_entry() {
   local parent="$1" name="$2" output="$3" platform
-  local -a flags=(-y -t7z)
+  # Ultra preset matching the manual release settings: LZMA2, 256 MB
+  # dictionary, 256 fast bytes, 16 GB solid block. -bt prints the timing
+  # statistics to the CI log when compression finishes.
+  local -a flags=(-y -t7z -bt -mx=9 -m0=lzma2 -md=256m -mfb=256 -ms=16g)
   platform="$(host_platform)"
   if [ "$platform" != windows ]; then flags+=(-snl); fi
   say "7z a (${platform}) ${name}/ -> ${output##*/}"

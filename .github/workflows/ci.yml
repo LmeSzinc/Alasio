@@ -664,10 +664,13 @@ jobs:
             --stage "work/final-${{ matrix.platform }}-${{ matrix.arch }}/Alasio" \
             --work-dir "work/smoke-${{ matrix.platform }}-${{ matrix.arch }}"
 
+      # archive: false uploads the 7z file directly instead of wrapping it in
+      # the artifact zip, so the browser downloads the 7z itself (no zip around
+      # a 7z). The artifact name becomes the file name: name is ignored.
       - uses: actions/upload-artifact@v7.0.2
         with:
-          name: alasio-${{ matrix.platform }}-${{ matrix.arch }}
           path: work/alasio-${{ matrix.platform }}-${{ matrix.arch }}.7z
+          archive: false
           if-no-files-found: error
           retention-days: 7
 
