@@ -7,10 +7,103 @@ file keeps its old content for already open handles. The record is a
 shared state: the operations that touch the content take the state lock
 of the filesystem (the same lock as every filesystem operation).
 """
+import errno
 import io
 import os
 
 from .base import synchronized
+
+
+class FakeFileDescription:
+    """
+    State of an open file description shared by the descriptors of a file.
+
+    os.open() registers a description in the filesystem fd table. open(fd)
+    wraps the description in a file object that shares the record, so the
+    position and the access flags of the descriptor and the file object are
+    the same, like the open file description of the real os.
+    """
+    __slots__ = ('entry', 'position', 'append', 'readable', 'writable')
+
+    def __init__(self, entry, readable, writable, append=False, position=0):
+        """
+        Args:
+            entry (FakeFile): File record, the shared content storage
+            readable (bool): Whether the descriptor can read
+            writable (bool): Whether the descriptor can write
+            append (bool): Whether writes always go to the end
+            position (int): Initial position, bytes in binary mode
+        """
+        self.entry = entry
+        self.position = position
+        self.append = append
+        self.readable = readable
+        self.writable = writable
+
+    @property
+    def name(self):
+        """
+        Returns:
+            str: Path of the file
+        """
+        return self.entry.path
+
+    def read(self, size):
+        """
+        Read raw bytes at the shared position.
+
+        Args:
+            size (int): Maximum number of bytes to read
+
+        Returns:
+            bytes: Data read, empty at the end of the file
+
+        Raises:
+            OSError: If the descriptor is not readable
+        """
+        if not self.readable:
+            raise OSError(errno.EBADF, 'Bad file descriptor')
+        content = self.entry.content
+        if size is None or size < 0:
+            data = content[self.position:]
+        else:
+            data = content[self.position:self.position + size]
+        self.position += len(data)
+        return data
+
+    def write(self, data):
+        """
+        Write raw bytes at the shared position, or at the end in append mode.
+
+        Args:
+            data (bytes): Data to write
+
+        Returns:
+            int: Number of bytes written
+
+        Raises:
+            OSError: If the descriptor is not writable
+        """
+        if not self.writable:
+            raise OSError(errno.EBADF, 'Bad file descriptor')
+        if isinstance(data, str):
+            raise TypeError(f'a bytes-like object is required, not {type(data).__name__!r}')
+        data = bytes(data)
+        if not data:
+            return 0
+        content = self.entry.content
+        if self.append:
+            self.entry.content = content + data
+            self.position = len(content) + len(data)
+        else:
+            pos = self.position
+            if pos > len(content):
+                # writing beyond the end pads with zeros
+                content = content + b'\x00' * (pos - len(content))
+            self.entry.content = content[:pos] + data + content[pos + len(data):]
+            self.position = pos + len(data)
+        self.entry.mark_modified()
+        return len(data)
 
 
 class FakeFileObject:
@@ -23,33 +116,37 @@ class FakeFileObject:
     Text mode operations decode the shared content on demand, so writes
     through other handles of the same file are visible, and multi-byte
     encodings and newline translation work.
+    The handle shares a FakeFileDescription with the descriptor it wraps,
+    so the position and the access flags are shared with open(fd) and
+    with the os.* calls of the descriptor.
     """
     __slots__ = (
-        '_fs', '_entry', '_mode_str', '_binary', '_readable', '_writable',
+        '_fs', '_desc', '_entry', '_mode_str', '_binary', '_readable', '_writable',
         '_append', '_encoding', '_errors', '_newline', '_fd', '_closed',
-        '_pos', '_lock',
+        '_closefd', '_lock',
     )
 
-    def __init__(self, fs, entry, mode, binary, readable, writable, append,
-                 position, encoding, errors, newline, fd):
+    def __init__(self, fs, desc, mode, binary, readable, writable, append,
+                 encoding, errors, newline, fd, closefd=True):
         """
         Args:
             fs (FakeFilesystem): Owner filesystem, for fd registration
-            entry (FakeFile): File record, the content storage
+            desc (FakeFileDescription): Shared state of the open descriptor
             mode (str): Open mode, e.g. "rb"
             binary (bool): Whether the file is opened in binary mode
             readable (bool): Whether reading is allowed
             writable (bool): Whether writing is allowed
             append (bool): Whether writes always go to the end
-            position (int): Initial position, bytes in binary mode.
-                Text mode positions are only used for non-append modes.
             encoding (str): Text encoding, None in binary mode
             errors (str): Error handling of encoding
             newline (str): Newline handling of text mode
             fd (int): Fake file descriptor number
+            closefd (bool): Whether close() releases the descriptor.
+                Defaults to True.
         """
         self._fs = fs
-        self._entry = entry
+        self._desc = desc
+        self._entry = desc.entry
         self._mode_str = mode
         self._binary = binary
         self._readable = readable
@@ -60,7 +157,7 @@ class FakeFileObject:
         self._newline = newline
         self._fd = fd
         self._closed = False
-        self._pos = position
+        self._closefd = closefd
         # the state lock of the filesystem, taken by every operation that
         # touches the shared record
         self._lock = fs._lock
@@ -130,9 +227,26 @@ class FakeFileObject:
     Internal helpers
     """
 
+    @property
+    def _pos(self):
+        """
+        Position of the shared file description.
+
+        Returns:
+            int: Current position, bytes in binary mode, characters in text mode
+        """
+        return self._desc.position
+
+    @_pos.setter
+    def _pos(self, value):
+        self._desc.position = value
+
     def _check_open(self):
         if self._closed:
             raise ValueError('I/O operation on closed file')
+        if self._fd not in self._fs._fds:
+            # The descriptor was closed by os.close() or another file object
+            raise OSError(errno.EBADF, 'Bad file descriptor')
 
     def _get_view(self):
         """
@@ -185,6 +299,9 @@ class FakeFileObject:
         self._check_open()
         if not self._readable:
             raise io.UnsupportedOperation('not readable')
+        if not self._desc.readable:
+            # The descriptor was opened without read access
+            raise OSError(errno.EBADF, 'Bad file descriptor')
         if self._binary:
             content = self._entry.content
             if size is None or size < 0:
@@ -224,6 +341,9 @@ class FakeFileObject:
         self._check_open()
         if not self._readable:
             raise io.UnsupportedOperation('not readable')
+        if not self._desc.readable:
+            # The descriptor was opened without read access
+            raise OSError(errno.EBADF, 'Bad file descriptor')
         if self._binary:
             content = self._entry.content
             data = content[self._pos:]
@@ -311,6 +431,9 @@ class FakeFileObject:
         self._check_open()
         if not self._writable:
             raise io.UnsupportedOperation('not writable')
+        if not self._desc.writable:
+            # The descriptor was opened without write access
+            raise OSError(errno.EBADF, 'Bad file descriptor')
         if self._binary:
             if isinstance(data, str):
                 raise TypeError(f'a bytes-like object is required, not {type(data).__name__!r}')
@@ -321,6 +444,7 @@ class FakeFileObject:
                     return 0
                 self._entry.content = content + data
                 self._entry.mark_modified()
+                self._pos = len(self._entry.content)
             else:
                 pos = self._pos
                 changed = bool(data) or pos > len(content)
@@ -379,6 +503,9 @@ class FakeFileObject:
         self._check_open()
         if not self._writable:
             raise io.UnsupportedOperation('not writable')
+        if not self._desc.writable:
+            # The descriptor was opened without write access
+            raise OSError(errno.EBADF, 'Bad file descriptor')
         if size is None:
             size = self._pos
         if self._binary:
@@ -512,12 +639,14 @@ class FakeFileObject:
     @synchronized
     def close(self):
         """
-        Close the file and release the file descriptor.
+        Close the file and release the file descriptor, unless the handle
+        was opened with closefd=False.
         """
         if self._closed:
             return
         self._closed = True
-        self._fs._fds.pop(self._fd, None)
+        if self._closefd:
+            self._fs._fds.pop(self._fd, None)
 
     """
     Context manager and iteration

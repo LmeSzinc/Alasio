@@ -323,6 +323,12 @@ class TestOpenModes:
         with open(path) as f:
             assert f.read() == 'hello'
 
+    def test_closefd_false_with_path(self, fs):
+        """closefd=False with a path should raise ValueError like the real os."""
+        fs.create_file(join(fs, 'a.txt'), contents='x')
+        with pytest.raises(ValueError):
+            open(join(fs, 'a.txt'), 'rb', closefd=False)
+
 
 class TestOsPath:
     """The mocked os.path functions."""
@@ -1054,6 +1060,48 @@ class TestOsFd:
         os.close(fd)
         assert open(join(fs, 'a.bin'), 'rb').read() == b'data'
 
+    def test_os_write_str(self, fs):
+        """os.write() of a str should raise TypeError."""
+        fd = os.open(join(fs, 'a.bin'), os.O_CREAT | os.O_WRONLY)
+        try:
+            with pytest.raises(TypeError):
+                os.write(fd, 'text')
+        finally:
+            os.close(fd)
+
+    def test_os_write_to_readonly(self, fs):
+        """os.write() of a read-only descriptor should raise EBADF."""
+        fs.create_file(join(fs, 'a.bin'), contents=b'data')
+        fd = os.open(join(fs, 'a.bin'), os.O_RDONLY)
+        try:
+            with pytest.raises(OSError) as exc_info:
+                os.write(fd, b'x')
+            assert exc_info.value.errno == errno.EBADF
+        finally:
+            os.close(fd)
+
+    def test_os_read_from_writeonly(self, fs):
+        """os.read() of a write-only descriptor should raise EBADF."""
+        fs.create_file(join(fs, 'a.bin'), contents=b'data')
+        fd = os.open(join(fs, 'a.bin'), os.O_WRONLY)
+        try:
+            with pytest.raises(OSError) as exc_info:
+                os.read(fd, 4)
+            assert exc_info.value.errno == errno.EBADF
+        finally:
+            os.close(fd)
+
+    def test_os_write_empty_keeps_mtime(self, fs):
+        """os.write() of zero bytes should not update mtime."""
+        fs.create_file(join(fs, 'a.bin'), contents=b'data')
+        os.utime(join(fs, 'a.bin'), (111.0, 222.0))
+        fd = os.open(join(fs, 'a.bin'), os.O_WRONLY)
+        try:
+            assert os.write(fd, b'') == 0
+        finally:
+            os.close(fd)
+        assert os.stat(join(fs, 'a.bin')).st_mtime == 222.0
+
     def test_os_read(self, fs):
         """os.read() should read from the position of the fd."""
         fs.create_file(join(fs, 'a.bin'), contents=b'abcdef')
@@ -1108,6 +1156,17 @@ class TestOsFd:
         os.write(fd, b'new')
         os.close(fd)
         assert open(join(fs, 'a.bin'), 'rb').read() == b'oldnew'
+
+    def test_os_write_append_advances_position(self, fs):
+        """os.write() with O_APPEND should leave the position at the new end."""
+        fs.create_file(join(fs, 'a.bin'), contents=b'old')
+        fd = os.open(join(fs, 'a.bin'), os.O_RDWR | os.O_APPEND)
+        try:
+            assert os.write(fd, b'new') == 3
+            assert os.read(fd, 1) == b''
+        finally:
+            os.close(fd)
+        assert os.stat(join(fs, 'a.bin')).st_size == 6
 
     def test_os_close(self, fs):
         """os.close() should release the fd."""
@@ -1234,6 +1293,166 @@ class TestOsFd:
         with pytest.raises(OSError) as exc_info:
             os.fstat(FD_BASE)
         assert exc_info.value.errno == errno.EBADF
+
+
+class TestOpenFd:
+    """open() wrapping a descriptor of the fake filesystem."""
+
+    def test_wrap_os_open_read(self, fs):
+        """open(fd) should wrap a descriptor returned by os.open()."""
+        fs.create_file(join(fs, 'a.bin'), contents=b'0123456789')
+        fd = os.open(join(fs, 'a.bin'), os.O_RDONLY)
+        with open(fd, 'rb') as f:
+            assert f.mode == 'rb'
+            assert f.fileno() == fd
+            assert f.read(4) == b'0123'
+            assert f.read() == b'456789'
+            assert f.tell() == 10
+        # closing the file object closes the descriptor
+        with pytest.raises(OSError) as exc_info:
+            os.fstat(fd)
+        assert exc_info.value.errno == errno.EBADF
+
+    def test_wrap_shares_position(self, fs):
+        """The file object and the descriptor should share the position."""
+        fs.create_file(join(fs, 'a.bin'), contents=b'0123456789')
+        fd = os.open(join(fs, 'a.bin'), os.O_RDONLY)
+        with open(fd, 'rb') as f:
+            f.seek(4)
+            assert os.read(fd, 2) == b'45'
+            assert f.tell() == 6
+            assert f.read(2) == b'67'
+        with pytest.raises(OSError) as exc_info:
+            os.read(fd, 2)
+        assert exc_info.value.errno == errno.EBADF
+
+    def test_wrap_text_mode(self, fs):
+        """open(fd) in text mode should decode the content."""
+        fs.create_file(join(fs, 'a.txt'), contents='你好世界')
+        fd = os.open(join(fs, 'a.txt'), os.O_RDONLY)
+        with open(fd, 'r', encoding='utf-8') as f:
+            assert f.read(2) == '你好'
+            assert f.read() == '世界'
+        with pytest.raises(OSError):
+            os.close(fd)
+
+    def test_wrap_write_append(self, fs):
+        """Writing a wrapped O_APPEND descriptor should append at the end."""
+        fs.create_file(join(fs, 'a.bin'), contents=b'old')
+        fd = os.open(join(fs, 'a.bin'), os.O_WRONLY | os.O_APPEND)
+        f = open(fd, 'wb')
+        assert f.write(b'new') == 3
+        assert f.tell() == 6
+        f.close()
+        assert open(join(fs, 'a.bin'), 'rb').read() == b'oldnew'
+
+    def test_wrap_range_read(self, fs):
+        """A descriptor can be stated, wrapped and read by range like FileResponse."""
+        fs.create_file(join(fs, 'a.bin'), contents=b'0123456789')
+        fd = os.open(join(fs, 'a.bin'), os.O_RDONLY)
+        st = os.fstat(fd)
+        assert st.st_size == 10
+        with open(fd, mode='rb') as f:
+            f.seek(3)
+            assert f.read(4) == b'3456'
+        with pytest.raises(OSError):
+            os.close(fd)
+
+    def test_wrap_closefd_false(self, fs):
+        """Closing a handle opened with closefd=False should keep the descriptor."""
+        fs.create_file(join(fs, 'a.bin'), contents=b'data')
+        fd = os.open(join(fs, 'a.bin'), os.O_RDONLY)
+        f = open(fd, 'rb', closefd=False)
+        assert f.read(2) == b'da'
+        f.close()
+        with pytest.raises(ValueError):
+            f.read(1)
+        assert os.read(fd, 2) == b'ta'
+        os.close(fd)
+        with pytest.raises(OSError):
+            os.read(fd, 1)
+
+    def test_wrap_descriptor_of_file_object(self, fs):
+        """A descriptor from fileno() should be wrappable too."""
+        fs.create_file(join(fs, 'a.bin'), contents=b'data')
+        with open(join(fs, 'a.bin'), 'rb') as source:
+            wrapper = open(source.fileno(), 'rb', closefd=False)
+            try:
+                assert wrapper.read() == b'data'
+                # the position is shared with the source handle
+                assert source.tell() == 4
+            finally:
+                wrapper.close()
+            source.seek(0)
+            assert source.read() == b'data'
+
+    def test_wrapper_close_closes_descriptor_of_file_object(self, fs):
+        """Closing the wrapper should invalidate the descriptor of the source handle."""
+        fs.create_file(join(fs, 'a.bin'), contents=b'data')
+        source = open(join(fs, 'a.bin'), 'rb')
+        wrapper = open(source.fileno(), 'rb')
+        wrapper.close()
+        with pytest.raises(OSError) as exc_info:
+            source.read(1)
+        assert exc_info.value.errno == errno.EBADF
+        source.close()
+
+    def test_os_close_invalidates_wrapper(self, fs):
+        """os.close() of a wrapped descriptor should invalidate the file object."""
+        fs.create_file(join(fs, 'a.bin'), contents=b'data')
+        fd = os.open(join(fs, 'a.bin'), os.O_RDONLY)
+        f = open(fd, 'rb')
+        os.close(fd)
+        with pytest.raises(OSError) as exc_info:
+            f.read(1)
+        assert exc_info.value.errno == errno.EBADF
+        f.close()
+
+    def test_wrap_access_mismatch(self, fs):
+        """The access flags of the descriptor should be enforced on the wrapper."""
+        fs.create_file(join(fs, 'a.bin'), contents=b'data')
+        fd = os.open(join(fs, 'a.bin'), os.O_RDONLY)
+        with open(fd, 'wb') as f:
+            with pytest.raises(OSError) as exc_info:
+                f.write(b'x')
+            assert exc_info.value.errno == errno.EBADF
+            with pytest.raises(OSError) as exc_info:
+                f.truncate(0)
+            assert exc_info.value.errno == errno.EBADF
+        assert open(join(fs, 'a.bin'), 'rb').read() == b'data'
+
+        fd = os.open(join(fs, 'a.bin'), os.O_WRONLY)
+        with open(fd, 'rb') as f:
+            with pytest.raises(OSError) as exc_info:
+                f.read()
+            assert exc_info.value.errno == errno.EBADF
+            with pytest.raises(OSError) as exc_info:
+                f.readline()
+            assert exc_info.value.errno == errno.EBADF
+
+    def test_wrapped_position_used_by_os_write(self, fs):
+        """A seek of the wrapper should move the position used by os.write()."""
+        fs.create_file(join(fs, 'a.bin'), contents=b'a')
+        fd = os.open(join(fs, 'a.bin'), os.O_RDWR)
+        f = open(fd, 'r+b')
+        f.seek(4)
+        assert os.write(fd, b'b') == 1
+        f.close()
+        assert open(join(fs, 'a.bin'), 'rb').read() == b'a\x00\x00\x00b'
+
+    def test_wrap_invalid_mode_keeps_descriptor(self, fs):
+        """An invalid mode should not consume the descriptor."""
+        fs.create_file(join(fs, 'a.bin'), contents=b'data')
+        fd = os.open(join(fs, 'a.bin'), os.O_RDONLY)
+        with pytest.raises(ValueError):
+            open(fd, 'zz')
+        assert os.fstat(fd).st_size == 4
+        os.close(fd)
+
+    def test_open_negative_fd(self, fs):
+        """A negative descriptor should raise ValueError."""
+        with pytest.raises(ValueError):
+            open(-1, 'rb')
 
 
 class TestSubprocess:

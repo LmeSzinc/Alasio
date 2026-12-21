@@ -23,7 +23,7 @@ from alasio.ext.path.calc import joinpath
 
 from .base import IS_WINDOWS, FakeDir, FakeFile, FakeSymlink, _normpath, _parent_path, _split_abspath, synchronized
 from .entry import FakeDirEntry, FakeScandirIterator
-from .file_object import FakeFileObject
+from .file_object import FakeFileDescription, FakeFileObject
 
 # O_ACCMODE is not exposed on Windows, the value is always 3
 # (O_RDONLY=0, O_WRONLY=1, O_RDWR=2)
@@ -75,7 +75,9 @@ class FakeFilesystem:
     with the real functions, so the pipes of a subprocess, the capture file of
     pytest and every other handle of the interpreter keep working while the
     filesystem is active. A number above FD_BASE that the filesystem no
-    longer holds is a closed file of it and raises EBADF.
+    longer holds is a closed file of it and raises EBADF. A descriptor the
+    filesystem handed out is served from memory, open(fd) wraps it in a file
+    object that shares the position and the access flags of the descriptor.
 
     open() and os.open() follow the real os: a file is only created when
     its parent directory exists, a missing parent raises FileNotFoundError
@@ -128,8 +130,8 @@ class FakeFilesystem:
         self._dirs: "dict[str, FakeDir]" = {root: self.root_dir}
         # normalized absolute path -> FakeSymlink
         self._symlinks: "dict[str, FakeSymlink]" = {}
-        # fd -> FakeFileObject
-        self._fds: "dict[int, FakeFileObject]" = {}
+        # fd -> FakeFileDescription
+        self._fds: "dict[int, FakeFileDescription]" = {}
         self._next_fd = FD_BASE
         # saved originals of activate() without monkeypatch
         self._saved = []
@@ -564,9 +566,12 @@ class FakeFilesystem:
 
         A descriptor the fake filesystem did not hand out belongs to the
         process, e.g. a pipe of subprocess.Popen(), it is wrapped for real.
+        A descriptor of the fake filesystem, returned by os.open() or by
+        fileno() of a fake file object, is wrapped in a file object that
+        shares the position and the access flags of the descriptor.
 
         Args:
-            file (str | int): Path of the file, or a descriptor of the process
+            file (str | int): Path of the file, or a file descriptor
             mode (str): Open mode, any of r / w / a / x with optional
                 b / t / +. Defaults to 'r'.
             buffering (int): Accepted for compatibility, ignored.
@@ -575,7 +580,8 @@ class FakeFilesystem:
                 Defaults to None, use 'strict'.
             newline (str): Newline handling of text mode.
                 Defaults to None, universal newlines.
-            closefd (bool): Accepted for compatibility, ignored.
+            closefd (bool): Whether closing the file object closes a
+                descriptor. Defaults to True, must be True with a path.
             opener (callable): Accepted for compatibility, ignored.
 
         Returns:
@@ -587,17 +593,24 @@ class FakeFilesystem:
             FileExistsError: If mode x is used on an existing file
             IsADirectoryError: If the path is a directory
             NotADirectoryError: (POSIX) If a parent path is a file
-            ValueError: If the mode is invalid
-            OSError: If the descriptor of the process is not open
+            ValueError: If the mode is invalid, the descriptor is negative,
+                or closefd is False with a path
+            OSError: If the descriptor is not open
         """
         if isinstance(file, int):
-            # A descriptor of the fake filesystem can not be wrapped, only the
-            # descriptors of the process are served
-            if file >= FD_BASE:
-                raise OSError(errno.EBADF, 'Bad file descriptor')
-            return _platform_open(file, mode, buffering, encoding, errors, newline, closefd, opener)
-        file = self._normpath(file)
-        file = self._follow_links(file)
+            fd = file
+            desc = self._fds.get(fd)
+            if desc is None:
+                if fd < 0:
+                    raise ValueError('negative file descriptor')
+                # A descriptor of the fake filesystem that is already closed
+                if fd >= FD_BASE:
+                    raise OSError(errno.EBADF, 'Bad file descriptor')
+                # A descriptor of the process is wrapped for real
+                return _platform_open(fd, mode, buffering, encoding, errors, newline, closefd, opener)
+        else:
+            fd = None
+            desc = None
         mode = str(mode)
         if not mode:
             raise ValueError(f'invalid mode: {mode!r}')
@@ -617,42 +630,58 @@ class FakeFilesystem:
             errors = None
             newline = None
 
-        entry = self._files.get(file)
-        if entry is None and file in self._dirs:
-            raise IsADirectoryError(errno.EISDIR, 'Is a directory', file)
-        if action == 'r':
-            if entry is None:
-                raise FileNotFoundError(errno.ENOENT, 'No such file or directory', file)
-        elif action == 'w':
-            if entry is None:
+        if desc is None:
+            if not closefd:
+                raise ValueError('Cannot use closefd=False with file name')
+            file = self._normpath(file)
+            file = self._follow_links(file)
+            entry = self._files.get(file)
+            if entry is None and file in self._dirs:
+                raise IsADirectoryError(errno.EISDIR, 'Is a directory', file)
+            if action == 'r':
+                if entry is None:
+                    raise FileNotFoundError(errno.ENOENT, 'No such file or directory', file)
+            elif action == 'w':
+                if entry is None:
+                    self._require_parent_dir(file)
+                    entry = self.create_file(file, st_mode=0o666)
+                else:
+                    if entry.content:
+                        entry.content = b''
+                        entry.mark_modified()
+            elif action == 'a':
+                if entry is None:
+                    self._require_parent_dir(file)
+                    entry = self.create_file(file, st_mode=0o666)
+            elif action == 'x':
+                if entry is not None:
+                    raise FileExistsError(errno.EEXIST, 'File exists', file)
                 self._require_parent_dir(file)
                 entry = self.create_file(file, st_mode=0o666)
-            else:
-                if entry.content:
-                    entry.content = b''
-                    entry.mark_modified()
-        elif action == 'a':
-            if entry is None:
-                self._require_parent_dir(file)
-                entry = self.create_file(file, st_mode=0o666)
-        elif action == 'x':
-            if entry is not None:
-                raise FileExistsError(errno.EEXIST, 'File exists', file)
-            self._require_parent_dir(file)
-            entry = self.create_file(file, st_mode=0o666)
-
-        readable = action == 'r' or plus
-        writable = action != 'r' or plus
-        if action == 'a':
-            position = len(entry.content)
+            readable = action == 'r' or plus
+            writable = action != 'r' or plus
+            desc = FakeFileDescription(
+                entry, readable=readable, writable=writable,
+                append=action == 'a',
+                position=len(entry.content) if action == 'a' else 0,
+            )
+            fd = self._take_fd()
         else:
-            position = 0
+            # Wrap the descriptor of the fake filesystem: the file object
+            # shares the file record and the position of the descriptor
+            entry = desc.entry
+            readable = action == 'r' or plus
+            writable = action != 'r' or plus
+            if action == 'a':
+                # open(fd, 'a') starts at the end of the file
+                desc.position = len(entry.content)
+        append = desc.append or action == 'a'
         fobj = FakeFileObject(
-            self, entry, mode, binary=binary, readable=readable, writable=writable,
-            append=(action == 'a'), position=position, encoding=encoding,
-            errors=errors, newline=newline, fd=self._take_fd(),
+            self, desc, mode, binary=binary, readable=readable, writable=writable,
+            append=append, encoding=encoding, errors=errors, newline=newline,
+            fd=fd, closefd=closefd,
         )
-        self._fds[fobj._fd] = fobj
+        self._fds[fd] = desc
         return fobj
 
     """
@@ -1278,13 +1307,12 @@ class FakeFilesystem:
             self._require_parent_dir(path)
             entry = self.create_file(path, st_mode=mode & 0o7777)
         append = bool(flags & os.O_APPEND)
-        fobj = FakeFileObject(
-            self, entry, '', binary=True, readable=readable, writable=writable,
-            append=append, position=len(entry.content) if append else 0,
-            encoding=None, errors=None, newline=None, fd=self._take_fd(),
+        fd = self._take_fd()
+        self._fds[fd] = FakeFileDescription(
+            entry, readable=readable, writable=writable, append=append,
+            position=len(entry.content) if append else 0,
         )
-        self._fds[fobj._fd] = fobj
-        return fobj._fd
+        return fd
 
     @synchronized
     def os_read(self, fd, size):
@@ -1302,14 +1330,14 @@ class FakeFilesystem:
             bytes: Data read, b'' at the end of the file
 
         Raises:
-            OSError: If the fd is not open, or the size is negative
+            OSError: If the fd is not open or not readable, or the size is negative
         """
         if size < 0:
             # the real os.read() refuses a negative size with EINVAL
             raise OSError(errno.EINVAL, 'Invalid argument')
-        fobj = self._fds.get(fd)
-        if fobj is not None:
-            return fobj.read(size)
+        desc = self._fds.get(fd)
+        if desc is not None:
+            return desc.read(size)
         if isinstance(fd, int) and fd >= FD_BASE:
             # A descriptor of the fake filesystem that is already closed
             raise OSError(errno.EBADF, 'Bad file descriptor')
@@ -1332,11 +1360,11 @@ class FakeFilesystem:
             int: Number of bytes written
 
         Raises:
-            OSError: If the fd is not open
+            OSError: If the fd is not open or not writable
         """
-        fobj = self._fds.get(fd)
-        if fobj is not None:
-            return fobj.write(data)
+        desc = self._fds.get(fd)
+        if desc is not None:
+            return desc.write(data)
         if isinstance(fd, int) and fd >= FD_BASE:
             # A descriptor of the fake filesystem that is already closed
             raise OSError(errno.EBADF, 'Bad file descriptor')
@@ -1357,9 +1385,8 @@ class FakeFilesystem:
         Raises:
             OSError: If the fd is not open
         """
-        fobj = self._fds.get(fd)
-        if fobj is not None:
-            fobj.close()
+        desc = self._fds.pop(fd, None)
+        if desc is not None:
             return
         if isinstance(fd, int) and fd >= FD_BASE:
             # A descriptor of the fake filesystem that is already closed
@@ -1406,9 +1433,9 @@ class FakeFilesystem:
         Raises:
             OSError: If the fd is not open
         """
-        fobj = self._fds.get(fd)
-        if fobj is not None:
-            return fobj._entry.stat()
+        desc = self._fds.get(fd)
+        if desc is not None:
+            return desc.entry.stat()
         if isinstance(fd, int) and fd >= FD_BASE:
             # A descriptor of the fake filesystem that is already closed
             raise OSError(errno.EBADF, 'Bad file descriptor')
