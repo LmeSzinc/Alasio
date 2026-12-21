@@ -70,9 +70,12 @@ httpx2==2.12.0 ; python_full_version < '3.9'
 hypercorn==0.17.3
     # via alasio (pyproject.toml)
     # from https://pypi.org/simple
-hyperframe==6.1.0
+hyperframe==6.1.0 ; python_full_version < '3.11'
     # via h2
     # from https://py38deps.github.io/py38deps/simple/
+hyperframe==6.2.0 ; python_full_version >= '3.11'
+    # via h2
+    # from https://pypi.org/simple
 idna==3.22
     # via
     #   anyio
@@ -89,12 +92,9 @@ iniconfig==2.3.1 ; python_full_version >= '3.10'
 isort==5.2.0
     # via alasio (pyproject.toml)
     # from https://pypi.org/simple
-markdown-it-py==4.3.0 ; python_full_version < '3.10'
+markdown-it-py==4.4.0
     # via rich
     # from https://py38deps.github.io/py38deps/simple/
-markdown-it-py==4.4.0 ; python_full_version >= '3.10'
-    # via rich
-    # from https://pypi.org/simple
 mdurl==0.1.2
     # via markdown-it-py
     # from https://pypi.org/simple
@@ -106,12 +106,9 @@ msgspec==0.18.6
 msgspecerror==0.23.0.1
     # via alasio (pyproject.toml)
     # from https://pypi.org/simple
-multidict==7.2.1 ; python_full_version < '3.11'
+multidict==7.3.0
     # via yarl
     # from https://py38deps.github.io/py38deps/simple/
-multidict==7.3.0 ; python_full_version >= '3.11'
-    # via yarl
-    # from https://pypi.org/simple
 numpy==1.21.6
     # via
     #   alasio (pyproject.toml)
