@@ -1046,6 +1046,26 @@ class TestAreaTransform:
         assert isinstance(result, Area)
 
     @pytest.mark.parametrize(
+        "method, value, expected",
+        [
+            ('inset_x', 2, Area(12, 20, 28, 40)),
+            ('inset_x', 15, Area(25, 20, 15, 40)),
+            ('inset_x', -2, Area(8, 20, 32, 40)),
+            ('inset_y', 3, Area(10, 23, 30, 37)),
+            ('inset_y', 25, Area(10, 45, 30, 15)),
+            ('outset_x', 2, Area(8, 20, 32, 40)),
+            ('outset_x', 15, Area(-5, 20, 45, 40)),
+            ('outset_y', 3, Area(10, 17, 30, 43)),
+            ('outset_y', 25, Area(10, -5, 30, 65)),
+        ],
+    )
+    def test_inset_and_outset_axis(self, method, value, expected):
+        area = Area(10, 20, 30, 40)
+        result = getattr(area, method)(value)
+        assert result == expected
+        assert isinstance(result, Area)
+
+    @pytest.mark.parametrize(
         "method, padding, expected",
         [
             ('inset_xy', Point(1, 2), Area(11, 22, 29, 38)),
@@ -1101,6 +1121,164 @@ class TestAreaTransform:
     def test_align_center_equals_with_center(self):
         area = Area(10, 20, 31, 41)
         assert area.align_center(100, 200) == area.with_center(Point(100, 200))
+
+
+class TestAreaArithmetic:
+    @pytest.mark.parametrize(
+        "left, right, expected",
+        [
+            (Area(10, 20, 30, 40), Area(1, 2, 3, 4), Area(11, 22, 33, 44)),
+            (Area(10, 20, 30, 40), 3, Area(13, 23, 33, 43)),
+        ],
+    )
+    def test_add(self, left, right, expected):
+        result = left + right
+        assert result == expected
+        assert isinstance(result, Area)
+
+    @pytest.mark.parametrize(
+        "left, right, expected",
+        [
+            (Area(10, 20, 30, 40), Area(1, 2, 3, 4), Area(9, 18, 27, 36)),
+            (Area(10, 20, 30, 40), 3, Area(7, 17, 27, 37)),
+        ],
+    )
+    def test_sub(self, left, right, expected):
+        result = left - right
+        assert result == expected
+        assert isinstance(result, Area)
+
+    @pytest.mark.parametrize(
+        "left, right, expected",
+        [
+            (Area(10, 20, 30, 40), Area(2, 3, 4, 5), Area(20, 60, 120, 200)),
+            (Area(10, 20, 30, 40), 2, Area(20, 40, 60, 80)),
+        ],
+    )
+    def test_mul(self, left, right, expected):
+        result = left * right
+        assert result == expected
+        assert isinstance(result, Area)
+
+    @pytest.mark.parametrize(
+        "left, right, expected",
+        [
+            (Area(10, 20, 30, 40), Area(2, 4, 5, 8), AreaFloat(5.0, 5.0, 6.0, 5.0)),
+            (Area(10, 20, 30, 40), 2, AreaFloat(5.0, 10.0, 15.0, 20.0)),
+        ],
+    )
+    def test_truediv(self, left, right, expected):
+        result = left / right
+        assert result == expected
+        assert isinstance(result, AreaFloat)
+
+    @pytest.mark.parametrize(
+        "left, right, expected",
+        [
+            (Area(10, 20, 30, 40), Area(3, 6, 7, 9), Area(3, 3, 4, 4)),
+            (Area(10, 20, 30, 40), 3, Area(3, 6, 10, 13)),
+        ],
+    )
+    def test_floordiv(self, left, right, expected):
+        result = left // right
+        assert result == expected
+        assert isinstance(result, Area)
+
+    @pytest.mark.parametrize(
+        "left, right, expected",
+        [
+            (Area(10, 20, 30, 40), Area(3, 6, 7, 9), Area(1, 2, 2, 4)),
+            (Area(10, 20, 30, 40), 3, Area(1, 2, 0, 1)),
+        ],
+    )
+    def test_mod(self, left, right, expected):
+        result = left % right
+        assert result == expected
+        assert isinstance(result, Area)
+
+    def test_neg_and_abs(self):
+        assert -Area(3, -4, 5, -6) == Area(-3, 4, -5, 6)
+        assert abs(Area(-3, 4, -5, 6)) == Area(3, 4, 5, 6)
+        assert abs(Area(3, -4, 5, -6)) == Area(3, 4, 5, 6)
+
+    @pytest.mark.parametrize(
+        "left, right, expected",
+        [
+            (5, Area(10, 20, 30, 40), Area(15, 25, 35, 45)),
+            (Area(5, 6, 7, 8), Area(2, 3, 4, 5), Area(7, 9, 11, 13)),
+        ],
+    )
+    def test_radd(self, left, right, expected):
+        result = left + right
+        assert result == expected
+        assert isinstance(result, Area)
+
+    @pytest.mark.parametrize(
+        "left, right, expected",
+        [
+            (100, Area(10, 20, 30, 40), Area(90, 80, 70, 60)),
+            (Area(50, 60, 70, 80), Area(2, 3, 4, 5), Area(48, 57, 66, 75)),
+        ],
+    )
+    def test_rsub(self, left, right, expected):
+        result = left - right
+        assert result == expected
+        assert isinstance(result, Area)
+
+    @pytest.mark.parametrize(
+        "left, right, expected",
+        [
+            (3, Area(10, 20, 30, 40), Area(30, 60, 90, 120)),
+            (Area(3, 4, 5, 6), Area(2, 3, 4, 5), Area(6, 12, 20, 30)),
+        ],
+    )
+    def test_rmul(self, left, right, expected):
+        result = left * right
+        assert result == expected
+        assert isinstance(result, Area)
+
+    @pytest.mark.parametrize(
+        "left, right, expected",
+        [
+            (100, Area(10, 20, 25, 40), AreaFloat(10.0, 5.0, 4.0, 2.5)),
+            (Area(100, 200, 300, 400), Area(10, 20, 30, 40), AreaFloat(10.0, 10.0, 10.0, 10.0)),
+        ],
+    )
+    def test_rtruediv(self, left, right, expected):
+        result = left / right
+        assert result == expected
+        assert isinstance(result, AreaFloat)
+
+    @pytest.mark.parametrize(
+        "left, right, expected",
+        [
+            (100, Area(9, 7, 12, 13), Area(11, 14, 8, 7)),
+            (Area(100, 200, 300, 400), Area(9, 7, 12, 13), Area(11, 28, 25, 30)),
+        ],
+    )
+    def test_rfloordiv(self, left, right, expected):
+        result = left // right
+        assert result == expected
+        assert isinstance(result, Area)
+
+    def test_direct_reverse_area_branches(self):
+        assert Area(5, 6, 7, 8).__rsub__(Area(2, 3, 4, 5)) == Area(-3, -3, -3, -3)
+        assert Area(2, 4, 5, 8).__rtruediv__(Area(10, 20, 25, 40)) == AreaFloat(5.0, 5.0, 5.0, 5.0)
+        assert Area(3, 4, 5, 6).__rfloordiv__(Area(10, 21, 30, 40)) == Area(3, 5, 6, 6)
+
+    def test_subclass_operations_use_area_class(self):
+        class AreaChild(Area):
+            pass
+
+        area = AreaChild(10, 20, 30, 40)
+        assert type(area + Area(1, 2, 3, 4)) is AreaChild
+        assert type(area - 1) is AreaChild
+        assert type(area * Area(2, 2, 2, 2)) is AreaChild
+        assert type(area // 2) is AreaChild
+        assert type(area % 3) is AreaChild
+        assert type(area / 2) is AreaFloat
+        assert type(area.__rsub__(Area(1, 2, 3, 4))) is AreaChild
+        assert type(area.__rfloordiv__(Area(100, 200, 300, 400))) is AreaChild
 
 
 class TestAreaDistance:
@@ -2174,6 +2352,25 @@ class TestAreaFloatTransform:
         assert isinstance(result, AreaFloat)
 
     @pytest.mark.parametrize(
+        "method, value, expected",
+        [
+            ('inset_x', 1.5, AreaFloat(12.0, 20.5, 29.0, 40.5)),
+            ('inset_x', 15.0, AreaFloat(25.5, 20.5, 15.5, 40.5)),
+            ('inset_y', 2.5, AreaFloat(10.5, 23.0, 30.5, 38.0)),
+            ('inset_y', 25.0, AreaFloat(10.5, 45.5, 30.5, 15.5)),
+            ('outset_x', 1.5, AreaFloat(9.0, 20.5, 32.0, 40.5)),
+            ('outset_x', 15.0, AreaFloat(-4.5, 20.5, 45.5, 40.5)),
+            ('outset_y', 2.5, AreaFloat(10.5, 18.0, 30.5, 43.0)),
+            ('outset_y', 25.0, AreaFloat(10.5, -4.5, 30.5, 65.5)),
+        ],
+    )
+    def test_inset_and_outset_axis(self, method, value, expected):
+        area = AreaFloat(10.5, 20.5, 30.5, 40.5)
+        result = getattr(area, method)(value)
+        assert result == expected
+        assert isinstance(result, AreaFloat)
+
+    @pytest.mark.parametrize(
         "method, padding, expected",
         [
             ('inset_xy', PointFloat(1.5, 2.5), AreaFloat(12.0, 23.0, 29.0, 38.0)),
@@ -2218,6 +2415,150 @@ class TestAreaFloatTransform:
             assert result.size() == area.size()
             assert isinstance(result, AreaFloat)
         assert area.align_center(100.0, 200.0).center() == PointFloat(100.0, 200.0)
+
+
+class TestAreaFloatArithmetic:
+    @pytest.mark.parametrize(
+        "left, right, expected",
+        [
+            (AreaFloat(10.5, 20.5, 30.5, 40.5), AreaFloat(1.5, 2.5, 3.5, 4.5), AreaFloat(12.0, 23.0, 34.0, 45.0)),
+            (AreaFloat(10.5, 20.5, 30.5, 40.5), 2.5, AreaFloat(13.0, 23.0, 33.0, 43.0)),
+        ],
+    )
+    def test_add(self, left, right, expected):
+        result = left + right
+        assert result == expected
+        assert isinstance(result, AreaFloat)
+
+    @pytest.mark.parametrize(
+        "left, right, expected",
+        [
+            (AreaFloat(10.5, 20.5, 30.5, 40.5), AreaFloat(1.5, 2.5, 3.5, 4.5), AreaFloat(9.0, 18.0, 27.0, 36.0)),
+            (AreaFloat(10.5, 20.5, 30.5, 40.5), 2.5, AreaFloat(8.0, 18.0, 28.0, 38.0)),
+        ],
+    )
+    def test_sub(self, left, right, expected):
+        result = left - right
+        assert result == expected
+        assert isinstance(result, AreaFloat)
+
+    @pytest.mark.parametrize(
+        "left, right, expected",
+        [
+            (AreaFloat(10.5, 20.5, 30.5, 40.5), AreaFloat(2.0, 0.5, 2.0, 0.5), AreaFloat(21.0, 10.25, 61.0, 20.25)),
+            (AreaFloat(10.5, 20.5, 30.5, 40.5), 2.0, AreaFloat(21.0, 41.0, 61.0, 81.0)),
+        ],
+    )
+    def test_mul(self, left, right, expected):
+        result = left * right
+        assert result == expected
+        assert isinstance(result, AreaFloat)
+
+    @pytest.mark.parametrize(
+        "left, right, expected",
+        [
+            (AreaFloat(10.5, 20.5, 30.5, 40.5), AreaFloat(2.0, 4.0, 5.0, 8.0), AreaFloat(5.25, 5.125, 6.1, 5.0625)),
+            (AreaFloat(10.5, 20.5, 30.5, 40.5), 2.0, AreaFloat(5.25, 10.25, 15.25, 20.25)),
+        ],
+    )
+    def test_truediv(self, left, right, expected):
+        result = left / right
+        assert result == expected
+        assert isinstance(result, AreaFloat)
+
+    @pytest.mark.parametrize(
+        "left, right, expected",
+        [
+            (AreaFloat(10.5, 20.5, 30.5, 40.5), AreaFloat(3.0, 6.0, 7.0, 9.0), AreaFloat(3.0, 3.0, 4.0, 4.0)),
+            (AreaFloat(10.5, 20.5, 30.5, 40.5), 2.0, AreaFloat(5.0, 10.0, 15.0, 20.0)),
+        ],
+    )
+    def test_floordiv(self, left, right, expected):
+        result = left // right
+        assert result == expected
+        assert isinstance(result, AreaFloat)
+
+    @pytest.mark.parametrize(
+        "left, right, expected",
+        [
+            (AreaFloat(10.5, 20.5, 30.5, 40.5), AreaFloat(3.0, 6.0, 7.0, 9.0), AreaFloat(1.5, 2.5, 2.5, 4.5)),
+            (AreaFloat(10.5, 20.5, 30.5, 40.5), 3.0, AreaFloat(1.5, 2.5, 0.5, 1.5)),
+        ],
+    )
+    def test_mod(self, left, right, expected):
+        result = left % right
+        assert result == expected
+        assert isinstance(result, AreaFloat)
+
+    def test_neg_and_abs(self):
+        assert -AreaFloat(3.5, -4.5, 5.5, -6.5) == AreaFloat(-3.5, 4.5, -5.5, 6.5)
+        assert abs(AreaFloat(-3.5, 4.5, -5.5, 6.5)) == AreaFloat(3.5, 4.5, 5.5, 6.5)
+        assert abs(AreaFloat(3.5, -4.5, 5.5, -6.5)) == AreaFloat(3.5, 4.5, 5.5, 6.5)
+
+    @pytest.mark.parametrize(
+        "left, right, expected",
+        [
+            (2.5, AreaFloat(10.5, 20.5, 30.5, 40.5), AreaFloat(13.0, 23.0, 33.0, 43.0)),
+            (AreaFloat(5.5, 6.5, 7.5, 8.5), AreaFloat(2.5, 3.5, 4.5, 5.5), AreaFloat(8.0, 10.0, 12.0, 14.0)),
+        ],
+    )
+    def test_radd(self, left, right, expected):
+        result = left + right
+        assert result == expected
+        assert isinstance(result, AreaFloat)
+
+    @pytest.mark.parametrize(
+        "left, right, expected",
+        [
+            (100.0, AreaFloat(10.5, 20.5, 30.5, 40.5), AreaFloat(89.5, 79.5, 69.5, 59.5)),
+            (AreaFloat(50.5, 60.5, 70.5, 80.5), AreaFloat(2.5, 3.5, 4.5, 5.5), AreaFloat(48.0, 57.0, 66.0, 75.0)),
+        ],
+    )
+    def test_rsub(self, left, right, expected):
+        result = left - right
+        assert result == expected
+        assert isinstance(result, AreaFloat)
+
+    @pytest.mark.parametrize(
+        "left, right, expected",
+        [
+            (2.0, AreaFloat(10.5, 20.5, 30.5, 40.5), AreaFloat(21.0, 41.0, 61.0, 81.0)),
+            (AreaFloat(3.0, 4.0, 5.0, 6.0), AreaFloat(2.0, 3.0, 4.0, 5.0), AreaFloat(6.0, 12.0, 20.0, 30.0)),
+        ],
+    )
+    def test_rmul(self, left, right, expected):
+        result = left * right
+        assert result == expected
+        assert isinstance(result, AreaFloat)
+
+    @pytest.mark.parametrize(
+        "left, right, expected",
+        [
+            (100.0, AreaFloat(2.0, 4.0, 5.0, 8.0), AreaFloat(50.0, 25.0, 20.0, 12.5)),
+            (AreaFloat(100.0, 200.0, 300.0, 400.0), AreaFloat(10.0, 20.0, 30.0, 40.0), AreaFloat(10.0, 10.0, 10.0, 10.0)),
+        ],
+    )
+    def test_rtruediv(self, left, right, expected):
+        result = left / right
+        assert result == expected
+        assert isinstance(result, AreaFloat)
+
+    @pytest.mark.parametrize(
+        "left, right, expected",
+        [
+            (100.0, AreaFloat(3.0, 6.0, 7.0, 9.0), AreaFloat(33.0, 16.0, 14.0, 11.0)),
+            (AreaFloat(100.0, 200.0, 300.0, 400.0), AreaFloat(3.0, 6.0, 7.0, 9.0), AreaFloat(33.0, 33.0, 42.0, 44.0)),
+        ],
+    )
+    def test_rfloordiv(self, left, right, expected):
+        result = left // right
+        assert result == expected
+        assert isinstance(result, AreaFloat)
+
+    def test_direct_reverse_area_branches(self):
+        assert AreaFloat(5.5, 6.5, 7.5, 8.5).__rsub__(AreaFloat(2.5, 3.5, 4.5, 5.5)) == AreaFloat(-3.0, -3.0, -3.0, -3.0)
+        assert AreaFloat(2.5, 4.5, 5.5, 8.5).__rtruediv__(AreaFloat(10.5, 20.5, 25.5, 40.5)) == AreaFloat(4.2, 4.555555555555555, 4.636363636363637, 4.764705882352941)
+        assert AreaFloat(3.5, 4.5, 5.5, 6.5).__rfloordiv__(AreaFloat(10.5, 21.5, 30.5, 40.5)) == AreaFloat(3.0, 4.0, 5.0, 6.0)
 
 
 class TestAreaFloatDistance:

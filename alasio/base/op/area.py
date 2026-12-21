@@ -676,6 +676,72 @@ class Area(Struct, Generic[T], frozen=True, array_like=True, cache_hash=True):
         ax1, ay1 = area.x1, area.y1
         return self.AreaClass(self.x1 + ax1, self.y1 + ay1, self.x2 + ax1, self.y2 + ay1)
 
+    def __add__(self, other: "Area[Any] | T") -> Self:
+        if isinstance(other, Area):
+            return self.AreaClass(self.x1 + other.x1, self.y1 + other.y1, self.x2 + other.x2, self.y2 + other.y2)
+        else:
+            return self.AreaClass(self.x1 + other, self.y1 + other, self.x2 + other, self.y2 + other)
+
+    def __sub__(self, other: "Area[Any] | T") -> Self:
+        if isinstance(other, Area):
+            return self.AreaClass(self.x1 - other.x1, self.y1 - other.y1, self.x2 - other.x2, self.y2 - other.y2)
+        else:
+            return self.AreaClass(self.x1 - other, self.y1 - other, self.x2 - other, self.y2 - other)
+
+    def __mul__(self, other: "Area[Any] | T") -> Self:
+        if isinstance(other, Area):
+            return self.AreaClass(self.x1 * other.x1, self.y1 * other.y1, self.x2 * other.x2, self.y2 * other.y2)
+        else:
+            return self.AreaClass(self.x1 * other, self.y1 * other, self.x2 * other, self.y2 * other)
+
+    def __truediv__(self, other: "Area[Any] | float") -> "AreaFloat":
+        if isinstance(other, Area):
+            return AreaFloat(self.x1 / other.x1, self.y1 / other.y1, self.x2 / other.x2, self.y2 / other.y2)
+        else:
+            return AreaFloat(self.x1 / other, self.y1 / other, self.x2 / other, self.y2 / other)
+
+    def __floordiv__(self, other: "Area[Any] | T") -> Self:
+        if isinstance(other, Area):
+            return self.AreaClass(self.x1 // other.x1, self.y1 // other.y1, self.x2 // other.x2, self.y2 // other.y2)
+        else:
+            return self.AreaClass(self.x1 // other, self.y1 // other, self.x2 // other, self.y2 // other)
+
+    def __mod__(self, other: "Area[Any] | T") -> Self:
+        if isinstance(other, Area):
+            return self.AreaClass(self.x1 % other.x1, self.y1 % other.y1, self.x2 % other.x2, self.y2 % other.y2)
+        else:
+            return self.AreaClass(self.x1 % other, self.y1 % other, self.x2 % other, self.y2 % other)
+
+    def __neg__(self) -> Self:
+        return self.AreaClass(-self.x1, -self.y1, -self.x2, -self.y2)
+
+    def __abs__(self) -> Self:
+        return self.AreaClass(self.x1.__abs__(), self.y1.__abs__(), self.x2.__abs__(), self.y2.__abs__())
+
+    def __radd__(self, other: "Area[Any] | T") -> Self:
+        return self.__add__(other)
+
+    def __rsub__(self, other: "Area[Any] | T") -> Self:
+        if isinstance(other, Area):
+            return self.AreaClass(other.x1 - self.x1, other.y1 - self.y1, other.x2 - self.x2, other.y2 - self.y2)
+        else:
+            return self.AreaClass(other - self.x1, other - self.y1, other - self.x2, other - self.y2)
+
+    def __rmul__(self, other: "Area[Any] | T") -> Self:
+        return self.__mul__(other)
+
+    def __rtruediv__(self, other: "Area[Any] | float") -> "AreaFloat":
+        if isinstance(other, Area):
+            return AreaFloat(other.x1 / self.x1, other.y1 / self.y1, other.x2 / self.x2, other.y2 / self.y2)
+        else:
+            return AreaFloat(other / self.x1, other / self.y1, other / self.x2, other / self.y2)
+
+    def __rfloordiv__(self, other: "Area[Any] | T") -> Self:
+        if isinstance(other, Area):
+            return self.AreaClass(other.x1 // self.x1, other.y1 // self.y1, other.x2 // self.x2, other.y2 // self.y2)
+        else:
+            return self.AreaClass(other // self.x1, other // self.y1, other // self.x2, other // self.y2)
+
     def inset(self, value: T) -> Self:
         """
         Shrinks the area by padding amount on all sides
@@ -688,6 +754,32 @@ class Area(Struct, Generic[T], frozen=True, array_like=True, cache_hash=True):
         Expands the area by padding amount on all sides
         """
         return self.AreaClass(self.x1 - value, self.y1 - value, self.x2 + value, self.y2 + value)
+
+    def inset_x(self, value: T) -> Self:
+        """
+        Shrink the area horizontally by padding amount
+        Note that you may get an invalid area after inset
+        """
+        return self.AreaClass(self.x1 + value, self.y1, self.x2 - value, self.y2)
+
+    def inset_y(self, value: T) -> Self:
+        """
+        Shrink the area vertically by padding amount
+        Note that you may get an invalid area after inset
+        """
+        return self.AreaClass(self.x1, self.y1 + value, self.x2, self.y2 - value)
+
+    def outset_x(self, value: T) -> Self:
+        """
+        Expand the area horizontally by padding amount
+        """
+        return self.AreaClass(self.x1 - value, self.y1, self.x2 + value, self.y2)
+
+    def outset_y(self, value: T) -> Self:
+        """
+        Expand the area vertically by padding amount
+        """
+        return self.AreaClass(self.x1, self.y1 - value, self.x2, self.y2 + value)
 
     def inset_xy(self, point: "Point[Any] | tuple[T, T]") -> Self:
         """
