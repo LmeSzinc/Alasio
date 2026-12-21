@@ -439,9 +439,10 @@ def image_load(file, area=None, keep_alpha=False):
     """
     Load an image using pure opencv, dropping the alpha channel unless
     keep_alpha is True.
-    On opencv 4 ~ 4.11, whose cv2.imdecode has no GIF decoder, a GIF is loaded
-    with gif_load_fframe directly and only its first frame is read; other
-    images are decoded with image_decode.
+    On opencv 4 ~ 4.11, whose cv2.imdecode has no GIF decoder, a file with a
+    .gif suffix is optimistically loaded with gif_load_fframe and only its
+    first frame is read; the bytes are only read when that fails and the
+    content is not a GIF. Other images are decoded with image_decode.
 
     Args:
         file (str):
@@ -460,6 +461,24 @@ def image_load(file, area=None, keep_alpha=False):
         OpencvVersionTooLow: If the image is an animated WebP and the
             installed opencv is too old for cv2.imdecode to decode it
     """
+    # opencv 4 ~ 4.11 has no GIF decoder in cv2.imdecode; assume a .gif suffix
+    # is a GIF and read the first frame with cv2.VideoCapture directly, so the
+    # file is not read twice
+    if not OPENCV_IMDECODE_SUPPORT_ANIMATED_GIF and file.lower().endswith('.gif'):
+        try:
+            return gif_load_fframe(file, area=area)
+        except ImageBroken as e:
+            gif_error = e
+
+        # The suffix may not match the content: read the bytes to tell a real
+        # GIF (keep the VideoCapture error) from another format
+        content = atomic_read_bytes(file)
+        if _is_gif_bytes(content):
+            raise gif_error
+        data = np.frombuffer(content, dtype=np.uint8)
+        if not data.size:
+            raise ImageBroken(f'Image with size=0: {file}')
+        return image_decode(data, area=area, keep_alpha=keep_alpha)
     # cv2.imread can't handle non-ascii filepath and PIL.Image.open is slow
     # Here we read with numpy first
     # may raise FileNotFoundError
@@ -467,9 +486,6 @@ def image_load(file, area=None, keep_alpha=False):
     data = np.frombuffer(content, dtype=np.uint8)
     if not data.size:
         raise ImageBroken(f'Image with size=0: {file}')
-    # opencv 4 ~ 4.11 has no GIF decoder in cv2.imdecode, read the first frame with cv2.VideoCapture directly
-    if not OPENCV_IMDECODE_SUPPORT_ANIMATED_GIF and _is_gif_bytes(content):
-        return gif_load_fframe(file, area=area)
     return image_decode(data, area=area, keep_alpha=keep_alpha)
 
 

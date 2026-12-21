@@ -805,7 +805,7 @@ class TestImageLoad:
 
     @pytest.mark.parametrize("name", ['a.gif', 'a.GIF', 'a.Gif'])
     def test_gif_direct_load_on_old_opencv(self, fs, monkeypatch, name):
-        """A GIF on opencv 4 ~ 4.11 uses gif_load_fframe directly without trying image_decode"""
+        """On opencv 4 ~ 4.11 a .gif file uses gif_load_fframe directly without reading bytes"""
         path = f'/images/{name}'
         fs.create_file(path, contents=SINGLE_GIF)
         calls = []
@@ -813,16 +813,77 @@ class TestImageLoad:
         def fail_decode(*args, **kwargs):
             raise AssertionError('image_decode must not be called for a GIF on old opencv')
 
+        def fail_read(*args, **kwargs):
+            raise AssertionError('atomic_read_bytes must not be called for a GIF on old opencv')
+
         def fake_gif_load(file, area=None):
             calls.append((file, area))
             return 'first frame'
 
         monkeypatch.setattr(imfile, 'OPENCV_IMDECODE_SUPPORT_ANIMATED_GIF', False)
         monkeypatch.setattr(imfile, 'image_decode', fail_decode)
+        monkeypatch.setattr(imfile, 'atomic_read_bytes', fail_read)
         monkeypatch.setattr(imfile, 'gif_load_fframe', fake_gif_load)
         loaded = image_load(path, area=(1, 2, 3, 4))
         assert loaded == 'first frame'
         assert calls == [(path, (1, 2, 3, 4))]
+
+    def test_gif_suffix_with_non_gif_content_falls_back(self, fs, monkeypatch):
+        """A .gif file whose content is a PNG falls back to image_decode when VideoCapture fails"""
+        path = '/images/a.gif'
+        fs.create_file(path, contents=encode_raw(BGR_PIXELS))
+        calls = []
+
+        def fake_gif_load(file, area=None):
+            calls.append((file, area))
+            raise ImageBroken('Failed to decode GIF file: /images/a.gif')
+
+        monkeypatch.setattr(imfile, 'OPENCV_IMDECODE_SUPPORT_ANIMATED_GIF', False)
+        monkeypatch.setattr(imfile, 'gif_load_fframe', fake_gif_load)
+        loaded = image_load(path, area=(1, 0, 2, 2))
+        np.testing.assert_array_equal(loaded, BGR_PIXELS[0:2, 1:2, ::-1])
+        assert calls == [(path, (1, 0, 2, 2))]
+
+    def test_gif_suffix_with_broken_gif_keeps_video_capture_error(self, fs, monkeypatch):
+        """A broken GIF keeps the VideoCapture error instead of reporting opencv version too low"""
+        path = '/images/broken.gif'
+        fs.create_file(path, contents=SINGLE_GIF)
+
+        def fake_gif_load(file, area=None):
+            raise ImageBroken('Failed to decode GIF file: /images/broken.gif')
+
+        monkeypatch.setattr(imfile, 'OPENCV_IMDECODE_SUPPORT_ANIMATED_GIF', False)
+        monkeypatch.setattr(imfile, 'gif_load_fframe', fake_gif_load)
+        with pytest.raises(ImageBroken, match='Failed to decode GIF file'):
+            image_load(path)
+
+    def test_gif_suffix_with_empty_content_falls_back_to_empty_error(self, fs, monkeypatch):
+        """An empty .gif file reports the empty content error after VideoCapture fails"""
+        path = '/images/empty.gif'
+        fs.create_file(path, contents=b'')
+
+        def fake_gif_load(file, area=None):
+            raise ImageBroken('Failed to decode GIF file: /images/empty.gif')
+
+        monkeypatch.setattr(imfile, 'OPENCV_IMDECODE_SUPPORT_ANIMATED_GIF', False)
+        monkeypatch.setattr(imfile, 'gif_load_fframe', fake_gif_load)
+        with pytest.raises(ImageBroken, match='Image with size=0'):
+            image_load(path)
+
+    def test_gif_suffix_missing_file_does_not_read_bytes(self, monkeypatch):
+        """A missing .gif file propagates FileNotFoundError without reading the bytes first"""
+
+        def fake_gif_load(file, area=None):
+            raise FileNotFoundError(f'No such GIF file: {file}')
+
+        def fail_read(*args, **kwargs):
+            raise AssertionError('atomic_read_bytes must not be called for a missing GIF')
+
+        monkeypatch.setattr(imfile, 'OPENCV_IMDECODE_SUPPORT_ANIMATED_GIF', False)
+        monkeypatch.setattr(imfile, 'gif_load_fframe', fake_gif_load)
+        monkeypatch.setattr(imfile, 'atomic_read_bytes', fail_read)
+        with pytest.raises(FileNotFoundError, match='No such GIF file'):
+            image_load('/images/missing.gif')
 
     def test_non_gif_on_old_opencv_uses_image_decode(self, fs, monkeypatch):
         """A non-GIF image still uses image_decode when cv2.imdecode lacks GIF support"""
