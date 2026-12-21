@@ -8,6 +8,9 @@ assertions. The destination folder is the in-memory filesystem of the tests
 (alasio.testing.filesystem).
 """
 import hashlib
+import importlib.metadata
+import json
+import platform
 import urllib.parse
 
 import httpx2
@@ -16,7 +19,8 @@ import pytest
 from alasio.deploy.httpclient import probe_async
 from alasio.deploy.httpclient.probe_mirrors import Mirrors
 from alasio.deploy.pip_download._target_python import TargetPython
-from alasio.deploy.pip_download.pypi_file import PypiFile, WheelHashError, WheelNotFoundError
+from alasio.deploy.pip_download._version import Version
+from alasio.deploy.pip_download.pypi_file import PIP_USER_AGENT, PypiFile, WheelHashError, WheelNotFoundError
 from alasio.ext.path import PathStr
 from alasio.logger import logger
 from alasio.testing.filesystem import fs  # noqa: F401
@@ -42,6 +46,8 @@ class MockIndex:
         dists (dict[str, list[dict]]): {dist key: [file info]}
         requests (list[tuple[str, str]]): (method, url) of every request, in
             order
+        user_agents (list[tuple[str, str]]): (method, user-agent) of every
+            request, in order
     """
 
     def __init__(self, base, files_base=None, relative=False):
@@ -69,6 +75,8 @@ class MockIndex:
         self.file_status = {}
         # (method, url) of every request, for the assertions
         self.requests = []
+        # (method, user-agent) of every request, for the assertions
+        self.user_agents = []
 
     def register(self, name, version, tags='py3-none-any', content=None, digest=None,
                  requires_python=None, yanked=None, build=''):
@@ -178,6 +186,7 @@ class MockIndex:
         """
         url = str(request.url)
         self.requests.append((request.method, url))
+        self.user_agents.append((request.method, request.headers.get('user-agent')))
         path = urllib.parse.urlsplit(url).path
         for prefix in (self.base, self.files_base):
             prefix = urllib.parse.urlsplit(prefix).path.rstrip('/') + '/'
@@ -456,6 +465,84 @@ INFO | Download wheel: "https://a.example/simple/httpx/httpx-0.28.1-py3-none-any
         assert str(e.value) == (
             "Invalid download mode: 'everything', expected one of ('current', 'py3-any', 'all')")
         assert index.requests == []
+
+
+class TestUserAgent:
+    """Every request of the pip download layer presents itself as pip."""
+
+    @pytest.mark.trio
+    async def test_every_request_of_a_download_presents_as_pip(self, record_table, dest):
+        """The probe, the index page and the wheel present themselves as pip:
+        a mirror that rejects uncommon clients serves a package manager."""
+        first = MockIndex('https://a.example/simple')
+        second = MockIndex('https://b.example/simple')
+        first.register('httpx', '0.28.1')
+        second.register('httpx', '0.28.1')
+        mirrors = {'cn': {'a': first.base, 'b': second.base}}
+        pypi = PypiFile(mirrors, dest, client=make_client(first, second), target=PY38_WIN)
+        with logger.mock_capture_writer() as capture:
+            await pypi.download('httpx', '0.28.1', 'py3-any')
+        assert capture.concat() == f"""\
+INFO | Probing `pypi` for "/httpx/": a, b
+INFO | Mirror "a" responded in 0ms
+INFO | [Mirror `pypi`] a
+INFO | Download index page: "https://a.example/simple/httpx/"
+INFO | Download wheel: "https://a.example/simple/httpx/httpx-0.28.1-py3-none-any.whl" -> "{dest}/httpx-0.28.1-py3-none-any.whl"
+"""
+        assert first.user_agents == [
+            ('HEAD', PIP_USER_AGENT),
+            ('GET', PIP_USER_AGENT),
+            ('GET', PIP_USER_AGENT),
+        ]
+        assert second.user_agents == []
+        assert PIP_USER_AGENT.startswith('pip/')
+
+    def test_pip_user_agent_is_not_older_than_the_environment(self):
+        """The hard-coded pip User-Agent is refreshed once the environment
+        runs a newer pip or Python: the CI matrix runs every supported
+        Python, so a new interpreter or pip release fails here and the
+        constant is updated instead of drifting silently."""
+        head, sep, payload = PIP_USER_AGENT.partition(' ')
+        assert sep == ' '
+        name, slash, pip_text = head.partition('/')
+        assert (name, slash) == ('pip', '/')
+        data = json.loads(payload)
+        assert data['installer'] == {'name': 'pip', 'version': pip_text}
+        assert data['implementation']['version'] == data['python']
+
+        # the running interpreter newer than the one the User-Agent describes:
+        # the constant is stale, refresh it from the pip of a current Python
+        ua_python = Version(data['python'])
+        current_python = Version(platform.python_version())
+        assert current_python <= ua_python, (
+            f'PIP_USER_AGENT describes Python {ua_python}, older than the '
+            f'running interpreter {current_python}: update PIP_USER_AGENT '
+            f'from the pip User-Agent of the current Python')
+
+        try:
+            installed_pip = Version(importlib.metadata.version('pip'))
+        except importlib.metadata.PackageNotFoundError:
+            # the uv venv of the CI test job has no pip of its own: the
+            # python version above is the environment bound of that job
+            return
+        # the installed pip newer than the one the User-Agent describes: the
+        # constant is stale, refresh it from the User-Agent of that pip
+        ua_pip = Version(pip_text)
+        assert installed_pip <= ua_pip, (
+            f'PIP_USER_AGENT describes pip {ua_pip}, older than the installed '
+            f'pip {installed_pip}: update PIP_USER_AGENT from the pip '
+            f'User-Agent of the current pip')
+
+    @pytest.mark.trio
+    async def test_get_bytes_presents_as_pip(self, index, dest):
+        """A file read into memory (the metadata transfer) presents itself as
+        pip too."""
+        content = index.register('httpx', '0.28.1')
+        pypi = make_pypi(index, dest)
+        digest = hashlib.sha256(content).hexdigest()
+        url = f'{index.file_url("httpx", "httpx-0.28.1-py3-none-any.whl")}#sha256={digest}'
+        assert await pypi.get_bytes(url) == content
+        assert index.user_agents == [('GET', PIP_USER_AGENT)]
 
 
 class TestLocalFiles:

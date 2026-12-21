@@ -95,6 +95,7 @@ __all__ = [
     'DOWNLOAD_MODE_PY3_ANY',
     'DOWNLOAD_MODES',
     'DownloadMode',
+    'PIP_USER_AGENT',
     'PackageIndex',
     'PypiFile',
     'WheelCandidate',
@@ -118,6 +119,28 @@ DOWNLOAD_MODES = (DOWNLOAD_MODE_CURRENT, DOWNLOAD_MODE_PY3_ANY, DOWNLOAD_MODE_AL
 
 # The hashes a link may carry, the strongest one the fetcher knows comes first
 _HASH_PREFERENCE = ('sha256', 'sha512', 'sha384', 'sha224', 'sha1', 'md5')
+
+# The User-Agent every request of the pip download layer sends: some PyPI
+# mirrors (e.g. TUNA) answer uncommon clients, the default
+# `python-httpx2/<version>` of the http client included, with a 403 rejection
+# page while a package manager is served, so the fetcher presents itself as
+# pip. The value is what pip 26.2.1 sends on CPython 3.14.7, the format of
+# pip._internal.network.session.user_agent(); it is hard-coded on purpose: it
+# is the disguise of the download layer, not a description of the
+# interpreter that runs it.
+PIP_USER_AGENT = (
+    'pip/26.2.1 '
+    '{"ci":null,"cpu":"AMD64",'
+    '"implementation":{"name":"CPython","version":"3.14.7"},'
+    '"installer":{"name":"pip","version":"26.2.1"},'
+    '"openssl_version":"OpenSSL 3.5.7 9 Jun 2026",'
+    '"python":"3.14.7",'
+    '"setuptools_version":"84.0.0",'
+    '"system":{"name":"Windows","release":"10"}}'
+)
+
+# The headers of every request of the pip download layer
+PIP_HEADERS = {'User-Agent': PIP_USER_AGENT}
 
 
 class WheelNotFoundError(ValueError):
@@ -482,6 +505,30 @@ class PypiFile(AsyncHttpProbe):
             return (name,)
         return super()._exclude(failure, name)
 
+    async def probe_function(self, name, url, path):
+        """
+        Probe one candidate for one path: a HEAD carrying the pip User-Agent.
+
+        The probe is the HEAD of the generic HTTP probe (a 2xx answers that
+        the candidate serves the path and the probe fetches nothing, see
+        AsyncHttpProbe.probe_function): the headers of the fetcher
+        (PIP_HEADERS) make the probe look like the flow that follows, so a
+        mirror that only serves package managers answers it the same way.
+
+        Args:
+            name (str): Candidate name, for the logs and the errors
+            url (str): Base url of the candidate
+            path (str): Path of the request to probe
+
+        Returns:
+            None: The probe fetched nothing, the flow requests the path itself
+
+        Raises:
+            httpx2.HTTPError: If the candidate does not answer 2xx
+        """
+        await self.head(url, path, headers=PIP_HEADERS)
+        return None
+
     async def warmup(self):
         """
         Resolve the record of the machine before the first request.
@@ -580,7 +627,7 @@ class PypiFile(AsyncHttpProbe):
         """
         page_url = f'{url}{path}'
         logger.info(f'Download index page: "{page_url}"')
-        response = await self._http.get(page_url, follow_redirects=True)
+        response = await self._http.get(page_url, headers=PIP_HEADERS, follow_redirects=True)
         body = response.content
         try:
             links = parse_links(body, page_url, response.headers.get('content-type', ''))
@@ -724,7 +771,7 @@ class PypiFile(AsyncHttpProbe):
         # a transport error of the transfer is retried as a whole by the http
         # client, the chunks of a failed attempt are dropped with it; the
         # redirects of the files host (a CDN, another host) are followed
-        await self._http.stream(source, consume, follow_redirects=True)
+        await self._http.stream(source, consume, headers=PIP_HEADERS, follow_redirects=True)
         await trio.to_thread.run_sync(file.atomic_write, b''.join(collected))
         return WheelInfo(file, computed)
 
@@ -803,5 +850,5 @@ class PypiFile(AsyncHttpProbe):
             collected.clear()
             collected.extend(chunks)
 
-        await self._http.stream(source, consume, follow_redirects=True)
+        await self._http.stream(source, consume, headers=PIP_HEADERS, follow_redirects=True)
         return b''.join(collected)
