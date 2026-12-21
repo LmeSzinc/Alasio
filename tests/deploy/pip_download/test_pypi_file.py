@@ -10,7 +10,6 @@ assertions. The destination folder is the in-memory filesystem of the tests
 import hashlib
 import importlib.metadata
 import json
-import platform
 import urllib.parse
 
 import httpx2
@@ -497,11 +496,15 @@ INFO | Download wheel: "https://a.example/simple/httpx/httpx-0.28.1-py3-none-any
         assert second.user_agents == []
         assert PIP_USER_AGENT.startswith('pip/')
 
-    def test_pip_user_agent_is_not_older_than_the_environment(self):
-        """The hard-coded pip User-Agent is refreshed once the environment
-        runs a newer pip or Python: the CI matrix runs every supported
-        Python, so a new interpreter or pip release fails here and the
-        constant is updated instead of drifting silently."""
+    def test_pip_user_agent_is_not_older_than_the_current_pip(self):
+        """The hard-coded pip User-Agent is refreshed once the pip of the
+        environment is newer: the pip bundled with the running Python (the
+        version the CI matrix changes bring: Python patch releases come often,
+        the pip they bundle does not) and the pip installed in the
+        environment, when there is one, are the versions the User-Agent must
+        not be older than. A newer pip fails here so the constant is updated
+        instead of drifting silently; a newer User-Agent than the environment
+        passes without doing anything."""
         head, sep, payload = PIP_USER_AGENT.partition(' ')
         assert sep == ' '
         name, slash, pip_text = head.partition('/')
@@ -510,28 +513,32 @@ INFO | Download wheel: "https://a.example/simple/httpx/httpx-0.28.1-py3-none-any
         assert data['installer'] == {'name': 'pip', 'version': pip_text}
         assert data['implementation']['version'] == data['python']
 
-        # the running interpreter newer than the one the User-Agent describes:
-        # the constant is stale, refresh it from the pip of a current Python
-        ua_python = Version(data['python'])
-        current_python = Version(platform.python_version())
-        assert current_python <= ua_python, (
-            f'PIP_USER_AGENT describes Python {ua_python}, older than the '
-            f'running interpreter {current_python}: update PIP_USER_AGENT '
-            f'from the pip User-Agent of the current Python')
-
-        try:
-            installed_pip = Version(importlib.metadata.version('pip'))
-        except importlib.metadata.PackageNotFoundError:
-            # the uv venv of the CI test job has no pip of its own: the
-            # python version above is the environment bound of that job
-            return
-        # the installed pip newer than the one the User-Agent describes: the
-        # constant is stale, refresh it from the User-Agent of that pip
         ua_pip = Version(pip_text)
-        assert installed_pip <= ua_pip, (
-            f'PIP_USER_AGENT describes pip {ua_pip}, older than the installed '
-            f'pip {installed_pip}: update PIP_USER_AGENT from the pip '
-            f'User-Agent of the current pip')
+        # the pip bundled with the running Python: the interpreter of a CI
+        # matrix cell has it (ensurepip lives in the stdlib shared by every
+        # venv), the uv venv of the test job installs no pip of its own
+        try:
+            import ensurepip
+        except ImportError:
+            pass
+        else:
+            bundled = Version(ensurepip.version())
+            assert bundled <= ua_pip, (
+                f'PIP_USER_AGENT describes pip {ua_pip}, older than the pip '
+                f'{bundled} bundled with the running Python: update '
+                f'PIP_USER_AGENT from the pip User-Agent of that pip')
+        # the pip installed in the environment (a dev env, or a runner that
+        # ships one) is checked too when present
+        try:
+            installed_text = importlib.metadata.version('pip')
+        except importlib.metadata.PackageNotFoundError:
+            pass
+        else:
+            installed = Version(installed_text)
+            assert installed <= ua_pip, (
+                f'PIP_USER_AGENT describes pip {ua_pip}, older than the '
+                f'installed pip {installed}: update PIP_USER_AGENT from the '
+                f'pip User-Agent of that pip')
 
     @pytest.mark.trio
     async def test_get_bytes_presents_as_pip(self, index, dest):
