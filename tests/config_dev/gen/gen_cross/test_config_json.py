@@ -269,6 +269,90 @@ Task:
   }
 }"""
 
+    def test_select_compact_payload(self, fs):
+        """A select-compact keeps its dt and its options in the payload."""
+        gen = make_cross(fs, {
+            'main': """\
+Group:
+  args:
+    Stage:
+      dt: select-compact
+      value: 20261221_d3
+      option: [20261221_d1, 20261221_d3]
+""",
+        }, {
+            'main': """\
+Task:
+  groups:
+    Group:
+  displays:
+    - [{info: Group}, Group]
+""",
+        })
+        assert nav_config_json(gen, 'main') == """\
+{
+  "card-Task-Group": {
+    "_info": {"group": "Group", "arg": "_info", "card": "card-Task-Group"},
+    "Group": {
+      "Stage": {
+        "task": "Task",
+        "group": "Group",
+        "arg": "Stage",
+        "dt": "select-compact",
+        "value": "20261221_d3",
+        "option": ["20261221_d1", "20261221_d3"]
+      }
+    }
+  }
+}"""
+
+    def test_secondary_select_compact_payload(self, fs):
+        """A secondary-select-compact keeps its dt, option_dict and width."""
+        gen = make_cross(fs, {
+            'main': """\
+Group:
+  args:
+    Name:
+      dt: secondary-select-compact
+      value: 20261221_d3
+      option_dict:
+        '20261221': [20261221_d1, 20261221_d3]
+        '20250520': [20250520_d3]
+      width:
+        group: 1
+""",
+        }, {
+            'main': """\
+Task:
+  groups:
+    Group:
+  displays:
+    - [{info: Group}, Group]
+""",
+        })
+        assert nav_config_json(gen, 'main') == """\
+{
+  "card-Task-Group": {
+    "_info": {"group": "Group", "arg": "_info", "card": "card-Task-Group"},
+    "Group": {
+      "Name": {
+        "task": "Task",
+        "group": "Group",
+        "arg": "Name",
+        "dt": "secondary-select-compact",
+        "value": "20261221_d3",
+        "option_dict": {
+          "20261221": ["20261221_d1", "20261221_d3"],
+          "20250520": ["20250520_d3"]
+        },
+        "width": {
+          "group": 1
+        }
+      }
+    }
+  }
+}"""
+
     def test_width_of_other_datatypes_is_passed_through(self, fs):
         """An unvalidated width of another datatype reaches the frontend as is."""
         gen = make_cross(fs, {

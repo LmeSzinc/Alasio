@@ -61,6 +61,10 @@ TYPE_DT_TO_PYTHON = {
     'enable': 'bool',
     # select
     'select': 'str',
+    # select-compact is a display variant of select: constraints, option rules
+    # and data structure are the same, the frontend renders a single option as
+    # static and otherwise a normal select
+    'select-compact': 'str',
     'radio': 'str',
     # multi-select / multi-radio (multiple values out of "option") are not
     # implemented yet, no dt for them. A future one is a t.Tuple[str, ...] whose
@@ -69,6 +73,11 @@ TYPE_DT_TO_PYTHON = {
     # secondary-select is like select in data structure level
     # frontend will display wth secondary select menu, group -> option
     'secondary-select': 'str',
+    # secondary-select-compact is a display variant of secondary-select:
+    # constraints, option_dict rules and data structure are the same, the
+    # frontend renders a single option as static, a single group as a normal
+    # select and otherwise the secondary select menu
+    'secondary-select-compact': 'str',
     # datatime
     'datetime': 'e.Annotated[d.datetime, m.Meta(tz=True)]',
     # filter
@@ -248,17 +257,19 @@ def preprocess_arg(arg: dict) -> dict:
             'use "filter-order-select-group" or "filter-order-group"')
 
     # Check if literal args have option
-    # dt="secondary-select" is checked in the block below, because its options
-    # may be given as "option_dict"; the two grouped filter-order datatypes
-    # derive their "option" from "option_group" in their own branches
+    # dt="secondary-select" and dt="secondary-select-compact" are checked in the
+    # block below, because their options may be given as "option_dict"; the two
+    # grouped filter-order datatypes derive their "option" from "option_group" in
+    # their own branches
     if dt in TYPE_ARG_LITERAL and dt not in (
-        'secondary-select', 'filter-order-select-group', 'filter-order-group'
+        'secondary-select', 'secondary-select-compact',
+        'filter-order-select-group', 'filter-order-group'
     ) and 'option' not in arg:
         raise DefinitionError(f'datatype "{dt}" must have "option" defined')
 
-    # populate secondary-select
+    # populate secondary-select / secondary-select-compact
     # convert 'option' and 'option_dict'
-    if dt == 'secondary-select':
+    if dt in ('secondary-select', 'secondary-select-compact'):
         if 'option' in arg:
             if 'option_dict' in arg:
                 raise DefinitionError('"option" and "option_dict" cannot be defined at the same time')
@@ -281,9 +292,9 @@ def preprocess_arg(arg: dict) -> dict:
                     if _group in option:
                         raise DefinitionError(f'"option_dict" group name "{_group}" cannot be in "option"')
             except (AttributeError, TypeError) as e:
-                raise DefinitionError(f'"option_dict" must be a dict[str, list] if dt="secondary-select", {e}')
+                raise DefinitionError(f'"option_dict" must be a dict[str, list] if dt="{dt}", {e}')
         else:
-            raise DefinitionError('dt="secondary-select" must have "option" or "option_dict" defined')
+            raise DefinitionError(f'dt="{dt}" must have "option" or "option_dict" defined')
     elif dt in TYPE_ARG_FILTER_ORDER:
         # every filter-order datatype: the flat "option" list is the universe of
         # items the frontend editor can add, the value is an ordered subset of it.
@@ -427,11 +438,12 @@ def preprocess_arg(arg: dict) -> dict:
                   'filter-order-select', 'filter-order-select-group',
                   'filter-order-pair', 'filter-order-group', 'filter-regex']:
             arg['layout'] = 'vert'
-    # Only dt="secondary-select" validates its width; other datatypes pass
-    # "width" through untouched to the frontend. The validated width omits the
-    # columns equal to the defaults, an all-default width comes back as an
-    # empty dict and is dropped: the frontend falls back to the defaults.
-    if dt == 'secondary-select' and 'width' in arg:
+    # Only the two secondary select datatypes validate their width; other
+    # datatypes pass "width" through untouched to the frontend. The validated
+    # width omits the columns equal to the defaults, an all-default width comes
+    # back as an empty dict and is dropped: the frontend falls back to the
+    # defaults.
+    if dt in ('secondary-select', 'secondary-select-compact') and 'width' in arg:
         width = validate_secondary_select_width(arg['width'])
         if not width:
             arg.pop('width')
@@ -454,8 +466,9 @@ class ArgData(Struct, omit_defaults=True, forbid_unknown_fields=True):
     # default value
     value: Any
     option: Union[list, UnsetType] = UNSET
-    # {group: [option1, option2, ...]} in secondary-select (the group is only a
-    # navigation aid of the frontend)
+    # {group: [option1, option2, ...]} in secondary-select and
+    # secondary-select-compact (the group is only a navigation aid of the
+    # frontend)
     # {item: [secondary option, ...]} in filter-order-select,
     # filter-order-select-group and filter-order-pair, an item of the value then
     # carries its secondary option as "item-option"
@@ -511,9 +524,9 @@ class ArgData(Struct, omit_defaults=True, forbid_unknown_fields=True):
     # help is ignored, input follows name instead of right aligned
     layout: Union[Literal['hori', 'vert', 'vert-rev', 'desc'], UnsetType] = UNSET
     # Width of the frontend input, relative to one input box width (1 = one
-    # input box). Only dt="secondary-select" validates it (see
-    # parse_select_utils.py); other datatypes pass it through untouched. A
-    # dt="secondary-select" width omits the default columns and stays UNSET
+    # input box). Only dt="secondary-select" and dt="secondary-select-compact"
+    # validate it (see parse_select_utils.py); other datatypes pass it through
+    # untouched. A validated width omits the default columns and stays UNSET
     # when every column is the default, the frontend falls back to them.
     width: Any = UNSET
 

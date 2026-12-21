@@ -714,7 +714,7 @@ NC:
 
 
 class TestLiteralVariable:
-    @pytest.mark.parametrize('dt', ['select', 'radio'])
+    @pytest.mark.parametrize('dt', ['select', 'select-compact', 'radio'])
     def test_literal_dt(self, fs, dt):
         """A select-like arg has one module level literal variable."""
         gen = make_generator(fs, yaml=f"""\
@@ -787,6 +787,26 @@ LITERAL_Group_Table = t.Literal['1-1', '1-2']
 
 class Group(a.GroupBase):
     Table: LITERAL_Group_Table = '1-1'
+"""
+
+    def test_secondary_select_compact_literal(self, fs):
+        """A secondary-select-compact generates the same literal as secondary-select."""
+        gen = make_generator(fs, yaml="""\
+Group:
+  args:
+    Table:
+      dt: secondary-select-compact
+      value: 20261221_d3
+      option_dict:
+        '20261221': [20261221_d1, 20261221_d3]
+        '20250520': [20250520_d1, 20250520_d3]
+""")
+        assert definitions(model_code(gen)) == """\
+LITERAL_Group_Table = t.Literal['20261221_d1', '20261221_d3', '20250520_d1', '20250520_d3']
+
+
+class Group(a.GroupBase):
+    Table: LITERAL_Group_Table = '20261221_d3'
 """
 
     def test_reuse_in_same_group(self, fs):

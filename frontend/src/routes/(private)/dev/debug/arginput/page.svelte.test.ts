@@ -206,3 +206,65 @@ describe("TestFilterOrderDemo", () => {
     ]);
   });
 });
+
+describe("TestSelectCompactDemo", () => {
+  /** The row of one arg of a card, by the title it shows */
+  function rowByTitle(cardElement: HTMLElement, title: string): HTMLElement {
+    const titleEl = [...cardElement.querySelectorAll<HTMLElement>("p")].find((el) => el.textContent?.trim() === title);
+    expect(titleEl, `no row titled "${title}"`).toBeDefined();
+    // p -> I18nText -> name group -> top row -> LayoutHorizontal root
+    return titleEl!.parentElement!.parentElement!.parentElement!.parentElement!;
+  }
+
+  it("shows compact rows with the component picked from their options", async () => {
+    const target = await mountPage();
+    const selectCard = card(target, "Select");
+
+    // A single option has nothing to choose: static, no trigger at all
+    const compactSingle = rowByTitle(selectCard, "select-compact (single)");
+    expect(compactSingle.querySelector("[data-slot='select-trigger']")).toBeNull();
+    expect(compactSingle.querySelector(".font-semibold")?.textContent?.trim()).toBe("Auto");
+
+    const secondarySingle = rowByTitle(selectCard, "secondary-select-compact (single)");
+    expect(secondarySingle.querySelector("[data-slot='select-trigger']")).toBeNull();
+    expect(secondarySingle.querySelector("[data-slot='popover-trigger']")).toBeNull();
+
+    // Several options render the normal select
+    expect(
+      rowByTitle(selectCard, "select-compact (multi)").querySelector("[data-slot='select-trigger']"),
+    ).not.toBeNull();
+  });
+
+  it("shows the group name heading on a single group compact row", async () => {
+    const target = await mountPage();
+    const selectCard = card(target, "Select");
+    const row = rowByTitle(selectCard, "secondary-select-compact (one group)");
+    const trigger = row.querySelector<HTMLElement>("[data-slot='select-trigger']");
+    expect(trigger).not.toBeNull();
+
+    trigger!.click();
+    await settle();
+
+    expect(document.querySelector("[data-slot='select-group-heading']")?.textContent?.trim()).toBe("2026-12-21 活动");
+    expect(
+      [...document.querySelectorAll<HTMLElement>("[data-slot='select-item']")].map((el) => el.textContent?.trim()),
+    ).toEqual(["D1", "D2", "D3", "SP"]);
+  });
+
+  it("keeps the empty group in the secondary select of a compact row", async () => {
+    const target = await mountPage();
+    const selectCard = card(target, "Select");
+    const row = rowByTitle(selectCard, "secondary-select-compact (empty group)");
+    expect(row.querySelector("[data-slot='select-trigger']")).toBeNull();
+    const trigger = row.querySelector<HTMLElement>("[data-slot='popover-trigger']");
+    expect(trigger).not.toBeNull();
+
+    trigger!.click();
+    await settle();
+
+    expect([...document.querySelectorAll<HTMLElement>('[role="tab"]')].map((el) => el.textContent?.trim())).toEqual([
+      "2025-05-20 活动",
+      "2026-12-21 活动",
+    ]);
+  });
+});

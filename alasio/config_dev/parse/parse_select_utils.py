@@ -1,5 +1,6 @@
 """
-Widths of the dt="secondary-select" popup columns
+Widths of the dt="secondary-select" and dt="secondary-select-compact" popup
+columns
 
 The width model is a msgspec Struct, so unknown keys, wrong types and values
 outside 0.05~5 are rejected by msgspec instead of manual checks. A width is
@@ -33,7 +34,8 @@ _WIDTH_NUMBER = Union[
 
 class SecondarySelectWidth(Struct, omit_defaults=True, forbid_unknown_fields=True):
     """
-    Column widths of a dt="secondary-select" popup, in input box widths
+    Column widths of a dt="secondary-select" or dt="secondary-select-compact"
+    popup, in input box widths
 
     The option column is one input box wide, the group column gets 0.65 of it
     as compensation for CJK labels. A column left at its default is omitted
@@ -46,7 +48,8 @@ class SecondarySelectWidth(Struct, omit_defaults=True, forbid_unknown_fields=Tru
 
 def validate_secondary_select_width(width):
     """
-    Validate and normalize the "width" of a dt="secondary-select"
+    Validate and normalize the "width" of a dt="secondary-select" or
+    dt="secondary-select-compact"
 
     A dict is converted to SecondarySelectWidth and encoded through msgpack,
     where omit_defaults drops the columns left at their defaults, so only the

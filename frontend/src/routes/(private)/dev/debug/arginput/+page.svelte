@@ -152,38 +152,127 @@
       },
     }),
     // dt=select shows option_i18n labels, options can be any literal type
-    Select: makeCard(info("Select", "Select", "dt=select · dt=secondary-select · labels from option_i18n"), {
-      Select: {
-        Str: arg("Select", "Str", "select", "auto", {
-          name: "select",
-          option: ["auto", "manual", "disabled"],
-          option_i18n: { auto: "Auto", manual: "Manual", disabled: "Disabled" },
-        }),
-        Int: arg("Select", "Int", "select", 1, { name: "select (int)", option: [1, 2, 3] }),
-        // dt=secondary-select splits the options into groups: the left column
-        // is a navigation aid (it is not stored), only an option commits
-        Chapter: arg("Select", "Chapter", "secondary-select", "2-3", {
-          name: "secondary-select",
-          option_dict: {
-            chapter1: ["1-1", "1-2", "1-3"],
-            chapter2: ["2-1", "2-2", "2-3"],
-            chapter3: ["3-1", "3-2", "3-3"],
-            chapter4: ["4-1", "4-2", "4-3"],
-            // A group name longer than the column, to check the truncation
-            chapter_extra: ["5-1", "5-2", "5-3"],
-          },
-          // Group labels come from option_i18n as well, options fall back to
-          // their own value when no translation is given
-          option_i18n: {
-            chapter1: "Chapter 1",
-            chapter2: "Chapter 2",
-            chapter3: "Chapter 3",
-            chapter4: "Chapter 4",
-            chapter_extra: "Chapter Extra Long Name",
-          },
-        }),
+    Select: makeCard(
+      info("Select", "Select", "dt=select · dt=secondary-select · compact variants · labels from option_i18n"),
+      {
+        Select: {
+          Str: arg("Select", "Str", "select", "auto", {
+            name: "select",
+            option: ["auto", "manual", "disabled"],
+            option_i18n: { auto: "Auto", manual: "Manual", disabled: "Disabled" },
+          }),
+          Int: arg("Select", "Int", "select", 1, { name: "select (int)", option: [1, 2, 3] }),
+          // dt=secondary-select splits the options into groups: the left column
+          // is a navigation aid (it is not stored), only an option commits
+          Chapter: arg("Select", "Chapter", "secondary-select", "2-3", {
+            name: "secondary-select",
+            option_dict: {
+              chapter1: ["1-1", "1-2", "1-3"],
+              chapter2: ["2-1", "2-2", "2-3"],
+              chapter3: ["3-1", "3-2", "3-3"],
+              chapter4: ["4-1", "4-2", "4-3"],
+              // A group name longer than the column, to check the truncation
+              chapter_extra: ["5-1", "5-2", "5-3"],
+            },
+            // Group labels come from option_i18n as well, options fall back to
+            // their own value when no translation is given
+            option_i18n: {
+              chapter1: "Chapter 1",
+              chapter2: "Chapter 2",
+              chapter3: "Chapter 3",
+              chapter4: "Chapter 4",
+              chapter_extra: "Chapter Extra Long Name",
+            },
+          }),
+          // dt=select-compact only picks the input: one option is static, more
+          // options keep the normal select
+          SelectCompactSingle: arg("Select", "SelectCompactSingle", "select-compact", "auto", {
+            name: "select-compact (single)",
+            option: ["auto"],
+            option_i18n: { auto: "Auto" },
+          }),
+          SelectCompactMulti: arg("Select", "SelectCompactMulti", "select-compact", "auto", {
+            name: "select-compact (multi)",
+            option: ["auto", "manual", "disabled"],
+            option_i18n: { auto: "Auto", manual: "Manual", disabled: "Disabled" },
+          }),
+          // dt=secondary-select-compact: one option in total is static, a single
+          // group becomes a plain select with the group name as its heading,
+          // several groups keep the two column secondary select. The group is
+          // the activity date, option_i18n translates it to the activity name.
+          SecondaryCompactSingle: arg("Select", "SecondaryCompactSingle", "secondary-select-compact", "20261221_d3", {
+            name: "secondary-select-compact (single)",
+            option_dict: { "20261221": ["20261221_d3"] },
+            option_i18n: { "20261221": "2026-12-21 活动", "20261221_d3": "D3" },
+          }),
+          SecondaryCompactOneGroup: arg(
+            "Select",
+            "SecondaryCompactOneGroup",
+            "secondary-select-compact",
+            "20261221_d3",
+            {
+              name: "secondary-select-compact (one group)",
+              option_dict: {
+                "20261221": ["20261221_d1", "20261221_d2", "20261221_d3", "20261221_sp"],
+              },
+              option_i18n: {
+                "20261221": "2026-12-21 活动",
+                "20261221_d1": "D1",
+                "20261221_d2": "D2",
+                "20261221_d3": "D3",
+                "20261221_sp": "SP",
+              },
+            },
+          ),
+          SecondaryCompactMultiGroup: arg(
+            "Select",
+            "SecondaryCompactMultiGroup",
+            "secondary-select-compact",
+            "20261221_d3",
+            {
+              name: "secondary-select-compact (multi group)",
+              option_dict: {
+                "20261221": ["20261221_d1", "20261221_d2", "20261221_d3", "20261221_sp"],
+                "20250520": ["20250520_d1", "20250520_d2", "20250520_d3", "20250520_sp"],
+              },
+              option_i18n: {
+                "20261221": "2026-12-21 活动",
+                "20250520": "2025-05-20 活动",
+                "20261221_d1": "D1",
+                "20261221_d2": "D2",
+                "20261221_d3": "D3",
+                "20261221_sp": "SP",
+                "20250520_d1": "D1",
+                "20250520_d2": "D2",
+                "20250520_d3": "D3",
+                "20250520_sp": "SP",
+              },
+            },
+          ),
+          // An empty group is not dropped and counts as a group: this stays a
+          // two column secondary select with the empty group in the left column
+          SecondaryCompactEmptyGroup: arg(
+            "Select",
+            "SecondaryCompactEmptyGroup",
+            "secondary-select-compact",
+            "20261221_d2",
+            {
+              name: "secondary-select-compact (empty group)",
+              option_dict: {
+                "20261221": ["20261221_d1", "20261221_d2"],
+                "20250520": [],
+              },
+              option_i18n: {
+                "20261221": "2026-12-21 活动",
+                "20250520": "2025-05-20 活动",
+                "20261221_d1": "D1",
+                "20261221_d2": "D2",
+              },
+            },
+          ),
+        },
       },
-    }),
+    ),
     CheckboxStatic: makeCard(info("CheckboxStatic", "Checkbox & Static", "dt=checkbox on/off · dt=static read-only"), {
       CheckboxStatic: {
         On: arg("CheckboxStatic", "On", "checkbox", true, { name: "checkbox (on)" }),

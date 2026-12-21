@@ -4,7 +4,9 @@
   import Enable from "../arginput/Enable.svelte";
   import Input from "../arginput/Input.svelte";
   import SecondarySelect from "../arginput/SecondarySelect.svelte";
+  import SecondarySelectCompact from "../arginput/SecondarySelectCompact.svelte";
   import Select from "../arginput/Select.svelte";
+  import SelectCompact from "../arginput/SelectCompact.svelte";
   import Static from "../arginput/Static.svelte";
   import Textarea from "../arginput/Textarea.svelte";
   import FilterOrder from "../arginput/filter-order/FilterOrder.svelte";
@@ -23,7 +25,9 @@
     "input-line": Input,
     checkbox: Checkbox,
     select: Select,
+    "select-compact": SelectCompact,
     "secondary-select": SecondarySelect,
+    "secondary-select-compact": SecondarySelectCompact,
     enable: Enable,
     textarea: Textarea,
     filter: Textarea,

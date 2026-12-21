@@ -126,3 +126,58 @@ describe("TestArgInputLine", () => {
     expect(handleEdit).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("TestArgCompactSelect", () => {
+  it("maps select-compact and renders a single option as static", async () => {
+    const { target } = await mountArg(
+      makeArg({
+        dt: "select-compact",
+        layout: undefined,
+        value: "auto",
+        option: ["auto"],
+        option_i18n: { auto: "Auto" },
+      }),
+    );
+
+    expect(target.querySelector("[data-slot='select-trigger']")).toBeNull();
+    expect(target.textContent).toContain("Auto");
+  });
+
+  it("maps select-compact and keeps the select for several options", async () => {
+    const { target } = await mountArg(
+      makeArg({ dt: "select-compact", layout: undefined, value: "auto", option: ["auto", "manual"] }),
+    );
+
+    expect(target.querySelector("[data-slot='select-trigger']")).not.toBeNull();
+  });
+
+  it("maps secondary-select-compact and renders a single group as a plain select", async () => {
+    const { target } = await mountArg(
+      makeArg({
+        dt: "secondary-select-compact",
+        layout: undefined,
+        value: "a",
+        option: undefined,
+        option_dict: { only: ["a", "b"] },
+      }),
+    );
+
+    expect(target.querySelector("[data-slot='select-trigger']")).not.toBeNull();
+    expect(target.querySelector("[data-slot='popover-trigger']")).toBeNull();
+  });
+
+  it("maps secondary-select-compact and renders several groups as the secondary select", async () => {
+    const { target } = await mountArg(
+      makeArg({
+        dt: "secondary-select-compact",
+        layout: undefined,
+        value: "a",
+        option: undefined,
+        option_dict: { g1: ["a", "b"], g2: ["c"] },
+      }),
+    );
+
+    expect(target.querySelector("[data-slot='popover-trigger']")).not.toBeNull();
+    expect(target.querySelector("[data-slot='select-trigger']")).toBeNull();
+  });
+});

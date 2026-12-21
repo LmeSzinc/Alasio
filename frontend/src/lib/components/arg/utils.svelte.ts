@@ -83,15 +83,17 @@ export type ArgData = {
   layout?: "hori" | "vert" | "vert-rev" | "desc";
   /**
    * Width of the frontend input, relative to one input box width (1 = one
-   * input box). Only dt="secondary-select" validates and reads it as the two
-   * popup columns: `{ group: 0.65, option: 1 }` by default, or a single number
-   * for the option column. Other datatypes pass it through untouched.
+   * input box). Only dt="secondary-select" and dt="secondary-select-compact"
+   * validate and read it as the two popup columns: `{ group: 0.65, option: 1 }`
+   * by default, or a single number for the option column. Other datatypes pass
+   * it through untouched.
    */
   width?: any;
 
   option?: any[];
   /**
-   * Groups of options if arg is `dt=secondary-select`, might be
+   * Groups of options if arg is `dt=secondary-select` or
+   * `dt=secondary-select-compact`, might be
    * `{chapter1: [1-1, 1-2], chapter2: [2-1, 2-2]}`
    * The group is only a navigation aid of the frontend, the value stores the
    * option only

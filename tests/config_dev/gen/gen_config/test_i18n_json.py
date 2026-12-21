@@ -291,6 +291,47 @@ Group:
             '1-2': '1-2',
         }
 
+    def test_select_compact_options(self, fs):
+        """A select-compact translates its options like select."""
+        gen = make_generator(fs, yaml="""\
+Group:
+  args:
+    Mode:
+      dt: select-compact
+      value: 20261221_d3
+      option: [20261221_d1, 20261221_d3]
+""", i18n={
+            'Group': {'Mode': {'zh-CN': {'option_i18n': {'20261221_d3': 'D3'}}}},
+        }, languages=('zh-CN',))
+        assert gen.i18n_data['Group']['Mode']['zh-CN']['option_i18n'] == {
+            '20261221_d1': '20261221_d1',
+            '20261221_d3': 'D3',
+        }
+
+    def test_secondary_select_compact_groups_and_options(self, fs):
+        """A secondary-select-compact translates its date groups and options."""
+        gen = make_generator(fs, yaml="""\
+Group:
+  args:
+    Table:
+      dt: secondary-select-compact
+      value: 20261221_d3
+      option_dict:
+        '20261221': [20261221_d1, 20261221_d3]
+        '20250520': [20250520_d3]
+""", i18n={
+            'Group': {'Table': {'zh-CN': {'option_i18n': {
+                '20261221': '2026-12-21 活动', '20261221_d3': 'D3', '20250520_d3': 'D3',
+            }}}},
+        }, languages=('zh-CN',))
+        assert gen.i18n_data['Group']['Table']['zh-CN']['option_i18n'] == {
+            '20261221': '2026-12-21 活动',
+            '20261221_d1': '20261221_d1',
+            '20261221_d3': 'D3',
+            '20250520': '20250520',
+            '20250520_d3': 'D3',
+        }
+
     def test_enable_options(self, fs):
         """enable has the "true" and "false" options."""
         gen = make_generator(fs, yaml="""\

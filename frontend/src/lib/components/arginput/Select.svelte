@@ -3,13 +3,21 @@
   import * as Select from "$lib/components/ui/select";
   import { cn } from "$lib/utils";
 
-  let { data = $bindable(), class: className, handleEdit, isDesc = false }: InputProps = $props();
+  let {
+    data = $bindable(),
+    class: className,
+    handleEdit,
+    isDesc = false,
+    options: optionsProp,
+    groupLabel,
+  }: InputProps & { options?: any[]; groupLabel?: string } = $props();
   const arg = $derived(useArgValue<string>(data));
 
   let triggerEl: HTMLElement | null = $state(null);
 
-  // Get options from data.option or use empty array as fallback
-  const options = $derived(data.option || []);
+  // Get options from the explicit options prop, used by the compact secondary
+  // select to show the options of its only group, or from data.option
+  const options = $derived(optionsProp ?? data.option ?? []);
   // Convert value to string for Select component compatibility
   const stringValue = $derived(arg.value !== undefined && arg.value !== null ? String(arg.value) : undefined);
 
@@ -80,6 +88,9 @@
 
     <Select.Content>
       <Select.Group>
+        {#if groupLabel}
+          <Select.GroupHeading>{groupLabel}</Select.GroupHeading>
+        {/if}
         {#if options.length > 0}
           {#each options as option (option)}
             {@const label = arg.getLabel(option)}

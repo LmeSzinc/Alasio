@@ -114,6 +114,24 @@ describe("TestDashboardFields", () => {
     expect(names(dashboardFields(group))).toEqual(["Value", "Time"]);
   });
 
+  it("keeps the compact select rows, even when they collapse to static", () => {
+    const group = {
+      _info: info("Campaign"),
+      Time: time(),
+      Value: arg({ value: 1, le: 25000 }),
+      Stage: arg({ arg: "Stage", dt: "select-compact", value: "auto", option: ["auto"] }),
+      Map: arg({
+        arg: "Map",
+        dt: "secondary-select-compact",
+        value: "20261221_d3",
+        option_dict: { "20261221": ["20261221_d3"] },
+      }),
+    };
+
+    // Compact only picks the input component: the rows stay in the dialog
+    expect(names(dashboardFields(group))).toEqual(["Value", "Stage", "Map", "Time"]);
+  });
+
   it("returns nothing for a group without an editable arg", () => {
     expect(dashboardFields({ _info: info("Amount") })).toEqual([]);
   });
