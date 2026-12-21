@@ -1,0 +1,1032 @@
+"""
+Tests for alasio.collection.sync.image.
+
+The image samples live in the `images` folder next to this module, generated
+once with Pillow and read here as bytes. The tests never import Pillow: they
+copy the sample bytes into the in-memory filesystem and exercise CollectionImage
+on them.
+"""
+import hashlib
+import os
+import struct
+
+import numpy as np
+import pytest
+
+import alasio.collection.sync.image as image_module
+from alasio.base.image.imfile import ImageBroken, ImageNotSupported, image_decode, image_encode
+from alasio.collection.sync.error import (
+    AnimatedGifError, AnimatedImageError, AnimatedWebpError, ExtensionMismatchError, ImageNotLoadedError,
+    IndexedColorError, LossyImageError
+)
+from alasio.collection.sync.image import CollectionImage
+from alasio.ext.path import PathStr
+from alasio.ext.path.atomic import atomic_read_bytes, is_tmp_file
+from alasio.testing.filesystem import fs  # noqa: F401
+
+pytestmark = [
+    pytest.mark.parallel,
+]
+
+IMAGE_W = 20
+IMAGE_H = 12
+
+# Folder of the Pillow generated image samples
+IMAGE_DIR = PathStr.new(__file__).uppath().joinpath('images')
+
+FIXTURE_NAMES = (
+    'rgb.png',
+    'rgba.png',
+    'gray.png',
+    'rgb.jpg',
+    'rgb.bmp',
+    'rgb.tiff',
+    'rgb.webp',
+    'lossy.webp',
+    'colors.png',
+    'palette.png',
+    'palette.bmp',
+    'palette.tiff',
+    'single.gif',
+    'animated.gif',
+    'animated_lossless.webp',
+    'animated_lossy.webp',
+    'animated_mixed_first_lossless.webp',
+    'animated_mixed_first_lossy.webp',
+    'webp_with_junk.webp',
+    'mismatch_png_as_jpg.jpg',
+    'mismatch_jpg_as_png.png',
+    'mismatch_webp_as_png.png',
+    'mismatch_gif_as_png.png',
+    'mismatch_bmp_as_png.png',
+    'empty.png',
+    'not_image.bin',
+    'truncated.gif',
+    'truncated.png',
+    'truncated.bmp',
+    'truncated.tiff',
+    'webp_empty.webp',
+    'webp_truncated_chunk_header.webp',
+    'webp_truncated_chunk.webp',
+    'webp_truncated_frame.webp',
+    'webp_frame_without_data.webp',
+)
+
+
+# Read the samples while the real disk is still the active filesystem
+def read_fixture(name):
+    """
+    Read one sample image from the images folder at import time
+
+    Args:
+        name (str): File name of the sample
+
+    Returns:
+        bytes: File content
+    """
+    with open(IMAGE_DIR.joinpath(name), 'rb') as f:
+        return f.read()
+
+
+FIXTURES = {name: read_fixture(name) for name in FIXTURE_NAMES}
+
+# 2x2 RGB image of the colors.png sample: red, green, blue, white
+COLORS = np.array(
+    [
+        [[255, 0, 0], [0, 255, 0]],
+        [[0, 0, 255], [255, 255, 255]],
+    ],
+    dtype=np.uint8,
+)
+
+ANIMATED_WEBP_FIXTURES = [
+    ('animated_lossless.webp', False),
+    ('animated_lossy.webp', True),
+    ('animated_mixed_first_lossless.webp', False),
+    ('animated_mixed_first_lossy.webp', True),
+]
+PALETTE_FIXTURES = [
+    ('palette.png', 'png'),
+    ('palette.bmp', 'bmp'),
+    ('palette.tiff', 'tiff'),
+]
+MISMATCH_FIXTURES = [
+    ('mismatch_png_as_jpg.jpg', 'expected jpeg, got png'),
+    ('mismatch_jpg_as_png.png', 'expected png, got jpeg'),
+    ('mismatch_webp_as_png.png', 'expected png, got webp'),
+    ('mismatch_gif_as_png.png', 'expected png, got gif'),
+    ('mismatch_bmp_as_png.png', 'expected png, got bmp'),
+]
+BROKEN_FIXTURES = [
+    'truncated.gif',
+    'truncated.png',
+    'truncated.bmp',
+    'truncated.tiff',
+    'webp_empty.webp',
+    'webp_truncated_chunk_header.webp',
+    'webp_truncated_chunk.webp',
+    'webp_truncated_frame.webp',
+    'webp_frame_without_data.webp',
+]
+
+
+@pytest.fixture
+def root(fs):
+    """
+    The collection folder of a test on the in-memory filesystem
+
+    Returns:
+        PathStr: Absolute path of the collection root
+    """
+    path = PathStr.new(fs.root_dir.path).joinpath('collection')
+    fs.create_dir(path)
+    return path
+
+
+def make_image(channel=3):
+    """
+    Build the pixel array the gradient samples were generated from
+
+    Args:
+        channel (int): 1 for grayscale, 3 for RGB, 4 for RGBA
+
+    Returns:
+        np.ndarray: uint8 image
+    """
+    base = np.arange(IMAGE_H * IMAGE_W, dtype=np.uint8).reshape(IMAGE_H, IMAGE_W)
+    if channel == 1:
+        return base
+    red = base
+    green = (base + 37).astype(np.uint8)
+    blue = (base + 73).astype(np.uint8)
+    if channel == 3:
+        return np.stack((red, green, blue), axis=2)
+    elif channel == 4:
+        alpha = np.full_like(base, 128)
+        return np.stack((red, green, blue, alpha), axis=2)
+    else:
+        raise ValueError(f'Unsupported channel count: {channel}')
+
+
+def webp_chunks(data):
+    """
+    List the top-level chunk fourcc values of a WebP file
+
+    Args:
+        data (bytes): WebP file content
+
+    Returns:
+        list[bytes]: FourCC of each chunk in file order
+    """
+    assert data[:4] == b'RIFF' and data[8:12] == b'WEBP'
+    chunks = []
+    pos = 12
+    while pos < len(data):
+        fourcc = data[pos:pos + 4]
+        size = struct.unpack_from('<I', data, pos + 4)[0]
+        assert pos + 8 + size <= len(data)
+        chunks.append(fourcc)
+        pos += 8 + size
+        if size & 1 and pos < len(data):
+            pos += 1
+    assert pos == len(data)
+    return chunks
+
+
+def create_source(fs, root, rel_path, data):
+    """
+    Create a source image under the collection root
+
+    Args:
+        fs (FakeFilesystem): Fake filesystem fixture
+        root (PathStr): Collection root
+        rel_path (str): Relative path of the source image
+        data (bytes): Encoded image content
+
+    Returns:
+        PathStr: Absolute path of the created file
+    """
+    path = root.joinpath(rel_path)
+    fs.create_file(path, contents=data)
+    return path
+
+
+def decode_file(path):
+    """
+    Decode an image file from the in-memory filesystem
+
+    Args:
+        path (str): Absolute image path
+
+    Returns:
+        np.ndarray: RGB image
+    """
+    return image_decode(np.frombuffer(atomic_read_bytes(path), dtype=np.uint8))
+
+
+def load_collection_image(fs, root, fixture, rel_path=None):
+    """
+    Copy a sample image under the collection root and load it
+
+    Args:
+        fs (FakeFilesystem): Fake filesystem fixture
+        root (PathStr): Collection root
+        fixture (str): Name of the sample in the images folder
+        rel_path (str): Relative path to use, the sample name when None
+
+    Returns:
+        CollectionImage: The loaded image object
+    """
+    rel_path = PathStr(rel_path or fixture)
+    create_source(fs, root, rel_path, FIXTURES[fixture])
+    ci = CollectionImage(root, rel_path)
+    ci.load()
+    return ci
+
+
+class TestConstructor:
+    """Tests for CollectionImage path resolution and initial state"""
+
+    def test_default_state(self, root):
+        """A new object exposes the source and WebP paths and has no loaded data"""
+        file = PathStr('map/fleet_bar/a.png')
+        ci = CollectionImage(root, file)
+        assert ci.root is root
+        assert ci.file is file
+        assert ci.source_file == root.joinpath('map/fleet_bar/a.png')
+        assert ci.webp_file == 'map/fleet_bar/a.webp'
+        assert ci.webp_path == root.joinpath('map/fleet_bar/a.webp')
+        assert ci.image is None
+        assert ci.size is None
+        assert ci.sha1 is None
+        assert ci.image_format == ''
+        assert ci.frames == 0
+        assert ci.indexed is False
+        assert ci.lossy is False
+
+    @pytest.mark.parametrize(
+        'file, webp_file',
+        [
+            ('a.png', 'a.webp'),
+            ('dir/a.PNG', 'dir/a.webp'),
+            ('dir/a.webp', 'dir/a.webp'),
+            ('dir/a.WEBP', 'dir/a.WEBP'),
+            ('dir/a', 'dir/a.webp'),
+        ],
+    )
+    def test_webp_target_suffix(self, root, file, webp_file):
+        """The WebP target replaces the suffix, or stays the source of a webp file"""
+        ci = CollectionImage(root, PathStr(file))
+        assert ci.webp_file == webp_file
+        if file.lower().endswith('.webp'):
+            assert ci.webp_path == ci.source_file
+
+    def test_repr(self, root):
+        """The repr names the root and the relative file"""
+        ci = CollectionImage(root, PathStr('a.png'))
+        assert repr(ci) == f'CollectionImage(root="{root}", file="a.png")'
+
+
+class TestLoad:
+    """Tests for CollectionImage.load()"""
+
+    @pytest.mark.parametrize(
+        'fixture, expected_format, expected_lossy, exact',
+        [
+            ('rgb.png', 'png', False, True),
+            ('rgb.jpg', 'jpeg', True, False),
+            ('rgb.bmp', 'bmp', False, True),
+            ('rgb.tiff', 'tiff', False, True),
+            ('rgb.webp', 'webp', False, True),
+            ('lossy.webp', 'webp', True, False),
+        ],
+        ids=['png', 'jpeg', 'bmp', 'tiff', 'lossless_webp', 'lossy_webp'],
+    )
+    def test_load_supported_formats(self, fs, root, fixture, expected_format, expected_lossy, exact):
+        """CollectionImage loads the image formats opencv supports"""
+        image = make_image(3)
+        data = FIXTURES[fixture]
+        rel_path = f'map/fleet_bar/{fixture}'
+        source_file = create_source(fs, root, rel_path, data)
+
+        ci = CollectionImage(root, PathStr(rel_path))
+        loaded = ci.load()
+
+        assert isinstance(loaded, np.ndarray)
+        assert loaded is ci.image
+        assert loaded.shape == image.shape
+        assert loaded.dtype == np.uint8
+        assert ci.size == len(data)
+        assert ci.sha1 == hashlib.sha1(data).hexdigest()
+        assert ci.image_format == expected_format
+        assert ci.frames == 1
+        assert ci.indexed is False
+        assert ci.lossy is expected_lossy
+        assert ci.source_file == source_file
+        if exact:
+            np.testing.assert_array_equal(loaded, image)
+
+    def test_load_returns_rgb_channel_order(self, fs, root):
+        """A BGR encoded image is returned in RGB channel order"""
+        create_source(fs, root, 'colors.png', FIXTURES['colors.png'])
+        ci = CollectionImage(root, PathStr('colors.png'))
+        np.testing.assert_array_equal(ci.load(), COLORS)
+
+    def test_load_uppercase_extension(self, fs, root):
+        """An uppercase file extension does not prevent loading"""
+        create_source(fs, root, 'A.PNG', FIXTURES['rgb.png'])
+        ci = CollectionImage(root, PathStr('A.PNG'))
+        np.testing.assert_array_equal(ci.load(), make_image(3))
+        assert ci.webp_file == 'A.webp'
+
+    @pytest.mark.parametrize(
+        'rel_path, fixture, expected_format',
+        [
+            ('photo.jpeg', 'rgb.jpg', 'jpeg'),
+            ('PHOTO.JPG', 'rgb.jpg', 'jpeg'),
+            ('photo.tif', 'rgb.tiff', 'tiff'),
+        ],
+        ids=['jpeg', 'uppercase_jpg', 'tif'],
+    )
+    def test_load_extension_aliases(self, fs, root, rel_path, fixture, expected_format):
+        """Known suffix aliases and uppercase suffixes match their content format"""
+        create_source(fs, root, rel_path, FIXTURES[fixture])
+        ci = CollectionImage(root, PathStr(rel_path))
+        loaded = ci.load()
+        assert loaded.shape == make_image(3).shape
+        assert ci.image_format == expected_format
+        assert ci.webp_file == PathStr.new(rel_path).with_suffix('.webp')
+
+    def test_load_non_ascii_path(self, fs, root):
+        """A non-ascii relative path is read from the filesystem, not passed to cv2"""
+        data = FIXTURES['rgb.png']
+        create_source(fs, root, '素材/图标.png', data)
+        ci = CollectionImage(root, PathStr('素材/图标.png'))
+        np.testing.assert_array_equal(ci.load(), make_image(3))
+        assert ci.sha1 == hashlib.sha1(data).hexdigest()
+
+    def test_load_grayscale_image(self, fs, root):
+        """A grayscale image stays a two dimensional array and is not indexed"""
+        image = make_image(1)
+        create_source(fs, root, 'gray.png', FIXTURES['gray.png'])
+        ci = CollectionImage(root, PathStr('gray.png'))
+        loaded = ci.load()
+        assert loaded.shape == image.shape
+        np.testing.assert_array_equal(loaded, image)
+        assert ci.indexed is False
+        assert ci.image_format == 'png'
+        assert ci.lossy is False
+
+    def test_load_rgba_drops_alpha(self, fs, root):
+        """A four channel source keeps its RGB channels and drops alpha"""
+        image = make_image(4)
+        create_source(fs, root, 'rgba.png', FIXTURES['rgba.png'])
+        ci = CollectionImage(root, PathStr('rgba.png'))
+        loaded = ci.load()
+        assert loaded.shape == image[:, :, :3].shape
+        np.testing.assert_array_equal(loaded, image[:, :, :3])
+        assert ci.indexed is False
+
+    @pytest.mark.parametrize('fixture', ['single.gif', 'animated.gif'])
+    def test_load_gif_metadata(self, fs, root, fixture):
+        """A GIF records its frame count and is marked as indexed color"""
+        data = FIXTURES[fixture]
+        ci = load_collection_image(fs, root, fixture)
+        expected = image_decode(np.frombuffer(data, dtype=np.uint8))
+        np.testing.assert_array_equal(ci.image, expected)
+        assert ci.image_format == 'gif'
+        assert ci.frames == (2 if fixture == 'animated.gif' else 1)
+        assert ci.indexed is True
+        assert ci.lossy is False
+        assert ci.size == len(data)
+        assert ci.sha1 == hashlib.sha1(data).hexdigest()
+
+    @pytest.mark.parametrize(
+        'fixture, expected_lossy',
+        ANIMATED_WEBP_FIXTURES,
+        ids=['lossless', 'lossy', 'first_lossless', 'first_lossy'],
+    )
+    def test_load_animated_webp_metadata(self, fs, root, fixture, expected_lossy):
+        """An animated WebP records its frame count and the lossy flag of its first frame"""
+        ci = load_collection_image(fs, root, fixture)
+        assert ci.image.shape == (10, 8, 3)
+        assert ci.image_format == 'webp'
+        assert ci.frames == 2
+        assert ci.indexed is False
+        assert ci.lossy is expected_lossy
+
+    @pytest.mark.parametrize('fixture, expected_format', PALETTE_FIXTURES, ids=[ext for _, ext in PALETTE_FIXTURES])
+    def test_load_palette_metadata(self, fs, root, fixture, expected_format):
+        """PNG, BMP and TIFF palette images are marked as indexed color"""
+        ci = load_collection_image(fs, root, fixture)
+        assert ci.image.shape == (2, 2, 3)
+        assert ci.image_format == expected_format
+        assert ci.frames == 1
+        assert ci.indexed is True
+        assert ci.lossy is False
+
+    @pytest.mark.parametrize('fixture, message', MISMATCH_FIXTURES, ids=[name for name, _ in MISMATCH_FIXTURES])
+    def test_load_extension_mismatch(self, fs, root, fixture, message):
+        """The suffix must match the content format of the image"""
+        create_source(fs, root, fixture, FIXTURES[fixture])
+        ci = CollectionImage(root, PathStr(fixture))
+        with pytest.raises(ExtensionMismatchError, match=message):
+            ci.load()
+        assert ci.image is None
+        assert ci.size is None
+        assert ci.sha1 is None
+        assert ci.image_format == ''
+        assert ci.frames == 0
+        assert ci.indexed is False
+        assert ci.lossy is False
+
+    def test_load_extension_mismatch_clears_stale_state(self, fs, root):
+        """A mismatch on reload clears the previously loaded image and metadata"""
+        source = create_source(fs, root, 'photo.jpg', FIXTURES['rgb.jpg'])
+        ci = CollectionImage(root, PathStr('photo.jpg'))
+        ci.load()
+        assert ci.lossy is True
+        fs.remove(source)
+        fs.create_file(source, contents=FIXTURES['rgb.png'])
+        with pytest.raises(ExtensionMismatchError, match='expected jpeg, got png'):
+            ci.load()
+        assert ci.image is None
+        assert ci.size is None
+        assert ci.sha1 is None
+        assert ci.image_format == ''
+        assert ci.frames == 0
+        assert ci.indexed is False
+        assert ci.lossy is False
+
+    @pytest.mark.parametrize(
+        'rel_path, fixture',
+        [
+            ('raw_image', 'rgb.png'),
+            ('raw_image.dat', 'rgb.png'),
+        ],
+        ids=['no_extension', 'unknown_extension'],
+    )
+    def test_load_without_known_extension(self, fs, root, rel_path, fixture):
+        """An image without a known image suffix is not rejected by the mismatch check"""
+        create_source(fs, root, rel_path, FIXTURES[fixture])
+        ci = CollectionImage(root, PathStr(rel_path))
+        np.testing.assert_array_equal(ci.load(), make_image(3))
+        assert ci.image_format == 'png'
+
+    def test_load_reads_source_once(self, fs, root, monkeypatch):
+        """The content, size and sha1 come from one atomic read of the source"""
+        data = FIXTURES['rgb.png']
+        source_file = create_source(fs, root, 'a.png', data)
+        original = image_module.atomic_read_bytes
+        calls = []
+
+        def counting_read(path):
+            calls.append(path)
+            return original(path)
+
+        monkeypatch.setattr(image_module, 'atomic_read_bytes', counting_read)
+        ci = CollectionImage(root, PathStr('a.png'))
+        ci.load()
+        assert calls == [source_file]
+        assert ci.size == len(data)
+        assert ci.sha1 == hashlib.sha1(data).hexdigest()
+
+    def test_load_missing_file(self, fs, root):
+        """A missing source file raises FileNotFoundError"""
+        ci = CollectionImage(root, PathStr('missing.png'))
+        with pytest.raises(FileNotFoundError):
+            ci.load()
+        assert ci.image is None
+        assert ci.size is None
+        assert ci.sha1 is None
+
+    @pytest.mark.parametrize('fixture', ['empty.png', 'not_image.bin'], ids=['empty', 'not_image'])
+    def test_load_unknown_format(self, fs, root, fixture):
+        """Content that is not any known image encoding raises ImageNotSupported"""
+        create_source(fs, root, fixture, FIXTURES[fixture])
+        ci = CollectionImage(root, PathStr(fixture))
+        with pytest.raises(ImageNotSupported, match='Unknown image format'):
+            ci.load()
+        assert ci.image is None
+        assert ci.size is None
+        assert ci.sha1 is None
+        assert ci.image_format == ''
+        assert ci.frames == 0
+        assert ci.indexed is False
+        assert ci.lossy is False
+        assert os.path.exists(ci.source_file)
+
+    def test_load_unknown_format_with_image_suffix(self, fs, root):
+        """Unknown content raises ImageNotSupported before the suffix check"""
+        create_source(fs, root, 'fake.png', FIXTURES['not_image.bin'])
+        ci = CollectionImage(root, PathStr('fake.png'))
+        with pytest.raises(ImageNotSupported, match='Unknown image format'):
+            ci.load()
+        assert os.path.exists(ci.source_file)
+
+    @pytest.mark.parametrize('fixture', ['empty.png', 'not_image.bin'], ids=['empty', 'not_image'])
+    def test_load_unknown_format_force_deletes(self, fs, root, fixture):
+        """force=True deletes a file whose content is not any known image encoding"""
+        create_source(fs, root, fixture, FIXTURES[fixture])
+        ci = CollectionImage(root, PathStr(fixture))
+        assert ci.load(force=True) is None
+        assert ci.image is None
+        assert ci.size is None
+        assert ci.sha1 is None
+        assert ci.image_format == ''
+        assert ci.frames == 0
+        assert ci.indexed is False
+        assert ci.lossy is False
+        assert not os.path.exists(ci.source_file)
+        assert os.listdir(root) == []
+
+    def test_load_unknown_format_with_image_suffix_force_deletes(self, fs, root):
+        """force=True deletes unknown content even with a known image suffix"""
+        create_source(fs, root, 'fake.png', FIXTURES['not_image.bin'])
+        ci = CollectionImage(root, PathStr('fake.png'))
+        assert ci.load(force=True) is None
+        assert not os.path.exists(ci.source_file)
+
+    def test_load_unknown_format_force_keeps_other_files(self, fs, root):
+        """Deleting an unknown file with force leaves the other files of the folder"""
+        create_source(fs, root, 'rgb.png', FIXTURES['rgb.png'])
+        create_source(fs, root, 'not_image.bin', FIXTURES['not_image.bin'])
+        ci = CollectionImage(root, PathStr('not_image.bin'))
+        assert ci.load(force=True) is None
+        assert sorted(os.listdir(root)) == ['rgb.png']
+        sibling = CollectionImage(root, PathStr('rgb.png'))
+        np.testing.assert_array_equal(sibling.load(), make_image(3))
+
+    def test_load_known_format_force_keeps_file(self, fs, root):
+        """force=True leaves a known image file untouched"""
+        create_source(fs, root, 'rgb.png', FIXTURES['rgb.png'])
+        ci = CollectionImage(root, PathStr('rgb.png'))
+        loaded = ci.load(force=True)
+        np.testing.assert_array_equal(loaded, make_image(3))
+        assert os.path.exists(ci.source_file)
+        assert ci.size == len(FIXTURES['rgb.png'])
+        assert ci.sha1 == hashlib.sha1(FIXTURES['rgb.png']).hexdigest()
+
+    def test_load_extension_mismatch_force_still_raises(self, fs, root):
+        """force=True does not delete a valid image whose suffix is wrong"""
+        create_source(fs, root, 'photo.jpg', FIXTURES['rgb.png'])
+        ci = CollectionImage(root, PathStr('photo.jpg'))
+        with pytest.raises(ExtensionMismatchError, match='expected jpeg, got png'):
+            ci.load(force=True)
+        assert os.path.exists(ci.source_file)
+        assert ci.image is None
+
+    @pytest.mark.parametrize('fixture', BROKEN_FIXTURES, ids=[name.rpartition('.')[0] for name in BROKEN_FIXTURES])
+    def test_load_broken_file(self, fs, root, fixture):
+        """Malformed image content raises ImageBroken"""
+        create_source(fs, root, fixture, FIXTURES[fixture])
+        ci = CollectionImage(root, PathStr(fixture))
+        with pytest.raises(ImageBroken):
+            ci.load()
+        assert ci.image is None
+        assert ci.size is None
+
+    def test_load_broken_file_force_still_raises(self, fs, root):
+        """force=True does not delete a known image with malformed content"""
+        create_source(fs, root, 'truncated.png', FIXTURES['truncated.png'])
+        ci = CollectionImage(root, PathStr('truncated.png'))
+        with pytest.raises(ImageBroken):
+            ci.load(force=True)
+        assert os.path.exists(ci.source_file)
+        assert ci.image is None
+
+    def test_load_clears_stale_state_on_failure(self, fs, root):
+        """A failed reload clears the previously loaded image and metadata"""
+        source = create_source(fs, root, 'photo.jpg', FIXTURES['rgb.jpg'])
+        ci = CollectionImage(root, PathStr('photo.jpg'))
+        ci.load()
+        assert ci.image is not None
+        assert ci.lossy is True
+        fs.remove(source)
+        fs.create_file(source, contents=FIXTURES['truncated.png'])
+        with pytest.raises(ImageBroken):
+            ci.load()
+        assert ci.image is None
+        assert ci.size is None
+        assert ci.sha1 is None
+        assert ci.image_format == ''
+        assert ci.frames == 0
+        assert ci.indexed is False
+        assert ci.lossy is False
+
+    def test_load_unknown_format_clears_stale_state(self, fs, root):
+        """An unknown format on reload clears the previously loaded image and metadata"""
+        source = create_source(fs, root, 'photo.jpg', FIXTURES['rgb.jpg'])
+        ci = CollectionImage(root, PathStr('photo.jpg'))
+        ci.load()
+        assert ci.lossy is True
+        fs.remove(source)
+        fs.create_file(source, contents=FIXTURES['not_image.bin'])
+        with pytest.raises(ImageNotSupported, match='Unknown image format'):
+            ci.load()
+        assert ci.image is None
+        assert ci.size is None
+        assert ci.sha1 is None
+        assert ci.image_format == ''
+        assert ci.frames == 0
+        assert ci.indexed is False
+        assert ci.lossy is False
+
+
+class TestRelease:
+    """Tests for CollectionImage.release()"""
+
+    def test_release_keeps_size_and_sha1(self, fs, root):
+        """release() drops the numpy array and keeps the file metadata"""
+        ci = load_collection_image(fs, root, 'rgb.png')
+        size = ci.size
+        digest = ci.sha1
+        assert ci.image is not None
+
+        ci.release()
+        assert ci.image is None
+        assert ci.size == size
+        assert ci.sha1 == digest
+        assert ci.image_format == 'png'
+
+    def test_release_before_load_is_noop(self, root):
+        """release() on a fresh object keeps it unloaded"""
+        ci = CollectionImage(root, PathStr('a.png'))
+        ci.release()
+        assert ci.image is None
+        assert ci.size is None
+        assert ci.sha1 is None
+
+    def test_reload_after_release(self, fs, root):
+        """load() after release() decodes the source again"""
+        data = FIXTURES['rgb.png']
+        ci = load_collection_image(fs, root, 'rgb.png')
+        ci.release()
+        loaded = ci.load()
+        assert loaded is ci.image
+        np.testing.assert_array_equal(loaded, make_image(3))
+        assert ci.size == len(data)
+        assert ci.sha1 == hashlib.sha1(data).hexdigest()
+
+    def test_write_before_load_raises(self, root):
+        """write() without load() raises ImageNotLoadedError"""
+        ci = CollectionImage(root, PathStr('a.png'))
+        with pytest.raises(ImageNotLoadedError, match='Call load'):
+            ci.write()
+
+    def test_write_after_release_raises(self, fs, root):
+        """write() after release() raises ImageNotLoadedError"""
+        ci = load_collection_image(fs, root, 'rgb.png')
+        ci.release()
+        with pytest.raises(ImageNotLoadedError, match='Call load'):
+            ci.write()
+        assert not os.path.exists(ci.webp_path)
+
+
+class TestWritePng:
+    """Tests for writing a regular RGB PNG as WebP"""
+
+    def test_write_png_to_webp(self, fs, root):
+        """An RGB PNG is written as a lossless WebP next to the source"""
+        data = FIXTURES['rgb.png']
+        ci = load_collection_image(fs, root, 'rgb.png', rel_path='map/a.png')
+
+        assert ci.write() is True
+
+        assert os.path.exists(ci.webp_path)
+        assert atomic_read_bytes(ci.source_file) == data
+        assert atomic_read_bytes(ci.webp_path)[:4] == b'RIFF'
+        assert atomic_read_bytes(ci.webp_path)[8:12] == b'WEBP'
+        assert webp_chunks(atomic_read_bytes(ci.webp_path)) == [b'VP8L']
+        np.testing.assert_array_equal(decode_file(ci.webp_path), make_image(3))
+        assert ci.image is not None
+        assert sorted(os.listdir(os.path.dirname(ci.webp_path))) == ['a.png', 'a.webp']
+        assert not any(is_tmp_file(name) for name in os.listdir(os.path.dirname(ci.webp_path)))
+
+    def test_write_uses_atomic_replace_tmp(self, fs, root, monkeypatch):
+        """A new WebP target is moved into place with atomic_replace_tmp"""
+        ci = load_collection_image(fs, root, 'rgb.png', rel_path='a.png')
+        original = image_module.atomic_replace_tmp
+        calls = []
+
+        def tracking_replace(tmp, target):
+            calls.append((str(tmp), str(target)))
+            return original(tmp, target)
+
+        monkeypatch.setattr(image_module, 'atomic_replace_tmp', tracking_replace)
+        assert ci.write() is True
+        assert len(calls) == 1
+        assert calls[0][0].endswith('.tmp')
+        assert calls[0][1] == ci.webp_path
+        assert atomic_read_bytes(ci.webp_path)
+
+    def test_write_skip_same_missing_target(self, fs, root):
+        """skip_same=True still writes when the WebP target is missing"""
+        ci = load_collection_image(fs, root, 'rgb.png', rel_path='a.png')
+        assert ci.write(skip_same=True) is True
+        assert os.path.exists(ci.webp_path)
+
+    def test_write_skip_same_identical_target(self, fs, root, monkeypatch):
+        """skip_same=True skips the write when the target already has the bytes"""
+        ci = load_collection_image(fs, root, 'rgb.png', rel_path='a.png')
+        assert ci.write() is True
+        target_before = atomic_read_bytes(ci.webp_path)
+
+        def fail(*args, **kwargs):
+            raise AssertionError('the file should not be written')
+
+        monkeypatch.setattr(image_module, 'file_write', fail)
+        assert ci.write() is False
+        assert atomic_read_bytes(ci.webp_path) == target_before
+
+    def test_write_existing_different_target_conflict(self, fs, root):
+        """An existing WebP of another image raises FileExistsError by default"""
+        ci = load_collection_image(fs, root, 'rgb.png', rel_path='a.png')
+        other = FIXTURES['lossy.webp']
+        create_source(fs, root, 'a.webp', other)
+
+        with pytest.raises(FileExistsError, match='a.webp') as excinfo:
+            ci.write()
+        assert isinstance(excinfo.value, OSError)
+        assert atomic_read_bytes(ci.webp_path) == other
+        assert sorted(os.listdir(os.path.dirname(ci.webp_path))) == ['a.png', 'a.webp']
+
+    def test_write_skip_same_false_conflict(self, fs, root):
+        """skip_same=False reports an existing target without overwriting it"""
+        ci = load_collection_image(fs, root, 'rgb.png', rel_path='a.png')
+        assert ci.write() is True
+        target_before = atomic_read_bytes(ci.webp_path)
+
+        ci2 = CollectionImage(root, PathStr('a.png'))
+        ci2.load()
+        with pytest.raises(FileExistsError, match='a.webp'):
+            ci2.write(skip_same=False)
+        assert atomic_read_bytes(ci.webp_path) == target_before
+        assert sorted(os.listdir(os.path.dirname(ci.webp_path))) == ['a.png', 'a.webp']
+
+    def test_write_force_overwrites_existing_target(self, fs, root):
+        """force=True overwrites an existing WebP"""
+        ci = load_collection_image(fs, root, 'rgb.png', rel_path='a.png')
+        other = FIXTURES['lossy.webp']
+        create_source(fs, root, 'a.webp', other)
+
+        assert ci.write(force=True) is True
+        target_after = atomic_read_bytes(ci.webp_path)
+        assert target_after != other
+        np.testing.assert_array_equal(decode_file(ci.webp_path), make_image(3))
+        assert sorted(os.listdir(os.path.dirname(ci.webp_path))) == ['a.png', 'a.webp']
+
+    def test_write_existing_target_uses_atomic_replace_tmp(self, fs, root, monkeypatch):
+        """Writing over an existing target uses atomic_replace_tmp"""
+        ci = load_collection_image(fs, root, 'rgb.png', rel_path='a.png')
+        create_source(fs, root, 'a.webp', FIXTURES['lossy.webp'])
+        original_replace = image_module.atomic_replace_tmp
+        replace_calls = []
+
+        def tracking_replace(tmp, target):
+            replace_calls.append((str(tmp), str(target)))
+            return original_replace(tmp, target)
+
+        monkeypatch.setattr(image_module, 'atomic_replace_tmp', tracking_replace)
+        assert ci.write(force=True) is True
+        assert len(replace_calls) == 1
+        assert replace_calls[0][1] == ci.webp_path
+
+    def test_write_cleans_tmp_on_replace_failure(self, fs, root, monkeypatch):
+        """A failed atomic_replace_tmp leaves no temporary file behind"""
+        ci = load_collection_image(fs, root, 'rgb.png', rel_path='a.png')
+
+        def fail_replace(tmp, target):
+            raise OSError('disk full')
+
+        monkeypatch.setattr(image_module, 'atomic_replace_tmp', fail_replace)
+        with pytest.raises(OSError, match='disk full'):
+            ci.write()
+        assert sorted(os.listdir(os.path.dirname(ci.webp_path))) == ['a.png']
+        assert not os.path.exists(ci.webp_path)
+
+    def test_write_source_webp_encodes_and_rewrites_when_bytes_differ(self, fs, root, monkeypatch):
+        """A WebP source is encoded again and rewritten when the encoded bytes differ"""
+        data = FIXTURES['rgb.webp']
+        ci = load_collection_image(fs, root, 'rgb.webp', rel_path='a.webp')
+        encoded = image_encode(ci.image, ext='webp').tobytes()
+        assert encoded != data
+
+        original = image_module.image_encode
+        calls = []
+
+        def counting_encode(image, ext='webp', encode=None):
+            calls.append(ext)
+            return original(image, ext=ext, encode=encode)
+
+        monkeypatch.setattr(image_module, 'image_encode', counting_encode)
+        assert ci.write() is True
+        assert calls == ['webp']
+        rewritten = atomic_read_bytes(ci.source_file)
+        assert rewritten == encoded
+        assert webp_chunks(rewritten) == [b'VP8L']
+        np.testing.assert_array_equal(decode_file(ci.source_file), make_image(3))
+        assert sorted(os.listdir(os.path.dirname(ci.source_file))) == ['a.webp']
+
+    def test_write_source_webp_skips_when_encoded_bytes_equal(self, fs, root, monkeypatch):
+        """A WebP source is skipped only when the target already equals the encoded bytes"""
+        ci = load_collection_image(fs, root, 'rgb.webp', rel_path='a.webp')
+        assert ci.write() is True
+        target_before = atomic_read_bytes(ci.source_file)
+
+        ci2 = CollectionImage(root, PathStr('a.webp'))
+        ci2.load()
+
+        def fail(*args, **kwargs):
+            raise AssertionError('the file should not be written')
+
+        monkeypatch.setattr(image_module, 'file_write', fail)
+        assert ci2.write() is False
+        assert atomic_read_bytes(ci.source_file) == target_before
+
+    def test_write_source_webp_skip_same_false_rewrites_source(self, fs, root, monkeypatch):
+        """skip_same=False re-encodes a WebP source into itself"""
+        original_data = FIXTURES['rgb.webp']
+        ci = load_collection_image(fs, root, 'rgb.webp', rel_path='a.webp')
+        original_replace = image_module.atomic_replace_tmp
+        calls = []
+
+        def tracking_replace(tmp, target):
+            calls.append((str(tmp), str(target)))
+            return original_replace(tmp, target)
+
+        monkeypatch.setattr(image_module, 'atomic_replace_tmp', tracking_replace)
+        assert ci.write(skip_same=False) is True
+        assert len(calls) == 1
+        assert calls[0][1] == ci.source_file
+        rewritten = atomic_read_bytes(ci.source_file)
+        assert rewritten != original_data
+        assert webp_chunks(rewritten) == [b'VP8L']
+        np.testing.assert_array_equal(decode_file(ci.source_file), make_image(3))
+        assert sorted(os.listdir(os.path.dirname(ci.source_file))) == ['a.webp']
+
+    def test_write_webp_with_extra_chunk_is_rewritten(self, fs, root):
+        """A lossless WebP with an extra chunk is rewritten to the encoded bytes"""
+        data = FIXTURES['webp_with_junk.webp']
+        ci = load_collection_image(fs, root, 'webp_with_junk.webp', rel_path='junk.webp')
+        assert ci.lossy is False
+        assert ci.frames == 1
+
+        assert ci.write() is True
+        rewritten = atomic_read_bytes(ci.source_file)
+        assert len(rewritten) < len(data)
+        assert webp_chunks(rewritten) == [b'VP8L']
+        np.testing.assert_array_equal(decode_file(ci.source_file), make_image(3))
+        assert sorted(os.listdir(os.path.dirname(ci.source_file))) == ['junk.webp']
+
+    def test_write_grayscale_is_allowed(self, fs, root):
+        """A grayscale PNG is not indexed color and writes without force"""
+        ci = load_collection_image(fs, root, 'gray.png')
+        assert ci.indexed is False
+        assert ci.write() is True
+        assert os.path.exists(ci.webp_path)
+        assert decode_file(ci.webp_path).shape[:2] == (IMAGE_H, IMAGE_W)
+
+    def test_write_rgba_drops_alpha(self, fs, root):
+        """An RGBA PNG writes its RGB channels as a lossless WebP"""
+        ci = load_collection_image(fs, root, 'rgba.png')
+        assert ci.write() is True
+        np.testing.assert_array_equal(decode_file(ci.webp_path), make_image(3))
+
+
+class TestWriteLossy:
+    """Tests for lossy JPEG and lossy WebP sources"""
+
+    def test_write_jpeg_requires_force(self, fs, root):
+        """A JPEG source raises LossyImageError without force"""
+        data = FIXTURES['rgb.jpg']
+        ci = load_collection_image(fs, root, 'rgb.jpg', rel_path='photo.jpg')
+        assert ci.lossy is True
+        with pytest.raises(LossyImageError, match='photo.jpg'):
+            ci.write()
+        assert not os.path.exists(ci.webp_path)
+        assert atomic_read_bytes(ci.source_file) == data
+        assert sorted(os.listdir(os.path.dirname(ci.webp_path))) == ['photo.jpg']
+
+    def test_write_jpeg_force_converts(self, fs, root):
+        """force=True converts a JPEG to a lossless WebP"""
+        ci = load_collection_image(fs, root, 'rgb.jpg', rel_path='photo.jpg')
+        expected = ci.image.copy()
+        assert ci.write(force=True) is True
+        content = atomic_read_bytes(ci.webp_path)
+        assert webp_chunks(content) == [b'VP8L']
+        np.testing.assert_array_equal(decode_file(ci.webp_path), expected)
+        assert sorted(os.listdir(os.path.dirname(ci.webp_path))) == ['photo.jpg', 'photo.webp']
+
+    def test_write_lossy_webp_requires_force(self, fs, root):
+        """A lossy WebP source raises LossyImageError without force"""
+        data = FIXTURES['lossy.webp']
+        ci = load_collection_image(fs, root, 'lossy.webp', rel_path='photo.webp')
+        assert ci.lossy is True
+        assert webp_chunks(data) == [b'VP8 ']
+        with pytest.raises(LossyImageError, match='photo.webp'):
+            ci.write()
+        assert atomic_read_bytes(ci.source_file) == data
+        assert sorted(os.listdir(os.path.dirname(ci.source_file))) == ['photo.webp']
+
+    def test_write_lossy_webp_force_converts_to_lossless(self, fs, root):
+        """force=True re-encodes a lossy WebP into a lossless WebP in place"""
+        data = FIXTURES['lossy.webp']
+        ci = load_collection_image(fs, root, 'lossy.webp', rel_path='photo.webp')
+        expected = ci.image.copy()
+        assert ci.write(force=True) is True
+        content = atomic_read_bytes(ci.source_file)
+        assert content != data
+        assert webp_chunks(content) == [b'VP8L']
+        np.testing.assert_array_equal(decode_file(ci.source_file), expected)
+        assert sorted(os.listdir(os.path.dirname(ci.source_file))) == ['photo.webp']
+
+
+class TestWriteWebpAnimated:
+    """Tests for animated WebP frame extraction"""
+
+    @pytest.mark.parametrize(
+        'fixture, expected_lossy',
+        ANIMATED_WEBP_FIXTURES,
+        ids=['lossless', 'lossy', 'first_lossless', 'first_lossy'],
+    )
+    def test_animated_webp_requires_force(self, fs, root, fixture, expected_lossy):
+        """An animated WebP raises AnimatedWebpError without force"""
+        data = FIXTURES[fixture]
+        ci = load_collection_image(fs, root, fixture, rel_path='anim.webp')
+        assert ci.frames == 2
+        assert ci.lossy is expected_lossy
+        with pytest.raises(AnimatedWebpError, match='2 frames') as excinfo:
+            ci.write()
+        assert isinstance(excinfo.value, AnimatedImageError)
+        assert atomic_read_bytes(ci.source_file) == data
+        assert sorted(os.listdir(os.path.dirname(ci.source_file))) == ['anim.webp']
+
+    @pytest.mark.parametrize(
+        'fixture, expected_lossy',
+        ANIMATED_WEBP_FIXTURES,
+        ids=['lossless', 'lossy', 'first_lossless', 'first_lossy'],
+    )
+    def test_animated_webp_force_writes_first_frame(self, fs, root, fixture, expected_lossy):
+        """force=True flattens an animated WebP to its first frame"""
+        ci = load_collection_image(fs, root, fixture, rel_path='anim.webp')
+        assert ci.lossy is expected_lossy
+        expected = ci.image.copy()
+        assert ci.write(force=True) is True
+        content = atomic_read_bytes(ci.source_file)
+        assert webp_chunks(content) == [b'VP8L']
+        np.testing.assert_array_equal(decode_file(ci.source_file), expected)
+        assert sorted(os.listdir(os.path.dirname(ci.source_file))) == ['anim.webp']
+
+
+class TestWriteGif:
+    """Tests for GIF frame extraction and indexed color refusal"""
+
+    def test_animated_gif_requires_force(self, fs, root):
+        """A multi-frame GIF raises AnimatedGifError without force"""
+        ci = load_collection_image(fs, root, 'animated.gif', rel_path='anim.gif')
+        assert ci.frames == 2
+        assert ci.lossy is False
+        with pytest.raises(AnimatedGifError, match='2 frames'):
+            ci.write()
+        assert not os.path.exists(ci.webp_path)
+        assert sorted(os.listdir(os.path.dirname(ci.webp_path))) == ['anim.gif']
+
+    def test_animated_gif_force_writes_first_frame(self, fs, root):
+        """force=True flattens an animated GIF to its first frame"""
+        ci = load_collection_image(fs, root, 'animated.gif', rel_path='anim.gif')
+        expected = image_decode(np.frombuffer(FIXTURES['animated.gif'], dtype=np.uint8))
+        assert ci.write(force=True) is True
+        np.testing.assert_array_equal(decode_file(ci.webp_path), expected)
+        assert sorted(os.listdir(os.path.dirname(ci.webp_path))) == ['anim.gif', 'anim.webp']
+
+    def test_single_frame_gif_requires_force(self, fs, root):
+        """A single frame GIF is still indexed color and needs force"""
+        ci = load_collection_image(fs, root, 'single.gif', rel_path='one.gif')
+        with pytest.raises(IndexedColorError, match='one.gif'):
+            ci.write()
+        expected = ci.image.copy()
+        assert ci.write(force=True) is True
+        np.testing.assert_array_equal(decode_file(ci.webp_path), expected)
+
+
+class TestWriteIndexed:
+    """Tests for palette images of the common formats"""
+
+    @pytest.mark.parametrize('fixture, expected_format', PALETTE_FIXTURES, ids=[ext for _, ext in PALETTE_FIXTURES])
+    def test_palette_image_requires_force(self, fs, root, fixture, expected_format):
+        """PNG, BMP and TIFF palette images raise IndexedColorError without force"""
+        ci = load_collection_image(fs, root, fixture, rel_path=f'palette.{expected_format}')
+        with pytest.raises(IndexedColorError, match=f'palette.{expected_format}'):
+            ci.write()
+        assert not os.path.exists(ci.webp_path)
+
+    @pytest.mark.parametrize('fixture, expected_format', PALETTE_FIXTURES, ids=[ext for _, ext in PALETTE_FIXTURES])
+    def test_palette_image_force_converts(self, fs, root, fixture, expected_format):
+        """force=True converts an indexed image to RGB and writes a lossless WebP"""
+        rel_path = f'palette.{expected_format}'
+        ci = load_collection_image(fs, root, fixture, rel_path=rel_path)
+        expected = ci.image.copy()
+        assert ci.write(force=True) is True
+        np.testing.assert_array_equal(decode_file(ci.webp_path), expected)
+        assert sorted(os.listdir(os.path.dirname(ci.webp_path))) == [rel_path, 'palette.webp']
