@@ -4,6 +4,7 @@ import cv2
 import numpy as np
 
 from alasio.base.image.imfile import ImageNotSupported, image_channel, image_copy, image_size
+from alasio.base.op import Area, Point
 
 
 def show_as_pillow(image):
@@ -143,7 +144,8 @@ def image_paste(image, background, origin):
     if not image.flags.writeable:
         image = image_copy(image)
 
-    x, y = origin
+    origin = Point.new(origin)
+    x, y = origin.x, origin.y
     w, h = image_size(image)
     background[y:y + h, x:x + w] = image
 
@@ -214,7 +216,8 @@ def image_paint(image, area, color):
     if not image.flags.writeable:
         image = image_copy(image)
 
-    x1, y1, x2, y2 = area
+    area = Area.new(area)
+    x1, y1, x2, y2 = area.x1, area.y1, area.x2, area.y2
     image[y1:y2, x1:x2] = color
     return image
 

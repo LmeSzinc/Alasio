@@ -28,8 +28,12 @@ class Asset:
         self.name = name
 
         # with defaults
-        self.search: "Area | None" = Area(search) if search is not None else None
-        self.button: "Area | None" = Area(button) if button is not None else None
+        self.search: "Area | None" = None
+        if search is not None:
+            self.search = Area.new(search)
+        self.button: "Area | None" = None
+        if button is not None:
+            self.button = Area.new(button)
         self.match = match
         self.similarity = similarity
         self.colordiff = colordiff

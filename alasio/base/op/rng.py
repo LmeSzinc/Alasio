@@ -1,5 +1,7 @@
 import random
 
+from .area import Area
+
 
 def random_normal_distribution_int(a, b, n=3):
     """
@@ -35,8 +37,9 @@ def random_rectangle_point(area, n=3):
     Returns:
         tuple[int, int]: (x, y)
     """
-    x = random_normal_distribution_int(area[0], area[2], n=n)
-    y = random_normal_distribution_int(area[1], area[3], n=n)
+    area = Area.new(area)
+    x = random_normal_distribution_int(area.x1, area.x2, n=n)
+    y = random_normal_distribution_int(area.y1, area.y2, n=n)
     return x, y
 
 

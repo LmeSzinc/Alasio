@@ -35,9 +35,9 @@ class Button:
     """
 
     def __init__(self, area, color=None, button=None, file=None, name=None):
-        self.area = Area(area)
+        self.area = Area.new(area)
         self.color = color
-        self._button = Area(button if button is not None else area)
+        self._button = self.area if button is None else Area.new(button)
         self._button_offset = None
         self.file = file
         self.name = name or (PathStr.new(file).stem if file else 'BUTTON')
@@ -78,8 +78,8 @@ class Button:
         Args:
             button (Button): The button the offset is loaded from
         """
-        offset = button.button[0] - button._button[0], button.button[1] - button._button[1]
-        self._button_offset = area_offset(self._button, offset)
+        offset = button.button.x1 - button._button.x1, button.button.y1 - button._button.y1
+        self._button_offset = Area.new(area_offset(self._button, offset))
 
     def clear_offset(self):
         """
@@ -128,10 +128,14 @@ class Button:
                 offset = (-offset[0], -offset[1], offset[0], offset[1])
         else:
             offset = (-3, -offset, 3, offset)
-        search = Area((self.area[0] + offset[0], self.area[1] + offset[1],
-                       self.area[2] + offset[2], self.area[3] + offset[3]))
+        search = Area(
+            self.area.x1 + offset[0],
+            self.area.y1 + offset[1],
+            self.area.x2 + offset[2],
+            self.area.y2 + offset[3],
+        )
 
         res = cv2.matchTemplate(self.image, crop(image, search, copy=False), cv2.TM_CCOEFF_NORMED)
         _, sim, _, point = cv2.minMaxLoc(res)
-        self._button_offset = area_offset(self._button, (offset[0] + point[0], offset[1] + point[1]))
+        self._button_offset = Area.new(area_offset(self._button, (offset[0] + point[0], offset[1] + point[1])))
         return sim > similarity

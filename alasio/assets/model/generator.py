@@ -83,6 +83,14 @@ def normalize_button(t: MetaTemplate, v: Area) -> "Area | None":
     return v.as_int()
 
 
+def codegen_area(area):
+    """Represent an Area as the tuple literal used in generated asset code."""
+    if not area:
+        return area
+    area = Area.new(area)
+    return area.x1, area.y1, area.x2, area.y2
+
+
 class AssetFolderBase:
     def __init__(self, entry: ModEntry, path: str, gitadd=None):
         """
@@ -271,7 +279,7 @@ class AssetGenerator(AssetFolderBase):
                 attrs.append(f'lang={repr(template.lang)}')
             if template.frame != 1:
                 attrs.append(f'frame={repr(template.frame)}')
-            attrs.append(f'area={repr(template.area)}')
+            attrs.append(f'area={repr(codegen_area(template.area))}')
             attrs.append(f'color={repr(template.color)}')
             row = ', '.join(attrs)
             gen.Raw(row)
@@ -279,9 +287,9 @@ class AssetGenerator(AssetFolderBase):
             # additional properties
             # button=(200, 200, 300, 300),
             if template.search is not None:
-                gen.Var(name='search', value=template.search)
+                gen.Var(name='search', value=codegen_area(template.search))
             if template.button is not None:
-                gen.Var(name='button', value=template.button)
+                gen.Var(name='button', value=codegen_area(template.button))
             if template.match is not None:
                 gen.Var(name='match', value=ReprWrapper(template.match))
             if template.similarity is not None:
@@ -314,9 +322,9 @@ class AssetGenerator(AssetFolderBase):
                 # additional properties
                 # button=(200, 200, 300, 300),
                 if asset.search is not None:
-                    gen.Var(name='search', value=asset.search)
+                    gen.Var(name='search', value=codegen_area(asset.search))
                 if asset.button is not None:
-                    gen.Var(name='button', value=asset.button)
+                    gen.Var(name='button', value=codegen_area(asset.button))
                 if asset.match is not None:
                     gen.Var(name='match', value=ReprWrapper(asset.match))
                 if asset.similarity is not None:

@@ -4,6 +4,7 @@ import time
 from alasio.assets_dev.parse import AssetAll, AssetImage, AssetModule, AssetMultilang
 from alasio.backport import removeprefix
 from alasio.base.image.imfile import image_fixup
+from alasio.base.op import Area
 from alasio.codegen.python import CodeGen
 from alasio.config.const import Const
 from alasio.ext import env
@@ -18,6 +19,14 @@ from alasio.logger import logger
 REGEX_ASSETS_NAME = re.compile(r'^[a-zA-Z0-9_]+$')
 
 env.set_project_root(__file__, up=3)
+
+
+def codegen_area(area):
+    """Represent an Area as the tuple literal used in generated asset code."""
+    if not area:
+        return area
+    area = Area.new(area)
+    return area.x1, area.y1, area.x2, area.y2
 
 
 class AssetsExtractor:
@@ -155,20 +164,20 @@ class AssetsExtractor:
                     for frame in dict_frame.values():
                         with gen.Object(name=lang, cls='Button'):
                             gen.Var(name='file', value=frame.path)
-                            gen.Var(name='area', value=frame.area)
-                            gen.Var(name='search', value=frame.search)
+                            gen.Var(name='area', value=codegen_area(frame.area))
+                            gen.Var(name='search', value=codegen_area(frame.search))
                             gen.Var(name='color', value=frame.color)
-                            gen.Var(name='button', value=frame.button)
+                            gen.Var(name='button', value=codegen_area(frame.button))
                 elif count > 1:
                     # list of frames
                     with gen.List(name=lang):
                         for frame in dict_frame.values():
                             with gen.Object(cls='Button'):
                                 gen.Var(name='file', value=frame.path)
-                                gen.Var(name='area', value=frame.area)
-                                gen.Var(name='search', value=frame.search)
+                                gen.Var(name='area', value=codegen_area(frame.area))
+                                gen.Var(name='search', value=codegen_area(frame.search))
                                 gen.Var(name='color', value=frame.color)
-                                gen.Var(name='button', value=frame.button)
+                                gen.Var(name='button', value=codegen_area(frame.button))
                 else:
                     # leaving None
                     gen.Var(name=lang, value=None)

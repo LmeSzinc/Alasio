@@ -44,9 +44,9 @@ FULL_ASSET = Asset(
         assert len(assets) == 1
         asset = assets[0]
         assert isinstance(asset.search, Area)
-        assert asset.search == (100, 200, 300, 400)
+        assert asset.search == Area(100, 200, 300, 400)
         assert isinstance(asset.button, Area)
-        assert asset.button == (150, 250, 350, 450)
+        assert asset.button == Area(150, 250, 350, 450)
         assert asset.interval == 5
         assert asset.similarity == 0.85
         assert asset.colordiff == 15
@@ -93,7 +93,7 @@ TEST_ASSET = Asset(
         template = assets[0].templates[0]
         assert isinstance(template, MetaTemplate)
         assert isinstance(template.area, Area)
-        assert template.area == (10, 20, 30, 40)
+        assert template.area == Area(10, 20, 30, 40)
         assert isinstance(template.color, RGB)
         assert template.color == (255, 128, 64)
 
@@ -117,12 +117,12 @@ MULTI_TEMPLATE = Asset(
         assert len(templates) == 3
 
         assert isinstance(templates[0].area, Area)
-        assert templates[0].area == (1, 2, 3, 4)
+        assert templates[0].area == Area(1, 2, 3, 4)
         assert isinstance(templates[1].area, Area)
-        assert templates[1].area == (5, 6, 7, 8)
+        assert templates[1].area == Area(5, 6, 7, 8)
         assert templates[1].lang == 'en'
         assert isinstance(templates[2].area, Area)
-        assert templates[2].area == (9, 10, 11, 12)
+        assert templates[2].area == Area(9, 10, 11, 12)
         assert templates[2].lang == 'zh'
         assert templates[2].frame == 2
 
@@ -145,11 +145,11 @@ DIRECT_TUPLE = Asset(
         assert len(templates) == 2
 
         assert isinstance(templates[0].area, Area)
-        assert templates[0].area == (10, 20, 30, 40)
+        assert templates[0].area == Area(10, 20, 30, 40)
         assert isinstance(templates[0].color, RGB)
         assert templates[0].color == (255, 128, 64)
         assert isinstance(templates[1].area, Area)
-        assert templates[1].area == (50, 60, 70, 80)
+        assert templates[1].area == Area(50, 60, 70, 80)
         assert templates[1].lang == 'en'
 
     def test_parse_template_single_direct_tuple(self):
@@ -169,7 +169,7 @@ SINGLE_DIRECT = Asset(
         assert len(assets[0].templates) == 1
         template = assets[0].templates[0]
         assert isinstance(template.area, Area)
-        assert template.area == (10, 20, 30, 40)
+        assert template.area == Area(10, 20, 30, 40)
 
 
 class TestCommentsParsing:
@@ -379,9 +379,9 @@ class TestComplexScenarios:
         assert asset.path == '_path_'
         assert asset.name == 'BATTLE_PREPARATION'
         assert isinstance(asset.search, Area)
-        assert asset.search == (100, 100, 200, 200)
+        assert asset.search == Area(100, 100, 200, 200)
         assert isinstance(asset.button, Area)
-        assert asset.button == (100, 100, 200, 200)
+        assert asset.button == Area(100, 100, 200, 200)
         assert asset.interval == 2
         assert asset.similarity == 0.75
         assert asset.colordiff == 10
@@ -400,7 +400,7 @@ class TestComplexScenarios:
         assert len(asset.templates) == 3
         template1 = asset.templates[0]
         assert isinstance(template1.area, Area)
-        assert template1.area == (100, 100, 200, 200)
+        assert template1.area == Area(100, 100, 200, 200)
         assert isinstance(template1.color, RGB)
         assert template1.color == (234, 245, 248)
 

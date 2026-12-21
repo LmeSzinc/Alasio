@@ -269,7 +269,7 @@ class AssetFolder(AssetGenerator, ResourceManager):
             logger.info(f'New asset: {asset}')
 
             # create template file
-            if Area.from_size(image_size(image)) == area:
+            if Area.from_size(image_size(image)) == Area.new(area):
                 # not a mask image
                 self._template_generate(template, image=image)
             else:

@@ -37,8 +37,8 @@ class TestPopulate:
         assert second.path == './assets/share/a/X.2.png'
         # search is generated from area
         assert isinstance(first.search, Area)
-        assert first.search == (0, 0, 35, 20)
-        assert second.search == (0, 0, 34, 20)
+        assert first.search == Area(0, 0, 35, 20)
+        assert second.search == Area(0, 0, 34, 20)
 
     def test_populate_is_idempotent(self, fs, small_resolution):
         """populate() may be called again, the './' prefix is not added twice"""
@@ -52,7 +52,7 @@ class TestPopulate:
 
         frame = asset.dict_lang_frame['share'][0]
         assert frame.path == './assets/share/a/X.png'
-        assert frame.search == (0, 0, 35, 20)
+        assert frame.search == Area(0, 0, 35, 20)
 
     def test_copy_attributes_from_first_frame(self, fs, small_resolution):
         project = project_root(fs)

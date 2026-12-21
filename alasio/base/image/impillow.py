@@ -5,6 +5,7 @@ import numpy as np
 from PIL import Image
 
 from alasio.base.image.imfile import ImageNotSupported, image_channel
+from alasio.base.op import Area
 from alasio.ext.path.atomic import atomic_replace_tmp, to_tmp_file
 from alasio.ext.path.calc import get_suffix
 
@@ -28,7 +29,8 @@ def image_load_pillow(file, area=None):
     # always remember to close Image object
     with Image.open(file) as f:
         if area is not None:
-            f = f.crop(area)
+            area = Area.new(area)
+            f = f.crop((area.x1, area.y1, area.x2, area.y2))
 
         image = np.array(f)
 

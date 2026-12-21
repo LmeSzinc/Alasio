@@ -4,6 +4,7 @@ import cv2
 import numpy as np
 
 from alasio.base.image.version import OPENCV_IMDECODE_SUPPORT_ANIMATED_GIF, OPENCV_IMDECODE_SUPPORT_ANIMATED_WEBP
+from alasio.base.op import Area
 from alasio.ext.path.atomic import atomic_read_bytes, atomic_write
 
 # Magic signatures of the formats whose cv2.imdecode support depends on the opencv version
@@ -103,7 +104,8 @@ def crop(image, area, copy=True):
         ValueError: If the area has reversed coordinates
     """
     # map(round, area)
-    x1, y1, x2, y2 = area
+    box = Area.new(area)
+    x1, y1, x2, y2 = box.x1, box.y1, box.x2, box.y2
     x1 = round(x1)
     y1 = round(y1)
     x2 = round(x2)

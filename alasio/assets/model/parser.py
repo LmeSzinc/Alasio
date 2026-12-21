@@ -33,12 +33,12 @@ class MetaTemplate(Struct, omit_defaults=True):
 
     def __post_init__(self):
         # Convert to Area objects
-        self.area = Area(self.area)
+        self.area = Area.new(self.area)
         self.color = RGB(self.color)
         if self.search:
-            self.search = Area(self.search)
+            self.search = Area.new(self.search)
         if self.button:
-            self.button = Area(self.button)
+            self.button = Area.new(self.button)
 
     def set_file(self, path, name):
         """
@@ -75,9 +75,9 @@ class MetaAsset(Struct, omit_defaults=True):
     def __post_init__(self):
         # Convert to Area objects
         if self.search:
-            self.search = Area(self.search)
+            self.search = Area.new(self.search)
         if self.button:
-            self.button = Area(self.button)
+            self.button = Area.new(self.button)
 
 
 class AssetParser:

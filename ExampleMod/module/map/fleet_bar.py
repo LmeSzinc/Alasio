@@ -1,12 +1,11 @@
 import cv2
+from module.map.assets import FLEET_PREPARATION
+from module.map.utils import area_cross_area, area_in_area, point_in_area
 
 from alasio.base.image.color import color_mask
 from alasio.base.image.imfile import crop
 from alasio.ext.cache import cached_property
 from alasio.logger import logger
-
-from module.map.assets import FLEET_PREPARATION
-from module.map.utils import area_cross_area, area_in_area, point_in_area
 
 
 class FleetOption:
@@ -70,8 +69,8 @@ class FleetBarDetector:
             x, y, w, h = cv2.boundingRect(contour)
             if not point_in_area((w, h), self.shape_range, threshold=0):
                 continue
-            x += self.area[0]
-            y += self.area[1]
+            x += self.area.x1
+            y += self.area.y1
             area = (x, y, x + w, y + h)
             if self.avoid_area is not None:
                 if area_in_area(self.avoid_area, area, threshold=0):
@@ -146,7 +145,7 @@ class FleetBarDetector:
                     # first option should just below recommend button
                     if not self.choose:
                         continue
-                    gap = button.area[1] - self.choose.button[3]
+                    gap = button.area[1] - self.choose.button.y2
                     if gap < 0:
                         logger.warning(f'FleetOption first option is on the top of choose button, options={options}')
                     if gap > self.option_shape[1]:

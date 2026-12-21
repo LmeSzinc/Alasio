@@ -84,7 +84,7 @@ class Template:
     ):
         # Area to crop from resource image
         # (upper_left_x, upper_left_y, bottom_right_x, bottom_right_y)
-        self.area: Area = Area(area)
+        self.area: Area = Area.new(area)
         # Average color of cropped image, (r, g, b)
         self.color: RGB = RGB(color)
 
@@ -99,11 +99,13 @@ class Template:
 
         # Area to search from screenshot, `search` is 20px outer pad of `area` by default
         # values in `search` can be negative meaning right aligned, this is useful for dynamic resolution ratio
-        self.search: "Area | None" = Area(search) if search is not None else None
+        self.search: "Area | None" = None
+        if search is not None:
+            self.search = Area.new(search)
         # Area to click if template is match exactly on `area`
         # If matched result moves, `button` moves accordingly.
         # This is useful when you do appear_then_click(...) on an movable content, click area is auto moved.
-        self.button: Area = Area(button) if button is not None else area
+        self.button: Area = self.area if button is None else Area.new(button)
 
         # A match function that receives image and returns MatchResult
         # function will be patched onto match(), default to Template.match_template_luma_color
@@ -286,7 +288,7 @@ class Template:
                     return self.area.outset_xy(search)
                 elif length == 4:
                     # given search
-                    return Area(search).to_positive(res)
+                    return Area.new(search).to_positive(res)
             elif isinstance(search, Point):
                 # search within area outset XY
                 return self.area.outset_xy(search)
@@ -347,7 +349,7 @@ class Template:
         _, sim, _, point = cv2.minMaxLoc(res)
         if sim < similarity:
             return MatchResult(match=False, area=self.area, similarity=sim)
-        move = Point(point) + self.search.upperleft - self.area.upperleft
+        move = Point.new(point) + self.search.upperleft - self.area.upperleft
         area = self.area.move(move)
         button = self.button.move(move)
         return MatchResult(match=True, area=area, move=move, button=button, similarity=sim)
@@ -400,7 +402,7 @@ class Template:
         _, sim, _, point = cv2.minMaxLoc(res)
         if sim < similarity:
             return MatchResult(match=False, area=self.area, similarity=sim)
-        move = Point(point) + self.search.upperleft - self.area.upperleft
+        move = Point.new(point) + self.search.upperleft - self.area.upperleft
         area = self.area.move(move)
         button = self.button.move(move)
 
@@ -436,7 +438,7 @@ class Template:
         _, sim, _, point = cv2.minMaxLoc(res)
         if sim < similarity:
             return MatchResult(match=False, area=self.area, similarity=sim)
-        move = Point(point) + self.search.upperleft - self.area.upperleft
+        move = Point.new(point) + self.search.upperleft - self.area.upperleft
         area = self.area.move(move)
         button = self.button.move(move)
         return MatchResult(match=True, area=area, move=move, button=button, similarity=sim)
@@ -466,7 +468,7 @@ class Template:
         _, sim, _, point = cv2.minMaxLoc(res)
         if sim < similarity:
             return MatchResult(match=False, area=self.area, similarity=sim)
-        move = Point(point) + self.search.upperleft - self.area.upperleft
+        move = Point.new(point) + self.search.upperleft - self.area.upperleft
         area = self.area.move(move)
         button = self.button.move(move)
 
