@@ -1,6 +1,7 @@
 from alasio.config_dev.gen.gen_config import remove_stale_file
 from alasio.config_dev.gen.gen_config_generated import GenConfigGenerated
 from alasio.config_dev.gen.gen_config_index import GenConfigIndex
+from alasio.config_dev.gen.gen_gui import GenGui
 from alasio.config_dev.gen.gen_mod_entry import GenModEntry
 from alasio.config_dev.gen.gen_queue_index import GenQueueIndex
 from alasio.config_dev.gen.gen_task_entry import GenTaskEntry
@@ -20,6 +21,7 @@ class IndexGenerator(
     GenConfigGenerated,
     GenTaskEntry,
     GenModEntry,
+    GenGui,
     GenMigrateIndex,
 ):
     """
@@ -127,6 +129,9 @@ class IndexGenerator(
         # mod_entry.yaml, the declaration of the mod itself: written last, so
         # the file only follows the model once the config of the mod is valid
         self.generate_mod_entry(gitadd=gitadd)
+
+        # gui.py, the entry of the mod: only updated when the mod ships one
+        self.generate_gui_file(gitadd=gitadd)
 
         # task_entry.py
         self.generate_task_entry_file(gitadd=gitadd)
