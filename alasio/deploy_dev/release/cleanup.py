@@ -2,6 +2,7 @@ import argparse
 import os
 
 from alasio.config.entry.mod_entry import ModEntry
+from alasio.deploy_dev.release.cleanup_launcher import cleanup_python_launchers
 from alasio.ext.path import PathStr
 from alasio.ext.path.atomic import atomic_read_bytes, file_remove, folder_rmtree, folder_rmtree_empty
 from alasio.ext.path.iter import iter_files, iter_folders
@@ -486,6 +487,7 @@ def cleanup(root: str):
     if tcl_root.exists():
         cleanup_tcl(tcl_root)
     cleanup_python_packages(site_packages)
+    cleanup_python_launchers(root, site_packages)
     cleanup_license(site_packages)
     # The standard library ships documentation too, e.g. the CREDITS.txt and
     # the NEWS.txt of idlelib, the README of distutils
