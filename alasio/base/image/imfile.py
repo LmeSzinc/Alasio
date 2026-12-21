@@ -3,7 +3,11 @@ import os
 import cv2
 import numpy as np
 
+from alasio.base.image.version import OPENCV_IMDECODE_SUPPORT_ANIMATED_GIF, OPENCV_IMDECODE_SUPPORT_ANIMATED_WEBP
 from alasio.ext.path.atomic import atomic_read_bytes, atomic_write
+
+# Magic signatures of the formats whose cv2.imdecode support depends on the opencv version
+GIF_SIGNATURES = (b'GIF87a', b'GIF89a')
 
 
 class ImageBroken(Exception):
@@ -17,6 +21,13 @@ class ImageBroken(Exception):
 class ImageNotSupported(Exception):
     """
     Raised if we can't perform image calculation on this image
+    """
+    pass
+
+
+class OpencvVersionTooLow(ImageNotSupported):
+    """
+    Raised if the installed opencv is too old to decode the image format
     """
     pass
 
@@ -218,28 +229,106 @@ def cvt_color_decode(image, area=None, keep_alpha=False):
             raise ImageNotSupported(f'shape={image.shape}')
 
 
+def _is_gif_bytes(data):
+    """
+    Check whether encoded image bytes hold a GIF file.
+
+    Args:
+        data (bytes): Encoded image content
+
+    Returns:
+        bool: True for a GIF file signature
+    """
+    return data.startswith(GIF_SIGNATURES)
+
+
+def _is_gif(data):
+    """
+    Check whether encoded image array holds a GIF file.
+
+    Args:
+        data (np.ndarray): Encoded image content
+
+    Returns:
+        bool: True for a GIF file signature
+    """
+    return data[:6].tobytes() in GIF_SIGNATURES
+
+
+def _webp_is_animated(data):
+    """
+    Check whether encoded image bytes hold an animated WebP file.
+
+    Only extended WebP files have a VP8X chunk, whose flags byte carries the
+    animation flag in bit 1 (0x02).
+
+    Args:
+        data (np.ndarray): Encoded image content
+
+    Returns:
+        bool: True for an animated WebP file
+    """
+    if len(data) < 21:
+        return False
+    if data[:4].tobytes() != b'RIFF' or data[8:12].tobytes() != b'WEBP':
+        return False
+    if data[12:16].tobytes() != b'VP8X':
+        return False
+    return bool(int(data[20]) & 0x02)
+
+
+def _imdecode_error(data):
+    """
+    Build the error for a cv2.imdecode that returned no image.
+
+    The decode is attempted before any version check: a file the installed
+    opencv can decode never reaches this classification. If the bytes are a
+    GIF or an animated WebP and the installed opencv predates the imgcodecs
+    decoder of that format, the error reports the opencv version is too low;
+    any other failure is a broken image.
+
+    Args:
+        data (np.ndarray): Encoded image content
+
+    Returns:
+        Exception: OpencvVersionTooLow for an old opencv, ImageBroken otherwise
+    """
+    if not OPENCV_IMDECODE_SUPPORT_ANIMATED_GIF and _is_gif(data):
+        return OpencvVersionTooLow(
+            f'GIF decoding with cv2.imdecode requires opencv >= 4.12 '
+            f'(opencv-python-headless>=4.12.0.88), current version is {cv2.__version__}'
+        )
+    if not OPENCV_IMDECODE_SUPPORT_ANIMATED_WEBP and _webp_is_animated(data):
+        return OpencvVersionTooLow(
+            f'Animated WebP decoding with cv2.imdecode requires opencv >= 4.11 '
+            f'(opencv-python-headless>=4.11.0.86), current version is {cv2.__version__}'
+        )
+    return ImageBroken('Empty image after cv2.imdecode')
+
+
 def image_decode(data, area=None, keep_alpha=False):
     """
     Args:
-        data (np.ndarray):
-        area (tuple):
+        data (np.ndarray): Encoded image content
+        area (tuple): Crop area (x1, y1, x2, y2)
         keep_alpha (bool): True to keep the alpha channel of a 4 channel
             image as RGBA instead of dropping it to RGB. Defaults to False.
 
     Returns:
-        np.ndarray
+        np.ndarray:
 
     Raises:
         ImageBroken:
         ImageNotSupported:
+        OpencvVersionTooLow:
     """
     # cv2.imdecode raises instead of returning None on an empty array
     if not data.size:
         raise ImageBroken('Empty image data')
-    # Decode image
+    # Decode image, the opencv version is not checked beforehand
     image = cv2.imdecode(data, cv2.IMREAD_UNCHANGED)
     if image is None:
-        raise ImageBroken('Empty image after cv2.imdecode')
+        raise _imdecode_error(data)
     shape = image.shape
     if not shape:
         raise ImageBroken('Empty image after cv2.imdecode')
@@ -350,7 +439,9 @@ def image_load(file, area=None, keep_alpha=False):
     """
     Load an image using pure opencv, dropping the alpha channel unless
     keep_alpha is True.
-    If file is gif, will only read first frame
+    On opencv 4 ~ 4.11, whose cv2.imdecode has no GIF decoder, a GIF is loaded
+    with gif_load_fframe directly and only its first frame is read; other
+    images are decoded with image_decode.
 
     Args:
         file (str):
@@ -365,9 +456,10 @@ def image_load(file, area=None, keep_alpha=False):
         FileNotFoundError:
         OSError: If the file cannot be read
         ImageBroken:
+        ImageNotSupported:
+        OpencvVersionTooLow: If the image is an animated WebP and the
+            installed opencv is too old for cv2.imdecode to decode it
     """
-    if file.lower().endswith('.gif'):
-        return gif_load_fframe(file, area=area)
     # cv2.imread can't handle non-ascii filepath and PIL.Image.open is slow
     # Here we read with numpy first
     # may raise FileNotFoundError
@@ -375,6 +467,9 @@ def image_load(file, area=None, keep_alpha=False):
     data = np.frombuffer(content, dtype=np.uint8)
     if not data.size:
         raise ImageBroken(f'Image with size=0: {file}')
+    # opencv 4 ~ 4.11 has no GIF decoder in cv2.imdecode, read the first frame with cv2.VideoCapture directly
+    if not OPENCV_IMDECODE_SUPPORT_ANIMATED_GIF and _is_gif_bytes(content):
+        return gif_load_fframe(file, area=area)
     return image_decode(data, area=area, keep_alpha=keep_alpha)
 
 

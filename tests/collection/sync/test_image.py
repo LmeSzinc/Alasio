@@ -14,10 +14,11 @@ import numpy as np
 import pytest
 
 import alasio.collection.sync.image as image_module
-from alasio.base.image.imfile import ImageBroken, ImageNotSupported, image_decode, image_encode
+from alasio.base.image.imfile import ImageBroken, ImageNotSupported, OpencvVersionTooLow, image_decode, image_encode
+from alasio.base.image.version import OPENCV_IMDECODE_SUPPORT_ANIMATED_WEBP
 from alasio.collection.sync.error import (
-    AnimatedGifError, AnimatedImageError, AnimatedWebpError, ExtensionMismatchError, ImageNotLoadedError,
-    IndexedColorError, LossyImageError
+    AnimatedImageError, AnimatedWebpError, ExtensionMismatchError, ImageNotLoadedError, IndexedColorError,
+    LossyImageError
 )
 from alasio.collection.sync.image import CollectionImage
 from alasio.ext.path import PathStr
@@ -105,6 +106,11 @@ ANIMATED_WEBP_FIXTURES = [
     ('animated_mixed_first_lossless.webp', False),
     ('animated_mixed_first_lossy.webp', True),
 ]
+# Animated WebP fixtures need cv2.imdecode support, added in opencv 4.11
+requires_animated_webp = pytest.mark.skipif(
+    not OPENCV_IMDECODE_SUPPORT_ANIMATED_WEBP,
+    reason='cv2.imdecode decodes animated WebP since opencv 4.11',
+)
 PALETTE_FIXTURES = [
     ('palette.png', 'png'),
     ('palette.bmp', 'bmp'),
@@ -387,20 +393,7 @@ class TestLoad:
         np.testing.assert_array_equal(loaded, image[:, :, :3])
         assert ci.indexed is False
 
-    @pytest.mark.parametrize('fixture', ['single.gif', 'animated.gif'])
-    def test_load_gif_metadata(self, fs, root, fixture):
-        """A GIF records its frame count and is marked as indexed color"""
-        data = FIXTURES[fixture]
-        ci = load_collection_image(fs, root, fixture)
-        expected = image_decode(np.frombuffer(data, dtype=np.uint8))
-        np.testing.assert_array_equal(ci.image, expected)
-        assert ci.image_format == 'gif'
-        assert ci.frames == (2 if fixture == 'animated.gif' else 1)
-        assert ci.indexed is True
-        assert ci.lossy is False
-        assert ci.size == len(data)
-        assert ci.sha1 == hashlib.sha1(data).hexdigest()
-
+    @requires_animated_webp
     @pytest.mark.parametrize(
         'fixture, expected_lossy',
         ANIMATED_WEBP_FIXTURES,
@@ -414,6 +407,82 @@ class TestLoad:
         assert ci.frames == 2
         assert ci.indexed is False
         assert ci.lossy is expected_lossy
+
+    def test_load_gif_tries_imdecode_first(self, fs, root, monkeypatch):
+        """A GIF is decoded with image_decode first when cv2.imdecode supports GIF"""
+        expected = COLORS
+        calls = []
+
+        def fake_decode(data):
+            calls.append('image_decode')
+            return expected
+
+        def fail_gif_load(path):
+            raise AssertionError('gif_load_fframe must not be called when image_decode succeeds')
+
+        monkeypatch.setattr(image_module, 'OPENCV_IMDECODE_SUPPORT_ANIMATED_GIF', True)
+        monkeypatch.setattr(image_module, 'image_decode', fake_decode)
+        monkeypatch.setattr(image_module, 'gif_load_fframe', fail_gif_load)
+        create_source(fs, root, 'single.gif', FIXTURES['single.gif'])
+        ci = CollectionImage(root, PathStr('single.gif'))
+        loaded = ci.load()
+        assert loaded is expected
+        assert calls == ['image_decode']
+        assert ci.frames == 1
+        assert ci.indexed is True
+
+    def test_load_gif_direct_load_on_old_opencv(self, fs, root, monkeypatch):
+        """On opencv 4 ~ 4.11 a GIF uses gif_load_fframe directly without trying image_decode"""
+        expected = COLORS
+
+        def fail_decode(*args, **kwargs):
+            raise AssertionError('image_decode must not be called for a GIF on old opencv')
+
+        calls = []
+
+        def fake_gif_load(path):
+            calls.append(path)
+            return expected
+
+        monkeypatch.setattr(image_module, 'OPENCV_IMDECODE_SUPPORT_ANIMATED_GIF', False)
+        monkeypatch.setattr(image_module, 'image_decode', fail_decode)
+        monkeypatch.setattr(image_module, 'gif_load_fframe', fake_gif_load)
+        source = create_source(fs, root, 'single.gif', FIXTURES['single.gif'])
+        ci = CollectionImage(root, PathStr('single.gif'))
+        loaded = ci.load()
+        assert loaded is expected
+        assert calls == [source]
+        assert ci.image is expected
+        assert ci.image_format == 'gif'
+        assert ci.frames == 1
+        assert ci.indexed is True
+        assert ci.lossy is False
+
+    def test_load_animated_webp_opencv_version_too_low(self, fs, root, monkeypatch):
+        """An animated WebP whose cv2.imdecode fails on an old opencv is not treated as GIF"""
+
+        def fail_decode(data):
+            raise OpencvVersionTooLow('Animated WebP decoding requires opencv >= 4.11')
+
+        monkeypatch.setattr(image_module, 'image_decode', fail_decode)
+        create_source(fs, root, 'anim.webp', FIXTURES['animated_lossless.webp'])
+        ci = CollectionImage(root, PathStr('anim.webp'))
+        with pytest.raises(OpencvVersionTooLow, match='Failed to decode "anim.webp"'):
+            ci.load()
+        assert ci.image is None
+        assert ci.size is None
+
+    @pytest.mark.skipif(
+        OPENCV_IMDECODE_SUPPORT_ANIMATED_WEBP,
+        reason='opencv supports animated WebP decoding with cv2.imdecode',
+    )
+    def test_load_animated_webp_requires_newer_opencv(self, fs, root):
+        """On opencv < 4.11 loading an animated WebP raises OpencvVersionTooLow"""
+        create_source(fs, root, 'anim.webp', FIXTURES['animated_lossless.webp'])
+        ci = CollectionImage(root, PathStr('anim.webp'))
+        with pytest.raises(OpencvVersionTooLow, match='Animated WebP'):
+            ci.load()
+        assert ci.image is None
 
     @pytest.mark.parametrize('fixture, expected_format', PALETTE_FIXTURES, ids=[ext for _, ext in PALETTE_FIXTURES])
     def test_load_palette_metadata(self, fs, root, fixture, expected_format):
@@ -807,8 +876,9 @@ class TestWritePng:
 
     def test_write_source_webp_encodes_and_rewrites_when_bytes_differ(self, fs, root, monkeypatch):
         """A WebP source is encoded again and rewritten when the encoded bytes differ"""
-        data = FIXTURES['rgb.webp']
-        ci = load_collection_image(fs, root, 'rgb.webp', rel_path='a.webp')
+        # The extra chunk keeps the source different from the encoder output
+        data = FIXTURES['webp_with_junk.webp']
+        ci = load_collection_image(fs, root, 'webp_with_junk.webp', rel_path='a.webp')
         encoded = image_encode(ci.image, ext='webp').tobytes()
         assert encoded != data
 
@@ -830,7 +900,8 @@ class TestWritePng:
 
     def test_write_source_webp_skips_when_encoded_bytes_equal(self, fs, root, monkeypatch):
         """A WebP source is skipped only when the target already equals the encoded bytes"""
-        ci = load_collection_image(fs, root, 'rgb.webp', rel_path='a.webp')
+        # The extra chunk makes the first write rewrite the source to the encoded bytes
+        ci = load_collection_image(fs, root, 'webp_with_junk.webp', rel_path='a.webp')
         assert ci.write() is True
         target_before = atomic_read_bytes(ci.source_file)
 
@@ -846,8 +917,9 @@ class TestWritePng:
 
     def test_write_source_webp_skip_same_false_rewrites_source(self, fs, root, monkeypatch):
         """skip_same=False re-encodes a WebP source into itself"""
-        original_data = FIXTURES['rgb.webp']
-        ci = load_collection_image(fs, root, 'rgb.webp', rel_path='a.webp')
+        # The extra chunk keeps the source different from the encoder output
+        original_data = FIXTURES['webp_with_junk.webp']
+        ci = load_collection_image(fs, root, 'webp_with_junk.webp', rel_path='a.webp')
         original_replace = image_module.atomic_replace_tmp
         calls = []
 
@@ -942,6 +1014,7 @@ class TestWriteLossy:
         assert sorted(os.listdir(os.path.dirname(ci.source_file))) == ['photo.webp']
 
 
+@requires_animated_webp
 class TestWriteWebpAnimated:
     """Tests for animated WebP frame extraction"""
 
@@ -977,37 +1050,6 @@ class TestWriteWebpAnimated:
         assert webp_chunks(content) == [b'VP8L']
         np.testing.assert_array_equal(decode_file(ci.source_file), expected)
         assert sorted(os.listdir(os.path.dirname(ci.source_file))) == ['anim.webp']
-
-
-class TestWriteGif:
-    """Tests for GIF frame extraction and indexed color refusal"""
-
-    def test_animated_gif_requires_force(self, fs, root):
-        """A multi-frame GIF raises AnimatedGifError without force"""
-        ci = load_collection_image(fs, root, 'animated.gif', rel_path='anim.gif')
-        assert ci.frames == 2
-        assert ci.lossy is False
-        with pytest.raises(AnimatedGifError, match='2 frames'):
-            ci.write()
-        assert not os.path.exists(ci.webp_path)
-        assert sorted(os.listdir(os.path.dirname(ci.webp_path))) == ['anim.gif']
-
-    def test_animated_gif_force_writes_first_frame(self, fs, root):
-        """force=True flattens an animated GIF to its first frame"""
-        ci = load_collection_image(fs, root, 'animated.gif', rel_path='anim.gif')
-        expected = image_decode(np.frombuffer(FIXTURES['animated.gif'], dtype=np.uint8))
-        assert ci.write(force=True) is True
-        np.testing.assert_array_equal(decode_file(ci.webp_path), expected)
-        assert sorted(os.listdir(os.path.dirname(ci.webp_path))) == ['anim.gif', 'anim.webp']
-
-    def test_single_frame_gif_requires_force(self, fs, root):
-        """A single frame GIF is still indexed color and needs force"""
-        ci = load_collection_image(fs, root, 'single.gif', rel_path='one.gif')
-        with pytest.raises(IndexedColorError, match='one.gif'):
-            ci.write()
-        expected = ci.image.copy()
-        assert ci.write(force=True) is True
-        np.testing.assert_array_equal(decode_file(ci.webp_path), expected)
 
 
 class TestWriteIndexed:

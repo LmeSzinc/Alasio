@@ -75,6 +75,10 @@ image = [
     # - opencv-contrib-python-headless
     # 4.5.4.60 is the patch release of the first opencv line with cp38 arm64
     # macOS wheels (4.5.3.56)
+    # If you need cv2.imdecode to decode GIF or multi-frame WebP (for example
+    # CollectionImage), install opencv-python-headless>=4.12.0.88 for GIF or
+    # >=4.11.0.86 for animated WebP. Older versions raise OpencvVersionTooLow
+    # for animated WebP, GIF falls back to cv2.VideoCapture on opencv 4 ~ 4.11.
     "opencv-python-headless>=4.5.4.60",
 ]
 backend = [

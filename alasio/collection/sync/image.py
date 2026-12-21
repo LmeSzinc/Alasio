@@ -8,13 +8,15 @@ a single open, records its size and sha1, decodes it to an RGB numpy array, and
 writes the image as a lossless WebP file next to the source.
 
 The class is deliberately permissive on reading and strict on rewriting:
-opencv decodes as many formats as its build carries (PNG, JPEG, WebP, BMP,
-TIFF, GIF, ...), while `write()` refuses to flatten an animated GIF/WebP, to
-convert an indexed/palette image or to re-encode a lossy JPEG/WebP unless
-`force` is given. A file whose content is not any known image encoding raises
-`ImageNotSupported`, or is deleted by `load(force=True)`. Temporary files
-are written next to the target and moved into place atomically, so an
-interrupted write leaves neither a half file nor a `.tmp` file behind.
+opencv decodes the supported formats (PNG, JPEG, WebP, BMP, TIFF, ...); a GIF
+on opencv 4 ~ 4.11, whose cv2.imdecode has no GIF decoder, is read through the
+opencv video reader, the same path image_load() takes, while animated WebP on
+those versions raises `OpencvVersionTooLow`. `write()` refuses to flatten an
+animated GIF/WebP, to convert an indexed/palette image or to re-encode a lossy
+JPEG/WebP unless `force` is given. A file whose content is not any known image
+encoding raises `ImageNotSupported`, or is deleted by `load(force=True)`.
+Temporary files are written next to the target and moved into place atomically,
+so an interrupted write leaves neither a half file nor a `.tmp` file behind.
 """
 import os
 import struct
@@ -22,7 +24,10 @@ from hashlib import sha1
 
 import numpy as np
 
-from alasio.base.image.imfile import ImageBroken, ImageNotSupported, image_decode, image_encode
+from alasio.base.image.imfile import (
+    ImageBroken, ImageNotSupported, OpencvVersionTooLow, gif_load_fframe, image_decode, image_encode
+)
+from alasio.base.image.version import OPENCV_IMDECODE_SUPPORT_ANIMATED_GIF
 from alasio.collection.sync.error import (
     AnimatedGifError, AnimatedWebpError, ExtensionMismatchError, ImageNotLoadedError, IndexedColorError, LossyImageError
 )
@@ -452,8 +457,11 @@ class CollectionImage:
         """
         Read the source file once, compute its size and sha1, and decode it
 
-        The file is opened exactly once: the same byte buffer gives the size,
-        the sha1 digest and the image decoded by opencv. The image keeps RGB
+        The source is read once for its size, sha1 digest and metadata, then
+        decoded with image_decode(), which uses cv2.imdecode. A GIF on opencv
+        4 ~ 4.11, whose cv2.imdecode has no GIF decoder, is loaded with
+        gif_load_fframe(), the same path image_load() takes, while animated
+        WebP on those versions raises OpencvVersionTooLow. The image keeps RGB
         channel order and drops an alpha channel, the convention of the image
         helpers of the framework. When the content is not any known image
         encoding, `force` deletes the source file instead of raising.
@@ -471,6 +479,8 @@ class CollectionImage:
             ImageNotSupported: If the content is not any known image encoding
                 and force is False, or if the decoded channel count is unsupported
             ImageBroken: If the file is malformed or cannot be decoded
+            OpencvVersionTooLow: If the source is an animated WebP and the
+                installed opencv is older than 4.11
             ExtensionMismatchError: If the file suffix does not match the image content format
         """
         self.image = None
@@ -504,7 +514,13 @@ class CollectionImage:
             )
 
         try:
-            image = image_decode(np.frombuffer(data, dtype=np.uint8))
+            if image_format == 'gif' and not OPENCV_IMDECODE_SUPPORT_ANIMATED_GIF:
+                # opencv 4 ~ 4.11 has no GIF decoder in cv2.imdecode, use cv2.VideoCapture directly
+                image = gif_load_fframe(self.source_file)
+            else:
+                image = image_decode(np.frombuffer(data, dtype=np.uint8))
+        except OpencvVersionTooLow as e:
+            raise OpencvVersionTooLow(f'Failed to decode "{self.file}": {e}') from None
         except (ImageBroken, ImageNotSupported) as e:
             raise type(e)(f'Failed to decode "{self.file}": {e}') from None
 

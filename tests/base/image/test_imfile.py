@@ -12,9 +12,11 @@ import numpy as np
 import pytest
 
 import alasio.base.image.imfile as imfile
+import alasio.base.image.version as image_version
 from alasio.base.image.imfile import (
-    ImageBroken, ImageNotSupported, crop, cvt_color_decode, cvt_color_encode, image_channel, image_copy, image_decode,
-    image_encode, image_fixup, image_fixup_any, image_load, image_save, image_shape, image_size
+    ImageBroken, ImageNotSupported, OpencvVersionTooLow, crop, cvt_color_decode, cvt_color_encode, image_channel,
+    image_copy, image_decode, image_encode, image_fixup, image_fixup_any, image_load, image_save, image_shape,
+    image_size
 )
 from alasio.ext.path.atomic import atomic_read_bytes
 from alasio.testing.filesystem import fs  # noqa: F401
@@ -444,6 +446,22 @@ BGRA_PIXELS = np.dstack([BGR_PIXELS, ALPHA_PIXELS])
 # Grayscale pixels with a different value per position
 GRAY_PIXELS = np.array([[31, 32, 33], [34, 35, 36]], dtype=np.uint8)
 
+# A 2x2 single frame GIF sample: red, green, blue, white
+SINGLE_GIF = bytes.fromhex(
+    '47494638376102000200810000ff000000ff000000ffffffff2c000000000200020000080700010410302020003b'
+)
+GIF_PIXELS = np.array(
+    [
+        [[255, 0, 0], [0, 255, 0]],
+        [[0, 0, 255], [255, 255, 255]],
+    ],
+    dtype=np.uint8,
+)
+# An extended WebP header with the VP8X animation flag set
+ANIMATED_WEBP = b'RIFF\x16\x00\x00\x00WEBPVP8X\x0a\x00\x00\x00\x02' + b'\x00' * 9
+# A simple lossless WebP file, it has no VP8X animation flag
+STATIC_WEBP = b'RIFF\x0e\x00\x00\x00WEBPVP8L\x02\x00\x00\x00\x00\x00'
+
 
 def encode_raw(image, ext='png', encode=None):
     """
@@ -623,6 +641,96 @@ class TestImageDecode:
         with pytest.raises(ImageBroken, match='Empty image data'):
             image_decode(data)
 
+    @pytest.mark.skipif(
+        not image_version.OPENCV_IMDECODE_SUPPORT_ANIMATED_GIF,
+        reason='cv2.imdecode decodes GIF since opencv 4.12',
+    )
+    def test_gif_decoded_when_opencv_supports(self):
+        """A GIF is decoded to RGB when cv2.imdecode supports it"""
+        decoded = image_decode(np.frombuffer(SINGLE_GIF, dtype=np.uint8))
+        np.testing.assert_array_equal(decoded, GIF_PIXELS)
+
+    @pytest.mark.skipif(
+        image_version.OPENCV_IMDECODE_SUPPORT_ANIMATED_GIF,
+        reason='opencv supports GIF decoding with cv2.imdecode',
+    )
+    def test_gif_requires_newer_opencv(self):
+        """A GIF on opencv < 4.12 raises OpencvVersionTooLow"""
+        with pytest.raises(OpencvVersionTooLow, match='4.12.0.88'):
+            image_decode(np.frombuffer(SINGLE_GIF, dtype=np.uint8))
+
+
+class TestImageDecodeOpencvVersion:
+    """Tests for the opencv version classification of a failed image_decode()"""
+
+    def test_gif_failure_on_old_opencv(self, monkeypatch):
+        """A failed GIF decode on opencv without GIF support raises OpencvVersionTooLow"""
+        monkeypatch.setattr(imfile, 'OPENCV_IMDECODE_SUPPORT_ANIMATED_GIF', False)
+        monkeypatch.setattr(cv2, 'imdecode', lambda data, flags: None)
+        with pytest.raises(OpencvVersionTooLow, match='4.12.0.88'):
+            image_decode(np.frombuffer(SINGLE_GIF, dtype=np.uint8))
+
+    def test_gif_failure_on_supported_opencv(self, monkeypatch):
+        """A failed GIF decode on opencv that supports GIF is a broken image"""
+        monkeypatch.setattr(imfile, 'OPENCV_IMDECODE_SUPPORT_ANIMATED_GIF', True)
+        monkeypatch.setattr(cv2, 'imdecode', lambda data, flags: None)
+        with pytest.raises(ImageBroken, match='Empty image after cv2.imdecode'):
+            image_decode(np.frombuffer(SINGLE_GIF, dtype=np.uint8))
+
+    def test_animated_webp_failure_on_old_opencv(self, monkeypatch):
+        """A failed animated WebP decode on opencv < 4.11 raises OpencvVersionTooLow"""
+        monkeypatch.setattr(imfile, 'OPENCV_IMDECODE_SUPPORT_ANIMATED_WEBP', False)
+        monkeypatch.setattr(cv2, 'imdecode', lambda data, flags: None)
+        with pytest.raises(OpencvVersionTooLow, match='4.11.0.86'):
+            image_decode(np.frombuffer(ANIMATED_WEBP, dtype=np.uint8))
+
+    def test_animated_webp_failure_on_supported_opencv(self, monkeypatch):
+        """A failed animated WebP decode on opencv >= 4.11 is a broken image"""
+        monkeypatch.setattr(imfile, 'OPENCV_IMDECODE_SUPPORT_ANIMATED_WEBP', True)
+        monkeypatch.setattr(cv2, 'imdecode', lambda data, flags: None)
+        with pytest.raises(ImageBroken, match='Empty image after cv2.imdecode'):
+            image_decode(np.frombuffer(ANIMATED_WEBP, dtype=np.uint8))
+
+    def test_static_webp_failure_on_old_opencv(self, monkeypatch):
+        """A failed static WebP decode does not need the animated WebP requirement"""
+        monkeypatch.setattr(imfile, 'OPENCV_IMDECODE_SUPPORT_ANIMATED_WEBP', False)
+        monkeypatch.setattr(cv2, 'imdecode', lambda data, flags: None)
+        with pytest.raises(ImageBroken, match='Empty image after cv2.imdecode'):
+            image_decode(np.frombuffer(STATIC_WEBP, dtype=np.uint8))
+
+
+class TestIsGif:
+    """Tests for the GIF signature checks"""
+
+    @pytest.mark.parametrize(
+        'data, expected',
+        [
+            (SINGLE_GIF, True),
+            (b'GIF89a' + b'\x00' * 10, True),
+            (b'GIF...', False),
+            (b'', False),
+        ],
+        ids=['gif87a', 'gif89a', 'unknown', 'empty'],
+    )
+    def test_is_gif_bytes(self, data, expected):
+        """Bytes are checked with startswith against the GIF signatures"""
+        assert imfile._is_gif_bytes(data) is expected
+
+    @pytest.mark.parametrize(
+        'data, expected',
+        [
+            (SINGLE_GIF, True),
+            (b'GIF89a' + b'\x00' * 10, True),
+            (b'GIF...', False),
+            (b'', False),
+        ],
+        ids=['gif87a', 'gif89a', 'unknown', 'empty'],
+    )
+    def test_is_gif_array(self, data, expected):
+        """Numpy arrays are checked against the GIF signatures"""
+        array = np.frombuffer(data, dtype=np.uint8)
+        assert imfile._is_gif(array) is expected
+
 
 class TestImageLoad:
     """Tests for image_load()"""
@@ -678,19 +786,75 @@ class TestImageLoad:
         with pytest.raises(ImageBroken):
             image_load('/images/broken.png')
 
+    def test_gif_decoded_with_image_decode_first(self, fs, monkeypatch):
+        """A GIF is decoded with image_decode first when cv2.imdecode supports GIF"""
+        path = '/images/a.gif'
+        fs.create_file(path, contents=SINGLE_GIF)
+        expected = make_image(3)
+
+        def fake_decode(data, area=None, keep_alpha=False):
+            return expected
+
+        def fail_gif_load(*args, **kwargs):
+            raise AssertionError('gif_load_fframe must not be called when image_decode succeeds')
+
+        monkeypatch.setattr(imfile, 'OPENCV_IMDECODE_SUPPORT_ANIMATED_GIF', True)
+        monkeypatch.setattr(imfile, 'image_decode', fake_decode)
+        monkeypatch.setattr(imfile, 'gif_load_fframe', fail_gif_load)
+        np.testing.assert_array_equal(image_load(path), expected)
+
     @pytest.mark.parametrize("name", ['a.gif', 'a.GIF', 'a.Gif'])
-    def test_gif_dispatched(self, monkeypatch, name):
-        """A gif is loaded with gif_load_fframe, whatever the case of the extension"""
+    def test_gif_direct_load_on_old_opencv(self, fs, monkeypatch, name):
+        """A GIF on opencv 4 ~ 4.11 uses gif_load_fframe directly without trying image_decode"""
+        path = f'/images/{name}'
+        fs.create_file(path, contents=SINGLE_GIF)
         calls = []
+
+        def fail_decode(*args, **kwargs):
+            raise AssertionError('image_decode must not be called for a GIF on old opencv')
 
         def fake_gif_load(file, area=None):
             calls.append((file, area))
             return 'first frame'
 
+        monkeypatch.setattr(imfile, 'OPENCV_IMDECODE_SUPPORT_ANIMATED_GIF', False)
+        monkeypatch.setattr(imfile, 'image_decode', fail_decode)
         monkeypatch.setattr(imfile, 'gif_load_fframe', fake_gif_load)
-        loaded = image_load(f'/images/{name}', area=(1, 2, 3, 4))
+        loaded = image_load(path, area=(1, 2, 3, 4))
         assert loaded == 'first frame'
-        assert calls == [(f'/images/{name}', (1, 2, 3, 4))]
+        assert calls == [(path, (1, 2, 3, 4))]
+
+    def test_non_gif_on_old_opencv_uses_image_decode(self, fs, monkeypatch):
+        """A non-GIF image still uses image_decode when cv2.imdecode lacks GIF support"""
+        path = '/images/a.png'
+        fs.create_file(path, contents=encode_raw(BGR_PIXELS))
+        expected = make_image(3)
+        calls = []
+
+        def fake_decode(data, area=None, keep_alpha=False):
+            calls.append('image_decode')
+            return expected
+
+        def fail_gif_load(*args, **kwargs):
+            raise AssertionError('gif_load_fframe must not be called for a non-GIF image')
+
+        monkeypatch.setattr(imfile, 'OPENCV_IMDECODE_SUPPORT_ANIMATED_GIF', False)
+        monkeypatch.setattr(imfile, 'image_decode', fake_decode)
+        monkeypatch.setattr(imfile, 'gif_load_fframe', fail_gif_load)
+        np.testing.assert_array_equal(image_load(path), expected)
+        assert calls == ['image_decode']
+
+    def test_animated_webp_keeps_opencv_version_error(self, fs, monkeypatch):
+        """An animated WebP with OpencvVersionTooLow is not routed to the GIF fallback"""
+        path = '/images/anim.webp'
+        fs.create_file(path, contents=ANIMATED_WEBP)
+
+        def fail_decode(data, area=None, keep_alpha=False):
+            raise OpencvVersionTooLow('Animated WebP requires opencv >= 4.11')
+
+        monkeypatch.setattr(imfile, 'image_decode', fail_decode)
+        with pytest.raises(OpencvVersionTooLow, match='Animated WebP'):
+            image_load(path)
 
     def test_gif_not_in_directory_name(self, fs):
         """A directory named .gif does not make a png be loaded as a gif"""
