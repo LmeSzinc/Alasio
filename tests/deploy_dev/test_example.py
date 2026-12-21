@@ -112,6 +112,13 @@ class TestPackGen:
         triggers = workflow.get('on', workflow.get(True))
         assert set(triggers) == {'push', 'workflow_dispatch'}
 
+    def test_runs_only_in_the_repo_repository(self):
+        """The job runs only in the repository named by Repo, never in a fork."""
+        job = self.read()['jobs']['pack']
+        model = TestPackConfig.read().data
+        assert job['if'] == (
+            f"github.repository == '{model.Repo.Author}/{model.Repo.Repo}'")
+
     def test_checkout_contract(self):
         """The checkout fetches the full history and the tags."""
         steps = self.read()['jobs']['pack']['steps']

@@ -10,8 +10,9 @@
 # branch and a config that is not the formatted output of the current model
 # (run `python -m alasio.deploy_dev.example.update .github/packconfig.yml`
 # and commit the change when alasio changes the format): the checkout settings
-# below are the contract of the run. Keep the push branch and the concurrency
-# group aligned with Repo.Branch and the workspace of packconfig.yml.
+# below are the contract of the run. Keep the push branch, the concurrency
+# group and the repository restriction of the job aligned with Repo and the
+# workspace of packconfig.yml.
 
 name: pack
 
@@ -37,6 +38,11 @@ permissions:
 
 jobs:
   pack:
+    # Only run in the repository Repo names: a fork or a copy under another
+    # owner skips the job instead of publishing to the channel of the original
+    # repository. Update this with Repo when the example is copied to a mod
+    # repository.
+    if: github.repository == 'LmeSzinc/AzurLaneAutoScript'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
