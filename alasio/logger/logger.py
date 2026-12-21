@@ -17,6 +17,12 @@ from alasio.logger.writer import CaptureWriter, LogWriter
 
 patch_startup()
 
+# Exception tracebacks render the local variables of every frame by default:
+# they are the first thing needed when debugging a game script. The CI entries
+# mute them with logger.mute_traceback_locals() because their logs are public
+# and may hold credentials read from the environment.
+_show_traceback_locals = True
+
 
 def rich_formatter(exc_info):
     """
@@ -38,7 +44,7 @@ def rich_formatter(exc_info):
 
     tb = Traceback.from_exception(
         # see structlog.dev.RichTracebackFormatter()
-        *exc_info, show_locals=True, word_wrap=True, max_frames=100,
+        *exc_info, show_locals=_show_traceback_locals, word_wrap=True, max_frames=100,
     )
     if hasattr(tb, "code_width"):
         # `code_width` requires `rich>=13.8.0`
@@ -222,6 +228,34 @@ INFO | Hello Info
         Clear all mutes.
         """
         self._writer.mute_clear()
+
+    @property
+    def show_traceback_locals(self):
+        """
+        Whether exception tracebacks render local variables of every frame.
+
+        Returns:
+            bool: True unless mute_traceback_locals() turned locals off
+        """
+        return _show_traceback_locals
+
+    def mute_traceback_locals(self, mute=True):
+        """
+        Hide the local variables of traceback frames in exception logs.
+
+        Locals are printed by default because they are essential when debugging
+        game scripts. They can also contain credentials, such as the COS and
+        123pan values read from the environment by the CI entry, so a process
+        whose logs are public calls this once before running to leave them out.
+        The setting affects both the rich and plain renderings of every
+        exception logged by the process; it is independent of mute().
+
+        Args:
+            mute (bool): True to hide locals, False to print them again.
+                Defaults to True
+        """
+        global _show_traceback_locals
+        _show_traceback_locals = not mute
 
     def check_rotate(self):
         """

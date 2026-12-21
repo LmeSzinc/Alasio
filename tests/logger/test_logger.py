@@ -26,6 +26,7 @@ class BaseLoggerTest:
         # to put it back, or every later capture in the same worker holds the
         # debug lines of the code under test
         original_level = logger._level
+        original_traceback_locals = logger.show_traceback_locals
 
         # Create temp directory for test logs
         self.test_dir = PathStr.new(__file__).uppath(1)
@@ -47,6 +48,7 @@ class BaseLoggerTest:
         env.PROJECT_ROOT = original_root
         env.ELECTRON_PID = original_electron
         logger.set_level(original_level)
+        logger.mute_traceback_locals(not original_traceback_locals)
 
         # Clean up log directory
         log_dir = self.test_dir / 'log'

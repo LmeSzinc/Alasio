@@ -555,6 +555,10 @@ def main(argv=None):
             the CI checkout are not usable
     """
     args = parse_args(argv)
+    # CI logs are public: traceback locals may hold credentials read from the
+    # environment (COS secret key, 123pan password), so leave them out for the
+    # whole run. Game scripts keep the default locals for debugging.
+    logger.mute_traceback_locals()
     repo_path = _path_arg(args.repo)
     work_dir = _path_arg(args.work_dir)
     try:

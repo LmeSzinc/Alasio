@@ -536,10 +536,12 @@ def ci_env(fs, monkeypatch):
     monkeypatch.setattr(env, 'PROJECT_ROOT', PathStr.new(''))
     use_memory_lock(monkeypatch)
     FakeRunner.calls = []
+    original_traceback_locals = logger.show_traceback_locals
     repo = FakeRepoCI('/repo')
     monkeypatch.setattr(ci_module, 'GitRepoCI', lambda path: repo)
     monkeypatch.setattr(ci_module, 'SERVERS', {'pack': (object, FakeRunner)})
-    return repo
+    yield repo
+    logger.mute_traceback_locals(not original_traceback_locals)
 
 
 class TestCheckTags:
@@ -864,6 +866,24 @@ class TestMain:
                 ci_module.main(PATHS)
         assert e.value.code == 1
         assert capture.fd.any_contains('network down')
+
+    def test_runtime_error_hides_traceback_locals(self, ci_env, monkeypatch):
+        """CI logs are public: a runtime failure does not print traceback locals."""
+        secret = 'DUMMY_COS_SECRET_KEY_ABCDEFGHIJKLMNOP'
+
+        async def fail(self, steps=None):
+            secret_key = secret
+            raise RuntimeError('network down')
+
+        monkeypatch.setattr(FakeRunner, 'run_config', fail)
+        with logger.mock_capture_writer() as capture:
+            with pytest.raises(SystemExit) as e:
+                ci_module.main(PATHS)
+        assert e.value.code == 1
+        assert capture.fd.any_contains('network down')
+        assert capture.fd.any_contains('RuntimeError: network down')
+        assert not capture.fd.any_contains(secret)
+        assert not capture.backend.any_contains(secret)
 
 
 class TestTriggerCommitGuard:
