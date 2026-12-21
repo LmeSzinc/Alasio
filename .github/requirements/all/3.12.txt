@@ -49,9 +49,9 @@ httpx2-jsfetch==1.0 ; sys_platform == 'emscripten'
 hypercorn==0.18.0
     # via alasio (pyproject.toml)
     # from https://py38deps.github.io/py38deps/simple/
-hyperframe==6.1.0
+hyperframe==6.2.0
     # via h2
-    # from https://py38deps.github.io/py38deps/simple/
+    # from https://pypi.org/simple
 idna==3.22
     # via
     #   anyio
@@ -67,7 +67,7 @@ isort==9.0.2
     # from https://pypi.org/simple
 markdown-it-py==4.4.0
     # via rich
-    # from https://pypi.org/simple
+    # from https://py38deps.github.io/py38deps/simple/
 mdurl==0.1.2
     # via markdown-it-py
     # from https://pypi.org/simple
@@ -81,7 +81,7 @@ msgspecerror==0.23.0.1
     # from https://pypi.org/simple
 multidict==7.3.0
     # via yarl
-    # from https://pypi.org/simple
+    # from https://py38deps.github.io/py38deps/simple/
 mypy-extensions==1.2.0
     # via isort
     # from https://pypi.org/simple
@@ -146,7 +146,7 @@ pytest-xdist==3.9.0
     # from https://pypi.org/simple
 pyyaml==6.0.5
     # via alasio (pyproject.toml)
-    # from https://pypi.org/simple
+    # from https://py38deps.github.io/py38deps/simple/
 rich==15.0.0
     # via alasio (pyproject.toml)
     # from https://py38deps.github.io/py38deps/simple/
@@ -159,7 +159,7 @@ sniffio==1.3.1
 sortedcontainers==2.4.0
     # via trio
     # from https://pypi.org/simple
-starlette==1.11.0
+starlette==1.11.2
     # via alasio (pyproject.toml)
     # from https://pypi.org/simple
 trio==0.35.0
