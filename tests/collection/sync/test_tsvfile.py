@@ -61,6 +61,54 @@ class TestConstructor:
         assert tsv.rows == {}
 
 
+class TestReadText:
+    """Tests for TsvFile.read_text()"""
+
+    def test_read_text_valid_rows(self, root):
+        """Valid TSV text is loaded keyed by file name"""
+        tsv = TsvFile(root.joinpath(MANIFEST))
+        content = (
+            f'{SHA1_B}\t20\tb.png\n'
+            f'{SHA1_A}\t10\ta.png\n'
+        )
+
+        with logger.mock_capture_writer() as capture:
+            tsv.read_text(content)
+
+        assert capture.concat() == ''
+        assert tsv.rows == {
+            'b.png': stat('b.png', SHA1_B, 20),
+            'a.png': stat('a.png', SHA1_A, 10),
+        }
+
+    def test_read_text_replaces_rows(self, root):
+        """Parsing text replaces the rows previously held in memory"""
+        tsv = TsvFile(root.joinpath(MANIFEST))
+        tsv.set_file('old.png', stat('old.png'))
+
+        tsv.read_text(f'{SHA1_A}\t10\ta.png\n')
+
+        assert tsv.rows == {'a.png': stat('a.png')}
+
+    def test_read_text_invalid_lines(self, root):
+        """Invalid and duplicate lines are warned and dropped"""
+        tsv = TsvFile(root.joinpath(MANIFEST))
+        content = (
+            f'{SHA1_A}\t10\ta.png\n'
+            f'bad line\n'
+            f'{SHA1_B}\t20\ta.png\n'
+        )
+
+        with logger.mock_capture_writer() as capture:
+            tsv.read_text(content)
+
+        assert tsv.rows == {'a.png': stat('a.png')}
+        assert capture.concat() == f"""\
+WARNING | Invalid line 2 in "{tsv.file}": expected 3 tab-separated columns, got 1: 'bad line'
+WARNING | Duplicate file "a.png" at line 3 in "{tsv.file}", row discarded
+"""
+
+
 class TestRead:
     """Tests for TsvFile.read()"""
 

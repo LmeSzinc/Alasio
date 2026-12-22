@@ -55,12 +55,8 @@ class TsvFile:
         """
         Read the TSV file into rows, replacing the rows in memory.
 
-        A missing file gives empty rows. Every other line must have three
-        tab-separated columns: sha1, size and file name. The sha1 and size
-        constraints of ImageStat validate the first two columns with msgspec
-        and validate_filename() validates the file name. Invalid lines and
-        duplicate file names are logged as warnings and dropped, keeping the
-        first row of a duplicated file name.
+        A missing file gives empty rows, other contents are parsed by
+        read_text().
 
         Raises:
             IsADirectoryError: If the TSV path is a directory
@@ -71,7 +67,23 @@ class TsvFile:
         except FileNotFoundError:
             self.rows = {}
             return
+        self.read_text(content)
 
+    def read_text(self, content):
+        """
+        Parse TSV text into rows, replacing the rows in memory.
+
+        Every non-empty line must have three tab-separated columns: sha1, size
+        and file name. The sha1 and size constraints of ImageStat validate the
+        first two columns with msgspec and validate_filename() validates the
+        file name. Invalid lines and duplicate file names are logged as
+        warnings and dropped, keeping the first row of a duplicated file name.
+        This allows loading a manifest from git or another source without a
+        temporary file.
+
+        Args:
+            content (str): TSV text
+        """
         rows = {}
         for line_number, line in enumerate(content.splitlines(), 1):
             if not line:

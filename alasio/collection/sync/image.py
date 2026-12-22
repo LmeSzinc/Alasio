@@ -418,6 +418,8 @@ class CollectionImage:
         image (np.ndarray): Decoded RGB image, None before load() or after release()
         size (int): Byte size of the loaded source file, None before load()
         sha1 (str): Lowercase hex SHA-1 of the loaded source file, None before load()
+        webp_size (int): Byte size of the encoded WebP output, None before write()
+        webp_sha1 (str): Lowercase hex SHA-1 of the encoded WebP output, None before write()
         image_format (str): Detected source format name, empty before load()
         frames (int): Number of frames in a GIF/WebP, 1 for other formats, 0 before load()
         indexed (bool): True when the first frame is indexed color / palette based
@@ -442,6 +444,8 @@ class CollectionImage:
         self.image = None
         self.size = None
         self.sha1 = None
+        self.webp_size = None
+        self.webp_sha1 = None
         self.image_format = ''
         self.frames = 0
         self.indexed = False
@@ -483,6 +487,8 @@ class CollectionImage:
         self.image = None
         self.size = None
         self.sha1 = None
+        self.webp_size = None
+        self.webp_sha1 = None
         self.image_format = ''
         self.frames = 0
         self.indexed = False
@@ -540,7 +546,9 @@ class CollectionImage:
         whether it exists; the encoded WebP is written to a temporary file and
         moved into place with `atomic_replace_tmp`. Without `force`, a
         multi-frame GIF/WebP, an indexed/palette image and a lossy JPEG/WebP
-        are refused.
+        are refused. On success the size and sha1 of the encoded WebP are
+        recorded in `webp_size` and `webp_sha1`, so the caller does not need to
+        read the target file back.
 
         Args:
             skip_same (bool): True to skip writing when the target already
@@ -584,6 +592,8 @@ class CollectionImage:
                 )
 
         data = image_encode(self.image, ext='webp').tobytes()
+        webp_size = len(data)
+        webp_sha1 = sha1(data).hexdigest()
 
         try:
             existing = atomic_read_bytes(self.webp_path)
@@ -592,6 +602,8 @@ class CollectionImage:
         else:
             target_exists = True
             if skip_same and existing == data:
+                self.webp_size = webp_size
+                self.webp_sha1 = webp_sha1
                 return False
 
         same_file = _same_path(self.webp_path, self.source_file)
@@ -605,6 +617,8 @@ class CollectionImage:
         except BaseException:
             file_remove(tmp)
             raise
+        self.webp_size = webp_size
+        self.webp_sha1 = webp_sha1
         return True
 
     def release(self):

@@ -264,6 +264,8 @@ class TestConstructor:
         assert ci.image is None
         assert ci.size is None
         assert ci.sha1 is None
+        assert ci.webp_size is None
+        assert ci.webp_sha1 is None
         assert ci.image_format == ''
         assert ci.frames == 0
         assert ci.indexed is False
@@ -766,7 +768,10 @@ class TestWritePng:
 
         assert os.path.exists(ci.webp_path)
         assert atomic_read_bytes(ci.source_file) == data
-        assert atomic_read_bytes(ci.webp_path)[:4] == b'RIFF'
+        webp_data = atomic_read_bytes(ci.webp_path)
+        assert ci.webp_size == len(webp_data)
+        assert ci.webp_sha1 == hashlib.sha1(webp_data).hexdigest()
+        assert webp_data[:4] == b'RIFF'
         assert atomic_read_bytes(ci.webp_path)[8:12] == b'WEBP'
         assert webp_chunks(atomic_read_bytes(ci.webp_path)) == [b'VP8L']
         np.testing.assert_array_equal(decode_file(ci.webp_path), make_image(3))
@@ -809,6 +814,8 @@ class TestWritePng:
         monkeypatch.setattr(image_module, 'file_write', fail)
         assert ci.write() is False
         assert atomic_read_bytes(ci.webp_path) == target_before
+        assert ci.webp_size == len(target_before)
+        assert ci.webp_sha1 == hashlib.sha1(target_before).hexdigest()
 
     def test_write_existing_different_target_conflict(self, fs, root):
         """An existing WebP of another image raises FileExistsError by default"""
