@@ -764,7 +764,10 @@ def root(fs, monkeypatch):
     # the undecorated check: the decorator keeps the first result of the
     # process, and every test of this file needs its own
     monkeypatch.setattr(main_module, 'check_run_dir', check_run_dir.__wrapped__)
-    return root
+    original_traceback_locals = logger.show_traceback_locals
+    yield root
+    # main() mutes traceback locals for the process: restore the default
+    logger.mute_traceback_locals(not original_traceback_locals)
 
 
 def run_cli(monkeypatch, argv):
@@ -944,6 +947,31 @@ class TestCliExitCode:
         """A root that stops being usable during the run is not a retry."""
         stub_server(monkeypatch, error=RunDirError('Run directory was removed'))
         assert run_cli(monkeypatch, []) == 2
+
+
+class TestCliTracebackLocals:
+    """Deploy logs may be published: exception tracebacks leave locals out."""
+
+    def test_a_failed_config_hides_traceback_locals(self, root, monkeypatch):
+        """A failure logged by the run does not print the locals of its frames."""
+        secret = 'DUMMY_COS_SECRET_KEY_ABCDEFGHIJKLMNOP'
+        make_pack(root)
+        use_memory_lock(monkeypatch)
+
+        class FailingRun:
+            def __init__(self, config, client=None):
+                self.config = config
+
+            async def run_config(self, steps=None):
+                secret_key = secret
+                raise RuntimeError('network down')
+
+        monkeypatch.setitem(main_module.SERVERS, 'pack', (PackRepoConfig, FailingRun))
+        with logger.mock_capture_writer() as capture:
+            assert run_cli(monkeypatch, []) == 1
+        assert capture.fd.any_contains('RuntimeError: network down')
+        assert not capture.fd.any_contains(secret)
+        assert not capture.backend.any_contains(secret)
 
 
 class TestConfigFilename:
