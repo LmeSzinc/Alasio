@@ -366,6 +366,53 @@ class TestSearchMethods:
 
         assert not [path for path in scanned if path.endswith(('EmulatorShell', 'shell'))], scanned
 
+    def test_search_uninstall_registry_skips_a_vanished_entry(self, fs, monkeypatch):
+        """An entry removed between the scan and the stat is skipped, not fatal."""
+        monkeypatch.setattr(
+            windows, 'iter_uninstall_registry',
+            lambda: [EmuStr.new('E:/LDPlayer9/uninstall/dnuninst.exe')],
+        )
+        fs.create_file('E:/LDPlayer9/uninstall/dnplayer.exe')
+
+        class VanishedEntry:
+            # The directory listing still had it, the stat after it is gone
+            name = 'dnplayer.exe'
+            path = 'E:/LDPlayer9/dnplayer.exe'
+
+            def is_dir(self, follow_symlinks=False):
+                raise FileNotFoundError(2, 'No such file or directory', self.path)
+
+        real_iter_entry = windows.iter_entry
+
+        def iter_entry_with_vanished(folder):
+            yield from real_iter_entry(folder)
+            yield VanishedEntry()
+
+        monkeypatch.setattr(windows, 'iter_entry', iter_entry_with_vanished)
+
+        assert {str(x) for x in EmulatorSearchWindows.search_uninstall_registry()} == {
+            'E:/LDPlayer9/uninstall/dnplayer.exe'
+        }
+
+    def test_search_uninstall_registry_skips_non_exe_files(self, fs, monkeypatch):
+        monkeypatch.setattr(
+            windows, 'iter_uninstall_registry',
+            lambda: [EmuStr.new('E:/LDPlayer9/uninstall/dnuninst.exe')],
+        )
+        fs.create_file('E:/LDPlayer9/uninstall/readme.txt')
+        fs.create_file('E:/LDPlayer9/uninstall/dnplayer.exe')
+        assert {str(x) for x in EmulatorSearchWindows.search_uninstall_registry()} == {
+            'E:/LDPlayer9/uninstall/dnplayer.exe'
+        }
+
+    def test_search_uninstall_registry_with_a_missing_folder(self, fs, monkeypatch):
+        """An uninstaller whose folder does not exist yields nothing."""
+        monkeypatch.setattr(
+            windows, 'iter_uninstall_registry',
+            lambda: [EmuStr.new('E:/LDPlayer9/uninstall/dnuninst.exe')],
+        )
+        assert EmulatorSearchWindows.search_uninstall_registry() == set()
+
     def test_search_uninstall_registry_without_uninstaller(self, monkeypatch):
         monkeypatch.setattr(windows, 'iter_uninstall_registry', lambda: [])
         assert EmulatorSearchWindows.search_uninstall_registry() == set()
