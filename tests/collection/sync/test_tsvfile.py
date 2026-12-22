@@ -170,10 +170,9 @@ class TestRead:
             tsv.read()
 
         assert tsv.rows == {'b.png': stat('b.png', SHA1_B, 20)}
-        assert capture.concat() == (
-            f'WARNING | Invalid line 1 in "{tsv.file}": '
-            f'expected 3 tab-separated columns, got {len(line.split(chr(9)))}: {line!r}\n'
-        )
+        assert capture.concat() == f"""\
+WARNING | Invalid line 1 in "{tsv.file}": expected 3 tab-separated columns, got {len(line.split(chr(9)))}: {line!r}
+"""
 
     @pytest.mark.parametrize(
         'line, error',
@@ -225,7 +224,9 @@ class TestRead:
             tsv.read()
 
         assert tsv.rows == {'b.png': stat('b.png', SHA1_B, 20)}
-        assert capture.concat() == f'WARNING | Invalid line 1 in "{tsv.file}": {error}: {line!r}\n'
+        assert capture.concat() == f"""\
+WARNING | Invalid line 1 in "{tsv.file}": {error}: {line!r}
+"""
 
     def test_duplicate_file_keeps_first(self, fs, root):
         """A duplicated file name is warned and the later row is dropped"""
@@ -244,9 +245,9 @@ class TestRead:
             'a.png': stat('a.png'),
             'c.png': stat('c.png', SHA1_C, 30),
         }
-        assert capture.concat() == (
-            f'WARNING | Duplicate file "a.png" at line 2 in "{tsv.file}", row discarded\n'
-        )
+        assert capture.concat() == f"""\
+WARNING | Duplicate file "a.png" at line 2 in "{tsv.file}", row discarded
+"""
 
     def test_multiple_invalid_lines(self, fs, root):
         """Invalid lines are reported in file order while valid lines are kept"""
@@ -267,13 +268,11 @@ class TestRead:
             'a.png': stat('a.png'),
             'c.png': stat('c.png', SHA1_C, 30),
         }
-        assert capture.concat() == (
-            f'WARNING | Invalid line 2 in "{tsv.file}": expected 3 tab-separated columns, got 1: \'bad line\'\n'
-            f'WARNING | Invalid line 3 in "{tsv.file}": '
-            f'Expected `str` matching regex \'^[0-9a-f]{{40}}$\' - at `$.sha1`: '
-            f'\'{"g" * 40}\\t20\\tb.png\'\n'
-            f'WARNING | Duplicate file "c.png" at line 5 in "{tsv.file}", row discarded\n'
-        )
+        assert capture.concat() == f"""\
+WARNING | Invalid line 2 in "{tsv.file}": expected 3 tab-separated columns, got 1: 'bad line'
+WARNING | Invalid line 3 in "{tsv.file}": Expected `str` matching regex '^[0-9a-f]{{40}}$' - at `$.sha1`: '{"g" * 40}\\t20\\tb.png'
+WARNING | Duplicate file "c.png" at line 5 in "{tsv.file}", row discarded
+"""
 
 
 class TestWrite:
