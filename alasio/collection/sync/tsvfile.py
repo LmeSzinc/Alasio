@@ -10,7 +10,6 @@ sorts the rows by file name and writes LF terminated UTF-8 lines atomically.
 import msgspec
 from typing_extensions import Annotated
 
-from alasio.ext.path import PathStr
 from alasio.ext.path.atomic import atomic_read_text, atomic_write
 from alasio.ext.path.validate import validate_filename
 from alasio.logger import logger
@@ -40,28 +39,16 @@ class TsvFile:
     One TSV index of the direct files of one directory.
 
     Attributes:
-        root (PathStr): Base directory of the TSV path
-        file (PathStr): TSV path relative to root, `/` separated
-        path (PathStr): Full path of the TSV file
+        file (PathStr): Absolute path of the TSV file
         rows (dict): ImageStat rows keyed by file name
     """
 
-    def __init__(self, root, file):
+    def __init__(self, file):
         """
         Args:
-            root (PathStr): Base directory of the TSV path
-            file (PathStr): TSV path relative to root
-
-        Raises:
-            TypeError: If root or file is not a PathStr
+            file (PathStr): Absolute path of the TSV file
         """
-        if not isinstance(root, PathStr):
-            raise TypeError(f'root must be a PathStr, got {type(root).__name__}')
-        if not isinstance(file, PathStr):
-            raise TypeError(f'file must be a PathStr, got {type(file).__name__}')
-        self.root = root
         self.file = file
-        self.path = self.root.joinpath(self.file)
         self.rows = {}
 
     def read(self):
@@ -80,7 +67,7 @@ class TsvFile:
             UnicodeDecodeError: If the file is not valid UTF-8
         """
         try:
-            content = atomic_read_text(self.path, encoding='utf-8')
+            content = atomic_read_text(self.file, encoding='utf-8')
         except FileNotFoundError:
             self.rows = {}
             return
@@ -92,7 +79,7 @@ class TsvFile:
             parts = line.split('\t')
             if len(parts) != COLUMN_COUNT:
                 logger.warning(
-                    f'Invalid line {line_number} in "{self.path}": '
+                    f'Invalid line {line_number} in "{self.file}": '
                     f'expected {COLUMN_COUNT} tab-separated columns, got {len(parts)}: {line!r}'
                 )
                 continue
@@ -109,11 +96,11 @@ class TsvFile:
                 )
                 validate_filename(stat.file)
             except (msgspec.ValidationError, ValueError) as e:
-                logger.warning(f'Invalid line {line_number} in "{self.path}": {e}: {line!r}')
+                logger.warning(f'Invalid line {line_number} in "{self.file}": {e}: {line!r}')
                 continue
             if stat.file in rows:
                 logger.warning(
-                    f'Duplicate file "{stat.file}" at line {line_number} in "{self.path}", row discarded'
+                    f'Duplicate file "{stat.file}" at line {line_number} in "{self.file}", row discarded'
                 )
                 continue
             rows[stat.file] = stat
@@ -133,7 +120,7 @@ class TsvFile:
             f'{stat.sha1}\t{stat.size}\t{stat.file}\n'
             for _, stat in sorted(self.rows.items())
         ]
-        atomic_write(self.path, ''.join(lines))
+        atomic_write(self.file, ''.join(lines))
 
     def set_file(self, file, stat):
         """

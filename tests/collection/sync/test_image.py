@@ -244,8 +244,8 @@ def load_collection_image(fs, root, fixture, rel_path=None):
         CollectionImage: The loaded image object
     """
     rel_path = PathStr(rel_path or fixture)
-    create_source(fs, root, rel_path, FIXTURES[fixture])
-    ci = CollectionImage(root, rel_path)
+    source = create_source(fs, root, rel_path, FIXTURES[fixture])
+    ci = CollectionImage(source)
     ci.load()
     return ci
 
@@ -255,12 +255,11 @@ class TestConstructor:
 
     def test_default_state(self, root):
         """A new object exposes the source and WebP paths and has no loaded data"""
-        file = PathStr('map/fleet_bar/a.png')
-        ci = CollectionImage(root, file)
-        assert ci.root is root
+        file = root.joinpath('map/fleet_bar/a.png')
+        ci = CollectionImage(file)
         assert ci.file is file
-        assert ci.source_file == root.joinpath('map/fleet_bar/a.png')
-        assert ci.webp_file == 'map/fleet_bar/a.webp'
+        assert ci.source_file == file
+        assert ci.webp_file == root.joinpath('map/fleet_bar/a.webp')
         assert ci.webp_path == root.joinpath('map/fleet_bar/a.webp')
         assert ci.image is None
         assert ci.size is None
@@ -271,7 +270,7 @@ class TestConstructor:
         assert ci.lossy is False
 
     @pytest.mark.parametrize(
-        'file, webp_file',
+        'rel_path, webp_rel_path',
         [
             ('a.png', 'a.webp'),
             ('dir/a.PNG', 'dir/a.webp'),
@@ -280,17 +279,20 @@ class TestConstructor:
             ('dir/a', 'dir/a.webp'),
         ],
     )
-    def test_webp_target_suffix(self, root, file, webp_file):
+    def test_webp_target_suffix(self, root, rel_path, webp_rel_path):
         """The WebP target replaces the suffix, or stays the source of a webp file"""
-        ci = CollectionImage(root, PathStr(file))
-        assert ci.webp_file == webp_file
-        if file.lower().endswith('.webp'):
+        file = root.joinpath(rel_path)
+        ci = CollectionImage(file)
+        assert ci.webp_file == root.joinpath(webp_rel_path)
+        assert ci.webp_path == root.joinpath(webp_rel_path)
+        if rel_path.lower().endswith('.webp'):
             assert ci.webp_path == ci.source_file
 
     def test_repr(self, root):
-        """The repr names the root and the relative file"""
-        ci = CollectionImage(root, PathStr('a.png'))
-        assert repr(ci) == f'CollectionImage(root="{root}", file="a.png")'
+        """The repr names the absolute file"""
+        file = root.joinpath('a.png')
+        ci = CollectionImage(file)
+        assert repr(ci) == f'CollectionImage(file="{file}")'
 
 
 class TestLoad:
@@ -315,7 +317,7 @@ class TestLoad:
         rel_path = f'map/fleet_bar/{fixture}'
         source_file = create_source(fs, root, rel_path, data)
 
-        ci = CollectionImage(root, PathStr(rel_path))
+        ci = CollectionImage(source_file)
         loaded = ci.load()
 
         assert isinstance(loaded, np.ndarray)
@@ -335,15 +337,15 @@ class TestLoad:
     def test_load_returns_rgb_channel_order(self, fs, root):
         """A BGR encoded image is returned in RGB channel order"""
         create_source(fs, root, 'colors.png', FIXTURES['colors.png'])
-        ci = CollectionImage(root, PathStr('colors.png'))
+        ci = CollectionImage(root.joinpath('colors.png'))
         np.testing.assert_array_equal(ci.load(), COLORS)
 
     def test_load_uppercase_extension(self, fs, root):
         """An uppercase file extension does not prevent loading"""
-        create_source(fs, root, 'A.PNG', FIXTURES['rgb.png'])
-        ci = CollectionImage(root, PathStr('A.PNG'))
+        source = create_source(fs, root, 'A.PNG', FIXTURES['rgb.png'])
+        ci = CollectionImage(source)
         np.testing.assert_array_equal(ci.load(), make_image(3))
-        assert ci.webp_file == 'A.webp'
+        assert ci.webp_file == source.with_suffix('.webp')
 
     @pytest.mark.parametrize(
         'rel_path, fixture, expected_format',
@@ -356,18 +358,18 @@ class TestLoad:
     )
     def test_load_extension_aliases(self, fs, root, rel_path, fixture, expected_format):
         """Known suffix aliases and uppercase suffixes match their content format"""
-        create_source(fs, root, rel_path, FIXTURES[fixture])
-        ci = CollectionImage(root, PathStr(rel_path))
+        source = create_source(fs, root, rel_path, FIXTURES[fixture])
+        ci = CollectionImage(source)
         loaded = ci.load()
         assert loaded.shape == make_image(3).shape
         assert ci.image_format == expected_format
-        assert ci.webp_file == PathStr.new(rel_path).with_suffix('.webp')
+        assert ci.webp_file == source.with_suffix('.webp')
 
     def test_load_non_ascii_path(self, fs, root):
         """A non-ascii relative path is read from the filesystem, not passed to cv2"""
         data = FIXTURES['rgb.png']
         create_source(fs, root, '素材/图标.png', data)
-        ci = CollectionImage(root, PathStr('素材/图标.png'))
+        ci = CollectionImage(root.joinpath('素材/图标.png'))
         np.testing.assert_array_equal(ci.load(), make_image(3))
         assert ci.sha1 == hashlib.sha1(data).hexdigest()
 
@@ -375,7 +377,7 @@ class TestLoad:
         """A grayscale image stays a two dimensional array and is not indexed"""
         image = make_image(1)
         create_source(fs, root, 'gray.png', FIXTURES['gray.png'])
-        ci = CollectionImage(root, PathStr('gray.png'))
+        ci = CollectionImage(root.joinpath('gray.png'))
         loaded = ci.load()
         assert loaded.shape == image.shape
         np.testing.assert_array_equal(loaded, image)
@@ -387,7 +389,7 @@ class TestLoad:
         """A four channel source keeps its RGB channels and drops alpha"""
         image = make_image(4)
         create_source(fs, root, 'rgba.png', FIXTURES['rgba.png'])
-        ci = CollectionImage(root, PathStr('rgba.png'))
+        ci = CollectionImage(root.joinpath('rgba.png'))
         loaded = ci.load()
         assert loaded.shape == image[:, :, :3].shape
         np.testing.assert_array_equal(loaded, image[:, :, :3])
@@ -423,8 +425,8 @@ class TestLoad:
         monkeypatch.setattr(image_module, 'OPENCV_IMDECODE_SUPPORT_ANIMATED_GIF', True)
         monkeypatch.setattr(image_module, 'image_decode', fake_decode)
         monkeypatch.setattr(image_module, 'gif_load_fframe', fail_gif_load)
-        create_source(fs, root, 'single.gif', FIXTURES['single.gif'])
-        ci = CollectionImage(root, PathStr('single.gif'))
+        source = create_source(fs, root, 'single.gif', FIXTURES['single.gif'])
+        ci = CollectionImage(source)
         loaded = ci.load()
         assert loaded is expected
         assert calls == ['image_decode']
@@ -448,7 +450,7 @@ class TestLoad:
         monkeypatch.setattr(image_module, 'image_decode', fail_decode)
         monkeypatch.setattr(image_module, 'gif_load_fframe', fake_gif_load)
         source = create_source(fs, root, 'single.gif', FIXTURES['single.gif'])
-        ci = CollectionImage(root, PathStr('single.gif'))
+        ci = CollectionImage(source)
         loaded = ci.load()
         assert loaded is expected
         assert calls == [source]
@@ -466,8 +468,8 @@ class TestLoad:
 
         monkeypatch.setattr(image_module, 'image_decode', fail_decode)
         create_source(fs, root, 'anim.webp', FIXTURES['animated_lossless.webp'])
-        ci = CollectionImage(root, PathStr('anim.webp'))
-        with pytest.raises(OpencvVersionTooLow, match='Failed to decode "anim.webp"'):
+        ci = CollectionImage(root.joinpath('anim.webp'))
+        with pytest.raises(OpencvVersionTooLow, match='Failed to decode'):
             ci.load()
         assert ci.image is None
         assert ci.size is None
@@ -479,7 +481,7 @@ class TestLoad:
     def test_load_animated_webp_requires_newer_opencv(self, fs, root):
         """On opencv < 4.11 loading an animated WebP raises OpencvVersionTooLow"""
         create_source(fs, root, 'anim.webp', FIXTURES['animated_lossless.webp'])
-        ci = CollectionImage(root, PathStr('anim.webp'))
+        ci = CollectionImage(root.joinpath('anim.webp'))
         with pytest.raises(OpencvVersionTooLow, match='Animated WebP'):
             ci.load()
         assert ci.image is None
@@ -497,8 +499,8 @@ class TestLoad:
     @pytest.mark.parametrize('fixture, message', MISMATCH_FIXTURES, ids=[name for name, _ in MISMATCH_FIXTURES])
     def test_load_extension_mismatch(self, fs, root, fixture, message):
         """The suffix must match the content format of the image"""
-        create_source(fs, root, fixture, FIXTURES[fixture])
-        ci = CollectionImage(root, PathStr(fixture))
+        source = create_source(fs, root, fixture, FIXTURES[fixture])
+        ci = CollectionImage(source)
         with pytest.raises(ExtensionMismatchError, match=message):
             ci.load()
         assert ci.image is None
@@ -512,7 +514,7 @@ class TestLoad:
     def test_load_extension_mismatch_clears_stale_state(self, fs, root):
         """A mismatch on reload clears the previously loaded image and metadata"""
         source = create_source(fs, root, 'photo.jpg', FIXTURES['rgb.jpg'])
-        ci = CollectionImage(root, PathStr('photo.jpg'))
+        ci = CollectionImage(source)
         ci.load()
         assert ci.lossy is True
         fs.remove(source)
@@ -537,8 +539,8 @@ class TestLoad:
     )
     def test_load_without_known_extension(self, fs, root, rel_path, fixture):
         """An image without a known image suffix is not rejected by the mismatch check"""
-        create_source(fs, root, rel_path, FIXTURES[fixture])
-        ci = CollectionImage(root, PathStr(rel_path))
+        source = create_source(fs, root, rel_path, FIXTURES[fixture])
+        ci = CollectionImage(source)
         np.testing.assert_array_equal(ci.load(), make_image(3))
         assert ci.image_format == 'png'
 
@@ -554,7 +556,7 @@ class TestLoad:
             return original(path)
 
         monkeypatch.setattr(image_module, 'atomic_read_bytes', counting_read)
-        ci = CollectionImage(root, PathStr('a.png'))
+        ci = CollectionImage(root.joinpath('a.png'))
         ci.load()
         assert calls == [source_file]
         assert ci.size == len(data)
@@ -562,7 +564,7 @@ class TestLoad:
 
     def test_load_missing_file(self, fs, root):
         """A missing source file raises FileNotFoundError"""
-        ci = CollectionImage(root, PathStr('missing.png'))
+        ci = CollectionImage(root.joinpath('missing.png'))
         with pytest.raises(FileNotFoundError):
             ci.load()
         assert ci.image is None
@@ -572,8 +574,8 @@ class TestLoad:
     @pytest.mark.parametrize('fixture', ['empty.png', 'not_image.bin'], ids=['empty', 'not_image'])
     def test_load_unknown_format(self, fs, root, fixture):
         """Content that is not any known image encoding raises ImageNotSupported"""
-        create_source(fs, root, fixture, FIXTURES[fixture])
-        ci = CollectionImage(root, PathStr(fixture))
+        source = create_source(fs, root, fixture, FIXTURES[fixture])
+        ci = CollectionImage(source)
         with pytest.raises(ImageNotSupported, match='Unknown image format'):
             ci.load()
         assert ci.image is None
@@ -588,7 +590,7 @@ class TestLoad:
     def test_load_unknown_format_with_image_suffix(self, fs, root):
         """Unknown content raises ImageNotSupported before the suffix check"""
         create_source(fs, root, 'fake.png', FIXTURES['not_image.bin'])
-        ci = CollectionImage(root, PathStr('fake.png'))
+        ci = CollectionImage(root.joinpath('fake.png'))
         with pytest.raises(ImageNotSupported, match='Unknown image format'):
             ci.load()
         assert os.path.exists(ci.source_file)
@@ -596,8 +598,8 @@ class TestLoad:
     @pytest.mark.parametrize('fixture', ['empty.png', 'not_image.bin'], ids=['empty', 'not_image'])
     def test_load_unknown_format_force_deletes(self, fs, root, fixture):
         """force=True deletes a file whose content is not any known image encoding"""
-        create_source(fs, root, fixture, FIXTURES[fixture])
-        ci = CollectionImage(root, PathStr(fixture))
+        source = create_source(fs, root, fixture, FIXTURES[fixture])
+        ci = CollectionImage(source)
         assert ci.load(force=True) is None
         assert ci.image is None
         assert ci.size is None
@@ -612,7 +614,7 @@ class TestLoad:
     def test_load_unknown_format_with_image_suffix_force_deletes(self, fs, root):
         """force=True deletes unknown content even with a known image suffix"""
         create_source(fs, root, 'fake.png', FIXTURES['not_image.bin'])
-        ci = CollectionImage(root, PathStr('fake.png'))
+        ci = CollectionImage(root.joinpath('fake.png'))
         assert ci.load(force=True) is None
         assert not os.path.exists(ci.source_file)
 
@@ -620,16 +622,16 @@ class TestLoad:
         """Deleting an unknown file with force leaves the other files of the folder"""
         create_source(fs, root, 'rgb.png', FIXTURES['rgb.png'])
         create_source(fs, root, 'not_image.bin', FIXTURES['not_image.bin'])
-        ci = CollectionImage(root, PathStr('not_image.bin'))
+        ci = CollectionImage(root.joinpath('not_image.bin'))
         assert ci.load(force=True) is None
         assert sorted(os.listdir(root)) == ['rgb.png']
-        sibling = CollectionImage(root, PathStr('rgb.png'))
+        sibling = CollectionImage(root.joinpath('rgb.png'))
         np.testing.assert_array_equal(sibling.load(), make_image(3))
 
     def test_load_known_format_force_keeps_file(self, fs, root):
         """force=True leaves a known image file untouched"""
         create_source(fs, root, 'rgb.png', FIXTURES['rgb.png'])
-        ci = CollectionImage(root, PathStr('rgb.png'))
+        ci = CollectionImage(root.joinpath('rgb.png'))
         loaded = ci.load(force=True)
         np.testing.assert_array_equal(loaded, make_image(3))
         assert os.path.exists(ci.source_file)
@@ -639,7 +641,7 @@ class TestLoad:
     def test_load_extension_mismatch_force_still_raises(self, fs, root):
         """force=True does not delete a valid image whose suffix is wrong"""
         create_source(fs, root, 'photo.jpg', FIXTURES['rgb.png'])
-        ci = CollectionImage(root, PathStr('photo.jpg'))
+        ci = CollectionImage(root.joinpath('photo.jpg'))
         with pytest.raises(ExtensionMismatchError, match='expected jpeg, got png'):
             ci.load(force=True)
         assert os.path.exists(ci.source_file)
@@ -648,8 +650,8 @@ class TestLoad:
     @pytest.mark.parametrize('fixture', BROKEN_FIXTURES, ids=[name.rpartition('.')[0] for name in BROKEN_FIXTURES])
     def test_load_broken_file(self, fs, root, fixture):
         """Malformed image content raises ImageBroken"""
-        create_source(fs, root, fixture, FIXTURES[fixture])
-        ci = CollectionImage(root, PathStr(fixture))
+        source = create_source(fs, root, fixture, FIXTURES[fixture])
+        ci = CollectionImage(source)
         with pytest.raises(ImageBroken):
             ci.load()
         assert ci.image is None
@@ -658,7 +660,7 @@ class TestLoad:
     def test_load_broken_file_force_still_raises(self, fs, root):
         """force=True does not delete a known image with malformed content"""
         create_source(fs, root, 'truncated.png', FIXTURES['truncated.png'])
-        ci = CollectionImage(root, PathStr('truncated.png'))
+        ci = CollectionImage(root.joinpath('truncated.png'))
         with pytest.raises(ImageBroken):
             ci.load(force=True)
         assert os.path.exists(ci.source_file)
@@ -667,7 +669,7 @@ class TestLoad:
     def test_load_clears_stale_state_on_failure(self, fs, root):
         """A failed reload clears the previously loaded image and metadata"""
         source = create_source(fs, root, 'photo.jpg', FIXTURES['rgb.jpg'])
-        ci = CollectionImage(root, PathStr('photo.jpg'))
+        ci = CollectionImage(source)
         ci.load()
         assert ci.image is not None
         assert ci.lossy is True
@@ -686,7 +688,7 @@ class TestLoad:
     def test_load_unknown_format_clears_stale_state(self, fs, root):
         """An unknown format on reload clears the previously loaded image and metadata"""
         source = create_source(fs, root, 'photo.jpg', FIXTURES['rgb.jpg'])
-        ci = CollectionImage(root, PathStr('photo.jpg'))
+        ci = CollectionImage(source)
         ci.load()
         assert ci.lossy is True
         fs.remove(source)
@@ -720,7 +722,7 @@ class TestRelease:
 
     def test_release_before_load_is_noop(self, root):
         """release() on a fresh object keeps it unloaded"""
-        ci = CollectionImage(root, PathStr('a.png'))
+        ci = CollectionImage(root.joinpath('a.png'))
         ci.release()
         assert ci.image is None
         assert ci.size is None
@@ -739,7 +741,7 @@ class TestRelease:
 
     def test_write_before_load_raises(self, root):
         """write() without load() raises ImageNotLoadedError"""
-        ci = CollectionImage(root, PathStr('a.png'))
+        ci = CollectionImage(root.joinpath('a.png'))
         with pytest.raises(ImageNotLoadedError, match='Call load'):
             ci.write()
 
@@ -826,7 +828,7 @@ class TestWritePng:
         assert ci.write() is True
         target_before = atomic_read_bytes(ci.webp_path)
 
-        ci2 = CollectionImage(root, PathStr('a.png'))
+        ci2 = CollectionImage(root.joinpath('a.png'))
         ci2.load()
         with pytest.raises(FileExistsError, match='a.webp'):
             ci2.write(skip_same=False)
@@ -905,7 +907,7 @@ class TestWritePng:
         assert ci.write() is True
         target_before = atomic_read_bytes(ci.source_file)
 
-        ci2 = CollectionImage(root, PathStr('a.webp'))
+        ci2 = CollectionImage(root.joinpath('a.webp'))
         ci2.load()
 
         def fail(*args, **kwargs):

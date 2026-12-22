@@ -53,30 +53,12 @@ def stat(file, sha1=SHA1_A, size=10):
 class TestConstructor:
     """Tests for TsvFile path resolution and initial state"""
 
-    def test_paths(self, root):
-        """A new object keeps the root and relative file and has no rows"""
-        file = PathStr('combat/manifest.tsv')
-        tsv = TsvFile(root, file)
-        assert tsv.root is root
+    def test_file(self, root):
+        """A new object keeps the absolute file and has no rows"""
+        file = root.joinpath('combat/manifest.tsv')
+        tsv = TsvFile(file)
         assert tsv.file is file
-        assert tsv.path == root.joinpath('combat/manifest.tsv')
         assert tsv.rows == {}
-
-    @pytest.mark.parametrize(
-        'root_arg, file_arg, error',
-        [
-            ('collection', MANIFEST, 'root must be a PathStr, got str'),
-            (None, MANIFEST, 'root must be a PathStr, got NoneType'),
-            (PathStr('collection'), 'manifest.tsv', 'file must be a PathStr, got str'),
-            (PathStr('collection'), None, 'file must be a PathStr, got NoneType'),
-        ],
-        ids=['str_root', 'none_root', 'str_file', 'none_file'],
-    )
-    def test_non_pathstr_rejected(self, root_arg, file_arg, error):
-        """root and file must be PathStr instances"""
-        with pytest.raises(TypeError) as e:
-            TsvFile(root_arg, file_arg)
-        assert str(e.value) == error
 
 
 class TestRead:
@@ -84,12 +66,12 @@ class TestRead:
 
     def test_read_valid_rows(self, fs, root):
         """Valid rows are loaded keyed by file name"""
-        tsv = TsvFile(root, MANIFEST)
+        tsv = TsvFile(root.joinpath(MANIFEST))
         content = (
             f'{SHA1_B}\t20\tb.png\n'
             f'{SHA1_A}\t10\ta.png\n'
         )
-        fs.create_file(tsv.path, contents=content)
+        fs.create_file(tsv.file, contents=content)
 
         with logger.mock_capture_writer() as capture:
             tsv.read()
@@ -103,8 +85,8 @@ class TestRead:
 
     def test_read_replaces_rows(self, fs, root):
         """Reading again replaces the rows changed in memory"""
-        tsv = TsvFile(root, MANIFEST)
-        fs.create_file(tsv.path, contents=f'{SHA1_A}\t10\ta.png\n')
+        tsv = TsvFile(root.joinpath(MANIFEST))
+        fs.create_file(tsv.file, contents=f'{SHA1_A}\t10\ta.png\n')
         tsv.read()
         tsv.set_file('b.png', stat('b.png', SHA1_B, 20))
 
@@ -116,7 +98,7 @@ class TestRead:
 
     def test_read_missing_file(self, root):
         """A missing TSV file leaves an empty rows dict"""
-        tsv = TsvFile(root, MANIFEST)
+        tsv = TsvFile(root.joinpath(MANIFEST))
         tsv.set_file('old.png', stat('old.png'))
 
         with logger.mock_capture_writer() as capture:
@@ -127,8 +109,8 @@ class TestRead:
 
     def test_read_empty_file(self, fs, root):
         """An empty TSV file leaves an empty rows dict without warnings"""
-        tsv = TsvFile(root, MANIFEST)
-        fs.create_file(tsv.path, contents='')
+        tsv = TsvFile(root.joinpath(MANIFEST))
+        fs.create_file(tsv.file, contents='')
 
         with logger.mock_capture_writer() as capture:
             tsv.read()
@@ -138,8 +120,8 @@ class TestRead:
 
     def test_read_blank_lines(self, fs, root):
         """Blank lines are ignored without warnings"""
-        tsv = TsvFile(root, MANIFEST)
-        fs.create_file(tsv.path, contents=f'\n\n{SHA1_A}\t10\ta.png\n\n')
+        tsv = TsvFile(root.joinpath(MANIFEST))
+        fs.create_file(tsv.file, contents=f'\n\n{SHA1_A}\t10\ta.png\n\n')
 
         with logger.mock_capture_writer() as capture:
             tsv.read()
@@ -149,8 +131,8 @@ class TestRead:
 
     def test_read_crlf(self, fs, root):
         """CRLF input is read line by line"""
-        tsv = TsvFile(root, MANIFEST)
-        fs.create_file(tsv.path, contents=f'{SHA1_A}\t10\ta.png\r\n{SHA1_B}\t20\tb.png\r\n')
+        tsv = TsvFile(root.joinpath(MANIFEST))
+        fs.create_file(tsv.file, contents=f'{SHA1_A}\t10\ta.png\r\n{SHA1_B}\t20\tb.png\r\n')
 
         with logger.mock_capture_writer() as capture:
             tsv.read()
@@ -163,8 +145,8 @@ class TestRead:
 
     def test_read_non_utf8(self, fs, root):
         """A file that is not valid UTF-8 is an error"""
-        tsv = TsvFile(root, MANIFEST)
-        fs.create_file(tsv.path, contents=b'\xff\xfe')
+        tsv = TsvFile(root.joinpath(MANIFEST))
+        fs.create_file(tsv.file, contents=b'\xff\xfe')
 
         with pytest.raises(UnicodeDecodeError):
             tsv.read()
@@ -181,15 +163,15 @@ class TestRead:
     )
     def test_invalid_column_count(self, fs, root, line):
         """A line without three tab-separated columns is warned and dropped"""
-        tsv = TsvFile(root, MANIFEST)
-        fs.create_file(tsv.path, contents=f'{line}\n{SHA1_B}\t20\tb.png\n')
+        tsv = TsvFile(root.joinpath(MANIFEST))
+        fs.create_file(tsv.file, contents=f'{line}\n{SHA1_B}\t20\tb.png\n')
 
         with logger.mock_capture_writer() as capture:
             tsv.read()
 
         assert tsv.rows == {'b.png': stat('b.png', SHA1_B, 20)}
         assert capture.concat() == (
-            f'WARNING | Invalid line 1 in "{tsv.path}": '
+            f'WARNING | Invalid line 1 in "{tsv.file}": '
             f'expected 3 tab-separated columns, got {len(line.split(chr(9)))}: {line!r}\n'
         )
 
@@ -236,24 +218,24 @@ class TestRead:
     )
     def test_invalid_fields(self, fs, root, line, error):
         """Lines failing the msgspec constraints or filename validation are warned and dropped"""
-        tsv = TsvFile(root, MANIFEST)
-        fs.create_file(tsv.path, contents=f'{line}\n{SHA1_B}\t20\tb.png\n')
+        tsv = TsvFile(root.joinpath(MANIFEST))
+        fs.create_file(tsv.file, contents=f'{line}\n{SHA1_B}\t20\tb.png\n')
 
         with logger.mock_capture_writer() as capture:
             tsv.read()
 
         assert tsv.rows == {'b.png': stat('b.png', SHA1_B, 20)}
-        assert capture.concat() == f'WARNING | Invalid line 1 in "{tsv.path}": {error}: {line!r}\n'
+        assert capture.concat() == f'WARNING | Invalid line 1 in "{tsv.file}": {error}: {line!r}\n'
 
     def test_duplicate_file_keeps_first(self, fs, root):
         """A duplicated file name is warned and the later row is dropped"""
-        tsv = TsvFile(root, MANIFEST)
+        tsv = TsvFile(root.joinpath(MANIFEST))
         content = (
             f'{SHA1_A}\t10\ta.png\n'
             f'{SHA1_B}\t20\ta.png\n'
             f'{SHA1_C}\t30\tc.png\n'
         )
-        fs.create_file(tsv.path, contents=content)
+        fs.create_file(tsv.file, contents=content)
 
         with logger.mock_capture_writer() as capture:
             tsv.read()
@@ -263,12 +245,12 @@ class TestRead:
             'c.png': stat('c.png', SHA1_C, 30),
         }
         assert capture.concat() == (
-            f'WARNING | Duplicate file "a.png" at line 2 in "{tsv.path}", row discarded\n'
+            f'WARNING | Duplicate file "a.png" at line 2 in "{tsv.file}", row discarded\n'
         )
 
     def test_multiple_invalid_lines(self, fs, root):
         """Invalid lines are reported in file order while valid lines are kept"""
-        tsv = TsvFile(root, MANIFEST)
+        tsv = TsvFile(root.joinpath(MANIFEST))
         content = (
             f'{SHA1_A}\t10\ta.png\n'
             f'bad line\n'
@@ -276,7 +258,7 @@ class TestRead:
             f'{SHA1_C}\t30\tc.png\n'
             f'{SHA1_D}\t40\tc.png\n'
         )
-        fs.create_file(tsv.path, contents=content)
+        fs.create_file(tsv.file, contents=content)
 
         with logger.mock_capture_writer() as capture:
             tsv.read()
@@ -286,11 +268,11 @@ class TestRead:
             'c.png': stat('c.png', SHA1_C, 30),
         }
         assert capture.concat() == (
-            f'WARNING | Invalid line 2 in "{tsv.path}": expected 3 tab-separated columns, got 1: \'bad line\'\n'
-            f'WARNING | Invalid line 3 in "{tsv.path}": '
+            f'WARNING | Invalid line 2 in "{tsv.file}": expected 3 tab-separated columns, got 1: \'bad line\'\n'
+            f'WARNING | Invalid line 3 in "{tsv.file}": '
             f'Expected `str` matching regex \'^[0-9a-f]{{40}}$\' - at `$.sha1`: '
             f'\'{"g" * 40}\\t20\\tb.png\'\n'
-            f'WARNING | Duplicate file "c.png" at line 5 in "{tsv.path}", row discarded\n'
+            f'WARNING | Duplicate file "c.png" at line 5 in "{tsv.file}", row discarded\n'
         )
 
 
@@ -299,14 +281,14 @@ class TestWrite:
 
     def test_write_sorted_without_header(self, root):
         """Rows are written sorted by file name, first line is content and lines end with LF"""
-        tsv = TsvFile(root, MANIFEST)
+        tsv = TsvFile(root.joinpath(MANIFEST))
         tsv.set_file('b.png', stat('b.png', SHA1_B, 20))
         tsv.set_file('a.png', stat('a.png', SHA1_A, 10))
         tsv.set_file('C.png', stat('C.png', SHA1_C, 30))
 
         tsv.write()
 
-        assert atomic_read_bytes(tsv.path) == (
+        assert atomic_read_bytes(tsv.file) == (
             f'{SHA1_C}\t30\tC.png\n'
             f'{SHA1_A}\t10\ta.png\n'
             f'{SHA1_B}\t20\tb.png\n'
@@ -316,34 +298,34 @@ class TestWrite:
 
     def test_write_empty_rows(self, root):
         """An empty rows dict writes an empty file"""
-        tsv = TsvFile(root, MANIFEST)
+        tsv = TsvFile(root.joinpath(MANIFEST))
 
         tsv.write()
 
-        assert atomic_read_bytes(tsv.path) == b''
+        assert atomic_read_bytes(tsv.file) == b''
         assert sorted(os.listdir(root)) == ['manifest.tsv']
 
     def test_write_creates_parent_directory(self, root):
         """Writing creates the directory of the TSV file when missing"""
-        tsv = TsvFile(root, PathStr('sub/manifest.tsv'))
+        tsv = TsvFile(root.joinpath('sub/manifest.tsv'))
         tsv.set_file('a.png', stat('a.png'))
 
         tsv.write()
 
-        assert atomic_read_text(tsv.path) == f'{SHA1_A}\t10\ta.png\n'
+        assert atomic_read_text(tsv.file) == f'{SHA1_A}\t10\ta.png\n'
 
     def test_write_utf8(self, root):
         """File names are written as UTF-8"""
-        tsv = TsvFile(root, MANIFEST)
+        tsv = TsvFile(root.joinpath(MANIFEST))
         tsv.set_file('技能.png', stat('技能.png'))
 
         tsv.write()
 
-        assert atomic_read_bytes(tsv.path) == f'{SHA1_A}\t10\t技能.png\n'.encode('utf-8')
+        assert atomic_read_bytes(tsv.file) == f'{SHA1_A}\t10\t技能.png\n'.encode('utf-8')
 
     def test_round_trip(self, root):
         """Reading a written file restores the same rows"""
-        tsv = TsvFile(root, MANIFEST)
+        tsv = TsvFile(root.joinpath(MANIFEST))
         rows = {
             'b.png': stat('b.png', SHA1_B, 20),
             '技能.png': stat('技能.png', SHA1_C, 30),
@@ -353,7 +335,7 @@ class TestWrite:
             tsv.set_file(name, value)
         tsv.write()
 
-        loaded = TsvFile(root, MANIFEST)
+        loaded = TsvFile(root.joinpath(MANIFEST))
         with logger.mock_capture_writer() as capture:
             loaded.read()
 
@@ -366,13 +348,13 @@ class TestRows:
 
     def test_set_file_adds_and_replaces_in_memory(self, root):
         """set_file adds a new row and replaces an existing row without writing the file"""
-        tsv = TsvFile(root, MANIFEST)
+        tsv = TsvFile(root.joinpath(MANIFEST))
         first = stat('a.png')
         tsv.set_file('a.png', first)
 
         assert tsv.rows == {'a.png': first}
         assert tsv.rows['a.png'] is first
-        assert os.path.exists(tsv.path) is False
+        assert os.path.exists(tsv.file) is False
 
         second = stat('a.png', SHA1_B, 20)
         tsv.set_file('a.png', second)
@@ -380,7 +362,7 @@ class TestRows:
         assert tsv.rows == {'a.png': second}
         assert tsv.rows['a.png'] is second
         assert len(tsv.rows) == 1
-        assert os.path.exists(tsv.path) is False
+        assert os.path.exists(tsv.file) is False
 
     @pytest.mark.parametrize(
         'file, error',
@@ -400,7 +382,7 @@ class TestRows:
     )
     def test_set_file_invalid_name(self, root, file, error):
         """set_file validates the file name with validate_filename and keeps rows unchanged"""
-        tsv = TsvFile(root, MANIFEST)
+        tsv = TsvFile(root.joinpath(MANIFEST))
         existing = stat('a.png')
         tsv.set_file('a.png', existing)
 
@@ -412,7 +394,7 @@ class TestRows:
 
     def test_del_file_in_memory(self, root):
         """del_file removes a row and returns it without writing the file"""
-        tsv = TsvFile(root, MANIFEST)
+        tsv = TsvFile(root.joinpath(MANIFEST))
         first = stat('a.png')
         tsv.set_file('a.png', first)
         tsv.set_file('b.png', stat('b.png', SHA1_B, 20))
@@ -421,11 +403,11 @@ class TestRows:
 
         assert removed is first
         assert tsv.rows == {'b.png': stat('b.png', SHA1_B, 20)}
-        assert os.path.exists(tsv.path) is False
+        assert os.path.exists(tsv.file) is False
 
     def test_del_file_missing(self, root):
         """Deleting a missing file name is a no-op and returns None"""
-        tsv = TsvFile(root, MANIFEST)
+        tsv = TsvFile(root.joinpath(MANIFEST))
         tsv.set_file('a.png', stat('a.png'))
 
         removed = tsv.del_file('b.png')
@@ -435,11 +417,11 @@ class TestRows:
 
     def test_set_and_del_file_do_not_modify_disk(self, fs, root):
         """In-memory changes leave an existing TSV file untouched until write()"""
-        tsv = TsvFile(root, MANIFEST)
+        tsv = TsvFile(root.joinpath(MANIFEST))
         content = f'{SHA1_A}\t10\ta.png\n'
-        fs.create_file(tsv.path, contents=content)
+        fs.create_file(tsv.file, contents=content)
 
         tsv.set_file('b.png', stat('b.png', SHA1_B, 20))
         tsv.del_file('a.png')
 
-        assert atomic_read_text(tsv.path) == content
+        assert atomic_read_text(tsv.file) == content

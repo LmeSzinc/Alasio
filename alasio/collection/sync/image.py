@@ -3,7 +3,7 @@ Collection image loading and WebP conversion.
 
 The screenshots of a mod live under `<mod root>/collection`, a tree kept out of
 the git history that a test binds by its relative path. This module provides
-the file side of that tree: `CollectionImage` reads one relative image file in
+the file side of that tree: `CollectionImage` reads one absolute image file in
 a single open, records its size and sha1, decodes it to an RGB numpy array, and
 writes the image as a lossless WebP file next to the source.
 
@@ -407,15 +407,14 @@ def _same_path(path_a, path_b):
 
 class CollectionImage:
     """
-    One image file under the collection root.
+    One image file.
 
     Attributes:
-        root (PathStr): Absolute collection root given to the constructor
-        file (PathStr): Image path relative to the collection root, `/` separated
-        source_file (PathStr): Absolute path of the source image
-        webp_file (PathStr): Relative path of the WebP target, `file` itself if
+        file (PathStr): Absolute path of the image file
+        source_file (PathStr): Absolute path of the source image, same as `file`
+        webp_file (PathStr): Absolute path of the WebP target, `file` itself if
             the source is already a `.webp` file
-        webp_path (PathStr): Absolute path of the WebP target
+        webp_path (PathStr): Absolute path of the WebP target, same as `webp_file`
         image (np.ndarray): Decoded RGB image, None before load() or after release()
         size (int): Byte size of the loaded source file, None before load()
         sha1 (str): Lowercase hex SHA-1 of the loaded source file, None before load()
@@ -425,22 +424,20 @@ class CollectionImage:
         lossy (bool): True when the first frame uses a lossy encoding (JPEG, lossy WebP)
     """
 
-    def __init__(self, root, file):
+    def __init__(self, file):
         """
         Args:
-            root (PathStr): Absolute path of the collection root, normalized with `/`
-            file (PathStr): Image path relative to the collection root, normalized with `/`
+            file (PathStr): Absolute path of the image file
         """
-        self.root = root
         self.file = file
-        self.source_file = root.joinpath(file)
+        self.source_file = file
         suffix = get_suffix(file)
         if suffix.lower() == '.webp':
             self.webp_file = file
-            self.webp_path = self.source_file
+            self.webp_path = file
         else:
             self.webp_file = file.with_suffix('.webp')
-            self.webp_path = self.source_file.with_suffix('.webp')
+            self.webp_path = self.webp_file
 
         self.image = None
         self.size = None
@@ -451,7 +448,7 @@ class CollectionImage:
         self.lossy = False
 
     def __repr__(self):
-        return f'{self.__class__.__name__}(root="{self.root}", file="{self.file}")'
+        return f'{self.__class__.__name__}(file="{self.file}")'
 
     def load(self, force=False):
         """

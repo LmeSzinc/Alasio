@@ -121,7 +121,7 @@ class TestLoadGif:
         """A GIF records its frame count and is marked as indexed color"""
         data = read_fixture(fixture)
         source = create_source(folder, fixture, data)
-        ci = CollectionImage(folder, PathStr(fixture))
+        ci = CollectionImage(source)
         loaded = ci.load()
         assert loaded is ci.image
         np.testing.assert_array_equal(loaded, expected)
@@ -151,7 +151,7 @@ class TestLoadGif:
 
         monkeypatch.setattr(image_module, 'OPENCV_IMDECODE_SUPPORT_ANIMATED_GIF', False)
         monkeypatch.setattr(image_module, 'image_decode', fail_decode)
-        ci = CollectionImage(folder, PathStr(fixture))
+        ci = CollectionImage(folder.joinpath(fixture))
         loaded = ci.load()
         assert loaded is ci.image
         np.testing.assert_array_equal(loaded, expected)
@@ -170,7 +170,7 @@ class TestWriteGif:
         """A multi-frame GIF raises AnimatedGifError without force"""
         data = read_fixture('animated.gif')
         source = create_source(folder, 'anim.gif', data)
-        ci = CollectionImage(folder, PathStr('anim.gif'))
+        ci = CollectionImage(source)
         ci.load()
         assert ci.frames == 2
         assert ci.lossy is False
@@ -183,7 +183,7 @@ class TestWriteGif:
     def test_animated_gif_force_writes_first_frame(self, folder):
         """force=True flattens an animated GIF to its first frame"""
         create_source(folder, 'anim.gif', read_fixture('animated.gif'))
-        ci = CollectionImage(folder, PathStr('anim.gif'))
+        ci = CollectionImage(folder.joinpath('anim.gif'))
         ci.load()
         expected = ci.image.copy()
         assert ci.write(force=True) is True
@@ -193,7 +193,7 @@ class TestWriteGif:
     def test_single_frame_gif_requires_force(self, folder):
         """A single frame GIF is still indexed color and needs force"""
         create_source(folder, 'one.gif', read_fixture('single.gif'))
-        ci = CollectionImage(folder, PathStr('one.gif'))
+        ci = CollectionImage(folder.joinpath('one.gif'))
         ci.load()
         with pytest.raises(IndexedColorError, match='one.gif'):
             ci.write()
