@@ -15,6 +15,8 @@ from alasio.collection.sync.tsvfile import ImageStat, TsvFile
 from alasio.ext.cache import cached_property
 from alasio.ext.path import PathStr
 from alasio.ext.path.calc import get_suffix
+from alasio.ext.path.validate import validate_filename
+from alasio.logger import logger
 
 # Name of the manifest file in a folder
 MANIFEST_NAME = 'manifest.tsv'
@@ -75,10 +77,12 @@ class CollectionFolder:
         List the direct files and subdirectories of the folder in one pass.
 
         The directory is traversed with a single os.scandir() call, so image
-        files and subdirectories are classified from the same listing. Image
-        files are wrapped into CollectionImage and stored in self.images keyed
-        by file name, direct subdirectories are wrapped into CollectionFolder
-        and stored in self.folders keyed by directory name. Other files,
+        files and subdirectories are classified from the same listing. Every
+        file and directory name is checked with validate_filename(), an
+        invalid name is logged as a warning and ignored. Image files are
+        wrapped into CollectionImage and stored in self.images keyed by file
+        name, direct subdirectories are wrapped into CollectionFolder and
+        stored in self.folders keyed by directory name. Other files,
         manifest.tsv included, and symbolic links are ignored. Subdirectories
         are not scanned recursively, call scan() on each child folder when
         needed.
@@ -88,6 +92,11 @@ class CollectionFolder:
         folders = {}
         for entry in folder.iter_entry():
             name = entry.name
+            try:
+                validate_filename(name)
+            except ValueError as e:
+                logger.warning(f'Invalid name "{name}" in "{self.folder}": {e}')
+                continue
             try:
                 if entry.is_dir(follow_symlinks=False):
                     folders[name] = CollectionFolder(self.repo, self.path.joinpath(name))

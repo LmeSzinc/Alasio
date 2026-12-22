@@ -219,6 +219,54 @@ class TestScan:
         assert sub.images == {}
         assert sub.folders == {}
 
+    @pytest.mark.parametrize(
+        'name, error',
+        [
+            ('CON.png', 'Filename cannot be reserved system name: CON'),
+            ('a?.png', 'Filename should not contain character: "?"'),
+            ('bad.', 'Filename cannot end with a <dot>'),
+            ('a\tb.png', 'Filename should not contain control character (ASCII: 9)'),
+        ],
+        ids=['reserved_name', 'invalid_char', 'trailing_dot', 'control_char'],
+    )
+    def test_scan_invalid_filename(self, fs, folder, name, error):
+        """An invalid file name is logged as a warning and ignored"""
+        base = folder.folder
+        fs.create_file(base.joinpath(name), contents=FIXTURES['rgb.png'])
+        fs.create_file(base.joinpath('a.png'), contents=FIXTURES['rgb.png'])
+
+        with logger.mock_capture_writer() as capture:
+            folder.scan()
+
+        assert capture.concat() == f"""\
+WARNING | Invalid name "{name}" in "{base}": {error}
+"""
+        assert list(folder.images) == ['a.png']
+        assert folder.folders == {}
+
+    @pytest.mark.parametrize(
+        'name, error',
+        [
+            ('a?dir', 'Filename should not contain character: "?"'),
+            ('CON', 'Filename cannot be reserved system name: CON'),
+        ],
+        ids=['invalid_char', 'reserved_name'],
+    )
+    def test_scan_invalid_dirname(self, fs, folder, name, error):
+        """An invalid directory name is logged as a warning and ignored"""
+        base = folder.folder
+        fs.create_file(base.joinpath(f'{name}/a.png'), contents=FIXTURES['rgb.png'])
+        fs.create_file(base.joinpath('boss/b.png'), contents=FIXTURES['palette.png'])
+
+        with logger.mock_capture_writer() as capture:
+            folder.scan()
+
+        assert capture.concat() == f"""\
+WARNING | Invalid name "{name}" in "{base}": {error}
+"""
+        assert folder.images == {}
+        assert list(folder.folders) == ['boss']
+
     def test_scan_replaces_previous_result(self, fs, folder):
         """Scanning again replaces images and folders with the current listing"""
         base = folder.folder
