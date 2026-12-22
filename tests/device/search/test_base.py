@@ -327,7 +327,11 @@ class TestEmulatorInstance:
         ('MuMuPlayer-12.0-3', 3),
         ('MuMuPlayerGlobal-12.0-0', 0),
         ('MuMuPlayer-15.0-2', 2),
+        ('MuMuPlayerGlobal-15.0-0', 0),
         ('YXArkNights-12.0-1', 1),
+        ('YXArkNights-15.0-1', 1),
+        ('EGTapTap-12.0-1', 1),
+        ('EGTapTap-15.0-1', 1),
         ('MuMuPlayer-12.0', None),
         ('', None),
     ])
