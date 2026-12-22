@@ -124,15 +124,15 @@ _HASH_PREFERENCE = ('sha256', 'sha512', 'sha384', 'sha224', 'sha1', 'md5')
 # mirrors (e.g. TUNA) answer uncommon clients, the default
 # `python-httpx2/<version>` of the http client included, with a 403 rejection
 # page while a package manager is served, so the fetcher presents itself as
-# pip. The value is what pip 26.2.1 sends on CPython 3.14.7, the format of
+# pip. The value is what pip 26.3.1 sends on CPython 3.14.7, the format of
 # pip._internal.network.session.user_agent(); it is hard-coded on purpose: it
 # is the disguise of the download layer, not a description of the
 # interpreter that runs it.
 PIP_USER_AGENT = (
-    'pip/26.2.1 '
+    'pip/26.3.1 '
     '{"ci":null,"cpu":"AMD64",'
     '"implementation":{"name":"CPython","version":"3.14.7"},'
-    '"installer":{"name":"pip","version":"26.2.1"},'
+    '"installer":{"name":"pip","version":"26.3.1"},'
     '"openssl_version":"OpenSSL 3.5.7 9 Jun 2026",'
     '"python":"3.14.7",'
     '"setuptools_version":"84.0.0",'
