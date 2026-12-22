@@ -106,10 +106,17 @@ class CollectionFolder:
 
         Returns:
             TsvFile: Manifest object parsed from the HEAD blob, empty when HEAD
-                does not exist or the manifest is not in HEAD
+                does not exist, the manifest is not in HEAD, or the repository
+                root is not a git repository
         """
         manifest = TsvFile(self.manifest_file)
-        head = self.repo.head_get()
+        try:
+            head = self.repo.head_get()
+        except (FileNotFoundError, NotADirectoryError):
+            # A root that is not a git repository has no HEAD commit: a missing
+            # .git, or a .git file (worktree/submodule) whose HEAD lookup fails
+            # with NotADirectoryError on POSIX, is the same as a missing manifest
+            return manifest
         if not head:
             return manifest
         # A folder added after HEAD or never committed has no manifest in HEAD
