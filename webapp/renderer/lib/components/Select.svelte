@@ -42,9 +42,13 @@
     <Select.Trigger
       {id}
       class={cn(
-        "group relative h-9! w-full border-0 bg-card p-1 pl-2 shadow-none dark:bg-card",
+        "group relative h-7! w-full border-0 bg-card p-1 pl-2 shadow-none dark:bg-card",
         "focus:shadow-none",
         "focus:z-10 focus:ring-2 focus:ring-ring focus:ring-offset-5 focus:ring-offset-background",
+        // The shadcn trigger draws a wider translucent ring on keyboard focus
+        // (focus-visible:ring-3 ring-ring/50); the arg inputs draw the plain
+        // theme color ring, so keep that one.
+        "focus-visible:ring-2 focus-visible:ring-ring",
         "transition-shadow duration-200",
       )}
       bind:ref={triggerEl}

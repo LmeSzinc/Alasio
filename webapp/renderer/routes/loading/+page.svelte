@@ -179,7 +179,7 @@
 </script>
 
 <StartupCard title="Alasio" desc={t.Loading.StartingBackend()} class="">
-  <div class="flex h-full w-full flex-col">
+  <div class="flex min-h-0 w-full flex-1 flex-col">
     <!-- Log area: newest line at the bottom, older lines pushed upwards.
          Styling follows the frontend overview LogDisplay/LogData: card
          surface, scroll area, and a per-line hover highlight. The backend

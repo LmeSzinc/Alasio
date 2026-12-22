@@ -9,10 +9,12 @@
   import { useSharedState } from "$lib/useSharedState.svelte";
 
   const sharedState = useSharedState();
-  // Failure hint only after an attempt actually failed: "failed" is
-  // published by the main process when the attempt settles with an error
-  // (nothing is shown while idle or while an attempt is running).
-  const failed = $derived(sharedState.backendStatus === "failed");
+  // Failure hint only after an attempt started from this page failed: the
+  // shared state may still carry a "failed" status from another launch
+  // attempt (a dev route preview, or an earlier attempt elsewhere), which
+  // must not be shown while the setup page itself has not started anything.
+  let startAttempted = $state(false);
+  const failed = $derived(startAttempted && sharedState.backendStatus === "failed");
   // Initial selection mirrors the persistent config values (may be 'system');
   // the UI display language/theme follows the derived values in shared state.
   let selectedLang = $state(sharedState.configLang);
@@ -53,37 +55,38 @@
     // backend persists them into deploy.yaml through the stdin contract.
     // On failure the page stays put and shows the hint below (the failure
     // flag is published through shared state by the main process).
+    startAttempted = true;
     await window.electronAPI.startBackend();
   }
 </script>
 
 <StartupCard title="Alasio" desc={t.Setup.Welcome()}>
-  <div class="flex w-full flex-col gap-2">
-    <div class="flex items-center justify-between gap-6">
-      <label for="setup-language" class="flex items-center gap-3 text-lg">
-        <Languages class="h-4 w-4" strokeWidth={1.5} />
+  <div class="flex w-full flex-col gap-3 px-8">
+    <div class="flex items-center justify-between gap-4">
+      <label for="setup-language" class="flex items-center gap-2 text-sm font-medium">
+        <Languages class="size-4 text-muted-foreground" strokeWidth={1.5} />
         {t.Setup.SelectLanguage()}
       </label>
-      <div class="w-60">
+      <div class="w-56">
         <Select id="setup-language" bind:value={selectedLang} options={languages} onValueChange={selectLang} />
       </div>
     </div>
 
-    <div class="flex items-center justify-between gap-6">
-      <label for="setup-theme" class="flex items-center gap-3 text-lg">
-        <SunIcon class="h-4 w-4" strokeWidth={1.5} />
+    <div class="flex items-center justify-between gap-4">
+      <label for="setup-theme" class="flex items-center gap-2 text-sm font-medium">
+        <SunIcon class="size-4 text-muted-foreground" strokeWidth={1.5} />
         {t.Setup.SelectTheme()}
       </label>
-      <div class="w-60">
+      <div class="w-56">
         <Select id="setup-theme" bind:value={selectedTheme} options={themes} onValueChange={selectTheme} />
       </div>
     </div>
   </div>
 
-  <Button onclick={handleStart} size="lg" class="mt-16 h-14 w-48 rounded-xl text-xl font-semibold">
+  <Button onclick={handleStart} size="lg" class="mt-16 w-40 font-semibold">
     {t.Setup.Start()}
   </Button>
   {#if failed}
-    <p class="mt-4 text-lg text-destructive">{t.Error.BackendStartFailed()}</p>
+    <p class="mt-3 text-sm text-destructive">{t.Error.BackendStartFailed()}</p>
   {/if}
 </StartupCard>
