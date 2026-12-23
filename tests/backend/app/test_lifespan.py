@@ -315,8 +315,18 @@ class TestMpipeRecvLoopAbort:
 class TestConfigSweepWiring:
     """The lifespan owns the startup sweep: it schedules it and closes it"""
 
-    def test_the_sweep_is_started_with_the_lifespan_and_closed_after_it(self, monkeypatch):
-        """The task runs beside the lifespan and the child is stopped on the way out"""
+    @staticmethod
+    def patch_lifespan(monkeypatch, closed):
+        """
+        Replace the background tasks and the children of the lifespan
+
+        Args:
+            monkeypatch: pytest monkeypatch fixture
+            closed (list[str]): Receives a mark for every child close call
+
+        Returns:
+            trio.Event: Set when the sweep task starts
+        """
         from types import SimpleNamespace
 
         from alasio.backend.app import app as app_module
@@ -332,49 +342,61 @@ class TestConfigSweepWiring:
                 self.started += 1
                 await trio.sleep_forever()
 
+        started = trio.Event()
+
+        class Sweep:
+            """The sweep service of the lifespan"""
+
+            async def run(self):
+                started.set()
+                await trio.sleep_forever()
+
+            def close(self):
+                closed.append('sweep')
+
+        def close(name):
+            def _close():
+                closed.append(name)
+            return _close
+
+        background = Background()
+        monkeypatch.setattr(app_module, 'set_backend_role', lambda: None)
+        monkeypatch.setattr(app_module, 'restore_context_cls', lambda: None)
+        monkeypatch.setattr(app_module, 'task_listen_shutdown', background.run)
+        monkeypatch.setattr(app_module, 'task_gc', background.run)
+        monkeypatch.setattr(app_module, 'TASK_QUEUE_UPDATE_MANAGER', background)
+        monkeypatch.setattr(app_module, 'golden_test_watch_loop', background.run)
+        monkeypatch.setattr(
+            app_module, 'ConfigScanSource',
+            SimpleNamespace(create_default_config=background.run))
+        monkeypatch.setattr(app_module, 'SITE', SimpleNamespace(warm_up=background.run))
+        # The two warmups the sweep waits for are imported by the lifespan
+        # itself, after the project root is set
+        monkeypatch.setattr(loader_module, 'MOD_LOADER', SimpleNamespace(dict_mod={}))
+        monkeypatch.setattr(preload_module, 'MOD_PRELOAD', background)
+        monkeypatch.setattr(
+            app_module, 'PYC_WARM_MANAGER',
+            SimpleNamespace(start=lambda: None, close=close('warmup')))
+        monkeypatch.setattr(app_module, 'CONFIG_SWEEP', Sweep())
+        monkeypatch.setattr(app_module, 'DAILY', background)
+        monkeypatch.setattr(app_module, 'UPDATE_CHECK', background)
+        monkeypatch.setattr(app_module, 'RESTART_MANAGER', background)
+        monkeypatch.setattr(
+            app_module, 'BACKEND_WORKER_MANAGER', SimpleNamespace(close=close('workers')))
+        monkeypatch.setattr(
+            app_module, 'SQLITE_POOL', SimpleNamespace(release_all=close('sqlite')))
+        monkeypatch.setattr(app_module, 'GLOBAL_CONTEXT', SimpleNamespace())
+        monkeypatch.setattr(
+            app_module, 'GlobalContext', SimpleNamespace(singleton_clear=close('context')))
+        return started
+
+    def test_the_sweep_is_started_with_the_lifespan_and_closed_after_it(self, monkeypatch):
+        """The task runs beside the lifespan and the child is stopped on the way out"""
+        from alasio.backend.app import app as app_module
+
         async def main():
-            started = trio.Event()
             closed = []
-
-            class Sweep:
-                """The sweep service of the lifespan"""
-
-                async def run(self):
-                    started.set()
-                    await trio.sleep_forever()
-
-                def close(self):
-                    closed.append('close')
-
-            background = Background()
-            monkeypatch.setattr(app_module, 'set_backend_role', lambda: None)
-            monkeypatch.setattr(app_module, 'restore_context_cls', lambda: None)
-            monkeypatch.setattr(app_module, 'task_listen_shutdown', background.run)
-            monkeypatch.setattr(app_module, 'task_gc', background.run)
-            monkeypatch.setattr(app_module, 'TASK_QUEUE_UPDATE_MANAGER', background)
-            monkeypatch.setattr(app_module, 'golden_test_watch_loop', background.run)
-            monkeypatch.setattr(
-                app_module, 'ConfigScanSource',
-                SimpleNamespace(create_default_config=background.run))
-            monkeypatch.setattr(app_module, 'SITE', SimpleNamespace(warm_up=background.run))
-            # The two warmups the sweep waits for are imported by the lifespan
-            # itself, after the project root is set
-            monkeypatch.setattr(loader_module, 'MOD_LOADER', SimpleNamespace(dict_mod={}))
-            monkeypatch.setattr(preload_module, 'MOD_PRELOAD', background)
-            monkeypatch.setattr(
-                app_module, 'PYC_WARM_MANAGER',
-                SimpleNamespace(start=lambda: None, close=lambda: None))
-            monkeypatch.setattr(app_module, 'CONFIG_SWEEP', Sweep())
-            monkeypatch.setattr(app_module, 'DAILY', background)
-            monkeypatch.setattr(app_module, 'UPDATE_CHECK', background)
-            monkeypatch.setattr(app_module, 'RESTART_MANAGER', background)
-            monkeypatch.setattr(
-                app_module, 'BACKEND_WORKER_MANAGER', SimpleNamespace(close=lambda: None))
-            monkeypatch.setattr(
-                app_module, 'SQLITE_POOL', SimpleNamespace(release_all=lambda: None))
-            monkeypatch.setattr(app_module, 'GLOBAL_CONTEXT', SimpleNamespace())
-            monkeypatch.setattr(
-                app_module, 'GlobalContext', SimpleNamespace(singleton_clear=lambda: None))
+            started = self.patch_lifespan(monkeypatch, closed)
 
             async with app_module.lifespan(None):
                 with trio.fail_after(5):
@@ -382,6 +404,31 @@ class TestConfigSweepWiring:
                 # The sweep is a task of the lifespan, not a call that blocks it
                 assert closed == []
 
-            assert closed == ['close']
+            assert closed == ['warmup', 'sweep', 'workers', 'sqlite', 'context']
+
+        trio.run(main)
+
+    def test_the_lifespan_cleans_up_when_cancelled(self, monkeypatch):
+        """
+        A cancelled lifespan still stops its children
+
+        A startup failure (e.g. a bind conflict) cancels the lifespan task
+        instead of sending the shutdown message; the children must still be
+        closed before the failure diagnostics are logged.
+        """
+        from alasio.backend.app import app as app_module
+
+        async def main():
+            closed = []
+            started = self.patch_lifespan(monkeypatch, closed)
+
+            with trio.fail_after(5):
+                with trio.CancelScope() as scope:
+                    async with app_module.lifespan(None):
+                        await started.wait()
+                        scope.cancel()
+
+            assert scope.cancelled_caught
+            assert closed == ['warmup', 'sweep', 'workers', 'sqlite', 'context']
 
         trio.run(main)

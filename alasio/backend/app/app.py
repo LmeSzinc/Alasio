@@ -197,99 +197,105 @@ async def lifespan(app):
 
     restore_context_cls()
     logger.info('Lifespan start')
-    async with trio.open_nursery() as nursery:
-        # inject global context
-        GLOBAL_CONTEXT.global_nursery = nursery
-        GLOBAL_CONTEXT.trio_token = trio.lowlevel.current_trio_token()
-        # start listening shutdown
-        nursery.start_soon(task_listen_shutdown)
-        # start gc task
-        nursery.start_soon(task_gc)
-        # time-driven refresh of the watched task tables: a waiting task
-        # becomes pending at its NextRun with no worker event involved
-        # (alasio.backend.topic.que.TaskQueueUpdateManager)
-        nursery.start_soon(TASK_QUEUE_UPDATE_MANAGER.run)
-        # the golden test review page: its two sources share one PathWatcher,
-        # this loop turns outside writes into pushes of their topics
-        nursery.start_soon(golden_test_watch_loop)
-        # warmups
-        nursery.start_soon(ConfigScanSource.create_default_config)
-        # the frontend: one worker thread reads the manifest and every file in
-        # the background, the 5s startup window of the supervisor must not be
-        # spent on the whole tree (requests prepare their file on demand)
-        nursery.start_soon(SITE.warm_up)
-        # the models and the json of every mod: two threads per mod in the
-        # background, and a request that arrives before its mod is warm waits
-        # for it (see BaseTopic.wait_mod_ready) instead of paying the same
-        # work a second time in its own thread. The loader is imported here
-        # for the reason given above build_app: it is bound to the project
-        # root resolved by create_config.
-        from alasio.config.entry.loader import MOD_LOADER
-        from alasio.config.entry.preload import MOD_PRELOAD
+    try:
+        async with trio.open_nursery() as nursery:
+            # inject global context
+            GLOBAL_CONTEXT.global_nursery = nursery
+            GLOBAL_CONTEXT.trio_token = trio.lowlevel.current_trio_token()
+            # start listening shutdown
+            nursery.start_soon(task_listen_shutdown)
+            # start gc task
+            nursery.start_soon(task_gc)
+            # time-driven refresh of the watched task tables: a waiting task
+            # becomes pending at its NextRun with no worker event involved
+            # (alasio.backend.topic.que.TaskQueueUpdateManager)
+            nursery.start_soon(TASK_QUEUE_UPDATE_MANAGER.run)
+            # the golden test review page: its two sources share one PathWatcher,
+            # this loop turns outside writes into pushes of their topics
+            nursery.start_soon(golden_test_watch_loop)
+            # warmups
+            nursery.start_soon(ConfigScanSource.create_default_config)
+            # the frontend: one worker thread reads the manifest and every file in
+            # the background, the 5s startup window of the supervisor must not be
+            # spent on the whole tree (requests prepare their file on demand)
+            nursery.start_soon(SITE.warm_up)
+            # the models and the json of every mod: two threads per mod in the
+            # background, and a request that arrives before its mod is warm waits
+            # for it (see BaseTopic.wait_mod_ready) instead of paying the same
+            # work a second time in its own thread. The loader is imported here
+            # for the reason given above build_app: it is bound to the project
+            # root resolved by create_config.
+            from alasio.config.entry.loader import MOD_LOADER
+            from alasio.config.entry.preload import MOD_PRELOAD
 
-        # building the mod list reads the entry file of the project: keep it
-        # off the loop. The warmup reads that cached dict to build its jobs,
-        # so a request never scans the project in the loop thread either.
-        _ = await trio.to_thread.run_sync(lambda: MOD_LOADER.dict_mod)
-        nursery.start_soon(MOD_PRELOAD.run)
-        # the bytecode cache of the release: without it the first start after
-        # an update compiles thousands of pyc files while the worker waits for
-        # its first device. A child of this backend, so the compilation never
-        # runs on this loop and never outlives the process that does (see
-        # alasio.backend.pyc_warm). Best effort: the spawn costs tens of
-        # milliseconds and a failure is a warning, the backend starts either way
-        PYC_WARM_MANAGER.start()
-        # The sweep of the stored config rows: every config of this install
-        # once, in one child process at the lowest priority. It waits for the two
-        # warmups above before it spawns, so the CPU work of a fresh start is not
-        # added to theirs (see alasio.backend.config_sweep.service)
-        nursery.start_soon(CONFIG_SWEEP.run)
-        # daily maintenance (Deploy.Update.AutoRestartTime): the bookkeeping owns
-        # the schedule task, a no-op when the config disables it or the backend
-        # runs without a supervisor. The task only decides WHEN the daily action
-        # is due -- the action itself is the daily flow (the same stop + full
-        # update + handover as a restart), so the running configs are resumed
-        # by the new backend and the frontend merely reconnects over them
-        nursery.start_soon(DAILY.run)
-        # the mod update checks: one sequence per managed mod, in the module's
-        # own task and nursery (UpdateCheck.run) -- the sequences are joined
-        # and the shared http client is closed on the way out. Started before
-        # the restart manager, whose startup flow starts the sequences and
-        # needs the module's nursery set: the module task does that in its
-        # first section, and the startup flow, spawned by the manager task, can
-        # only run after the pass both tasks were queued in (trio runs a task
-        # spawned during a pass in the next one).
-        nursery.start_soon(UPDATE_CHECK.run)
-        # the maintenance flows of the backend (see
-        # alasio.backend.app.restart): run() enters the init slot and claims
-        # the startup flow before its first await (the startup flow consumes
-        # the resume intent of the previous process, converges the mods, starts
-        # the check sequences and releases the resume queue); every restart /
-        # update / daily action is another flow of the same slot, claimed by
-        # the rpc layer or the daily task. The manager owns the nursery of the
-        # flows: a failing flow ends alone and never takes this nursery down.
-        nursery.start_soon(RESTART_MANAGER.run)
+            # building the mod list reads the entry file of the project: keep it
+            # off the loop. The warmup reads that cached dict to build its jobs,
+            # so a request never scans the project in the loop thread either.
+            _ = await trio.to_thread.run_sync(lambda: MOD_LOADER.dict_mod)
+            nursery.start_soon(MOD_PRELOAD.run)
+            # the bytecode cache of the release: without it the first start after
+            # an update compiles thousands of pyc files while the worker waits for
+            # its first device. A child of this backend, so the compilation never
+            # runs on this loop and never outlives the process that does (see
+            # alasio.backend.pyc_warm). Best effort: the spawn costs tens of
+            # milliseconds and a failure is a warning, the backend starts either way
+            PYC_WARM_MANAGER.start()
+            # The sweep of the stored config rows: every config of this install
+            # once, in one child process at the lowest priority. It waits for the two
+            # warmups above before it spawns, so the CPU work of a fresh start is not
+            # added to theirs (see alasio.backend.config_sweep.service)
+            nursery.start_soon(CONFIG_SWEEP.run)
+            # daily maintenance (Deploy.Update.AutoRestartTime): the bookkeeping owns
+            # the schedule task, a no-op when the config disables it or the backend
+            # runs without a supervisor. The task only decides WHEN the daily action
+            # is due -- the action itself is the daily flow (the same stop + full
+            # update + handover as a restart), so the running configs are resumed
+            # by the new backend and the frontend merely reconnects over them
+            nursery.start_soon(DAILY.run)
+            # the mod update checks: one sequence per managed mod, in the module's
+            # own task and nursery (UpdateCheck.run) -- the sequences are joined
+            # and the shared http client is closed on the way out. Started before
+            # the restart manager, whose startup flow starts the sequences and
+            # needs the module's nursery set: the module task does that in its
+            # first section, and the startup flow, spawned by the manager task, can
+            # only run after the pass both tasks were queued in (trio runs a task
+            # spawned during a pass in the next one).
+            nursery.start_soon(UPDATE_CHECK.run)
+            # the maintenance flows of the backend (see
+            # alasio.backend.app.restart): run() enters the init slot and claims
+            # the startup flow before its first await (the startup flow consumes
+            # the resume intent of the previous process, converges the mods, starts
+            # the check sequences and releases the resume queue); every restart /
+            # update / daily action is another flow of the same slot, claimed by
+            # the rpc layer or the daily task. The manager owns the nursery of the
+            # flows: a failing flow ends alone and never takes this nursery down.
+            nursery.start_soon(RESTART_MANAGER.run)
 
-        # actual backend runs here
-        yield
-        # cancel nursery to stop task_gc()
-        nursery.cancel_scope.cancel()
+            # actual backend runs here
+            yield
+            # cancel nursery to stop task_gc()
+            nursery.cancel_scope.cancel()
+    finally:
+        # cleanup before exit. The cleanup must also run when the lifespan task
+        # is cancelled instead of receiving the shutdown message (e.g. a bind
+        # conflict cancels it while hypercorn tears down the half-started
+        # server): otherwise the children started by the lifespan, such as the
+        # pyc_warm worker, are only stopped by the interpreter exit and may log
+        # after the bind failure diagnostics.
+        # Stop the warmup first: it is an optimization, the workers get the rest
+        # of the shutdown budget
+        PYC_WARM_MANAGER.close()
+        # The sweep is an optimization of the read path as well: it gets the same
+        # place in the shutdown, before the workers that need the rest of the budget
+        CONFIG_SWEEP.close()
+        # Terminate all workers
+        BACKEND_WORKER_MANAGER.close()
+        # release db connections
+        SQLITE_POOL.release_all()
+        # clear global context
+        GlobalContext.singleton_clear()
 
-    # cleanup before exit
-    # Stop the warmup first: it is an optimization, the workers get the rest
-    # of the shutdown budget
-    PYC_WARM_MANAGER.close()
-    # The sweep is an optimization of the read path as well: it gets the same
-    # place in the shutdown, before the workers that need the rest of the budget
-    CONFIG_SWEEP.close()
-    # Terminate all workers
-    BACKEND_WORKER_MANAGER.close()
-    # release db connections
-    SQLITE_POOL.release_all()
-    # clear global context
-    GlobalContext.singleton_clear()
-
-    logger.info('Lifespan end')
+        logger.info('Lifespan end')
 
 
 def create_app():
