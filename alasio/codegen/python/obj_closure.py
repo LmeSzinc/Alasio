@@ -1,4 +1,5 @@
-from alasio.codegen.python.obj_base import CodeObject, GatherItems, Linebreak
+from alasio.codegen.python.obj_base import CodeDefinitionError, CodeObject, GatherItems, Linebreak
+from alasio.codegen.python.obj_simple import Comment
 from alasio.ext.cache import cached_property
 
 
@@ -90,6 +91,12 @@ class ClosureWithName(ClosureObject):
             return
 
         wrap = self._wrap
+        # A comment takes a whole row, so the items can not be joined inline
+        has_comment = any(isinstance(item, Comment) for item in self.items)
+        if wrap == 'inline' and has_comment:
+            raise CodeDefinitionError(
+                f'{self.__class__.__name__} with Comment must not be rendered inline, '
+                'use wrap="auto" or wrap="newline"')
 
         if wrap == 'newline':
             # Each item on its own line
@@ -105,15 +112,16 @@ class ClosureWithName(ClosureObject):
 
         # --- auto mode: check if everything fits on one line ---
         if wrap == 'auto':
-            # Linebreak markers have no item_str; exclude them for inline check
-            inline_items = [i for i in self.items if not isinstance(i, Linebreak)]
-            inline_str = GatherItems(wrap='inline').add(inline_items).get_inline(trailing_comma=trailing_comma)
-            total_len = (len(self.indent_str) + len(prefix) + len(self.closure_start)
-                         + len(inline_str) + len(self.closure_end) + len(suffix))
-            if total_len <= GatherItems.DEFAULT_WIDTH:
-                yield f'{self.indent_str}{prefix}{self.closure_start}{inline_str}{self.closure_end}{suffix}{ending}'
-                return
-            # Doesn't fit inline — use expand layout
+            if not has_comment:
+                # Linebreak markers have no item_str; exclude them for inline check
+                inline_items = [i for i in self.items if not isinstance(i, Linebreak)]
+                inline_str = GatherItems(wrap='inline').add(inline_items).get_inline(trailing_comma=trailing_comma)
+                total_len = (len(self.indent_str) + len(prefix) + len(self.closure_start)
+                             + len(inline_str) + len(self.closure_end) + len(suffix))
+                if total_len <= GatherItems.DEFAULT_WIDTH:
+                    yield f'{self.indent_str}{prefix}{self.closure_start}{inline_str}{self.closure_end}{suffix}{ending}'
+                    return
+            # Doesn't fit inline or has comments — use expand layout
             wrap = 'expand'
 
         # --- multi-line layout ---
@@ -123,7 +131,7 @@ class ClosureWithName(ClosureObject):
             yield f'{self.indent_str}{prefix}{self.closure_empty}{suffix}{ending}'
             return
 
-        if wrap == 'expand':
+        if wrap == 'expand' or has_comment:
             yield f'{self.indent_str}{prefix}{self.closure_start}'
             for row in rows:
                 yield f'{self.indent_str}    {row}'

@@ -353,9 +353,13 @@ class ConfigGenerator(ParseGroups, ParseTasks):
                     continue
                 name = f'LITERAL_{group_name}_{arg_name}'
                 option_groups = arg.get_literal_groups()
-                # Key is the rendered items (repr), so a shared variable means the
-                # same source text, and 1 / True / 1.0 do not conflate
-                key = tuple(repr(item) for options in option_groups for item in options)
+                # Key is the rendered text (group names, gaps and items), so a
+                # shared variable means the same source text, and the comments
+                # label the same groups. 1 / True / 1.0 do not conflate.
+                key = tuple(
+                    (group, tuple(repr(item) for item in options))
+                    for group, options in option_groups.items()
+                )
                 # Reuse the variable of an identical literal, or emit a new one
                 ref = literal_names.get(key)
                 if ref is None:
@@ -367,7 +371,9 @@ class ConfigGenerator(ParseGroups, ParseTasks):
                     literal_names[key] = ref
                     used_names.add(ref)
                     with gen.Literal(ref).set_assign().set_literal('t.Literal').wrap('auto'):
-                        for i, options in enumerate(option_groups):
+                        for i, (literal_group_name, options) in enumerate(option_groups.items()):
+                            if literal_group_name:
+                                gen.Comment(literal_group_name)
                             for option in options:
                                 gen.Item(option)
                             if i < len(option_groups) - 1:

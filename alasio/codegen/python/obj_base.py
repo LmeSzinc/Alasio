@@ -254,13 +254,16 @@ class GatherItems:
 
     def iter_multiline(self, trailing_comma=False):
         """
-        Yield content rows respecting wrap mode and Linebreak markers.
+        Yield content rows respecting wrap mode, Linebreak markers and Comment
+        items.
 
         For ``'inline'``: yield a single row (all items joined).
         For ``'newline'``: yield each item as its own row.
         For ``'auto'`` / ``'expand'``: split at Linebreak boundaries into
         groups, pack each group independently at ``DEFAULT_WIDTH``.
         For ``int``: same as expand but using the integer width.
+
+        A Comment takes a whole row and splits the groups around it.
 
         Generated rows do NOT include indent prefix — the caller is
         responsible for adding indentation.
@@ -279,9 +282,15 @@ class GatherItems:
         if not self.items:
             return
 
+        # local import to avoid a circular import, obj_simple imports obj_base
+        from alasio.codegen.python.obj_simple import Comment
+
         if self.wrap == 'newline':
             for item in self.items:
-                yield item.item_str.rstrip(',')
+                if isinstance(item, Comment):
+                    yield f'# {item.text}'
+                else:
+                    yield item.item_str.rstrip(',')
             return
 
         # Determine packing width from the items' own indent
@@ -292,7 +301,8 @@ class GatherItems:
         indent_width = len(self.items[0].indent_str)
         remain_width = max_width - indent_width
 
-        # Split items at Linebreak boundaries into groups
+        # Split items at Linebreak and Comment boundaries into groups, a Comment
+        # is a group of its own
         groups = []
         current = []
         for item in self.items:
@@ -300,6 +310,11 @@ class GatherItems:
                 if current:
                     groups.append(current)
                 current = []
+            elif isinstance(item, Comment):
+                if current:
+                    groups.append(current)
+                current = []
+                groups.append(item)
             else:
                 current.append(item)
         if current:
@@ -309,8 +324,11 @@ class GatherItems:
             return
 
         if len(groups) > 1:
-            # Multiple groups from Linebreak — render each independently
+            # Multiple groups from Linebreak or Comment — render each independently
             for group in groups:
+                if isinstance(group, Comment):
+                    yield f'# {group.text}'
+                    continue
                 if not group:
                     continue
                 joined = ' '.join(i.item_str for i in group)

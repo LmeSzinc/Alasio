@@ -32,7 +32,7 @@ dt: filter-order
 value: Fleet-1 > Fleet-2
 option: [Fleet-1, Fleet-2, Fleet-3]
 """)
-        assert arg.get_literal_groups() == [['Fleet-1', 'Fleet-2', 'Fleet-3']]
+        assert arg.get_literal_groups() == {'': ['Fleet-1', 'Fleet-2', 'Fleet-3']}
         assert arg.get_literal() == "t.Literal['Fleet-1', 'Fleet-2', 'Fleet-3']"
         assert arg.get_python_type() == "t.Tuple[t.Literal['Fleet-1', 'Fleet-2', 'Fleet-3'], ...]"
 
@@ -145,7 +145,7 @@ value: Fleet-1 > Fleet-2
 option: [Fleet-1, Fleet-2]
 """)
         assert arg.value == ('Fleet-1', 'Fleet-2')
-        assert arg.get_literal_groups() == [['Fleet-1', 'Fleet-2']]
+        assert arg.get_literal_groups() == {'': ['Fleet-1', 'Fleet-2']}
 
     def test_vert_layout_by_default(self):
         arg = parse_arg("""\
@@ -187,9 +187,9 @@ option_dict:
   PlateT4: [gun, general]
   BookT3: [red]
 """)
-        assert arg.get_literal_groups() == [[
+        assert arg.get_literal_groups() == {'': [
             'PlateT4-gun', 'PlateT4-general', 'BookT3-red', 'Chip',
-        ]]
+        ]}
         assert arg.get_python_type() == (
             "t.Tuple[t.Literal['PlateT4-gun', 'PlateT4-general', 'BookT3-red', 'Chip'], ...]")
 
@@ -437,7 +437,7 @@ option_dict:
   PlateT4: ['gun-x']
 """)
         assert arg.value == ('PlateT4-gun-x',)
-        assert arg.get_literal_groups() == [['PlateT4-gun-x']]
+        assert arg.get_literal_groups() == {'': ['PlateT4-gun-x']}
 
     def test_list_separator_in_option(self):
         """>" separates the items of a value, so a primary item can not hold one."""
@@ -679,9 +679,9 @@ option: [UrgentCube, Major]
 option_dict:
   UrgentCube: ['1:30', '3']
 """)
-        assert arg.get_literal_groups() == [[
+        assert arg.get_literal_groups() == {'': [
             'UrgentCube-1:30', 'UrgentCube-3', 'Major',
-        ]]
+        ]}
 
     def test_duplicate_pair(self):
         with pytest.raises(DefinitionError) as e:
@@ -886,9 +886,9 @@ option_group:
   BookT4: [SameT4, RedT4, BlueT4]
   Other: [Major]
 """)
-        assert arg.get_literal_groups() == [[
+        assert arg.get_literal_groups() == {'': [
             'SameT4', 'RedT4', 'BlueT4', 'Major',
-        ]]
+        ]}
         assert arg.get_python_type() == (
             "t.Tuple[t.Literal['SameT4', 'RedT4', 'BlueT4', 'Major'], ...]")
 
@@ -900,7 +900,7 @@ option_group:
   BookT4: [RedT4, BlueT4]
 option_command: [first]
 """)
-        assert arg.get_literal_groups() == [['RedT4', 'BlueT4', 'first']]
+        assert arg.get_literal_groups() == {'': ['RedT4', 'BlueT4', 'first']}
         assert arg.option_command == ['first']
 
     def test_duplicate_option(self):
@@ -1203,9 +1203,9 @@ option_dict:
   PlateT4: [gun, general]
   BookT3: [red]
 """)
-        assert arg.get_literal_groups() == [[
+        assert arg.get_literal_groups() == {'': [
             'PlateT4-gun', 'PlateT4-general', 'Chip', 'BookT3-red',
-        ]]
+        ]}
         assert arg.get_python_type() == (
             "t.Tuple[t.Literal['PlateT4-gun', 'PlateT4-general', 'Chip', 'BookT3-red'], ...]")
 

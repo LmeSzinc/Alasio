@@ -48,7 +48,7 @@ dt: select
 value: option-A
 option: [option-A, option-B]
 """)
-        assert arg.get_literal_groups() == [['option-A', 'option-B']]
+        assert arg.get_literal_groups() == {'': ['option-A', 'option-B']}
         assert arg.get_literal() == "t.Literal['option-A', 'option-B']"
         assert arg.get_literal(literal_ref='LITERAL_Group_Arg') == 'LITERAL_Group_Arg'
         assert arg.get_python_type(literal_ref='LITERAL_Group_Arg') == 'LITERAL_Group_Arg'

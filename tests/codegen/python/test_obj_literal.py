@@ -1,4 +1,7 @@
+import pytest
+
 from alasio.codegen.python.gen import CodeGen
+from alasio.codegen.python.obj_base import CodeDefinitionError
 
 
 class TestLiteralBasic:
@@ -276,3 +279,52 @@ LITERAL_Campaign_Name = t.Literal[
         code = gen.generate_str()
         expected = "LITERAL_Mode = t.Literal['normal', 'hard']\n"
         assert code == expected
+
+
+class TestLiteralComment:
+    """A Comment inside a Literal labels the items below it with its own row."""
+
+    def test_comment_rows_with_wrap_auto(self):
+        gen = CodeGen()
+        with gen.Literal('LITERAL_Group_Table').set_assign().set_literal('t.Literal').wrap('auto'):
+            gen.Comment('chapter1')
+            gen.Item('1-1')
+            gen.Item('1-2')
+            gen.Linebreak()
+            gen.Comment('chapter2')
+            gen.Item('2-1')
+        code = gen.generate_str()
+        expected = """\
+LITERAL_Group_Table = t.Literal[
+    # chapter1
+    '1-1', '1-2',
+    # chapter2
+    '2-1',
+]
+"""
+        assert code == expected
+
+    def test_comment_rows_with_wrap_newline(self):
+        gen = CodeGen()
+        with gen.Literal('mode').wrap('newline'):
+            gen.Comment('group')
+            gen.Item('a')
+            gen.Item('b')
+        code = gen.generate_str()
+        expected = """\
+mode: Literal[
+    # group
+    'a',
+    'b',
+]
+"""
+        assert code == expected
+
+    def test_comment_can_not_be_inline(self):
+        gen = CodeGen()
+        with gen.Literal('mode'):
+            gen.Comment('group')
+            gen.Item('a')
+        with pytest.raises(CodeDefinitionError) as e:
+            gen.generate_str()
+        assert 'Comment' in str(e.value)

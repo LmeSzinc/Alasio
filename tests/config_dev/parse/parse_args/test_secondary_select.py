@@ -50,7 +50,7 @@ option_dict:
   chapter1: [1-1, 1-2]
   chapter2: [2-1, 2-2]
 """)
-        assert arg.get_literal_groups() == [['1-1', '1-2'], ['2-1', '2-2']]
+        assert arg.get_literal_groups() == {'chapter1': ['1-1', '1-2'], 'chapter2': ['2-1', '2-2']}
         assert arg.get_literal() == "t.Literal['1-1', '1-2', '2-1', '2-2']"
         assert arg.get_anno(literal_ref='LITERAL_Campaign_Name') == 'LITERAL_Campaign_Name'
 

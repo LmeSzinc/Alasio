@@ -763,7 +763,12 @@ Group:
         chapter2: [2-1, 2-2]
 """)
         assert definitions(model_code(gen)) == """\
-LITERAL_Group_Table = t.Literal['1-1', '1-2', '2-1', '2-2']
+LITERAL_Group_Table = t.Literal[
+    # chapter1
+    '1-1', '1-2',
+    # chapter2
+    '2-1', '2-2',
+]
 
 
 class Group(a.GroupBase):
@@ -782,7 +787,10 @@ Group:
         chapter1: [1-1, 1-2]
 """)
         assert definitions(model_code(gen)) == """\
-LITERAL_Group_Table = t.Literal['1-1', '1-2']
+LITERAL_Group_Table = t.Literal[
+    # chapter1
+    '1-1', '1-2',
+]
 
 
 class Group(a.GroupBase):
@@ -802,11 +810,48 @@ Group:
         '20250520': [20250520_d1, 20250520_d3]
 """)
         assert definitions(model_code(gen)) == """\
-LITERAL_Group_Table = t.Literal['20261221_d1', '20261221_d3', '20250520_d1', '20250520_d3']
+LITERAL_Group_Table = t.Literal[
+    # 20261221
+    '20261221_d1', '20261221_d3',
+    # 20250520
+    '20250520_d1', '20250520_d3',
+]
 
 
 class Group(a.GroupBase):
     Table: LITERAL_Group_Table = '20261221_d3'
+"""
+
+    def test_group_names_keep_literals_apart(self, fs):
+        """Same items with different group names are different source text."""
+        gen = make_generator(fs, yaml="""\
+Group:
+  args:
+    First:
+      dt: secondary-select
+      value: 1-1
+      option_dict:
+        chapter1: [1-1, 1-2]
+    Second:
+      dt: secondary-select
+      value: 1-1
+      option_dict:
+        chapter2: [1-1, 1-2]
+""")
+        assert definitions(model_code(gen)) == """\
+LITERAL_Group_First = t.Literal[
+    # chapter1
+    '1-1', '1-2',
+]
+LITERAL_Group_Second = t.Literal[
+    # chapter2
+    '1-1', '1-2',
+]
+
+
+class Group(a.GroupBase):
+    First: LITERAL_Group_First = '1-1'
+    Second: LITERAL_Group_Second = '1-1'
 """
 
     def test_reuse_in_same_group(self, fs):
@@ -1007,13 +1052,42 @@ Group:
 """)
         assert definitions(model_code(gen)) == """\
 LITERAL_Group_Table = t.Literal[
+    # chapter1
     'chapter1-1', 'chapter1-2', 'chapter1-3', 'chapter1-4',
+    # chapter2
     'chapter2-1', 'chapter2-2', 'chapter2-3', 'chapter2-4',
 ]
 
 
 class Group(a.GroupBase):
     Table: LITERAL_Group_Table = 'chapter1-1'
+"""
+
+    def test_option_dict_group_wraps_under_comment(self, fs):
+        """The group comment stays on its own row while a long group wraps."""
+        item_e = 'E' * 25
+        gen = make_generator(fs, yaml=f"""\
+Group:
+  args:
+    Table:
+      dt: secondary-select
+      value: {ITEM_A}
+      option_dict:
+        chapter1: [{ITEM_A}, {ITEM_B}, {ITEM_C}, {ITEM_D}, {item_e}]
+        chapter2: [2-1]
+""")
+        assert definitions(model_code(gen)) == f"""\
+LITERAL_Group_Table = t.Literal[
+    # chapter1
+    {ITEM_A!r}, {ITEM_B!r}, {ITEM_C!r}, {ITEM_D!r},
+    {item_e!r},
+    # chapter2
+    '2-1',
+]
+
+
+class Group(a.GroupBase):
+    Table: LITERAL_Group_Table = {ITEM_A!r}
 """
 
     @pytest.mark.parametrize('overflow, expanded', [(0, False), (1, True)], ids=['fits', 'overflow'])

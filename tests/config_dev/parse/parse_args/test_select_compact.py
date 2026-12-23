@@ -33,7 +33,7 @@ value: campaign_main
 option: [campaign_main]
 """)
         assert arg.value == 'campaign_main'
-        assert arg.get_literal_groups() == [['campaign_main']]
+        assert arg.get_literal_groups() == {'': ['campaign_main']}
         assert arg.get_anno() == "t.Literal['campaign_main']"
 
     def test_int_options(self):
@@ -51,7 +51,7 @@ dt: select-compact
 value: option-A
 option: [option-A, option-B]
 """)
-        assert arg.get_literal_groups() == [['option-A', 'option-B']]
+        assert arg.get_literal_groups() == {'': ['option-A', 'option-B']}
         assert arg.get_literal() == "t.Literal['option-A', 'option-B']"
         assert arg.get_literal(literal_ref='LITERAL_Group_Arg') == 'LITERAL_Group_Arg'
         assert arg.get_python_type(literal_ref='LITERAL_Group_Arg') == 'LITERAL_Group_Arg'

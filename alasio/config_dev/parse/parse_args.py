@@ -637,21 +637,23 @@ class ArgData(Struct, omit_defaults=True, forbid_unknown_fields=True):
         too.
 
         Returns:
-            list[list]: Literal items of each group, e.g. [['a', 'b'], ['c']]
+            dict[str, list]: Literal items of each group, keyed by group name,
+                e.g. {'chapter1': ['a', 'b'], 'chapter2': ['c']}. A group without
+                a name (every datatype except the secondary selects) uses "".
         """
         if self.dt in ('filter-order-select', 'filter-order-pair', 'filter-order-select-group') and self.option_dict:
             items = expand_filter_order_items(self.option, self.option_dict)
             if self.dt == 'filter-order-pair' and self.option_command:
                 items.extend(self.option_command)
-            return [items]
+            return {'': items}
         if self.dt == 'filter-order-group':
             items = list(self.option or [])
             if self.option_command:
                 items.extend(self.option_command)
-            return [items]
+            return {'': items}
         if self.option_dict:
-            return [options for options in self.option_dict.values()]
-        return [self.option]
+            return dict(self.option_dict)
+        return {'': self.option}
 
     def get_literal(self, literal_ref=''):
         """
@@ -666,7 +668,7 @@ class ArgData(Struct, omit_defaults=True, forbid_unknown_fields=True):
         """
         if literal_ref:
             return literal_ref
-        items = [item for options in self.get_literal_groups() for item in options]
+        items = [item for options in self.get_literal_groups().values() for item in options]
         option = ', '.join([repr(o) for o in items])
         return f't.Literal[{option}]'
 

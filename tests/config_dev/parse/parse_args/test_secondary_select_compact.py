@@ -71,10 +71,10 @@ option_dict:
   '20250520': [20250520_d1, 20250520_d3]
 """)
         assert arg.value == '20261221_d3'
-        assert arg.get_literal_groups() == [
-            ['20261221_d1', '20261221_d3'],
-            ['20250520_d1', '20250520_d3'],
-        ]
+        assert arg.get_literal_groups() == {
+            '20261221': ['20261221_d1', '20261221_d3'],
+            '20250520': ['20250520_d1', '20250520_d3'],
+        }
 
     def test_option_dict_keeps_group_order(self):
         arg = parse_arg("""\
@@ -95,7 +95,7 @@ option_dict:
   chapter1: [1-1, 1-2]
   chapter2: [2-1, 2-2]
 """)
-        assert arg.get_literal_groups() == [['1-1', '1-2'], ['2-1', '2-2']]
+        assert arg.get_literal_groups() == {'chapter1': ['1-1', '1-2'], 'chapter2': ['2-1', '2-2']}
         assert arg.get_literal() == "t.Literal['1-1', '1-2', '2-1', '2-2']"
         assert arg.get_anno(literal_ref='LITERAL_Campaign_Name') == 'LITERAL_Campaign_Name'
 
