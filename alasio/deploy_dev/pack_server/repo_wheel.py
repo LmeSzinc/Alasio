@@ -13,9 +13,12 @@ syncs them to the folder a client reads:
 
 Every wheel of the version is fetched, not only the pure python one: a compiled
 extension has one file per platform and the client installs the one of its own.
-The pins are the ones of the latest commit only: a client installs the
-dependencies of the version it updated to, and an old version keeps the wheels
-of the run that published it.
+The `Wheel` group of the config filters the files by their Python version and
+system, so a wheel for a target the clients do not install is not downloaded;
+an empty filter keeps every wheel of the version, see WheelFilter. The pins are
+the ones of the latest commit only: a client installs the dependencies of the
+version it updated to, and an old version keeps the wheels of the run that
+published it.
 
 The packs of the dependencies fetch their own wheels (repo_dep): the two steps
 share the cache folder and the fetcher, but a name belongs to one of them only,
@@ -54,6 +57,7 @@ import trio
 from alasio.deploy.pip_download.pypi_file import DOWNLOAD_MODE_ALL
 from alasio.deploy_dev.pack_server.fetch_wheel import WheelFetcher, WheelNotFoundError
 from alasio.deploy_dev.pack_server.repo_base import DEFAULT_INDEX
+from alasio.deploy_dev.pack_server.wheel_filter import WheelFilter
 from alasio.ext.path.atomic import atomic_copy, atomic_read_bytes_stream
 from alasio.logger import logger
 
@@ -79,6 +83,10 @@ class RepoWheel:
             base (RepoBase): Workspace and declarations of the repo
         """
         self.base = base
+        # the filter of Wheel.Python and Wheel.System: both lists empty accepts
+        # every wheel of the version, the default of the config
+        self.wheel_filter = WheelFilter(
+            base.config.Wheel.Python, base.config.Wheel.System)
         # {(name, version): [WheelInfo]} of the provided pins fetched by
         # run(), the files the pip index publishes, see repo_pypi
         self.publish_files = {}
@@ -126,14 +134,15 @@ class RepoWheel:
             for index, (name, pin) in enumerate(targets, start=1):
                 fetcher = WheelFetcher(
                     self.base.wheel_cache_of(name, pin.version), pin.source or DEFAULT_INDEX,
-                    name, pin.version, client=client)
+                    name, pin.version, client=client, wheel_filter=self.wheel_filter)
                 logger.info(
                     f'[{index}/{total}] Fetching wheels of "{name}=={pin.version}", '
                     f'index="{fetcher.mirrors_text}"')
                 try:
                     try:
-                        # every wheel of the version: the client installs the one
-                        # of its platform, see DOWNLOAD_MODE_ALL
+                        # every wheel of the version the filter accepts: the
+                        # client installs the one of its platform, see
+                        # DOWNLOAD_MODE_ALL
                         wheels = await fetcher.fetch_async(DOWNLOAD_MODE_ALL)
                         self.publish_files[(name, pin.version)] = wheels
                         # the files of the run only: a wheel an earlier run left in

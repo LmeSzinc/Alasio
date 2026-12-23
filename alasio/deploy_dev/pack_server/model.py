@@ -136,6 +136,18 @@ ConfigTypeField = Annotated[ConfigType, Meta(extra={"help": [
     "A file without this key is a pack config, the git server requires the key",
 ]})]
 
+# The Python versions and systems the Wheel filter accepts, from the tags of
+# the compile: CPython 3.8 to 3.15, the free-threaded builds from 3.13, and
+# the six forks of alasio.deploy_dev.compile.markers
+WheelPython = Literal[
+    'cp38', 'cp39', 'cp310', 'cp311', 'cp312', 'cp313', 'cp314', 'cp315',
+    'cp313t', 'cp314t', 'cp315t',
+]
+WheelSystem = Literal[
+    'windows_x64', 'windows_arm64', 'linux_x64',
+    'linux_arm64', 'darwin_x64', 'darwin_arm64',
+]
+
 
 class ConfigError(Exception):
     """
@@ -453,6 +465,27 @@ class EnvConfig(Struct, forbid_unknown_fields=True):
     ]})] = ""
 
 
+class WheelConfig(Struct, forbid_unknown_fields=True):
+    """
+    The wheels of the provided pins the pack server downloads and publishes
+
+    An empty list leaves that dimension unrestricted: both lists empty downloads
+    every wheel of a version, the default of the pack server.
+    """
+    Python: Annotated[List[WheelPython], Meta(extra={"help": [
+        "Python versions of the wheels to download, [] for every version",
+        "Supported: 'cp38' to 'cp315' and the free-threaded 'cp313t' to 'cp315t'",
+        "Example: ['cp38', 'cp39', 'cp314', 'cp314t']",
+        "A wheel of a pure python package is downloaded for every Python version",
+    ]})] = field(default_factory=list)
+    System: Annotated[List[WheelSystem], Meta(extra={"help": [
+        "Systems of the wheels to download, [] for every system",
+        "Supported: windows_x64, windows_arm64, linux_x64, linux_arm64, darwin_x64, darwin_arm64",
+        "Example: ['windows_x64', 'linux_x64']",
+        "A pure python wheel is downloaded for every system",
+    ]})] = field(default_factory=list)
+
+
 class RemoteBase(Struct, forbid_unknown_fields=True):
     """
     The publish settings every remote has, whatever its driver
@@ -599,6 +632,7 @@ class PackRepoModel(Struct, forbid_unknown_fields=True):
     Repo: RepoConfig = field(default_factory=RepoConfig)
     Lookback: LookbackConfig = field(default_factory=LookbackConfig)
     Env: EnvConfig = field(default_factory=EnvConfig)
+    Wheel: WheelConfig = field(default_factory=WheelConfig)
     Publish: Annotated[Dict[str, RemoteConfig], Meta(extra={"help": [
         "Static hosts to publish this repo to, keyed by a name of your choice",
         "Each key creates one independent mirror with its own settings",

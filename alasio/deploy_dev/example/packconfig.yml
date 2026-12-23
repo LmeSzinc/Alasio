@@ -54,6 +54,17 @@ Env:
   # server itself, so it cannot be the source of the server (chicken and egg).
   # Set the proxy when the indexes are not reachable from this machine.
   Proxy: ''
+Wheel:
+  # Python versions of the wheels to download, [] for every version
+  # Supported: 'cp38' to 'cp315' and the free-threaded 'cp313t' to 'cp315t'
+  # Example: ['cp38', 'cp39', 'cp314', 'cp314t']
+  # A wheel of a pure python package is downloaded for every Python version
+  Python: []
+  # Systems of the wheels to download, [] for every system
+  # Supported: windows_x64, windows_arm64, linux_x64, linux_arm64, darwin_x64, darwin_arm64
+  # Example: ['windows_x64', 'linux_x64']
+  # A pure python wheel is downloaded for every system
+  System: []
 # Static hosts to publish this repo to, keyed by a name of your choice
 # Each key creates one independent mirror with its own settings
 # An empty map publishes nowhere, the run of the repo only generates packs

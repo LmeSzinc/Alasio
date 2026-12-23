@@ -15,7 +15,7 @@ from alasio.deploy_dev.pack_server import model
 from alasio.deploy_dev.pack_server.gate import RunDirError, check_run_dir
 from alasio.deploy_dev.pack_server.model import (
     STEP_GENERATE, STEP_UPLOAD, STEPS, ConfigError, EnvConfig, LookbackConfig, PackRepoConfig, PackRepoModel,
-    RepoConfig, RunSteps, require_formatted, require_valid
+    RepoConfig, RunSteps, WheelConfig, require_formatted, require_valid
 )
 from alasio.ext import env
 from alasio.ext.file.yamlconfig import ANY_KEY, build_help_map
@@ -188,6 +188,90 @@ class TestEnvConfig:
         assert EnvConfig().Proxy == ''
 
 
+class TestWheelConfig:
+    """The wheels of the provided pins the pack server downloads."""
+
+    def test_default(self):
+        """No filter by default: every wheel of a version is downloaded."""
+        wheel = WheelConfig()
+        assert wheel.Python == []
+        assert wheel.System == []
+
+    def test_default_not_shared(self):
+        """The default lists are not shared among instances."""
+        first = WheelConfig()
+        first.Python.append('cp38')
+        first.System.append('windows_x64')
+        assert WheelConfig().Python == []
+        assert WheelConfig().System == []
+
+    def test_valid_values(self):
+        """The supported Python versions and systems are read from the config."""
+        config = PackRepoConfig.from_source(b"""\
+Type: pack
+Repo:
+  Remote: https://github.com/LmeSzinc/AzurLaneAutoScript
+  Author: LmeSzinc
+  Repo: AzurLaneAutoScript
+  Branch: master
+Wheel:
+  Python:
+    - cp38
+    - cp39
+    - cp314
+    - cp314t
+  System:
+    - windows_x64
+""")
+        assert config.data.Wheel.Python == ['cp38', 'cp39', 'cp314', 'cp314t']
+        assert config.data.Wheel.System == ['windows_x64']
+
+    @pytest.mark.parametrize('field, value', [
+        ('Python', 'cp37'),
+        ('Python', 'cp38t'),
+        ('Python', 'cp316'),
+        ('System', 'windows'),
+        ('System', 'linux'),
+    ])
+    def test_invalid_values(self, field, value):
+        """An unknown version or system is refused by the model validation."""
+        source = f"""\
+Type: pack
+Repo:
+  Remote: https://github.com/LmeSzinc/AzurLaneAutoScript
+  Author: LmeSzinc
+  Repo: AzurLaneAutoScript
+  Branch: master
+Wheel:
+  {field}:
+    - {value}
+""".encode('utf-8')
+        config = PackRepoConfig.from_source(source)
+        error, = config.errors
+        assert error.loc == ('Wheel', field, 0)
+        assert error.type is ErrorType.INVALID_ENUM_VALUE
+        with pytest.raises(ConfigError, match=value):
+            require_valid(config)
+
+    @pytest.mark.parametrize('tag', [
+        'cp38', 'cp39', 'cp310', 'cp311', 'cp312', 'cp313', 'cp314', 'cp315',
+        'cp313t', 'cp314t', 'cp315t',
+    ])
+    def test_every_supported_python_tag(self, tag):
+        """The model constraints accept every supported Python version tag."""
+        wheel = msgspec.convert({'Python': [tag]}, type=WheelConfig)
+        assert wheel.Python == [tag]
+
+    @pytest.mark.parametrize('system', [
+        'windows_x64', 'windows_arm64', 'linux_x64',
+        'linux_arm64', 'darwin_x64', 'darwin_arm64',
+    ])
+    def test_every_supported_system(self, system):
+        """The model constraints accept every supported system."""
+        wheel = msgspec.convert({'System': [system]}, type=WheelConfig)
+        assert wheel.System == [system]
+
+
 class TestPackRepoModel:
     """The pack config of a repo."""
 
@@ -198,6 +282,7 @@ class TestPackRepoModel:
         assert model.Lookback == LookbackConfig()
         assert model.Env == EnvConfig()
         assert model.Env.Proxy == ''
+        assert model.Wheel == WheelConfig()
 
     def test_no_python_deps_group(self):
         """The python dependencies are declared by the mod entry, not by the config."""

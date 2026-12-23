@@ -22,6 +22,7 @@ from alasio.deploy.pip_download.pypi_file import WheelHashError, WheelNotFoundEr
 from alasio.deploy_dev.pack import pack_wheel
 from alasio.deploy_dev.pack._pack_cache import PackCache
 from alasio.deploy_dev.pack_server import repo_base, repo_wheel
+from alasio.deploy_dev.pack_server.model import WheelConfig
 from alasio.deploy_dev.pack_server.repo_base import RepoBase
 from alasio.deploy_dev.pack_server.repo_dep import RepoDep
 from alasio.deploy_dev.pack_server.repo_wheel import RepoWheel
@@ -293,6 +294,98 @@ INFO | No pack_deps declared by module/config/_index/mod_entry.yaml at c3, no de
         # the pack step already fetched the wheel, the second step asks for none
         assert mirror.requests == requests
         assert wheel.publish_files == {}
+
+
+class TestWheelFilterConfig:
+    """The Wheel.Python and Wheel.System lists of the config filter the fetch."""
+
+    # every wheel registered in the mirror: two Python versions and two systems,
+    # plus the pure python wheel that every target installs
+    ALL_TAGS = (
+        'cp38-cp38-win_amd64',
+        'cp314-cp314-win_amd64',
+        'cp314-cp314t-win_amd64',
+        'cp314-cp314t-manylinux_2_17_x86_64',
+        'py3-none-any',
+    )
+
+    @staticmethod
+    def register(mirror):
+        """Register one wheel of each tag of the tests in the mirror."""
+        mirror.alias(PROVIDED_URL)
+        for tags in TestWheelFilterConfig.ALL_TAGS:
+            mirror.register('msgspec', '0.22.0', tags=tags)
+
+    def test_only_the_selected_wheels_are_downloaded(self, fs, run_dir, mirror):
+        """A configured target downloads only the wheels it installs."""
+        self.register(mirror)
+        config = make_config()
+        config.Wheel = WheelConfig(Python=['cp314t'], System=['windows_x64'])
+        gen = WheelFlow(make_provided_repo(), config=config, client=mirror.client)
+        gen.run()
+
+        selected = [
+            'msgspec-0.22.0-cp314-cp314t-win_amd64.whl',
+            'msgspec-0.22.0-py3-none-any.whl',
+        ]
+        cache = cache_folder(run_dir, 'msgspec', '0.22.0')
+        assert sorted(cache.iter_filenames()) == sorted(['index.html', *selected])
+        published = published_folder(run_dir, 'msgspec', '0.22.0')
+        assert sorted(published.iter_filenames()) == sorted(selected)
+        wheels = gen.wheel.publish_files[('msgspec', '0.22.0')]
+        assert sorted(wheel.file.name for wheel in wheels) == sorted(selected)
+        # the other wheels of the version are not requested at all
+        assert sorted(url for url in mirror.requests if url.endswith('.whl')) == sorted(
+            f'http://provided.example/packages/{name}' for name in selected)
+
+    def test_python_only_filter_leaves_every_system(self, fs, run_dir, mirror):
+        """Wheel.Python alone filters the interpreter and keeps every platform."""
+        self.register(mirror)
+        config = make_config()
+        config.Wheel = WheelConfig(Python=['cp314'])
+        gen = WheelFlow(make_provided_repo(), config=config, client=mirror.client)
+        gen.run()
+
+        # cp314 accepts the GIL wheel of win64, the free-threaded wheel and the
+        # other platforms are not compatible with cp314
+        selected = [
+            'msgspec-0.22.0-cp314-cp314-win_amd64.whl',
+            'msgspec-0.22.0-py3-none-any.whl',
+        ]
+        published = published_folder(run_dir, 'msgspec', '0.22.0')
+        assert sorted(published.iter_filenames()) == sorted(selected)
+
+    def test_system_only_filter_leaves_every_python(self, fs, run_dir, mirror):
+        """Wheel.System alone filters the platform and keeps every interpreter."""
+        self.register(mirror)
+        config = make_config()
+        config.Wheel = WheelConfig(System=['windows_x64'])
+        gen = WheelFlow(make_provided_repo(), config=config, client=mirror.client)
+        gen.run()
+
+        selected = [
+            'msgspec-0.22.0-cp314-cp314-win_amd64.whl',
+            'msgspec-0.22.0-cp314-cp314t-win_amd64.whl',
+            'msgspec-0.22.0-cp38-cp38-win_amd64.whl',
+            'msgspec-0.22.0-py3-none-any.whl',
+        ]
+        published = published_folder(run_dir, 'msgspec', '0.22.0')
+        assert sorted(published.iter_filenames()) == sorted(selected)
+
+    def test_a_target_without_any_wheel_is_refused(self, fs, run_dir, mirror):
+        """A filter that excludes every wheel of the version fails the pin."""
+        mirror.alias(PROVIDED_URL)
+        mirror.register('msgspec', '0.22.0', tags='cp38-cp38-win_amd64')
+        config = make_config()
+        config.Wheel = WheelConfig(Python=['cp314t'], System=['windows_x64'])
+        gen = WheelFlow(make_provided_repo(), config=config, client=mirror.client)
+
+        with pytest.raises(WheelNotFoundError) as e:
+            gen.run()
+
+        assert 'matches the configured wheel filter' in str(e.value)
+        assert gen.wheel.publish_files == {}
+        assert not join_path(run_dir, WHEEL_ROOT).exists()
 
 
 class TestProxy:

@@ -43,7 +43,11 @@ The modes are the ones of the shared fetcher, see select_wheels():
   pack build can encode (the abi and the platform tag of the file are
   `none-any`): the input of the dependency packs, one file per version;
 - DOWNLOAD_MODE_ALL is every wheel of the version: the files of a provided
-  pin, one per platform, the client installs the one of its platform.
+  pin, one per platform, the client installs the one of its platform. A
+  wheel_filter of the fetcher keeps only the wheels of the Python versions and
+  systems the config selects, see
+  alasio.deploy_dev.pack_server.wheel_filter.WheelFilter; without one every
+  wheel of the version is downloaded.
 
 The distribution name is normalized with PEP 503 for the index url, the same
 dist-key the pack folders use, see parse_dep.normalize_name.
@@ -75,7 +79,7 @@ from alasio.deploy.httpclient.probe_mirrors import Mirrors
 from alasio.deploy.pip_download._link import parse_links
 from alasio.deploy.pip_download._utils import canonicalize_name
 from alasio.deploy.pip_download.pypi_file import (
-    DownloadMode, PypiFile, WheelHashError, WheelInfo, WheelNotFoundError, select_wheels
+    DOWNLOAD_MODE_ALL, DownloadMode, PypiFile, WheelHashError, WheelInfo, WheelNotFoundError, select_wheels
 )
 from alasio.ext.cache import cached_property, cached_property_async
 from alasio.ext.path import PathStr
@@ -153,7 +157,7 @@ class WheelFetcher:
     docstring. The fetch is lazy: nothing is requested until fetch_async().
     """
 
-    def __init__(self, folder, mirrors, name, version, client=None):
+    def __init__(self, folder, mirrors, name, version, client=None, wheel_filter=None):
         """
         Args:
             folder (str): Folder of the version in the cache,
@@ -176,12 +180,17 @@ class WheelFetcher:
                 the caller (this class never closes it). Defaults to None, a
                 client of the fetcher is created on the first request and
                 closed by aclose()
+            wheel_filter (WheelFilter, optional): Restriction on the wheels of
+                DOWNLOAD_MODE_ALL, see
+                alasio.deploy_dev.pack_server.wheel_filter.WheelFilter. None
+                downloads every wheel of the version
         """
         self.folder = PathStr.new(folder)
         self.mirrors = Mirrors.from_input(mirrors)
         self.name = name
         self.version = version
         self.client = client
+        self.wheel_filter = wheel_filter
         # the shared fetcher of the version folder: the index page, the wheels
         # and their checks are its work, see PypiFile
         self.pypi = PypiFile(self.mirrors, self.folder, client=client)
@@ -345,6 +354,7 @@ class WheelFetcher:
         """
         for _ in range(2):
             candidates = select_wheels(await self.links, self.name, self.version, mode)
+            candidates = self._filter_candidates(candidates, mode)
             try:
                 files = await self._fetch_wheels(candidates)
             except WheelHashError:
@@ -359,6 +369,40 @@ class WheelFetcher:
                 self.index_file.atomic_remove()
                 continue
             return files
+
+    def _filter_candidates(self, candidates, mode):
+        """
+        Keep the wheels of one version the configured filter accepts.
+
+        The filter applies to DOWNLOAD_MODE_ALL, the provided wheels of a repo;
+        the other modes select a single pure python wheel or the one wheel of
+        an interpreter and are left to their own selection. A filtered version
+        without any usable wheel is refused like a version with no wheel of the
+        mode at all.
+
+        Args:
+            candidates (list[WheelCandidate]): Wheels of the version, see
+                select_wheels()
+            mode (DownloadMode): The mode of the fetch
+
+        Returns:
+            list[WheelCandidate]: The wheels to download
+
+        Raises:
+            WheelNotFoundError: If the filter excludes every wheel of the mode
+        """
+        if self.wheel_filter is None or mode != DOWNLOAD_MODE_ALL:
+            return candidates
+        selected = [
+            candidate for candidate in candidates
+            if self.wheel_filter.matches(candidate.wheel)
+        ]
+        if not selected:
+            files = ', '.join(candidate.filename for candidate in candidates)
+            raise WheelNotFoundError(
+                f'No wheel of "{self.name}=={self.version}" matches the configured '
+                f'wheel filter, the version has: {files}')
+        return selected
 
     async def _fetch_wheels(self, candidates):
         """
