@@ -5,13 +5,106 @@ import platform
 import socket
 
 import trio
+from exceptiongroup import BaseExceptionGroup
 from hypercorn import Config
 
 from alasio.backend.app.lifespan import announce_started, get_shutdown_trigger
 from alasio.backend.auth.password import WEAK_PASSWORD_MESSAGE
 from alasio.deploy.config.model import DeployConfig
 from alasio.ext import env
+from alasio.ext.proc import get_cmdline, iter_listening_pid
 from alasio.logger import logger
+from alasio.logger.utils import stringify_event
+
+
+def _iter_exceptions(exc):
+    """
+    Iter the exceptions of an exception tree
+
+    Trio wraps a failure of a nursery in exception groups, so a bind error
+    arrives nested in one or more groups.
+
+    Args:
+        exc (BaseException): Exception or group to walk
+
+    Yields:
+        BaseException: Every exception of the tree, the groups excluded
+    """
+    if isinstance(exc, BaseExceptionGroup):
+        for child in exc.exceptions:
+            yield from _iter_exceptions(child)
+    else:
+        yield exc
+
+
+class BindError(OSError):
+    """
+    A listening socket could not be bound
+
+    Wraps the OSError raised while binding with the bind addresses hypercorn
+    tried, so the caller can tell a port conflict from any other OSError of
+    the startup.
+    """
+
+    def __init__(self, binds, error):
+        """
+        Args:
+            binds (list[str]): Bind strings that failed
+            error (OSError): Original error raised by the bind
+        """
+        super().__init__(f'Failed to bind {binds}: {stringify_event(error)}')
+        self.binds = binds
+        self.error = error
+
+
+def _find_bind_error(exc):
+    """
+    Find the BindError inside the exception groups raised by serve
+
+    Args:
+        exc (BaseException): Exception raised by serve()
+
+    Returns:
+        BindError | None: First BindError found in the exception tree, None
+            when the failure is another exception
+    """
+    for child in _iter_exceptions(exc):
+        if isinstance(child, BindError):
+            return child
+    return None
+
+
+def _log_bind_occupants(binds):
+    """
+    Log the processes that listen on the addresses that failed to bind
+
+    A bind error only carries the address and the OS error, not the process
+    holding the port. The owner is looked up with iter_listening_pid() and its
+    cmdline is read for the log. The pid and the cmdline may be unavailable
+    (another user, an unparsable address, a process that ended in between), so
+    every lookup error is logged and never masks the original bind failure.
+
+    Args:
+        binds (list[str]): Bind strings passed to hypercorn, e.g. "0.0.0.0:8000"
+    """
+    for bind in binds:
+        try:
+            # Unix sockets and inherited fds have no ip and port to look up
+            if bind.startswith(('unix:', 'fd://')):
+                continue
+            pids = list(iter_listening_pid(bind))
+        except Exception as e:
+            logger.error(f'Failed to identify the process listening on {bind}: {stringify_event(e)}')
+            continue
+        if not pids:
+            logger.error(f'No listening process found for {bind}')
+            continue
+        for pid in pids:
+            cmdline = get_cmdline(pid)
+            if cmdline:
+                logger.error(f'Port {bind} is occupied by pid={pid} cmdline={cmdline}')
+            else:
+                logger.error(f'Port {bind} is occupied by pid={pid} cmdline=<unreadable>')
 
 
 def apply_hypercorn_exclusivity_patch():
@@ -47,9 +140,12 @@ def apply_hypercorn_exclusivity_patch():
         try:
             # Call original logic, which triggers our mocked_setsockopt and eventually executes bind()
             return original_create_sockets(self, binds, type_)
-        except OSError as e:
-            logger.critical(f'Failed to bind {binds}: {e}')
+        except BindError:
+            # The patch may be applied again by another create_config() call:
+            # the already wrapped error is not wrapped a second time
             raise
+        except OSError as e:
+            raise BindError(binds, e) from e
         finally:
             # rollback
             socket.socket.setsockopt = original_setsockopt
@@ -201,7 +297,26 @@ async def serve_app(args=None):
     shutdown_trigger = get_shutdown_trigger()
 
     patch_context_cls()
-    await serve(app, config, shutdown_trigger=shutdown_trigger)
+    try:
+        await serve(app, config, shutdown_trigger=shutdown_trigger)
+    except Exception as exc:
+        bind_error = _find_bind_error(exc)
+        if bind_error is None:
+            raise
+        error = bind_error.error
+        # Log the traceback first, then the occupant diagnostics, so the
+        # diagnostics are the last lines of the log instead of sitting above
+        # the traceback. In electron mode the webapp reads the stdout of the
+        # process chain for its startup log: the block restores the stdout
+        # output (plain text) as well as the log file
+        with logger.force_stdout():
+            logger.exception(
+                f'Failed to bind {bind_error.binds}: {stringify_event(error)}',
+                exc_info=(type(error), error, error.__traceback__),
+            )
+            _log_bind_occupants(bind_error.binds)
+        # The failure is fully reported: return instead of re-raising so the
+        # process entry handler does not print the traceback a second time
 
 
 def run(args=None):

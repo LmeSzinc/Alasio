@@ -8,8 +8,9 @@ instance attributes and leave the port plaintext.
 """
 
 import pytest
+from exceptiongroup import ExceptionGroup
 
-from alasio.backend.app.asgi import create_config
+from alasio.backend.app.asgi import BindError, _find_bind_error, _log_bind_occupants, create_config
 from alasio.backend.auth.password import WEAK_PASSWORD_MESSAGE, is_weak_password
 from alasio.logger import logger
 
@@ -145,6 +146,148 @@ class TestCreateConfigPasswordWarning:
         assert not capture.fd.any_contains(WEAK_PASSWORD_MESSAGE)
 
 
+class TestLogBindOccupants:
+    """Tests for the bind failure diagnostic _log_bind_occupants()."""
+
+    def test_logs_pid_and_cmdline(self, monkeypatch):
+        """The owner of the port and its command line are logged at error level"""
+        calls = []
+
+        def iter_listening_pid(bind):
+            calls.append(bind)
+            return [1234]
+
+        monkeypatch.setattr('alasio.backend.app.asgi.iter_listening_pid', iter_listening_pid)
+        monkeypatch.setattr(
+            'alasio.backend.app.asgi.get_cmdline',
+            lambda pid: ['C:/Python/python.exe', '-m', 'alasio.backend'],
+        )
+
+        with logger.mock_capture_writer() as capture:
+            _log_bind_occupants(['0.0.0.0:8000'])
+
+        assert calls == ['0.0.0.0:8000']
+        assert capture.concat() == """\
+ERROR | Port 0.0.0.0:8000 is occupied by pid=1234 cmdline=['C:/Python/python.exe', '-m', 'alasio.backend']
+"""
+
+    def test_logs_the_pid_when_the_cmdline_cannot_be_read(self, monkeypatch):
+        """A pid without a readable command line still names the owner"""
+        monkeypatch.setattr('alasio.backend.app.asgi.iter_listening_pid', lambda bind: [1234])
+        monkeypatch.setattr('alasio.backend.app.asgi.get_cmdline', lambda pid: [])
+
+        with logger.mock_capture_writer() as capture:
+            _log_bind_occupants(['127.0.0.1:8000'])
+
+        assert capture.concat() == """\
+ERROR | Port 127.0.0.1:8000 is occupied by pid=1234 cmdline=<unreadable>
+"""
+
+    def test_logs_when_no_pid_is_found(self, monkeypatch):
+        """The port may be held by another user or its process may not be visible"""
+        monkeypatch.setattr('alasio.backend.app.asgi.iter_listening_pid', lambda bind: [])
+
+        with logger.mock_capture_writer() as capture:
+            _log_bind_occupants(['127.0.0.1:8000'])
+
+        assert capture.concat() == """\
+ERROR | No listening process found for 127.0.0.1:8000
+"""
+
+    def test_logs_a_parse_error_and_continues(self, monkeypatch):
+        """An address that cannot be parsed is logged, the next bind is still read"""
+        def iter_listening_pid(bind):
+            if bind == 'localhost:8000':
+                raise ValueError('Invalid ip in address: "localhost:8000"')
+            return [1234]
+
+        monkeypatch.setattr('alasio.backend.app.asgi.iter_listening_pid', iter_listening_pid)
+        monkeypatch.setattr(
+            'alasio.backend.app.asgi.get_cmdline',
+            lambda pid: ['C:/Python/python.exe'],
+        )
+
+        with logger.mock_capture_writer() as capture:
+            _log_bind_occupants(['localhost:8000', '127.0.0.1:8001'])
+
+        assert capture.concat() == """\
+ERROR | Failed to identify the process listening on localhost:8000: ValueError: Invalid ip in address: "localhost:8000"
+ERROR | Port 127.0.0.1:8001 is occupied by pid=1234 cmdline=['C:/Python/python.exe']
+"""
+
+    def test_logs_every_pid_once_per_line(self, monkeypatch):
+        """Every owner of the port is reported on its own line"""
+        monkeypatch.setattr('alasio.backend.app.asgi.iter_listening_pid', lambda bind: [1234, 5678])
+        cmdlines = {
+            1234: ['a.exe'],
+            5678: ['b.exe', '--port', '8000'],
+        }
+        monkeypatch.setattr('alasio.backend.app.asgi.get_cmdline', lambda pid: cmdlines[pid])
+
+        with logger.mock_capture_writer() as capture:
+            _log_bind_occupants(['127.0.0.1:8000'])
+
+        assert capture.concat() == """\
+ERROR | Port 127.0.0.1:8000 is occupied by pid=1234 cmdline=['a.exe']
+ERROR | Port 127.0.0.1:8000 is occupied by pid=5678 cmdline=['b.exe', '--port', '8000']
+"""
+
+    def test_skips_binds_without_an_ip_and_port(self, monkeypatch):
+        """A unix socket or an inherited fd has no listening process to look up"""
+        def iter_listening_pid(bind):
+            raise AssertionError('unexpected lookup of %s' % bind)
+
+        monkeypatch.setattr('alasio.backend.app.asgi.iter_listening_pid', iter_listening_pid)
+
+        with logger.mock_capture_writer() as capture:
+            _log_bind_occupants(['unix:/tmp/alasio.sock', 'fd://3'])
+
+        assert capture.concat() == ''
+
+
+class TestBindError:
+    """Tests for the custom bind failure exception."""
+
+    def test_wraps_binds_and_original_error(self):
+        cause = OSError(10048, 'address in use')
+        error = BindError(['127.0.0.1:8000'], cause)
+        assert isinstance(error, OSError)
+        assert error.binds == ['127.0.0.1:8000']
+        assert error.error is cause
+        assert str(error) == "Failed to bind ['127.0.0.1:8000']: OSError: [Errno 10048] address in use"
+
+
+class TestFindBindError:
+    """Tests for finding a BindError inside hypercorn exception groups."""
+
+    @staticmethod
+    def make_bind_error():
+        """
+        Build a BindError around a plain OSError
+
+        Returns:
+            BindError: Bind error for the test
+        """
+        return BindError(['127.0.0.1:8000'], OSError(10048, 'address in use'))
+
+    def test_finds_bind_error_in_nested_groups(self):
+        error = self.make_bind_error()
+        exc = ExceptionGroup('outer', [ExceptionGroup('inner', [error])])
+        assert _find_bind_error(exc) is error
+
+    def test_accepts_a_bare_bind_error(self):
+        error = self.make_bind_error()
+        assert _find_bind_error(error) is error
+
+    def test_returns_none_for_another_failure(self):
+        exc = ExceptionGroup('outer', [ValueError('broken')])
+        assert _find_bind_error(exc) is None
+
+    def test_returns_none_for_a_plain_oserror(self):
+        exc = ExceptionGroup('outer', [OSError(13, 'permission denied')])
+        assert _find_bind_error(exc) is None
+
+
 class TestBindAnnounce:
     """
     After a successful bind the backend must announce command:started to
@@ -207,8 +350,12 @@ class TestBindAnnounce:
 
         config = create_config(['--host', '127.0.0.1', '--port', str(port)])
         try:
-            with pytest.raises(OSError):
+            with pytest.raises(BindError) as info:
                 config.create_sockets()
+            assert info.value.binds == [f'127.0.0.1:{port}']
+            assert isinstance(info.value.error, OSError)
+            assert not isinstance(info.value.error, BindError)
+            assert info.value.__cause__ is info.value.error
             # no announce: the startup window must stay open on bind failure.
             # announce_started() lives in create_sockets() and runs after the
             # bind, so nothing can be written once it raised

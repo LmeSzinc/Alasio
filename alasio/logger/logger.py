@@ -320,6 +320,34 @@ INFO | Hello Info
         with self._lock:
             return self._writer.set_name(name)
 
+    @contextmanager
+    def force_stdout(self):
+        """
+        Write the lines of the block to stdout as well in electron mode
+
+        In electron mode the logger writes only the log file: the stdout of the
+        process chain is read by the webapp for its startup log, not by a
+        terminal. A failure that has to reach the webapp enters this block to
+        restore the stdout output of the lines inside it. The stdout text is
+        plain, without terminal colors, because the reader is the webapp.
+
+        Yields:
+            None: The block whose lines also go to stdout
+        """
+        writer = self._writer
+        with self._lock:
+            is_electron = writer.is_electron
+            plain_stdout = writer.plain_stdout
+            if is_electron:
+                writer.is_electron = False
+                writer.plain_stdout = True
+        try:
+            yield
+        finally:
+            with self._lock:
+                writer.is_electron = is_electron
+                writer.plain_stdout = plain_stdout
+
     def _process_event(self, level, event, event_dict, exc_info=None):
         """
         Internal method that emulates structlog processors chain
@@ -439,9 +467,10 @@ INFO | Hello Info
             backend_event (dict): Event dictionary for backend
         """
         writer = self._writer
-        backend_inited = writer.backend.inited
-        is_electron = writer.is_electron
         with self._lock:
+            backend_inited = writer.backend.inited
+            is_electron = writer.is_electron
+            plain_stdout = writer.plain_stdout
             if backend_inited:
                 # backend + file
                 job = writer.backend.send_log(backend_event)
@@ -457,7 +486,7 @@ INFO | Hello Info
                     # stdout + file
                     writer.fd.write(text_plain)
                     try:
-                        writer.stdout.write(text_rich)
+                        writer.stdout.write(text_plain if plain_stdout else text_rich)
                     except (OSError, ValueError):
                         # stdout pipe may be broken while the host process is
                         # shutting down; logging must never raise into the caller

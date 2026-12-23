@@ -20,6 +20,9 @@ class LogWriter(metaclass=Singleton):
     def __init__(self):
         self.create_date: "date | None" = None
         self.is_electron = bool(env.ELECTRON_PID)
+        # Set by AlasioLogger.force_stdout(): electron mode writes the stdout
+        # plain, the reader is the webapp, not a terminal
+        self.plain_stdout = False
 
     @cached_property_threadsafe
     def backend(self) -> "BackendBridge | PseudoBackendBridge":
@@ -454,6 +457,7 @@ class CaptureWriter:
             parent (CaptureWriter | LogWriter | None): Parent writer to chain logs to. Defaults to None.
         """
         self.is_electron = False
+        self.plain_stdout = False
         if isinstance(parent, CaptureWriter):
             self.stdout = CaptureStream(parent=parent.stdout)
             self.fd = CaptureStream(parent=parent.fd)
