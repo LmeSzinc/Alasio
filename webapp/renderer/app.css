@@ -155,4 +155,11 @@
   .dark .dotbg {
     background-image: radial-gradient(rgba(160, 160, 160, 0.1) 1px, transparent 0);
   }
+  /* Same shadow as the frontend app header (.header-shadow in frontend/src/app.css). */
+  .header-shadow {
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.1);
+  }
+  .dark .header-shadow {
+    box-shadow: 0 2px 12px rgba(0, 0, 0, 0.5);
+  }
 }
