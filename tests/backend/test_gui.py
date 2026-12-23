@@ -50,6 +50,24 @@ class TestGuiStartup:
             # the supervisor finished its loop cleanly
             assert proc.has_output('Supervisor loop ended'), proc.get_output()
 
+    def test_startup_failure_exits_nonzero(self):
+        """A bind failure makes the whole chain exit with a non-zero code"""
+        import socket
+        import sys
+
+        blocker = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        if sys.platform == 'win32':
+            blocker.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        blocker.bind(('127.0.0.1', 0))
+        blocker.listen()
+        port = blocker.getsockname()[1]
+        try:
+            with ManagedProcess(GUI_PATH, '--host', '127.0.0.1', '--port', str(port)) as proc:
+                code = proc.wait_for_exit(timeout=BACKEND_START_TIMEOUT)
+                assert code == 1, proc.get_output()
+        finally:
+            blocker.close()
+
     def test_stop_right_after_ready(self, free_port):
         """
         A stop written right after the backend is ready must be processed

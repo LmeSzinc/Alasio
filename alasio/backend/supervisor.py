@@ -805,11 +805,15 @@ class Supervisor:
 
         Args:
             args (list[str] | None):
+
+        Returns:
+            int: Process exit code, 0 for a normal shutdown, 1 when the
+                backend failed to start
         """
         # backend entry should not be placeholder
         if self.backend_entry == Supervisor.backend_entry:
             mprint("ERROR: backend entry is still placeholder, nothing to run")
-            return
+            return 1
 
         # Install the signal handlers before the first line of the run is
         # printed: whoever reacts to that line -- the host process, a user
@@ -823,6 +827,7 @@ class Supervisor:
         if sys.platform == "win32":
             signal.signal(signal.SIGBREAK, self.handle_sigint)
 
+        exit_code = 0
         try:
             mprint(f"Running on PID: {os.getpid()}")
 
@@ -867,6 +872,7 @@ class Supervisor:
                 # Check if this was a startup failure
                 if not startup_success:
                     mprint("ERROR: Backend failed to start properly")
+                    exit_code = 1
                     break
 
                 # Check if restart was requested by backend
@@ -911,6 +917,7 @@ class Supervisor:
             mprint(f"Unexpected error: {e}", start='\n')
             import traceback
             traceback.print_exc()
+            exit_code = 1
 
         finally:
             # Always clean up
@@ -921,3 +928,5 @@ class Supervisor:
             # thread holds the stdin buffer lock. Stop it before returning.
             self.stop_stdin_listener()
             mprint("Supervisor loop ended")
+
+        return exit_code

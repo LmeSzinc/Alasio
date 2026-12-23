@@ -41,9 +41,20 @@ class BackendWithSupervisor(Supervisor):
                 os.path.dirname(os.path.abspath(__file__)) in the entry file
             args (list[str] | None): Extra command line args, appended after
                 sys.argv[1:]
+
+        Returns:
+            int: 0 on a normal shutdown
+
+        Raises:
+            SystemExit: If the supervisor run failed, with the exit code
         """
         gui_args = sys.argv[1:]
         if args:
             gui_args += args
         gui_args += ['--root', root]
-        self.run(gui_args)
+        code = self.run(gui_args)
+        if code:
+            # The gui entry only calls run_gui(): raising SystemExit here sets
+            # the process exit code without changing the entry script
+            raise SystemExit(code)
+        return code

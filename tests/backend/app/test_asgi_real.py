@@ -136,7 +136,7 @@ class TestBindConflictReal:
         proc = self.run_probe(port)
         output = proc.stdout
 
-        assert proc.returncode == 0, output
+        assert proc.returncode == 1, output
         lines = [
             line for line in output.splitlines()
             if '| ERROR |' in line
@@ -170,7 +170,7 @@ class TestBindConflictReal:
         proc = self.run_probe(port, electron_pid=12345)
         output = proc.stdout
 
-        assert proc.returncode == 0, output
+        assert proc.returncode == 1, output
         output_lines = output.splitlines()
         traceback_index = max(
             index for index, line in enumerate(output_lines)

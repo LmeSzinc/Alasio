@@ -112,4 +112,7 @@ def backend_process_entry(conn, args, backend_entry_fn, tokens=()):
         print(f"[Backend] Fatal error: {e}")
         import traceback
         traceback.print_exc()
+        # A failed startup must not exit with the code of a normal shutdown:
+        # the supervisor and the webapp read the exit code of the chain
+        raise SystemExit(1)
     # Note that it's parent's responsibility to close pipe

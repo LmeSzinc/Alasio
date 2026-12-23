@@ -907,6 +907,28 @@ class TestBackendProcessPickle:
         child_conn.close()
         parent_conn.close()
 
+    def test_crashed_backend_exits_nonzero(self):
+        """An unexpected backend error must not exit like a normal shutdown"""
+        from alasio.backend.entry import backend_process_entry
+
+        ctx = multiprocessing.get_context('spawn')
+        parent_conn, child_conn = ctx.Pipe()
+        process = ctx.Process(
+            target=backend_process_entry,
+            # int([]) raises TypeError: the child entry answers an error
+            args=(child_conn, [], int, ()),
+        )
+        process.start()
+        child_conn.close()
+        try:
+            process.join(timeout=30)
+            assert process.exitcode == 1
+        finally:
+            if process.is_alive():
+                process.terminate()
+                process.join(timeout=5)
+            parent_conn.close()
+
     def test_backend_supervisor_entry_is_plain_function(self):
         """
         BackendWithSupervisor.backend_entry must stay a plain function when

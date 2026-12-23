@@ -432,4 +432,4 @@ if __name__ == "__main__":
         startup_timeout=5.0,
         graceful_shutdown_timeout=5.0
     )
-    supervisor.run()
+    raise SystemExit(supervisor.run())

@@ -109,11 +109,12 @@ class TestSupervisor:
             proc.wait_for_exit(timeout=5)
 
     def test_immediate_failure(self):
-        """运行立即失败的后端会立即退出"""
+        """运行立即失败的后端会立即退出，并返回非 0 退出码"""
         with create_supervisor_process("immediate_error") as proc:
             # Should exit quickly
-            proc.wait_for_exit(timeout=5)
+            code = proc.wait_for_exit(timeout=5)
 
+            assert code == 1, proc.get_output()
             assert proc.has_output("Immediate error")
             assert proc.has_output("Backend failed to start properly")
 

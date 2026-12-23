@@ -315,8 +315,10 @@ async def serve_app(args=None):
                 exc_info=(type(error), error, error.__traceback__),
             )
             _log_bind_occupants(bind_error.binds)
-        # The failure is fully reported: return instead of re-raising so the
-        # process entry handler does not print the traceback a second time
+        # Exit non-zero: the supervisor sees the backend pipe close during its
+        # startup window and exits with a failure code, so the webapp reports
+        # the startup failure with a non-zero exit code
+        raise SystemExit(1)
 
 
 def run(args=None):
