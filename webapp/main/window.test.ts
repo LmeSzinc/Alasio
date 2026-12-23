@@ -252,6 +252,30 @@ describe("TestCreateWindow", () => {
     expect(rebuilt.visible).toBe(true);
     expect(rebuilt.focused).toBe(1);
   });
+
+  it("keeps the dev window hidden until ready-to-show", async () => {
+    // The ready-to-show gate applies to dev mode too: showing before the
+    // renderer painted its first frame flickers on Windows (DWM shows the
+    // desktop through a window without a composited frame), and the Vite dev
+    // server makes that window much wider than the packaged bundle.
+    const originalUrl = process.env.VITE_DEV_SERVER_URL;
+    process.env.VITE_DEV_SERVER_URL = "http://localhost:5173/";
+    try {
+      const { createWindow } = await loadWindow();
+      const win = asFake(createWindow());
+
+      expect(win.loadedUrl).toBe("http://localhost:5173/");
+      expect(win.visible).toBe(false);
+      win.emit("ready-to-show");
+      expect(win.visible).toBe(true);
+    } finally {
+      if (originalUrl === undefined) {
+        delete process.env.VITE_DEV_SERVER_URL;
+      } else {
+        process.env.VITE_DEV_SERVER_URL = originalUrl;
+      }
+    }
+  });
 });
 
 describe("TestEnsureWindow", () => {

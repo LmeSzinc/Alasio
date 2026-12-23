@@ -64,18 +64,14 @@ setQuittingProbe(() => isQuitting);
  *     BrowserWindow: The new window, already registered with main-window
  */
 export function createWindow(reveal: "startup" | "show" = "startup"): BrowserWindow {
-  // The window is created hidden in production and revealed once the
-  // renderer painted its first frame (ready-to-show): the window never
-  // appears with an empty/loading frame — whatever route (loading/setup/
-  // app/error) the first paint lands on is already complete. In dev mode
-  // the window shows immediately — the developer drives navigation
-  // manually through the dev route switcher and expects the window right
-  // away. An explicit --window mode overrides the dev shortcut as well: it
-  // is a deliberate choice, and the only way to exercise the startup modes
-  // against the dev server.
-  const isDev = !!process.env.VITE_DEV_SERVER_URL;
+  // The window is created hidden and revealed once the renderer painted its
+  // first frame (ready-to-show): the window never appears with an empty/
+  // loading frame — whatever route (loading/setup/app/error) the first paint
+  // lands on is already complete. This applies to dev mode too: the Vite dev
+  // server serves unbundled modules, so its first paint is much later than
+  // the packaged bundle and an eager show would flicker badly (see the
+  // ready-to-show note below).
   const windowMode = getStartupWindowMode();
-  const showImmediately = isDev && windowMode === "default";
   const win = new BrowserWindow({
     width: 960,
     height: 660,
@@ -83,7 +79,7 @@ export function createWindow(reveal: "startup" | "show" = "startup"): BrowserWin
     minHeight: MIN_WINDOW_HEIGHT,
     frame: false,
     title: "Alasio",
-    show: showImmediately,
+    show: false,
     // Match the native window background to the display theme (values are
     // the renderer's --background tokens from renderer/app.css: #f3f3f3 for
     // :root and #161618 for .dark) so no white flash appears while the
@@ -121,6 +117,10 @@ export function createWindow(reveal: "startup" | "show" = "startup"): BrowserWin
   // milliseconds, hiding the race and making the flicker look like an
   // occasional glitch that is safe to "fix" away.
   //
+  // The same race is reproducible on every `pnpm dev` launch when the gate is
+  // bypassed there: the dev server's unbundled module graph delays the first
+  // frame far more than the packaged bundle, so dev uses the gate too.
+  //
   // Note on the Electron 22 semantics: ready-to-show fires on the FIRST
   // NON-EMPTY LAYOUT of the main frame (WebContents::OnFirstNonEmptyLayout
   // in shell/browser/api/electron_api_web_contents.cc), NOT on the first
@@ -128,16 +128,14 @@ export function createWindow(reveal: "startup" | "show" = "startup"): BrowserWin
   // show: whatever route (loading/setup/app/error) the first layout lands
   // on is already complete, and showing any earlier would re-open the
   // desktop-through race above.
-  if (!showImmediately) {
-    win.once("ready-to-show", () => {
-      if (reveal === "show") {
-        win.show();
-        win.focus();
-        return;
-      }
-      showWindow(windowMode);
-    });
-  }
+  win.once("ready-to-show", () => {
+    if (reveal === "show") {
+      win.show();
+      win.focus();
+      return;
+    }
+    showWindow(windowMode);
+  });
 
   // Report the maximize state of the window to the renderer. The title bar
   // derives its maximize/restore button from it, and the state can be
