@@ -28,11 +28,6 @@
     handleMultiEdit?: (events: DashboardEditEvent[]) => void;
     handleCardReset?: (data: InfoData) => void;
     flashing?: boolean;
-    /**
-     * Token that bumps when the user clicks this card in the sidebar of the
-     * same nav: a card folded into AdvancedCardBar expands.
-     */
-    autoExpand?: number;
     class?: string;
   };
   let {
@@ -43,7 +38,6 @@
     handleMultiEdit,
     handleCardReset,
     flashing = false,
-    autoExpand = 0,
     class: className,
   }: Props = $props();
 
@@ -87,10 +81,6 @@
   const isFullyAdvanced = $derived(cardIsFullyAdvanced(cardData));
   const isFolded = $derived(isFullyAdvanced && !isAdvanced && !flashing);
 
-  // A click on the card in the sidebar of the same nav expands the folded card
-  $effect(() => {
-    if (autoExpand > 0 && isFullyAdvanced) isAdvanced = true;
-  });
   // A double click on the card in the sidebar expands it before the flash
   $effect(() => {
     if (flashing && isFullyAdvanced) isAdvanced = true;

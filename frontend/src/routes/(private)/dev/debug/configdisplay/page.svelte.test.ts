@@ -181,7 +181,9 @@ describe("TestNavSidebarDemo", () => {
     for (const row of [activeAdvanced, activePlain]) {
       expect(row.classList.contains("font-semibold")).toBe(true);
       expect(row.classList.contains("text-primary")).toBe(true);
-      expect(row.querySelector('[data-slot="nav-advanced-cog"]')).toBeNull();
     }
+    // the cog is the mark of the card, it stays while the row is active
+    expect(activeAdvanced.querySelector('[data-slot="nav-advanced-cog"]')).not.toBeNull();
+    expect(activePlain.querySelector('[data-slot="nav-advanced-cog"]')).toBeNull();
   });
 });

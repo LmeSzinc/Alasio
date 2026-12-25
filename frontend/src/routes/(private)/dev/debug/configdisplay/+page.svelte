@@ -320,7 +320,8 @@
         The rows of the configuration navigation (<code class="rounded bg-muted px-1">ConfigNav</code> /
         <code class="rounded bg-muted px-1">NavButton</code>): a card whose settings are all advanced is weakened while
         it is not the active one, with a muted label and a faint cog left of the scheduler badge; the active row keeps
-        its full style. <code class="rounded bg-muted px-1">Full Advanced</code> is weakened by
+        its full text style while its cog stays as the mark of the card.
+        <code class="rounded bg-muted px-1">Full Advanced</code> is weakened by
         <code class="rounded bg-muted px-1">cardIsFullyAdvanced()</code>,
         <code class="rounded bg-muted px-1">Group Advanced</code> is not (it holds a plain group).
       </p>

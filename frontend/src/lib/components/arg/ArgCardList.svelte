@@ -172,19 +172,6 @@
   // sits in cardWidth() (the config pages, the mod page, the settings page ...
   // all use it)
   const cardClass = $derived(cardWidth(parentWidth));
-
-  /**
-   * Token that expands a folded card when the user clicks it in the sidebar of
-   * the same nav: the click bumps `ui.scroll_trigger` to a positive value and
-   * names the card in `ui.card_name`. A nav switch or an auto-selected card
-   * carries a negative trigger and expands nothing.
-   */
-  function autoExpandToken(cardKey: string): number {
-    if (!ui) return 0;
-    const trigger = ui.scroll_trigger;
-    if (trigger < 0 || ui.card_name !== cardKey) return 0;
-    return trigger;
-  }
 </script>
 
 <div bind:this={root} use:elementSize={containerSize} class={cn("relative space-y-4", className)}>
@@ -209,7 +196,6 @@
         {handleMultiEdit}
         {handleCardReset}
         flashing={flashingCard === cardKey}
-        autoExpand={autoExpandToken(cardKey)}
         class={cardClass}
       />
     </div>

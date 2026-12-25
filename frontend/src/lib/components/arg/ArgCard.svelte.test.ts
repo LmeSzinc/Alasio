@@ -746,10 +746,11 @@ describe("TestArgCardScrollAnchor", () => {
           parentWidth: 800,
           handleEdit: () => {},
           handleReset: () => {},
-          autoExpand: 1,
         },
       }),
     );
+    await settle();
+    target.querySelector<HTMLButtonElement>('[data-slot="advanced-card-bar"]')!.click();
     await settle();
     const toggle = advancedToggle(target)!;
     rectTops(toggle, [640, 0]);
@@ -981,16 +982,6 @@ describe("TestArgCardFullyAdvanced", () => {
     expect(target.querySelector('[data-slot="advanced-card-bar"]')).toBeNull();
     expect(target.querySelector('[data-slot="card"]')).not.toBeNull();
     expect(advancedToggle(target)).not.toBeUndefined();
-  });
-
-  it("expands a folded card on its autoExpand token", async () => {
-    const folded = await mountFullCard(makeFullAdvancedCard(), { autoExpand: 0 });
-    expect(folded.target.querySelector('[data-slot="advanced-card-bar"]')).not.toBeNull();
-
-    const expanded = await mountFullCard(makeFullAdvancedCard(), { autoExpand: 1 });
-    expect(expanded.target.querySelector('[data-slot="advanced-card-bar"]')).toBeNull();
-    expect(expanded.target.querySelector('[data-slot="card"]')).not.toBeNull();
-    expect(expanded.target.textContent).toContain("MaxThreads");
   });
 
   it("expands a folded card before flashing it", async () => {

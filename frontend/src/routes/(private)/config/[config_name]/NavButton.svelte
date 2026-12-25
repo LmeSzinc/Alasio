@@ -27,9 +27,10 @@
     // - undefined: not a task, or the state is not known, no mark
     scheduler?: boolean | undefined;
     // True when every setting of the card is behind its advanced toggle: the
-    // inactive row is weakened (muted text and a faint cog) so a page of them
-    // still shows which cards hold anything in plain sight. The active row
-    // keeps its full style, the place the user is at must stay clear.
+    // inactive row is weakened (muted text) so a page of them still shows which
+    // cards hold anything in plain sight, and the row carries a faint cog left
+    // of the scheduler badge. The active row keeps its full text style, the
+    // cog stays as the mark of the card.
     advanced?: boolean;
     onclick?: () => void;
     ondblclick?: () => void;
@@ -66,9 +67,11 @@
       <SafeBold {active} text={line} />
     {/each}
   </div>
-  {#if advanced && !active}
+  {#if advanced}
     <!-- The cog of a card whose settings are all advanced, in the same size-4
-         box as the scheduler badge so the badges of the rows line up -->
+         box as the scheduler badge so the badges of the rows line up. It stays
+         on screen while the row is active: the mark of the card must not come
+         and go with the scroll position. -->
     <span data-slot="nav-advanced-cog" class="flex size-4 shrink-0 items-center justify-center" aria-hidden="true">
       <Cog class="size-3 text-muted-foreground/50" />
     </span>
