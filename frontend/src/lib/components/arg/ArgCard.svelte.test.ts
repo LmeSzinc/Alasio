@@ -922,12 +922,17 @@ describe("TestArgCardGroupAdvanced", () => {
 
     expect(editButton(target)).toBeNull();
     expect(target.querySelectorAll("hr")).toHaveLength(1);
+    expect(target.querySelector('[data-slot="badge"]')).toBeNull();
 
     advancedToggle(target)!.click();
     await settle();
 
     expect(editButton(target)).not.toBeNull();
     expect(target.querySelectorAll("hr")).toHaveLength(2);
+    // the summary row wears the same advanced pill a row wears
+    const badge = target.querySelector<HTMLElement>('[data-slot="badge"]')!;
+    expect(badge).not.toBeNull();
+    expect(badge.textContent?.trim()).toBe(t.Input.Advanced());
   });
 });
 

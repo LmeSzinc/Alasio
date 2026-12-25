@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { Snippet } from "svelte";
   import { cn } from "$lib/utils";
+  import AdvancedBadge from "./AdvancedBadge.svelte";
   import I18nText from "./I18nText.svelte";
   import { type ArgData, getArgName } from "./utils.svelte";
 
@@ -27,6 +28,9 @@
     <!-- Top-left: name + children -->
     <div class="flex min-w-0 flex-1 flex-row items-center gap-x-1 overflow-hidden">
       <I18nText text={displayName} class="font-medium" />
+      {#if data.advanced}
+        <AdvancedBadge />
+      {/if}
       {#if children}
         {@render children()}
       {/if}
