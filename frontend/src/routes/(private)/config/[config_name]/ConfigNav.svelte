@@ -199,10 +199,10 @@
       entries here and the group triggers below line up by construction.
     -->
     <SidebarRow active={ui.isOverview} onclick={onOverviewClick}>
-      <SafeBold active={ui.isOverview} text="Overview" normalClass="font-medium" />
+      <SafeBold active={ui.isOverview} text={t.Overview.OverviewTitle()} normalClass="font-medium" />
     </SidebarRow>
     <SidebarRow active={ui.isDevice} onclick={onDeviceClick}>
-      <SafeBold active={ui.isDevice} text="Device" normalClass="font-medium" />
+      <SafeBold active={ui.isDevice} text={t.Device.DeviceTitle()} normalClass="font-medium" />
     </SidebarRow>
   </div>
 
