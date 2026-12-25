@@ -128,8 +128,9 @@
    * element, so the pill reads as the stored item, not as two fields.
    */
   function labelOf(item: any): string {
-    // A command carries no level, and it is shown as it is stored
-    if (optionCommand.includes(item)) return String(item);
+    // A command carries no level, its name is translated through option_i18n
+    // the same as the label of any other item
+    if (optionCommand.includes(item)) return arg.getLabel(item);
     // A filter-regex writes its levels "S9-E-315": the translated value of
     // every level, in the declared order
     if (regex) {

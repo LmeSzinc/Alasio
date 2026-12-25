@@ -186,7 +186,7 @@
     if (optionCommand.length > 0) {
       const rows = optionCommand
         .filter((command) => !used.has(command))
-        .map((command) => ({ value: command, label: command }));
+        .map((command) => ({ value: command, label: arg.getLabel(command) }));
       blocks.push({
         kind: "group",
         key: "\u0000command",
@@ -279,7 +279,7 @@
     if (!selectGroup && optionCommand.length > 0) {
       const rows: DisplayRow[] = optionCommand
         .filter((command) => !used.has(command))
-        .map((command) => ({ kind: "option" as const, key: command, value: command, label: command }));
+        .map((command) => ({ kind: "option" as const, key: command, value: command, label: arg.getLabel(command) }));
       blocks.push({
         key: "\u0000command",
         label: t.Input.FilterOrderCommands(),

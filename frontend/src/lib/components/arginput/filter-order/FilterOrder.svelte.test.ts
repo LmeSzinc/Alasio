@@ -730,6 +730,29 @@ describe("TestFilterOrderPair", () => {
     expect(pillText(target)).toEqual(["UrgentCube-1:30", "UrgentCube-3", "Major", "shortest"]);
   });
 
+  it("shows the translated name of a command on the settings page", async () => {
+    const { target } = await mountArg(makePairArg({ option_i18n: { shortest: "Shortest first" } }));
+
+    expect(pillText(target)).toEqual(["UrgentCube-1:30", "UrgentCube-3", "Major", "Shortest first"]);
+  });
+
+  it("shows the translated name of an unused command in the editor", async () => {
+    const { target } = await mountArg(
+      makePairArg({ value: ["UrgentCube-1:30"], option_i18n: { shortest: "Shortest first" } }),
+    );
+    await openDialog(target);
+
+    // The command group is the last block of the unused column
+    expect(columnLabels("unused")).toEqual([
+      "UrgentCube-1:45",
+      "UrgentCube-3",
+      "ExtraCube-0:30",
+      "ExtraCube-1:30",
+      "Major",
+      "Shortest first",
+    ]);
+  });
+
   it("edits no secondary option in a selected row", async () => {
     // A pair is the entry itself: changing the option means adding another one
     const { target } = await mountArg(makePairArg());
@@ -953,6 +976,22 @@ describe("TestFilterOrderGroup", () => {
     const { target } = await mountArg(makeGroupArg({ option_i18n: { RedT4: "T4 attack book", BookT4: "T4 book" } }));
 
     expect(pillText(target)).toEqual(["T4 attack book", "BlueT4", "Major", "first"]);
+  });
+
+  it("shows the translated name of an unused command in the editor", async () => {
+    const { target } = await mountArg(
+      makeGroupArg({ value: ["RedT4"], option_i18n: { first: "First match", RedT4: "T4 attack book" } }),
+    );
+    await openDialog(target);
+
+    // The command group is the last display group of the unused column
+    expect(columnLabels("unused")).toEqual(["SameT4", "BlueT4", "SameT3", "BlueT3", "Major", "First match"]);
+  });
+
+  it("shows the translated name of a command in the pills", async () => {
+    const { target } = await mountArg(makeGroupArg({ option_i18n: { first: "First match" } }));
+
+    expect(pillText(target)).toEqual(["RedT4", "BlueT4", "Major", "First match"]);
   });
 
   it("edits no secondary option in a selected row", async () => {
@@ -1642,6 +1681,12 @@ describe("TestFilterRegex", () => {
     const { target } = await mountArg(makeRegexArg({ value: ["S9-DR-0.5", "0.5", "reset"] }));
 
     expect(pillText(target)).toEqual(["Series 9-DR-0.5", "0.5", "reset"]);
+  });
+
+  it("shows the translated name of a command in the pills", async () => {
+    const { target } = await mountArg(makeRegexArg({ option_i18n: { S9: "Series 9", reset: "Reset filter" } }));
+
+    expect(pillText(target)).toEqual(["Series 9-DR-0.5", "Series 9-E-315", "Reset filter"]);
   });
 
   it("marks an undecodable item and a value outside the level tables", async () => {
