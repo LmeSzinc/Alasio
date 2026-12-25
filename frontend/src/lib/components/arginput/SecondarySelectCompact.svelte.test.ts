@@ -68,12 +68,9 @@ function selectTrigger(target: HTMLElement): HTMLButtonElement | null {
   return target.querySelector<HTMLButtonElement>("[data-slot='select-trigger']");
 }
 
-function popoverTrigger(target: HTMLElement): HTMLButtonElement | null {
-  return target.querySelector<HTMLButtonElement>("[data-slot='popover-trigger']");
-}
-
-function popoverContent(): HTMLElement | null {
-  return document.querySelector<HTMLElement>("[data-slot='popover-content']");
+/** The popup of a bits-ui select, the plain select and the secondary select alike */
+function popupContent(): HTMLElement | null {
+  return document.querySelector<HTMLElement>("[data-slot='select-content']");
 }
 
 function selectItems(): HTMLElement[] {
@@ -90,7 +87,7 @@ async function pickSelect(label: string) {
 }
 
 async function openSecondary(target: HTMLElement) {
-  popoverTrigger(target)!.click();
+  selectTrigger(target)!.click();
   await settle();
 }
 
@@ -121,7 +118,6 @@ describe("TestSecondarySelectCompactStatic", () => {
     );
 
     expect(selectTrigger(target)).toBeNull();
-    expect(popoverTrigger(target)).toBeNull();
     expect(target.querySelector(".font-semibold")?.textContent?.trim()).toBe("D2");
   });
 
@@ -143,7 +139,6 @@ describe("TestSecondarySelectCompactStatic", () => {
     );
 
     expect(selectTrigger(target)).toBeNull();
-    expect(popoverTrigger(target)).toBeNull();
   });
 });
 
@@ -164,7 +159,6 @@ describe("TestSecondarySelectCompactOneGroup", () => {
     const { target } = await mountInput(oneGroup());
 
     expect(selectTrigger(target)).not.toBeNull();
-    expect(popoverTrigger(target)).toBeNull();
     expect(selectTrigger(target)?.textContent?.trim()).toBe("D2");
   });
 
@@ -176,6 +170,8 @@ describe("TestSecondarySelectCompactOneGroup", () => {
 
     expect(document.querySelector("[data-slot='select-group-heading']")?.textContent?.trim()).toBe("2026-12-21 活动");
     expect(selectItems().map((el) => el.textContent?.trim())).toEqual(["D1", "D2", "D3"]);
+    // The plain select has no group column
+    expect(labels('[role="tab"]')).toEqual([]);
   });
 
   it("commits the picked option of the group", async () => {
@@ -213,10 +209,11 @@ describe("TestSecondarySelectCompactMultiGroup", () => {
   it("keeps the two column secondary select", async () => {
     const { target } = await mountInput();
 
-    expect(selectTrigger(target)).toBeNull();
-    expect(popoverTrigger(target)).not.toBeNull();
+    expect(selectTrigger(target)).not.toBeNull();
 
     await openSecondary(target);
+    // The two column popup, a plain select would render select items instead
+    expect(selectItems()).toEqual([]);
     // Date-like group names are integer keys in a JS object: Object.keys orders
     // them by numeric value (ascending date), not by the declared order
     expect(labels('[role="tab"]')).toEqual(["2025-05-20 活动", "2026-12-21 活动"]);
@@ -235,7 +232,7 @@ describe("TestSecondarySelectCompactMultiGroup", () => {
 
     expect(handleEdit).toHaveBeenCalledTimes(1);
     expect(arg.value).toBe("20261221_d1");
-    expect(popoverContent()).toBeNull();
+    expect(popupContent()).toBeNull();
   });
 
   it("keeps an empty group in the group column and still counts it as a group", async () => {
@@ -248,10 +245,9 @@ describe("TestSecondarySelectCompactMultiGroup", () => {
     );
 
     // Two groups, one of them empty: not collapsed to a plain select
-    expect(selectTrigger(target)).toBeNull();
-    expect(popoverTrigger(target)).not.toBeNull();
-
+    expect(selectTrigger(target)).not.toBeNull();
     await openSecondary(target);
+    expect(selectItems()).toEqual([]);
     expect(labels('[role="tab"]')).toEqual(["2025-05-20 活动", "2026-12-21 活动"]);
 
     // Previewing the empty group shows no options
@@ -281,7 +277,7 @@ describe("TestSecondarySelectCompactEmpty", () => {
   it("falls back to the secondary select empty state without option_dict", async () => {
     const { target } = await mountInput(makeArg({ option_dict: undefined }));
 
-    expect(popoverTrigger(target)).not.toBeNull();
+    expect(selectTrigger(target)).not.toBeNull();
     await openSecondary(target);
     expect(document.body.textContent).toContain("No options available");
   });

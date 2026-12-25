@@ -227,7 +227,7 @@ describe("TestSelectCompactDemo", () => {
 
     const secondarySingle = rowByTitle(selectCard, "secondary-select-compact (single)");
     expect(secondarySingle.querySelector("[data-slot='select-trigger']")).toBeNull();
-    expect(secondarySingle.querySelector("[data-slot='popover-trigger']")).toBeNull();
+    expect(secondarySingle.querySelector(".font-semibold")?.textContent?.trim()).toBe("D3");
 
     // Several options render the normal select
     expect(
@@ -255,8 +255,7 @@ describe("TestSelectCompactDemo", () => {
     const target = await mountPage();
     const selectCard = card(target, "Select");
     const row = rowByTitle(selectCard, "secondary-select-compact (empty group)");
-    expect(row.querySelector("[data-slot='select-trigger']")).toBeNull();
-    const trigger = row.querySelector<HTMLElement>("[data-slot='popover-trigger']");
+    const trigger = row.querySelector<HTMLElement>("[data-slot='select-trigger']");
     expect(trigger).not.toBeNull();
 
     trigger!.click();
