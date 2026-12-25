@@ -21,6 +21,28 @@
 	// MODIFIED: reserve the app header area (48px, AppHeader h-12 in Alasio) on top of
 	// the collision boundary, keeping the default 8px padding on all sides.
 	const collisionPadding = { top: 56, right: 8, bottom: 8, left: 8 };
+
+	// MODIFIED: read the available height bits-ui computed for the floating layer
+	// (wrapperProps carries --bits-floating-available-height; mergeProps turns its
+	// style into a string) and apply it as a quantized (0.001px) inline max-height
+	// instead of letting the content follow --bits-select-content-available-height
+	// directly. Following the variable makes the floating element size itself, which
+	// loops the size middleware reset (50x) while the select is open; the 1e-6
+	// epsilon keeps a value sitting on a decimal boundary from flipping between
+	// adjacent floats.
+	function availableHeightFrom(wrapperProps: Record<string, unknown>): number | null {
+		const style = wrapperProps.style;
+		let raw: string | null = null;
+		if (typeof style === "string") {
+			raw = /--bits-floating-available-height:\s*([^;]+)/.exec(style)?.[1] ?? null;
+		} else if (style && typeof style === "object") {
+			const value = (style as Record<string, unknown>)["--bits-floating-available-height"];
+			raw = typeof value === "string" ? value : null;
+		}
+		if (raw === null) return null;
+		const value = Math.floor((Number.parseFloat(raw) + 1e-6) * 1000) / 1000;
+		return Number.isFinite(value) ? Math.max(0, value) : null;
+	}
 </script>
 
 <SelectPortal {...portalProps}>
@@ -36,14 +58,26 @@
 		)}
 		{...restProps}
 	>
-		<SelectScrollUpButton />
-		<SelectPrimitive.Viewport
-			class={cn(
-				"h-(--bits-select-anchor-height) w-full min-w-(--bits-select-anchor-width) scroll-my-1"
-			)}
-		>
-			{@render children?.()}
-		</SelectPrimitive.Viewport>
-		<SelectScrollDownButton />
+		{#snippet child({ wrapperProps, props })}
+			{@const availableHeight = availableHeightFrom(wrapperProps)}
+			<div {...wrapperProps}>
+				<div
+					{...props}
+					style={`${String(props.style ?? "")}${
+						availableHeight === null ? "" : `;max-height: ${availableHeight}px`
+					}`}
+				>
+					<SelectScrollUpButton />
+					<SelectPrimitive.Viewport
+						class={cn(
+							"h-(--bits-select-anchor-height) w-full min-w-(--bits-select-anchor-width) scroll-my-1"
+						)}
+					>
+						{@render children?.()}
+					</SelectPrimitive.Viewport>
+					<SelectScrollDownButton />
+				</div>
+			</div>
+		{/snippet}
 	</SelectPrimitive.Content>
 </SelectPortal>
