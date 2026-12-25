@@ -63,11 +63,13 @@ class GroupData(Struct, forbid_unknown_fields=True, dict=True):
     # if parent or any ancestor is dashboard group, `dashboard` will be set
     dashboard: str = ''
 
-    # Level of the advanced settings of this group, see ADVANCED_* in
-    # alasio/config/const.py. It is declared on the group itself and is not
-    # inherited: a variant is a plain group unless it declares a level, like
-    # dashboard_color. The legacy bool is normalized by from_group_data():
-    # True is ADVANCED_MODIFIED and False is ADVANCED_NONE.
+    # Level of the advanced settings declared for this group, see ADVANCED_* in
+    # alasio/config/const.py. It is a shorthand: from_group_data() assigns the
+    # level to every arg of the group that declares none of its own, an arg
+    # level overrides it, so the rows carry the level and not the group. The
+    # declaration is kept for the Scheduler check of build_group_mro() and for
+    # the summary row of a dashboard group. The legacy bool is normalized by
+    # from_group_data(): True is ADVANCED_MODIFIED and False is ADVANCED_NONE.
     advanced: Literal[0, 1, 2] = ADVANCED_NONE
 
     @property
@@ -100,6 +102,8 @@ class GroupData(Struct, forbid_unknown_fields=True, dict=True):
         if not isinstance(args, dict):
             raise DefinitionError(f'Group args must be a dict', keys=[group, 'args'], value=data)
         new = {}
+        # Args that declare a level of their own, the level of the group leaves them as they are
+        declared_advanced = set()
         for arg_name, value in args.items():
             # check arg_name
             if not validate_task_name(arg_name):
@@ -107,6 +111,8 @@ class GroupData(Struct, forbid_unknown_fields=True, dict=True):
                     f'Arg name format invalid: "{arg_name}"',
                     keys=[group], value=arg_name
                 )
+            if type(value) is dict and 'advanced' in value:
+                declared_advanced.add(arg_name)
             try:
                 arg = ArgData.from_arg_data(value)
             except DefinitionError as e:
@@ -147,14 +153,19 @@ class GroupData(Struct, forbid_unknown_fields=True, dict=True):
         data.pop('override_args', None)
         data.pop('dashboard', None)
         data.pop('parser', None)
-        # "advanced" declares the level of the whole group, the rows inherit it as
-        # a floor. The legacy bool is converted to its level here, then the raw
-        # level is validated before convert, like dashboard_color: msgspec would
-        # report a wrong value as a group level error
+        # "advanced" on a group is a shorthand for the same key on its args: the
+        # level is assigned to every arg of the group that declares none of its
+        # own, an arg level overrides it. The legacy bool is converted to its
+        # level here, then the raw level is validated before convert, like
+        # dashboard_color: msgspec would report a wrong value as a group level
+        # error
         if 'advanced' in data:
             advanced = convert_advanced(data['advanced'])
             validate_group_advanced(advanced, group=group)
             data['advanced'] = advanced
+            for arg_name, arg in new.items():
+                if arg_name not in declared_advanced:
+                    arg.advanced = advanced
         # Validate the raw color before convert: msgspec would report a wrong
         # type as a group level error, which points one level too high
         validate_dashboard_color(data.get('dashboard_color', ''), group=group)

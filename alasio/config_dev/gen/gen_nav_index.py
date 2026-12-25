@@ -4,11 +4,91 @@ from alasio.config_dev.format.format_yaml import yaml_formatter
 from alasio.config_dev.gen.gen_config import ConfigGenerator, remove_stale_file
 from alasio.config_dev.gen.gen_cross import CrossNavGenerator
 from alasio.config_dev.parse.base import DefinitionError
+from alasio.config_dev.parse.parse_advanced_utils import ADVANCED_LEVELS, convert_advanced
 from alasio.ext.cache import cached_property
 from alasio.ext.deep import deep_get, deep_keys_depth1, deep_set
+from alasio.ext.file.jsonfile import ValueProxy
 from alasio.ext.file.msgspecfile import read_msgspec
 from alasio.ext.file.yamlfile import read_yaml, write_yaml
 from alasio.logger import logger
+
+
+def _advanced_level(value) -> int:
+    """
+    Read the "advanced" value of a generated row as its level
+
+    Args:
+        value: Value of the generated payload, a level or a legacy bool
+
+    Returns:
+        int: 0 for a plain row, 1 or 2 for an advanced one
+    """
+    value = convert_advanced(value)
+    if type(value) is int and value in ADVANCED_LEVELS:
+        return value
+    return 0
+
+
+def _unwrap(value):
+    """
+    Unwrap a NoIndent proxy of the generated payload
+
+    Args:
+        value: Value of the generated payload, a proxy or a plain value
+
+    Returns:
+        The plain value behind a ValueProxy, the value itself otherwise
+    """
+    return value.value if isinstance(value, ValueProxy) else value
+
+
+def _card_is_fully_advanced(data: dict) -> bool:
+    """
+    Whether a card shows nothing but its advanced settings
+
+    Read from the generated payload of the card in {nav}_config.json: a group
+    has a setting in plain sight unless every row has a level above 0. The
+    level a group of {nav}.args.yaml declares is a shorthand, its rows already
+    carry the level in the generated config. The frontend folds such a card
+    into one bar, see cardIsFullyAdvanced().
+
+    A dashboard group shows no arg row: its summary row is the generated `_info`
+    row of the group, which carries the level of the group.
+
+    A card with a Scheduler group is never fully advanced: its header keeps
+    Enable and NextRun on screen while the toggle is closed.
+
+    Args:
+        data (dict): Payload of one card of {nav}_config.json
+
+    Returns:
+        bool: True when the card has advanced rows and no row in plain sight
+    """
+    if any(group == 'Scheduler' for group in data):
+        return False
+    has_advanced = False
+    for group_name, group in data.items():
+        if group_name.startswith('_'):
+            continue
+        group = _unwrap(group)
+        if not isinstance(group, dict):
+            continue
+        info = _unwrap(group.get('_info', None))
+        if isinstance(info, dict) and info.get('dashboard'):
+            rows = (info,)
+        else:
+            rows = (
+                arg for arg_name, arg in group.items()
+                if not arg_name.startswith('_')
+            )
+        for row in rows:
+            row = _unwrap(row)
+            if not isinstance(row, dict):
+                continue
+            if _advanced_level(row.get('advanced', 0)) == 0:
+                return False
+            has_advanced = True
+    return has_advanced
 
 
 class GenNavIndex(CrossNavGenerator):
@@ -126,11 +206,14 @@ class GenNavIndex(CrossNavGenerator):
                 key: {nav_name}.{card_name}
                 value:
                     {"scheduler": True, "i18n": {lang: name}} for cards with scheduler
-                    {"i18n": {lang: name}} for cards without scheduler
+                    {"advanced": True, "i18n": {lang: name}} for cards whose
+                        settings are all advanced
+                    {"i18n": {lang: name}} for the other cards
 
             {nav_name}._info is manual maintained, its value is {"i18n": {lang: name}}
             {nav_name}.{card_name} is auto generated from card.info,
-            "scheduler" is True when the card displays a "Scheduler" group
+            "scheduler" is True when the card displays a "Scheduler" group,
+            "advanced" is True when the card has nothing in plain sight
         """
         old = read_msgspec(self.nav_index_file)
         out = {}
@@ -170,6 +253,9 @@ class GenNavIndex(CrossNavGenerator):
                 # a card has scheduler when it displays a group named "Scheduler"
                 if any(group == 'Scheduler' for group in data):
                     row['scheduler'] = True
+                # the card folds into a bar while its advanced settings are closed
+                if _card_is_fully_advanced(data):
+                    row['advanced'] = True
                 row['i18n'] = name
                 deep_set(out, [nav_name, card_name], row)
 

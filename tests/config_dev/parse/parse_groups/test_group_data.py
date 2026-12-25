@@ -429,21 +429,30 @@ args:
 
 
 class TestGroupDataAdvanced:
-    """Group level advanced, the level of the whole group behind the advanced settings."""
+    """
+    Group level advanced is a shorthand: the level is assigned to every arg of
+    the group, an arg level overrides it.
+    """
 
-    def test_not_declared_is_plain(self):
-        """The level is not inherited, a group without the key is a plain group."""
+    def test_not_declared_keeps_the_args_plain(self):
         group = GroupData.from_group_data('Group', {'args': {'A': 1}})
         assert group.advanced == ADVANCED_NONE
+        assert group.args['A'].advanced == ADVANCED_NONE
 
     @pytest.mark.parametrize('value, expected', [
         (ADVANCED_NONE, ADVANCED_NONE),
         (ADVANCED_MODIFIED, ADVANCED_MODIFIED),
         (ADVANCED_TOGGLE, ADVANCED_TOGGLE),
     ], ids=['none', 'modified', 'toggle'])
-    def test_declared_level(self, value, expected):
-        group = GroupData.from_group_data('Group', {'advanced': value})
+    def test_declared_level_is_assigned_to_every_arg(self, value, expected):
+        group = GroupData.from_group_data('Group', {
+            'advanced': value,
+            'args': {'A': 1, 'B': True},
+        })
         assert group.advanced == expected
+        assert group.args['A'].advanced == expected
+        assert group.args['B'].advanced == expected
+        assert group.override_args['A'].advanced == expected
 
     @pytest.mark.parametrize('value, expected', [
         (True, ADVANCED_MODIFIED),
@@ -451,16 +460,49 @@ class TestGroupDataAdvanced:
     ], ids=['true', 'false'])
     def test_legacy_bool_is_normalized(self, value, expected):
         """`advanced: true` is the old syntax of level 1, like the arg level."""
-        group = GroupData.from_group_data('Group', {'advanced': value})
+        group = GroupData.from_group_data('Group', {'advanced': value, 'args': {'A': 1}})
         assert group.advanced == expected
         assert type(group.advanced) is int
+        assert group.args['A'].advanced == expected
+
+    @pytest.mark.parametrize('level', [ADVANCED_NONE, ADVANCED_MODIFIED, ADVANCED_TOGGLE])
+    def test_an_arg_level_overrides_the_group_level(self, level):
+        """An arg that declares a level keeps it, the group level is not a floor."""
+        group = GroupData.from_group_data('Group', {
+            'advanced': ADVANCED_TOGGLE,
+            'args': {
+                'A': {'value': 1, 'advanced': level},
+                'B': 1,
+            },
+        })
+        assert group.args['A'].advanced == level
+        assert group.args['B'].advanced == ADVANCED_TOGGLE
+
+    def test_an_arg_bool_overrides_the_group_level(self):
+        group = GroupData.from_group_data('Group', {
+            'advanced': ADVANCED_TOGGLE,
+            'args': {
+                'A': {'value': 1, 'advanced': False},
+                'B': {'value': 1, 'advanced': True},
+            },
+        })
+        assert group.args['A'].advanced == ADVANCED_NONE
+        assert group.args['B'].advanced == ADVANCED_MODIFIED
+
+    def test_the_shorthand_does_not_leak_to_another_group(self):
+        """Every arg is its own ArgData, two groups may define the same arg name."""
+        group = GroupData.from_group_data('Group', {'advanced': ADVANCED_TOGGLE, 'args': {'A': 1}})
+        other = GroupData.from_group_data('Other', {'args': {'A': 1}})
+        assert group.args['A'].advanced == ADVANCED_TOGGLE
+        assert other.args['A'].advanced == ADVANCED_NONE
 
     def test_a_variant_declares_its_own_level(self):
         """Like dashboard_color, the level of a parent is not inherited."""
         group = GroupData.from_group_data('Group', {'parent': 'Base'})
         assert group.advanced == ADVANCED_NONE
-        group = GroupData.from_group_data('Group', {'parent': 'Base', 'advanced': 2})
+        group = GroupData.from_group_data('Group', {'parent': 'Base', 'advanced': 2, 'args': {'A': 1}})
         assert group.advanced == ADVANCED_TOGGLE
+        assert group.args['A'].advanced == ADVANCED_TOGGLE
 
     @pytest.mark.parametrize('value', [
         3, -1, '2', None, [1], 1.0, 1.5, {},

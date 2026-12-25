@@ -2,7 +2,7 @@ from collections import defaultdict
 
 from msgspec import ValidationError
 
-from alasio.config.const import ADVANCED_MODIFIED, ADVANCED_NONE
+from alasio.config.const import ADVANCED_MODIFIED
 from alasio.config.entry.mod import Mod
 from alasio.config.entry.mod_entry import MOD_FOLDERS, ModEntry
 from alasio.config.entry.model import ConfigSetEvent
@@ -133,7 +133,9 @@ class ModLoader:
                 value:
                     {"i18n": name} for normal cards
                     {"i18n": name, "scheduler": True} for cards with scheduler
-
+                    {"i18n": name, "advanced": True} for cards whose settings
+                        are all advanced (generated statically, the frontend
+                        overrides it with the live arg data of the shown nav)
         Raises:
             KeyError:
         """
@@ -220,19 +222,8 @@ class ModLoader:
                         pass
                 continue
 
-            # Display meta of the group block, absent for a plain group. The row
-            # is complete in {nav}_config.json: a group has no i18n of its own,
-            # only a card has a title and a help
-            group_meta = group_data.get('_group', None)
-            group_advanced = ADVANCED_NONE
-            if isinstance(group_meta, dict):
-                group_advanced = group_meta.get('advanced', ADVANCED_NONE) or ADVANCED_NONE
-
             # normal args
-            for arg_key, arg_data in deep_iter_depth1(group_data):
-                if arg_key == '_group':
-                    # Meta of the group block, read above, it is not an arg
-                    continue
+            for arg_data in deep_values_depth1(group_data):
                 try:
                     task_name = arg_data.get('task', '')
                     group_name = arg_data['group']
@@ -262,12 +253,9 @@ class ModLoader:
                     continue
                 # An advanced row that shows a changed value keeps the default the
                 # generated config declares, so the frontend can tell a change from
-                # the default while the advanced settings are closed. The level of
-                # the group is a floor of the level of the row, and level 2 rows
+                # the default while the advanced settings are closed. Level 2 rows
                 # never show a change early, so they need no default.
-                arg_advanced = arg_data.get('advanced', ADVANCED_NONE) or ADVANCED_NONE
-                effective = max(group_advanced, arg_advanced)
-                if effective == ADVANCED_MODIFIED:
+                if arg_data.get('advanced') == ADVANCED_MODIFIED:
                     arg_data['default'] = arg_data.get('value')
                 arg_data['value'] = value
 

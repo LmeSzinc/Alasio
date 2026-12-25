@@ -264,6 +264,65 @@ export function isArgModified(arg: ArgData): boolean {
 }
 
 /**
+ * Whether a group holds a row the user changed away from its default.
+ *
+ * Only a row of level 1 carries a default; a row without one has nothing to
+ * compare against and is never treated as changed. Used for the summary row of
+ * a dashboard group: the row shows the args of the group, so it shows while
+ * one of them differs from its default.
+ *
+ * @param group Args of the group, the meta rows (_info) are skipped
+ * @returns True when any arg of the group carries a default and differs from it
+ */
+export function isGroupModified(group: Record<string, ArgData>): boolean {
+  return Object.entries(group).some(([key, arg]) => !key.startsWith("_") && isArgModified(arg));
+}
+
+/**
+ * Whether the card shows nothing at all while its advanced settings are closed.
+ *
+ * A card that would only show a folded bar instead of the card: every row is
+ * behind the toggle, a changed level 1 row keeps its card normal so a change
+ * the user made never disappears into the toggle. An empty or all-hidden group
+ * is not content.
+ *
+ * The summary row of a dashboard group is its only row, the generated `_info`
+ * row carries the level of the group.
+ *
+ * A card with a Scheduler group is never folded: its header holds Enable and
+ * NextRun, which are running state, not advanced settings.
+ *
+ * @param cardData Card data of the ConfigArg topic, undefined for a card of
+ *     another nav
+ * @returns True when the card holds advanced content only
+ */
+export function cardIsFullyAdvanced(cardData: CardData | undefined): boolean {
+  if (!cardData) return false;
+  if (cardData.Scheduler) return false;
+  let hasAdvanced = false;
+  let hasVisibleContent = false;
+  for (const [groupKey, group] of Object.entries(cardData)) {
+    if (groupKey === "_info") continue;
+    const groupData = group as Record<string, ArgData>;
+    const info = groupData._info as ArgData | undefined;
+    if (info?.dashboard) {
+      // the summary row of a dashboard group is the only row it shows
+      const level = getAdvancedLevel(info);
+      if (level > 0) hasAdvanced = true;
+      if (level === 0 || (level === 1 && isGroupModified(groupData))) hasVisibleContent = true;
+      continue;
+    }
+    for (const [argKey, arg] of Object.entries(groupData)) {
+      if (argKey.startsWith("_")) continue;
+      const level = getAdvancedLevel(arg);
+      if (level > 0) hasAdvanced = true;
+      if (level === 0 || (level === 1 && isArgModified(arg))) hasVisibleContent = true;
+    }
+  }
+  return hasAdvanced && !hasVisibleContent;
+}
+
+/**
  * The rows of a translated text, as one entry per line.
  *
  * A caller that lays out each line itself (a row of the navigation, a label

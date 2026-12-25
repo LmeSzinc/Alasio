@@ -1,6 +1,7 @@
 <script lang="ts">
   import CircleCheck from "@lucide/svelte/icons/circle-check";
   import CircleMinus from "@lucide/svelte/icons/circle-minus";
+  import Cog from "@lucide/svelte/icons/cog";
   import { type I18nTextData, i18nTextToLines } from "$lib/components/arg/utils.svelte";
   import SafeBold from "$lib/components/aside/SafeBold.svelte";
   import { SidebarRowIndicator, sidebarRowClass } from "$lib/components/sidebar-accordion";
@@ -11,6 +12,7 @@
     name,
     active,
     scheduler,
+    advanced = false,
     class: className,
     ...restprops
   }: {
@@ -24,6 +26,11 @@
     //   with a hollow minus inside
     // - undefined: not a task, or the state is not known, no mark
     scheduler?: boolean | undefined;
+    // True when every setting of the card is behind its advanced toggle: the
+    // inactive row is weakened (muted text and a faint cog) so a page of them
+    // still shows which cards hold anything in plain sight. The active row
+    // keeps its full style, the place the user is at must stay clear.
+    advanced?: boolean;
     onclick?: () => void;
     ondblclick?: () => void;
     class?: string;
@@ -42,8 +49,9 @@
     sidebarRowClass,
     active
       ? "font-semibold text-primary hover:bg-card dark:hover:bg-card"
-      : "font-medium text-foreground/80 hover:bg-card/80 dark:hover:bg-card",
-    className,
+      : advanced
+        ? "font-normal text-muted-foreground/70 hover:bg-card/80 dark:hover:bg-card"
+        : "font-medium text-foreground/80 hover:bg-card/80 dark:hover:bg-card",
   )}
   {...restprops}
 >
@@ -58,6 +66,13 @@
       <SafeBold {active} text={line} />
     {/each}
   </div>
+  {#if advanced && !active}
+    <!-- The cog of a card whose settings are all advanced, in the same size-4
+         box as the scheduler badge so the badges of the rows line up -->
+    <span data-slot="nav-advanced-cog" class="flex size-4 shrink-0 items-center justify-center" aria-hidden="true">
+      <Cog class="size-3 text-muted-foreground/50" />
+    </span>
+  {/if}
   {#if scheduler !== undefined}
     {@const Icon = scheduler ? CircleCheck : CircleMinus}
     <!--
@@ -76,7 +91,7 @@
       the group trigger above it, which ends at the right padding of a row,
       so the two share a vertical center wherever the metrics put the edge.
     -->
-    <span class="flex size-4 shrink-0 items-center justify-center" aria-hidden="true">
+    <span data-slot="nav-scheduler-badge" class="flex size-4 shrink-0 items-center justify-center" aria-hidden="true">
       <Icon
         strokeWidth={2.5}
         class={cn(

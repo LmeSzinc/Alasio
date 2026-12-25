@@ -1,10 +1,13 @@
 <script lang="ts">
   // !!![svelte-drop-dev-page]!!!
   import ArgCard from "$lib/components/arg/ArgCard.svelte";
-  import type { ArgData, CardData, InfoData } from "$lib/components/arg/utils.svelte";
+  import { type ArgData, type CardData, type InfoData, cardIsFullyAdvanced } from "$lib/components/arg/utils.svelte";
+  import { sidebarRowClass } from "$lib/components/sidebar-accordion";
   import { ScrollAreaOnBackground } from "$lib/components/ui/scroll-area";
   import { cardWidth } from "$lib/use/cardWidth.svelte";
   import { elementSize } from "$lib/use/size.svelte";
+  import { cn } from "$lib/utils";
+  import NavButton from "$private/config/[config_name]/NavButton.svelte";
 
   // the width of the cards follows the config pages, see cardWidth()
   let containerSize = $state({ width: 0, height: 0 });
@@ -21,7 +24,7 @@
     return { task: "Debug", group, arg: argName, dt, value, ...extra };
   }
 
-  function makeCard(infoData: InfoData, groups: Record<string, Record<string, ArgData>> = {}): CardData {
+  function makeCard(infoData: InfoData, groups: Record<string, Record<string, any>> = {}): CardData {
     // Object spread of an index-signature type does not propagate the index signature,
     // so cast the literal to CardData (comparable in either direction).
     return { _info: infoData, ...groups } as CardData;
@@ -100,6 +103,124 @@
       Group3: demoGroup("Group3", 3),
     }),
   ]);
+
+  // --- 4. Group advanced test: the level of a group is the level of its rows ---
+  // `advanced:` on a group of {nav}.args.yaml is a shorthand: the generated
+  // config carries the level on every row of the group, an arg that declares a
+  // level of its own overrides it. The first card keeps a plain group next to
+  // the advanced ones, the second one holds advanced rows only: it folds into
+  // a bar while the toggle is closed.
+  const groupAdvancedCases = $state<CardData[]>([
+    makeCard(
+      info("GroupAdvanced", "Group Advanced", "group level advanced on the rows · level 1 / 2 · dashboard group"),
+      {
+        PlainGroup: {
+          Mode: arg("PlainGroup", "Mode", "select", "normal", {
+            name: "group advanced: none",
+            option: ["normal", "hard"],
+            help: "A plain group stays on screen",
+          }),
+        },
+        Level2Group: {
+          AmbushEvade: arg("Level2Group", "AmbushEvade", "checkbox", true, {
+            name: "group advanced: 2",
+            advanced: 2,
+          }),
+          AutoSearch: arg("Level2Group", "AutoSearch", "checkbox", false, {
+            name: "AutoSearch",
+            advanced: 2,
+          }),
+        },
+        Level1Group: {
+          // the changed row stays on screen while the toggle is closed, editing
+          // it back to info hides it again
+          LogLevel: arg("Level1Group", "LogLevel", "select", "debug", {
+            name: "changed row (default: info)",
+            option: ["debug", "info"],
+            help: "Edit this row back to info to hide it behind the toggle",
+            default: "info",
+            advanced: 1,
+          }),
+          DumpFrames: arg("Level1Group", "DumpFrames", "checkbox", false, {
+            name: "row at its default",
+            default: false,
+            advanced: 1,
+          }),
+          DeepRow: arg("Level1Group", "DeepRow", "input-int", 3, {
+            name: "row advanced: 2",
+            help: "An arg that declares its own level overrides the level of the group",
+            advanced: 2,
+          }),
+        },
+        DashboardAdvGroup: {
+          _info: arg("DashboardAdvGroup", "_info", "dashboard-amount", "", {
+            group: "DashboardAdvGroup",
+            arg: "_info",
+            dashboard: "Amount",
+            name: "dashboard group advanced: 2",
+            value: "",
+            advanced: 2,
+          }),
+          Time: arg("DashboardAdvGroup", "Time", "datetime", "2026-01-02T03:04:05Z"),
+          Value: arg("DashboardAdvGroup", "Value", "input-int", 119, { ge: 0, le: 150, advanced: 2 }),
+        },
+      },
+    ),
+    makeCard(
+      info("FullAdvanced", "Full Advanced", "every row is advanced · folds into a bar while the toggle is closed"),
+      {
+        WorkerGroup: {
+          MaxThreads: arg("WorkerGroup", "MaxThreads", "input-int", 4, { name: "MaxThreads", advanced: 2 }),
+        },
+        CacheGroup: {
+          CleanOnStart: arg("CacheGroup", "CleanOnStart", "checkbox", false, {
+            name: "CleanOnStart (default false)",
+            default: false,
+            advanced: 1,
+          }),
+        },
+      },
+    ),
+  ]);
+
+  // --- 5. Nav sidebar test: weakened rows of fully advanced cards ---
+  // The rows of the configuration navigation (see ConfigNav / NavButton): a
+  // card whose every setting is advanced is weakened while it is not the
+  // active one (muted label and a faint cog left of the scheduler badge), the
+  // active row keeps its full style. ConfigNav takes the flag from
+  // cardIsFullyAdvanced() for the shown nav and from nav.index.json otherwise.
+  type NavRow = {
+    key: string;
+    name: string;
+    active: boolean;
+    scheduler?: boolean | undefined;
+    advanced?: boolean;
+  };
+  const navRows = $derived.by((): NavRow[] => {
+    const groupAdvanced = groupAdvancedCases[0];
+    const fullAdvanced = groupAdvancedCases[1];
+    return [
+      { key: "StopCondition", name: "StopCondition", active: false, scheduler: false },
+      { key: "Campaign", name: "Campaign", active: false, scheduler: true },
+      { key: "FullAdvanced", name: "Full Advanced", active: false, advanced: cardIsFullyAdvanced(fullAdvanced) },
+      {
+        key: "FullAdvancedTask",
+        name: "Full Advanced · task",
+        active: false,
+        scheduler: true,
+        advanced: true,
+      },
+      { key: "GroupAdvanced", name: "Group Advanced", active: false, advanced: cardIsFullyAdvanced(groupAdvanced) },
+      { key: "Current", name: "Current card", active: true, scheduler: false },
+      {
+        key: "CurrentAdvanced",
+        name: "Advanced active card",
+        active: true,
+        scheduler: true,
+        advanced: true,
+      },
+    ];
+  });
 </script>
 
 <ScrollAreaOnBackground>
@@ -163,6 +284,60 @@
             class={cardClass}
           />
         {/each}
+      </div>
+    </section>
+
+    <!-- 4. Group advanced test -->
+    <section class="space-y-3">
+      <h2 class="text-xl font-semibold">4. Group Advanced Test</h2>
+      <p class="text-sm text-muted-foreground">
+        The <code class="rounded bg-muted px-1">Group Advanced</code> card demos group level advanced settings the way
+        the backend generates them: <code class="rounded bg-muted px-1">advanced</code> on a group is a shorthand
+        assigned to every row of the group, an arg that declares its own level overrides it. A level 2 row waits for the
+        toggle, a level 1 row stays on screen while it differs from the default, and the summary row of the dashboard
+        group carries the level on its generated
+        <code class="rounded bg-muted px-1">_info</code> row. The
+        <code class="rounded bg-muted px-1">Full Advanced</code> card holds advanced rows only, so it folds into a dashed
+        bar while the toggle is closed; click the bar to expand it, and the toggle of the card closes it again.
+      </p>
+      <div class="space-y-4">
+        {#each groupAdvancedCases as _, i (i)}
+          <ArgCard
+            bind:cardData={groupAdvancedCases[i]}
+            parentWidth={containerSize.width}
+            handleEdit={noop}
+            handleReset={noop}
+            class={cardClass}
+          />
+        {/each}
+      </div>
+    </section>
+
+    <!-- 5. Nav sidebar test -->
+    <section class="space-y-3">
+      <h2 class="text-xl font-semibold">5. Nav Sidebar Test</h2>
+      <p class="text-sm text-muted-foreground">
+        The rows of the configuration navigation (<code class="rounded bg-muted px-1">ConfigNav</code> /
+        <code class="rounded bg-muted px-1">NavButton</code>): a card whose settings are all advanced is weakened while
+        it is not the active one, with a muted label and a faint cog left of the scheduler badge; the active row keeps
+        its full style. <code class="rounded bg-muted px-1">Full Advanced</code> is weakened by
+        <code class="rounded bg-muted px-1">cardIsFullyAdvanced()</code>,
+        <code class="rounded bg-muted px-1">Group Advanced</code> is not (it holds a plain group).
+      </p>
+      <!-- The column mirrors the configuration sidebar: the card surface of the
+           column and the accent surface of the expanded nav group holding the
+           card rows (see (private)/+layout.svelte and ConfigNav) -->
+      <div class="w-60 overflow-hidden rounded-md border border-border bg-card">
+        <nav class="flex flex-col" aria-label="Mock configuration navigation">
+          <div class={cn(sidebarRowClass, "py-2 text-sm font-medium text-foreground/80")}>Main</div>
+          <div class="border-y border-border bg-accent py-2">
+            <div class="flex flex-col">
+              {#each navRows as row (row.key)}
+                <NavButton name={row.name} active={row.active} scheduler={row.scheduler} advanced={row.advanced} />
+              {/each}
+            </div>
+          </div>
+        </nav>
       </div>
     </section>
   </div>

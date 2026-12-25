@@ -9,7 +9,7 @@ import json
 
 import pytest
 
-from alasio.config_dev.gen.gen_nav_index import GenNavIndex
+from alasio.config_dev.gen.gen_nav_index import GenNavIndex, _card_is_fully_advanced
 from alasio.config_dev.parse.base import DefinitionError
 from alasio.ext.file.jsonfile import json_dumps_custom_indent
 from alasio.ext.path.calc import joinpath
@@ -167,3 +167,97 @@ Task:
         assert e.value.msg == (
             'Card "gems.card-GemsFarming-GemsCampaign._info" reference a non-exist group: "Campaign"'
         )
+
+
+class TestCardIsFullyAdvanced:
+    def test_empty_and_plain_cards(self):
+        assert _card_is_fully_advanced({}) is False
+        assert _card_is_fully_advanced({'_info': {'group': 'G', 'arg': '_info', 'card': 'c'}}) is False
+        plain = {'Group': {'Row': {'task': 'T', 'group': 'Group', 'arg': 'Row', 'dt': 'checkbox', 'value': True}}}
+        assert _card_is_fully_advanced(plain) is False
+
+    def test_advanced_rows_only(self):
+        data = {
+            'Group': {
+                'A': {'arg': 'A', 'advanced': 1},
+                'B': {'arg': 'B', 'advanced': 2},
+            },
+        }
+        assert _card_is_fully_advanced(data) is True
+
+    def test_a_legacy_bool_counts_as_level_1(self):
+        data = {'Group': {'A': {'arg': 'A', 'advanced': True}, 'B': {'arg': 'B', 'advanced': 1}}}
+        assert _card_is_fully_advanced(data) is True
+
+    def test_a_plain_row_keeps_the_card_normal(self):
+        data = {
+            'Group': {
+                'A': {'arg': 'A', 'advanced': 2},
+                'Plain': {'arg': 'Plain'},
+            },
+        }
+        assert _card_is_fully_advanced(data) is False
+
+    def test_dashboard_group_counts_by_its_summary_row(self):
+        """A dashboard group shows no arg row, its generated `_info` carries the level."""
+        def dashboard(level):
+            info = {'arg': '_info', 'dashboard': 'Amount'}
+            if level is not None:
+                info['advanced'] = level
+            return {'Dashboard': {'_info': info, 'Value': {'arg': 'Value'}}}
+
+        assert _card_is_fully_advanced(dashboard(2)) is True
+        assert _card_is_fully_advanced(dashboard(True)) is True
+        assert _card_is_fully_advanced(dashboard(None)) is False
+        assert _card_is_fully_advanced(dashboard(0)) is False
+
+    def test_a_scheduler_group_never_folds(self):
+        data = {
+            'Scheduler': {'Enable': {'arg': 'Enable'}},
+            'Group': {'A': {'arg': 'A', 'advanced': 2}},
+        }
+        assert _card_is_fully_advanced(data) is False
+
+    def test_card_of_advanced_groups_only(self, fs):
+        """The card row of nav.index.json marks a card with nothing in plain sight."""
+        gen = build(fs, navs={
+            'main': """\
+PlainInfo:
+  args:
+    X: 1
+AdvancedGroup:
+  advanced: 2
+  args:
+    Z: 3
+LevelOneGroup:
+  advanced: 1
+  args:
+    C:
+      value: 1
+      advanced: 1
+Mixed:
+  args:
+    A:
+      value: 1
+      advanced: 1
+    B:
+      value: 2
+      advanced: 2
+    C: 0
+""",
+        }, tasks={'main': """\
+Task:
+  groups:
+    PlainInfo:
+    AdvancedGroup:
+    LevelOneGroup:
+    Mixed:
+  displays:
+    - [{info: PlainInfo}, AdvancedGroup]
+    - [{info: Mixed}, Mixed]
+    - [{info: LevelOneGroup}, LevelOneGroup]
+"""})
+        data = gen.nav_index_data['main']
+        assert data['card-Task-PlainInfo']['advanced'] is True
+        assert data['card-Task-LevelOneGroup']['advanced'] is True
+        assert 'advanced' not in data['card-Task-Mixed']

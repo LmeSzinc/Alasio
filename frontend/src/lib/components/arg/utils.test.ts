@@ -1,13 +1,16 @@
 import { describe, expect, it } from "vitest";
 import {
   type ArgData,
+  type CardData,
   type InfoData,
+  cardIsFullyAdvanced,
   getAdvancedLevel,
   getArgName,
   getDashboardPairText,
   i18nTextToLines,
   i18nTextToOneLine,
   isArgModified,
+  isGroupModified,
 } from "./utils.svelte";
 
 function pairArg(value: any): ArgData {
@@ -172,5 +175,105 @@ describe("TestI18nTextToOneLine", () => {
     expect(i18nTextToOneLine(null)).toBe("");
     expect(i18nTextToOneLine("")).toBe("");
     expect(i18nTextToOneLine([])).toBe("");
+  });
+});
+
+describe("TestIsGroupModified", () => {
+  it("ignores the meta rows of the group", () => {
+    const group = {
+      _info: advancedArg(1),
+      Row: defaultedArg(1, 1),
+    } as unknown as Record<string, ArgData>;
+    expect(isGroupModified(group)).toBe(false);
+  });
+
+  it("is true when any row differs from its default", () => {
+    const group = { A: defaultedArg(1, 1), B: defaultedArg(2, 3) };
+    expect(isGroupModified(group)).toBe(true);
+  });
+
+  it("is false for rows without a default", () => {
+    const group = { A: defaultedArg(1, undefined, false) };
+    expect(isGroupModified(group)).toBe(false);
+  });
+});
+
+describe("TestCardIsFullyAdvanced", () => {
+  function card(groups: Record<string, Record<string, ArgData>>): CardData {
+    return { _info: { group: "Group", arg: "_info", card: "card" }, ...groups } as unknown as CardData;
+  }
+
+  function dashboardGroup(advanced: 0 | 1 | 2, args: Record<string, ArgData> = {}): Record<string, ArgData> {
+    const info: ArgData = {
+      task: "T",
+      group: "Dashboard",
+      arg: "_info",
+      dt: "dashboard-amount",
+      value: "",
+      dashboard: "Amount",
+    };
+    if (advanced > 0) info.advanced = advanced;
+    return { ...args, _info: info };
+  }
+
+  it("is false without a card or without any advanced content", () => {
+    expect(cardIsFullyAdvanced(undefined)).toBe(false);
+    expect(cardIsFullyAdvanced(card({ Plain: { A: defaultedArg(1, 1) } }))).toBe(false);
+    expect(cardIsFullyAdvanced(card({}))).toBe(false);
+  });
+
+  it("is true when every row is advanced", () => {
+    const allAdvanced = card({
+      Group: {
+        A: { ...defaultedArg(1, 1, false), advanced: 1 },
+        B: { ...defaultedArg(2, 2, false), advanced: 2 },
+      },
+    });
+    expect(cardIsFullyAdvanced(allAdvanced)).toBe(true);
+  });
+
+  it("is false while a plain row is on screen", () => {
+    const mixed = card({
+      Group: {
+        Plain: defaultedArg(1, 1),
+        Advanced: { ...defaultedArg(2, 2, false), advanced: 2 },
+      },
+    });
+    expect(cardIsFullyAdvanced(mixed)).toBe(false);
+  });
+
+  it("folds only while no level 1 row is changed", () => {
+    const unchanged = card({ Group: { A: { ...defaultedArg(1, 1), advanced: 1 } } });
+    expect(cardIsFullyAdvanced(unchanged)).toBe(true);
+
+    const modified = card({ Group: { A: { ...defaultedArg(1, 2), advanced: 1 } } });
+    expect(cardIsFullyAdvanced(modified)).toBe(false);
+  });
+
+  it("counts the summary row of a dashboard group as its content", () => {
+    expect(cardIsFullyAdvanced(card({ Dashboard: dashboardGroup(2) }))).toBe(true);
+    expect(cardIsFullyAdvanced(card({ Dashboard: dashboardGroup(0) }))).toBe(false);
+  });
+
+  it("keeps a level 1 dashboard summary on screen while a row of the group is changed", () => {
+    const unchanged = card({ Dashboard: dashboardGroup(1, { Value: defaultedArg(1, 1) }) });
+    expect(cardIsFullyAdvanced(unchanged)).toBe(true);
+
+    const modified = card({ Dashboard: dashboardGroup(1, { Value: defaultedArg(1, 2) }) });
+    expect(cardIsFullyAdvanced(modified)).toBe(false);
+  });
+
+  it("never folds a card with a Scheduler group", () => {
+    const withScheduler = {
+      ...card({ Group: { A: { ...defaultedArg(1, 1, false), advanced: 2 } } }),
+      Scheduler: { Enable: defaultedArg(1, 1, false) },
+    } as unknown as CardData;
+    expect(cardIsFullyAdvanced(withScheduler)).toBe(false);
+  });
+
+  it("does not count an empty group as content", () => {
+    expect(cardIsFullyAdvanced(card({ Empty: {}, Group: { A: { ...defaultedArg(1, 1, false), advanced: 2 } } }))).toBe(
+      true,
+    );
   });
 });

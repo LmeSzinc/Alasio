@@ -6,6 +6,8 @@
   import type { I18nTextData } from "./utils.svelte";
 
   type Props = {
+    /** Id of the card element, for aria-controls of a bar that expands it */
+    id?: string;
     /**
      * Card title shown in the header, e.g. `t.DevTool.SystemTool()`.
      * The caller is responsible for resolving i18n text.
@@ -42,11 +44,11 @@
     flashing?: boolean;
     class?: string;
   };
-
-  let { title, help, headerExtra, cardOverlay, children, flashing = false, class: className }: Props = $props();
+  let { id, title, help, headerExtra, cardOverlay, children, flashing = false, class: className }: Props = $props();
 </script>
 
 <Card.Root
+  {id}
   class={cn("group/card neushadow relative mx-auto gap-0 border-none", flashing && "animate-flash-primary", className)}
 >
   <!-- Group name and help -->

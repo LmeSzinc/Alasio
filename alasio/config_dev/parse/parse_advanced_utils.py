@@ -1,10 +1,12 @@
 """
 Constants and parsing helpers of the "advanced" attribute of an arg and a group
 
-An arg (ArgData.advanced) and a group (GroupData.advanced) put a setting behind
-the advanced settings of the card with the same levels, and both wrote the level
-as a bool before the levels were introduced: `advanced: true` put it behind the
-advanced settings and `false` was plain. The numbers themselves are the runtime
+An arg (ArgData.advanced) puts a setting behind the advanced settings of the
+card, in levels that used to be a bool: `advanced: true` put it behind the
+advanced settings and `false` was plain. A group of {nav}.args.yaml may declare
+the same key as a shorthand: parse_groups.py assigns the level to every arg of
+the group that declares none of its own, an arg level overrides it, so only an
+arg carries a level beyond the parse. The numbers themselves are the runtime
 constants of alasio/config/const.py, this module re-exports them and holds the
 parsing side shared by parse_args.py and parse_groups.py.
 
@@ -15,7 +17,7 @@ from alasio.config.const import ADVANCED_MODIFIED, ADVANCED_NONE, ADVANCED_TOGGL
 from alasio.config_dev.parse.base import DefinitionError
 
 # Every level, from a plain setting to one shown only after the toggle is open.
-# Keep in sync with getAdvancedLevel() / getGroupAdvancedLevel() of the frontend
+# Keep in sync with getAdvancedLevel() of the frontend
 # $lib/components/arg/utils.svelte.ts.
 ADVANCED_LEVELS = (ADVANCED_NONE, ADVANCED_MODIFIED, ADVANCED_TOGGLE)
 

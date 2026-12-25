@@ -742,3 +742,228 @@ describe("TestArgCardScrollAnchor", () => {
     expect(page.offset).toBe(1220);
   });
 });
+
+/**
+ * A card with a plain group and a group whose rows carry the level of the
+ * group: `advanced:` on a group is a shorthand the backend expands onto its
+ * rows. Level 2 rows wait for the toggle, a level 1 row shows while it differs
+ * from the default (LogLevel is changed from its default info).
+ */
+function makeGroupCard(): CardData {
+  return {
+    _info: { group: "GroupAdvanced", arg: "_info", card: "card-Main-GroupAdvanced", name: "Group Advanced" },
+    Plain: {
+      Mode: arg("Plain", "Mode", "checkbox", false, { name: "Plain row" }),
+    },
+    LevelTwo: {
+      AmbushEvade: arg("LevelTwo", "AmbushEvade", "checkbox", true, { name: "Ambush Evade", advanced: 2 }),
+      AutoSearch: arg("LevelTwo", "AutoSearch", "checkbox", false, { name: "AutoSearch", advanced: 2 }),
+    },
+    LevelOne: {
+      LogLevel: arg("LevelOne", "LogLevel", "select", "debug", {
+        name: "LogLevel",
+        option: ["debug", "info"],
+        default: "info",
+        advanced: 1,
+      }),
+      DumpFrames: arg("LevelOne", "DumpFrames", "checkbox", false, {
+        name: "DumpFrames",
+        default: false,
+        advanced: 1,
+      }),
+      DeepRow: arg("LevelOne", "DeepRow", "input-int", 3, { name: "DeepRow", advanced: 2 }),
+    },
+  } as unknown as CardData;
+}
+
+/** A card of a plain group and a dashboard group whose summary row carries level 2 */
+function makeDashboardGroupCard(): CardData {
+  return {
+    _info: { group: "GroupAdvanced", arg: "_info", card: "card-Main-GroupAdvanced", name: "Group Advanced" },
+    Plain: {
+      Mode: arg("Plain", "Mode", "checkbox", false, { name: "Plain row" }),
+    },
+    DashboardAdv: {
+      _info: arg("DashboardAdv", "_info", "dashboard-amount", "", {
+        group: "DashboardAdv",
+        arg: "_info",
+        dashboard: "Amount",
+        name: "Dashboard Adv",
+        value: "",
+        advanced: 2,
+      }),
+      Time: arg("DashboardAdv", "Time", "datetime", "2026-11-26T08:00:00Z"),
+      Value: arg("DashboardAdv", "Value", "input-int", 119, { ge: 0, advanced: 2 }),
+    },
+  } as unknown as CardData;
+}
+
+/** A card whose every row is advanced, so it folds into the bar */
+function makeFullAdvancedCard(): CardData {
+  return {
+    _info: { group: "FullAdvanced", arg: "_info", card: "card-Main-FullAdvanced", name: "Full Advanced" },
+    WorkerGroup: {
+      MaxThreads: arg("WorkerGroup", "MaxThreads", "input-int", 4, { name: "MaxThreads", advanced: 2 }),
+    },
+    CacheGroup: {
+      CleanOnStart: arg("CacheGroup", "CleanOnStart", "checkbox", false, {
+        name: "CleanOnStart",
+        default: false,
+        advanced: 1,
+      }),
+    },
+  } as unknown as CardData;
+}
+
+async function mountFullCard(card: CardData, extra: Record<string, any> = {}) {
+  const data = $state(card);
+  const target = document.createElement("div");
+  document.body.appendChild(target);
+  mounted.push(
+    mount(ArgCard, {
+      target,
+      props: { cardData: data, parentWidth: 800, handleEdit: () => {}, handleReset: () => {}, ...extra },
+    }),
+  );
+  await settle();
+  return { target, data };
+}
+
+describe("TestArgCardGroupAdvanced", () => {
+  it("keeps the rows a group marked level 2 out of the card, with the separator of its block", async () => {
+    const target = await mountCard(makeGroupCard());
+
+    expect(target.textContent).toContain("Plain row");
+    expect(target.textContent).not.toContain("Ambush Evade");
+    expect(target.textContent).not.toContain("AutoSearch");
+    // Plain and the level 1 group with its changed row have a separator each
+    expect(target.querySelectorAll("hr")).toHaveLength(2);
+  });
+
+  it("shows the changed level 1 row and hides the one at its default", async () => {
+    const target = await mountCard(makeGroupCard());
+
+    expect(target.textContent).toContain("LogLevel");
+    expect(target.textContent).not.toContain("DumpFrames");
+    expect(target.textContent).not.toContain("DeepRow");
+  });
+
+  it("hides the level 1 row again when it is back at the default", async () => {
+    const { target, data } = await mountCardState(makeGroupCard());
+    expect(target.textContent).toContain("LogLevel");
+    expect(target.querySelectorAll("hr")).toHaveLength(2);
+
+    data.LevelOne.LogLevel.value = "info";
+    await settle();
+
+    expect(target.textContent).not.toContain("LogLevel");
+    expect(target.textContent).not.toContain("DumpFrames");
+    expect(target.querySelectorAll("hr")).toHaveLength(1);
+  });
+
+  it("keeps a level 2 row hidden while it is changed", async () => {
+    const card = makeGroupCard();
+    card.LevelTwo.AmbushEvade.default = true;
+    card.LevelTwo.AmbushEvade.value = false;
+    const target = await mountCard(card);
+
+    expect(target.textContent).not.toContain("Ambush Evade");
+  });
+
+  it("shows every row with the pill of its own level once the toggle is opened", async () => {
+    const target = await mountCard(makeGroupCard());
+    advancedToggle(target)!.click();
+    await settle();
+
+    expect(target.textContent).toContain("Ambush Evade");
+    expect(target.textContent).toContain("AutoSearch");
+    expect(target.textContent).toContain("DumpFrames");
+    expect(target.textContent).toContain("DeepRow");
+    expect(target.querySelectorAll("hr")).toHaveLength(3);
+    // the five advanced rows carry a pill each, the plain row carries none
+    const badges = [...target.querySelectorAll('[data-slot="badge"]')];
+    expect(badges).toHaveLength(5);
+    expect(badges.every((badge) => badge.textContent?.trim() === t.Input.Advanced())).toBe(true);
+  });
+
+  it("hides the summary row of a dashboard group behind the level of the group", async () => {
+    const target = await mountCard(makeDashboardGroupCard());
+
+    expect(editButton(target)).toBeNull();
+    expect(target.querySelectorAll("hr")).toHaveLength(1);
+
+    advancedToggle(target)!.click();
+    await settle();
+
+    expect(editButton(target)).not.toBeNull();
+    expect(target.querySelectorAll("hr")).toHaveLength(2);
+  });
+});
+
+describe("TestArgCardFullyAdvanced", () => {
+  it("folds a card of advanced rows only into a bar", async () => {
+    const target = await mountCard(makeFullAdvancedCard());
+
+    const bar = target.querySelector<HTMLButtonElement>('[data-slot="advanced-card-bar"]')!;
+    expect(bar).not.toBeNull();
+    expect(bar.textContent).toContain("Full Advanced");
+    expect(bar.getAttribute("aria-expanded")).toBe("false");
+    expect(bar.getAttribute("aria-controls")).toBe("card-Main-FullAdvanced");
+    // no card, no separator while folded
+    expect(target.querySelector('[data-slot="card"]')).toBeNull();
+    expect(target.querySelectorAll("hr")).toHaveLength(0);
+  });
+
+  it("expands the card on a click on the bar and closes it again from the toggle", async () => {
+    const target = await mountCard(makeFullAdvancedCard());
+    const bar = target.querySelector<HTMLButtonElement>('[data-slot="advanced-card-bar"]')!;
+
+    bar.click();
+    await settle();
+
+    expect(target.querySelector('[data-slot="advanced-card-bar"]')).toBeNull();
+    expect(target.querySelector('[data-slot="card"]')).not.toBeNull();
+    expect(target.textContent).toContain("MaxThreads");
+    expect(target.textContent).toContain("CleanOnStart");
+    expect(advancedToggle(target)!.getAttribute("aria-pressed")).toBe("true");
+
+    advancedToggle(target)!.click();
+    await settle();
+
+    expect(target.querySelector('[data-slot="advanced-card-bar"]')).not.toBeNull();
+    expect(target.querySelector('[data-slot="card"]')).toBeNull();
+  });
+
+  it("never folds a card with a Scheduler group", async () => {
+    const card = makeFullAdvancedCard();
+    (card as any).Scheduler = {
+      Enable: arg("Main", "Enable", "enable", true, { name: "Enable" }),
+      NextRun: arg("Main", "NextRun", "input", "2026-11-26 08:00:00", { name: "Next Run" }),
+    };
+    const target = await mountCard(card);
+
+    expect(target.querySelector('[data-slot="advanced-card-bar"]')).toBeNull();
+    expect(target.querySelector('[data-slot="card"]')).not.toBeNull();
+    expect(advancedToggle(target)).not.toBeUndefined();
+  });
+
+  it("expands a folded card on its autoExpand token", async () => {
+    const folded = await mountFullCard(makeFullAdvancedCard(), { autoExpand: 0 });
+    expect(folded.target.querySelector('[data-slot="advanced-card-bar"]')).not.toBeNull();
+
+    const expanded = await mountFullCard(makeFullAdvancedCard(), { autoExpand: 1 });
+    expect(expanded.target.querySelector('[data-slot="advanced-card-bar"]')).toBeNull();
+    expect(expanded.target.querySelector('[data-slot="card"]')).not.toBeNull();
+    expect(expanded.target.textContent).toContain("MaxThreads");
+  });
+
+  it("expands a folded card before flashing it", async () => {
+    const { target } = await mountFullCard(makeFullAdvancedCard(), { flashing: true });
+
+    expect(target.querySelector('[data-slot="advanced-card-bar"]')).toBeNull();
+    const card = target.querySelector<HTMLElement>('[data-slot="card"]')!;
+    expect(card.classList.contains("animate-flash-primary")).toBe(true);
+    // the expanded state stays after the flash ends
+    expect(target.textContent).toContain("MaxThreads");
+  });
+});
