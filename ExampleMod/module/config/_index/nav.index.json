@@ -140,12 +140,14 @@
       }
     },
     "card-Main-HpControl": {
+      "advanced": true,
       "i18n": {
         "zh-CN": "HpControl",
         "en-US": "HpControl"
       }
     },
     "card-Main-EnemyPriority": {
+      "advanced": true,
       "i18n": {
         "zh-CN": "EnemyPriority",
         "en-US": "EnemyPriority"

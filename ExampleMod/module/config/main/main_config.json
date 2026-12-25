@@ -408,56 +408,64 @@
         "group": "HpControl",
         "arg": "UseHpBalance",
         "dt": "checkbox",
-        "value": false
+        "value": false,
+        "advanced": 1
       },
       "UseEmergencyRepair": {
         "task": "Main",
         "group": "HpControl",
         "arg": "UseEmergencyRepair",
         "dt": "checkbox",
-        "value": false
+        "value": false,
+        "advanced": 1
       },
       "UseLowHpRetreat": {
         "task": "Main",
         "group": "HpControl",
         "arg": "UseLowHpRetreat",
         "dt": "checkbox",
-        "value": false
+        "value": false,
+        "advanced": 1
       },
       "HpBalanceThreshold": {
         "task": "Main",
         "group": "HpControl",
         "arg": "HpBalanceThreshold",
         "dt": "input-float",
-        "value": 0.2
+        "value": 0.2,
+        "advanced": 1
       },
       "HpBalanceWeight": {
         "task": "Main",
         "group": "HpControl",
         "arg": "HpBalanceWeight",
         "dt": "input",
-        "value": "1000, 1000, 1000"
+        "value": "1000, 1000, 1000",
+        "advanced": 1
       },
       "RepairUseSingleThreshold": {
         "task": "Main",
         "group": "HpControl",
         "arg": "RepairUseSingleThreshold",
         "dt": "input-float",
-        "value": 0.3
+        "value": 0.3,
+        "advanced": 1
       },
       "RepairUseMultiThreshold": {
         "task": "Main",
         "group": "HpControl",
         "arg": "RepairUseMultiThreshold",
         "dt": "input-float",
-        "value": 0.6
+        "value": 0.6,
+        "advanced": 1
       },
       "LowHpRetreatThreshold": {
         "task": "Main",
         "group": "HpControl",
         "arg": "LowHpRetreatThreshold",
         "dt": "input-float",
-        "value": 0.3
+        "value": 0.3,
+        "advanced": 1
       }
     }
   },
@@ -470,7 +478,8 @@
         "arg": "EnemyScaleBalanceWeight",
         "dt": "select",
         "value": "default_mode",
-        "option": ["default_mode", "S3_enemy_first", "S1_enemy_first"]
+        "option": ["default_mode", "S3_enemy_first", "S1_enemy_first"],
+        "advanced": 1
       }
     }
   },

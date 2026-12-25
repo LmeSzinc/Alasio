@@ -91,6 +91,7 @@ EmotionRecord:
     Oath: false
 
 HpControl:
+  advanced: 1
   args:
     UseHpBalance: false
     UseEmergencyRepair: false
@@ -102,6 +103,7 @@ HpControl:
     LowHpRetreatThreshold: 0.3
 
 EnemyPriority:
+  advanced: 1
   args:
     EnemyScaleBalanceWeight:
       value: default_mode
