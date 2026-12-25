@@ -5,12 +5,12 @@
 	let {
 		ref = $bindable(null),
 		class: className,
+		// MODIFIED: expose the thumb classes so a page scroll area can restyle the thumb
 		thumbClass = "",
 		orientation = "vertical",
 		children,
 		...restProps
 	}: WithoutChild<ScrollAreaPrimitive.ScrollbarProps> & {
-		/** Classes of the thumb, on top of the default `bg-border` */
 		thumbClass?: string | undefined;
 	} = $props();
 </script>
