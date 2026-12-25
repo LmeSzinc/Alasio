@@ -29,6 +29,7 @@ Mod:
   name: mod_a
   path_main: module/entry.py
   path_assets: res
+  path_collection: shots
   asset_ext: [.png, .webp]
   asset_lang: [cn, jp]
   gui_language: [zh-CN, ja-JP]
@@ -136,6 +137,7 @@ class TestFromSource:
         assert model.Mod.name == 'mod_a'
         assert model.Mod.path_main == 'module/entry.py'
         assert model.Mod.path_assets == 'res'
+        assert model.Mod.path_collection == 'shots'
         assert model.Mod.asset_ext == ['.png', '.webp']
         assert model.Mod.asset_lang == ['cn', 'jp']
         assert model.Mod.gui_language == ['zh-CN', 'ja-JP']
@@ -293,6 +295,7 @@ class TestViews:
         assert entry.name == 'mod_a'
         assert entry.path_main == 'module/entry.py'
         assert entry.path_assets == 'res'
+        assert entry.path_collection == 'shots'
         assert entry.requirements_file == 'deps/requirements.txt'
         # the mirrors are parsed once, the callers read the structure
         assert entry.mirrors.urls == {'default': 'https://mirror.example/alas'}
@@ -308,6 +311,7 @@ class TestViews:
         entry = ModEntry.from_source('Mod:\n  name: m\n')
 
         assert entry.path_main == 'module/main.py'
+        assert entry.path_collection == 'collection'
         assert entry.asset_ext == {'.png': None, '.gif': None}
         assert entry.provide_wheel == DEFAULT_UPDATE_PROVIDE_PYPI_MIRRORS
         assert entry.scheduler_priority == 'RestartDevice > RestartGame'

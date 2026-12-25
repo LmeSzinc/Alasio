@@ -7,6 +7,7 @@ import zipfile
 import pytest
 
 from alasio.collection.pack.pack import CollectionPack
+from alasio.config.entry.mod_entry import ModEntry, ModEntryModel
 from alasio.ext import env
 from alasio.ext.path import PathStr
 from alasio.ext.path.atomic import atomic_read_bytes
@@ -53,15 +54,28 @@ def repo(fs, project):
     return MockGitRepo(str(project))
 
 
-@pytest.fixture
-def pack(repo):
+def make_entry(root):
     """
-    CollectionPack of the mock repository
+    Entry of a mod at a root of the fake filesystem
+
+    Args:
+        root (str): Absolute root folder of the mod
+
+    Returns:
+        ModEntry: Entry whose declaration is the default one
+    """
+    return ModEntry(str(root), data=ModEntryModel.build(name='test'))
+
+
+@pytest.fixture
+def pack(repo, project):
+    """
+    CollectionPack of the mock repository and the mod at its root
 
     Returns:
         CollectionPack: Pack object under test
     """
-    return CollectionPack(repo)
+    return CollectionPack(repo, make_entry(project))
 
 
 def manifest_text(rows):
@@ -405,4 +419,34 @@ class TestPack:
         assert result is True
         assert read_archive(output) == {'collection/combat/a.webp': b'webp-a'}
         assert sorted(os.listdir(project)) == ['assets.zip', 'collection']
+        assert capture.concat() == f'INFO | Packed 1 collection image(s) into "{output}"\n'
+
+
+class TestNestedPrefix:
+    """The collection tree of a mod that is a subfolder of its repository"""
+
+    def test_diff_reads_only_the_prefixed_manifests(self, repo, project):
+        """The manifests of the mod are the ones under its prefix"""
+        pack = CollectionPack(repo, make_entry(project.joinpath('ExampleMod')))
+        register_commit(repo, 'c1', {
+            'collection/combat/manifest.tsv': manifest_text([(SHA1_A, 10, 'root.webp')]),
+            'ExampleMod/collection/combat/manifest.tsv': manifest_text([(SHA1_B, 20, 'mod.webp')]),
+        })
+
+        assert pack.diff() == ['ExampleMod/collection/combat/mod.webp']
+
+    def test_pack_keeps_the_prefixed_paths(self, fs, repo, project):
+        """The archive entries carry the repository relative path of the mod"""
+        pack = CollectionPack(repo, make_entry(project.joinpath('ExampleMod')))
+        register_commit(repo, 'c1', {
+            'ExampleMod/collection/combat/manifest.tsv': manifest_text([(SHA1_A, 10, 'a.webp')]),
+        })
+        make_image(fs, project, 'ExampleMod/collection/combat/a.webp', b'webp-a')
+        output = project.joinpath('assets.zip')
+
+        with logger.mock_capture_writer() as capture:
+            result = pack.pack(output)
+
+        assert result is True
+        assert read_archive(output) == {'ExampleMod/collection/combat/a.webp': b'webp-a'}
         assert capture.concat() == f'INFO | Packed 1 collection image(s) into "{output}"\n'

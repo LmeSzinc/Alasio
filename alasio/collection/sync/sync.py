@@ -1,14 +1,9 @@
 """
-Synchronize the collection image tree of a repository.
+Synchronize the collection image tree of a mod.
 """
-from alasio.collection.sync.folder import CollectionFolder
-from alasio.ext.cache import cached_property
+from alasio.collection.base import CollectionBase
 from alasio.ext.concurrent.threadpool import ThreadPool
-from alasio.ext.path import PathStr
-from alasio.git.repo import GitRepo
 
-# Folder of the collection tree relative to the repository root
-COLLECTION_PATH = PathStr('collection')
 # Threads of a sync run. Every folder job mixes CPU-bound work (image decoding
 # and WebP encoding) with IO-bound work (file reads and atomic writes), so a
 # couple of threads overlap the CPU work of one folder with the IO of another.
@@ -21,43 +16,13 @@ WORKERS = 4
 SYNC_POOL = ThreadPool(pool_size=WORKERS)
 
 
-class CollectionSync:
+class CollectionSync(CollectionBase):
     """
-    Synchronize the collection folders of a repository.
+    Synchronize the collection folders of a mod.
 
-    Attributes:
-        root (str): Absolute path of the repository root
+    The collection tree is the one of CollectionBase: the folder the entry
+    declares, in the repository the sync reads the manifests of HEAD from.
     """
-
-    def __init__(self, root):
-        """
-        Args:
-            root (str): Absolute path of the repository root
-        """
-        self.root = root
-
-    @cached_property
-    def repo(self):
-        """
-        Repository of the root, prepared for reading the files of HEAD.
-
-        The repository is opened lazily, scan() does not need it; the first
-        access reads the git objects with read_lazy().
-
-        Returns:
-            GitRepo: Repository read with read_lazy()
-        """
-        return GitRepo(self.root).read_lazy()
-
-    @cached_property
-    def collection(self):
-        """
-        Root folder of the collection tree, the `collection/` directory.
-
-        Returns:
-            CollectionFolder: Folder whose relative path is `collection`
-        """
-        return CollectionFolder(self.repo, COLLECTION_PATH)
 
     def _iter_folders(self):
         """

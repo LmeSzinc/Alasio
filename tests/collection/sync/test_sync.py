@@ -10,10 +10,12 @@ import pytest
 
 import alasio.collection.sync.sync as sync_module
 from alasio.base.image.imfile import ImageBroken
+from alasio.collection.base import CollectionPathError
 from alasio.collection.sync.folder import CollectionFolder
 from alasio.collection.sync.image import CollectionImage
 from alasio.collection.sync.sync import CollectionSync
 from alasio.collection.sync.tsvfile import ImageStat
+from alasio.config.entry.mod_entry import ModEntry, ModEntryModel
 from alasio.ext import env
 from alasio.ext.path import PathStr
 from alasio.ext.path.atomic import atomic_read_bytes, atomic_read_text
@@ -83,16 +85,23 @@ def repo(fs, project):
 
 
 @pytest.fixture
-def make_sync(monkeypatch, project, repo):
+def make_sync(project, repo):
     """
     Build a CollectionSync running on the mock repository
 
+    Args:
+        project (PathStr): Repository root of the fake filesystem
+        repo (MockGitRepo): Repository the sync reads and writes
+
     Returns:
-        callable: Factory that returns a CollectionSync of the project root
+        callable: Factory that returns a CollectionSync of the mod at the
+            project root, or at a mod root of its own
     """
-    def factory():
-        monkeypatch.setattr(sync_module, 'GitRepo', lambda root: repo)
-        return CollectionSync(str(project))
+
+    def factory(mod_root=project, path_collection='collection'):
+        entry = ModEntry(str(mod_root), data=ModEntryModel.build(
+            name='test', path_collection=path_collection))
+        return CollectionSync(repo, entry)
 
     return factory
 
@@ -129,24 +138,24 @@ def stat_of(file):
 class TestConstructor:
     """Tests for CollectionSync construction and lazy attributes"""
 
-    def test_root_and_repo(self, monkeypatch, project, repo):
-        """The repository is created from the given root string and read lazily"""
-        calls = []
+    def test_root_and_repo(self, project, repo):
+        """The tree is the declared folder of the mod inside the repository"""
+        entry = ModEntry(str(project), data=ModEntryModel.build(name='test'))
+        sync = CollectionSync(repo, entry)
 
-        def fake_repo(root):
-            calls.append(root)
-            return repo
-
-        monkeypatch.setattr(sync_module, 'GitRepo', fake_repo)
-        sync = CollectionSync(str(project))
-
-        assert sync.root == str(project)
+        assert sync.folder == project.joinpath('collection')
+        assert sync.prefix == 'collection'
         assert sync.repo is repo
         assert sync.collection.repo is repo
         assert sync.collection.path == PathStr('collection')
         assert sync.collection.folder == project.joinpath('collection')
         assert sync.collection.manifest_file == project.joinpath('collection/manifest.tsv')
-        assert calls == [str(project)]
+
+    def test_entry_without_location(self, repo):
+        """A sync reads and writes the working tree, an entry without one is refused"""
+        entry = ModEntry.from_source('Mod:\n  name: test\n')
+        with pytest.raises(CollectionPathError, match='carries no location'):
+            CollectionSync(repo, entry)
 
     def test_repo_and_collection_are_cached(self, make_sync):
         """repo and collection are built once per CollectionSync"""
@@ -376,13 +385,13 @@ class TestSync:
         assert len({ident for _, ident in seen}) == len(folders)
 
 
-class TestNoGitRepo:
-    """Tests for CollectionSync on a target path that is not a git repository"""
+class TestNoHead:
+    """Tests for CollectionSync on a repository without a HEAD commit"""
 
-    def test_sync_without_git_repo(self, fs, project):
-        """A non-git root behaves as a repository without a HEAD manifest"""
+    def test_sync_without_head(self, fs, project, make_sync):
+        """A repository without HEAD behaves as one without a HEAD manifest"""
+        sync = make_sync()
         fs.create_file(project.joinpath('collection/combat/a.png'), contents=FIXTURES['rgb.png'])
-        sync = CollectionSync(str(project))
 
         sync.scan()
         sync.sync()
@@ -393,22 +402,19 @@ class TestNoGitRepo:
         assert combat.manifest.rows == {'a.webp': stat_of(combat_webp)}
         assert sorted(os.listdir(combat.folder)) == ['a.png', 'a.webp', 'manifest.tsv']
 
-    def test_sync_without_head_manifest_does_not_keep_missing_row(self, fs, project, monkeypatch):
+    def test_sync_without_head_manifest_does_not_keep_missing_row(self, fs, project):
         """Without HEAD a missing local row is dropped instead of raising"""
         class NotADirectoryRepo:
             path = str(project)
-
-            def read_lazy(self):
-                return self
 
             def head_get(self):
                 # On POSIX a .git file (worktree or submodule) raises ENOTDIR
                 # when the HEAD file is read below it
                 raise NotADirectoryError(errno.ENOTDIR, 'Not a directory', f'{self.path}/.git/HEAD')
 
-        monkeypatch.setattr(sync_module, 'GitRepo', lambda root: NotADirectoryRepo())
+        entry = ModEntry(str(project), data=ModEntryModel.build(name='test'))
+        sync = CollectionSync(NotADirectoryRepo(), entry)
         fs.create_file(project.joinpath('collection/combat/manifest.tsv'), contents=f'{SHA1_TEMP}\t20\ttemp.webp\n')
-        sync = CollectionSync(str(project))
 
         sync.scan()
         sync.sync()
@@ -416,3 +422,45 @@ class TestNoGitRepo:
         combat = sync.collection.folders['combat']
         assert combat.manifest.rows == {}
         assert atomic_read_text(combat.manifest_file) == ''
+
+
+class TestNestedMod:
+    """The collection tree of a mod that is a subfolder of its repository"""
+
+    def test_sync_writes_the_tree_of_the_mod(self, fs, project, repo, make_sync):
+        """The tree is the collection folder of the mod, not one at the repository root"""
+        mod_root = project.joinpath('ExampleMod')
+        fs.create_dir(mod_root)
+        head_content = f'{SHA1_OLD}\t10\told.webp\n'
+        register_head_manifests(repo, {'ExampleMod/collection/combat/manifest.tsv': head_content})
+        workspace_content = f'{SHA1_OLD}\t10\told.webp\n{SHA1_TEMP}\t20\ttemp.webp\n'
+        fs.create_file(mod_root.joinpath('collection/combat/manifest.tsv'), contents=workspace_content)
+        fs.create_file(mod_root.joinpath('collection/combat/a.png'), contents=FIXTURES['rgb.png'])
+        sync = make_sync(mod_root=mod_root)
+
+        assert sync.prefix == 'ExampleMod/collection'
+        assert sync.folder == mod_root.joinpath('collection')
+
+        sync.scan()
+        sync.sync()
+
+        combat = sync.collection.folders['combat']
+        combat_webp = combat.folder.joinpath('a.webp')
+        assert combat.path == PathStr('ExampleMod/collection/combat')
+        assert combat.manifest.rows == {
+            'a.webp': stat_of(combat_webp),
+            'old.webp': ImageStat(sha1=SHA1_OLD, size=10, file='old.webp'),
+        }
+        assert not project.joinpath('collection').exists()
+
+    def test_declared_folder_name(self, fs, project, make_sync):
+        """The collection folder is the one the entry declares"""
+        sync = make_sync(path_collection='shots')
+        fs.create_file(project.joinpath('shots/combat/a.png'), contents=FIXTURES['rgb.png'])
+
+        sync.scan()
+        sync.sync()
+
+        assert sync.prefix == 'shots'
+        combat = sync.collection.folders['combat']
+        assert combat.manifest.rows == {'a.webp': stat_of(combat.folder.joinpath('a.webp'))}

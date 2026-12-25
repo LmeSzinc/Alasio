@@ -7,6 +7,7 @@ from hashlib import sha1
 import pytest
 
 from alasio.collection.pack.unpack import CollectionUnpack
+from alasio.config.entry.mod_entry import ModEntry, ModEntryModel
 from alasio.ext import env
 from alasio.ext.path import PathStr
 from alasio.ext.path.atomic import atomic_read_bytes
@@ -51,15 +52,28 @@ def repo(fs, project):
     return MockGitRepo(str(project))
 
 
-@pytest.fixture
-def unpack(repo):
+def make_entry(root):
     """
-    CollectionUnpack of the mock repository
+    Entry of a mod at a root of the fake filesystem
+
+    Args:
+        root (str): Absolute root folder of the mod
+
+    Returns:
+        ModEntry: Entry whose declaration is the default one
+    """
+    return ModEntry(str(root), data=ModEntryModel.build(name='test'))
+
+
+@pytest.fixture
+def unpack(repo, project):
+    """
+    CollectionUnpack of the mock repository and the mod at its root
 
     Returns:
         CollectionUnpack: Unpack object under test
     """
-    return CollectionUnpack(repo)
+    return CollectionUnpack(repo, make_entry(project))
 
 
 def manifest_text(files):
@@ -365,3 +379,27 @@ class TestUnpack:
         entries = unpack._manifest_entries('c1')
 
         assert unpack._manifest_entries('c1') is entries
+
+
+class TestNestedPrefix:
+    """The collection tree of a mod that is a subfolder of its repository"""
+
+    def test_only_the_prefixed_tree_is_indexed(self, fs, repo, project):
+        """The manifests under the prefix of the mod declare the images"""
+        unpack = CollectionUnpack(repo, make_entry(project.joinpath('ExampleMod')))
+        register_commit(repo, 'c1', {
+            'collection/combat/manifest.tsv': manifest_text({'root.webp': b'webp-old'}),
+            'ExampleMod/collection/combat/manifest.tsv': manifest_text({'mod.webp': b'webp-mod'}),
+        })
+        archive = write_archive(fs, project, {'mod.bin': b'webp-mod', 'root.bin': b'webp-old'})
+
+        with logger.mock_capture_writer() as capture:
+            result = unpack.unpack(archive)
+
+        assert result is True
+        assert read_local(project, 'ExampleMod/collection/combat/mod.webp') == b'webp-mod'
+        assert not project.joinpath('collection/combat/root.webp').exists()
+        assert sorted_log_lines(capture) == [
+            'INFO | Extracted "mod.bin" to "ExampleMod/collection/combat/mod.webp"',
+            'INFO | Ignored archive file "root.bin" (content not declared by the manifest)',
+        ]

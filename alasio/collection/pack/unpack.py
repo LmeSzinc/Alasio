@@ -10,6 +10,7 @@ never from the archive, so archive entries need no path validation.
 """
 from hashlib import sha1
 
+from alasio.collection.base import CollectionBase
 from alasio.collection.pack.pack import HEAD, is_manifest, resolve_commit
 from alasio.collection.pack.reader import ZipReader
 from alasio.collection.sync.sync import SYNC_POOL
@@ -40,27 +41,16 @@ def _write_image(file, data, name, path):
     logger.info(f'Extracted "{name}" to "{path}"')
 
 
-class CollectionUnpack:
+class CollectionUnpack(CollectionBase):
     """
     Unpack the collection images of a zip archive into the repository.
 
-    Attributes:
-        repo (GitRepo): Repository holding the collection tree, prepared with
-            read_lazy() or read_full() for reading commit files
-        root (PathStr): Absolute path of the repository root
+    The collection tree is the one of CollectionBase: the folder the entry
+    declares, in the repository the manifests and the images are read of.
     """
 
-    def __init__(self, repo):
-        """
-        Args:
-            repo (GitRepo): Repository holding the collection tree, prepared
-                with read_lazy() or read_full() for reading commit files
-        """
-        self.repo = repo
-        self.root = PathStr.new(repo.path)
-
     def __repr__(self):
-        return f'{self.__class__.__name__}(root="{self.root}")'
+        return f'{self.__class__.__name__}(root="{self.repo_root}")'
 
     @cached_property
     def _manifests(self):
@@ -98,7 +88,7 @@ class CollectionUnpack:
             manifests = sorted(
                 (path, entry)
                 for path, entry in self.repo.list_files(commit).items()
-                if is_manifest(path)
+                if is_manifest(path, self.prefix)
             )
             for path, entry in manifests:
                 manifest = TsvFile(path)
@@ -186,7 +176,7 @@ class CollectionUnpack:
                     continue
                 extracted.add(key)
                 for path in paths:
-                    job = SYNC_POOL.start_thread_soon(_write_image, self.root.joinpath(path), data, name, path)
+                    job = SYNC_POOL.start_thread_soon(_write_image, self.repo_root.joinpath(path), data, name, path)
                     jobs.append(job)
 
         # Wait for every write, so no thread keeps writing after a failure

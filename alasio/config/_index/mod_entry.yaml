@@ -8,6 +8,9 @@ Mod:
   path_main: module/main.py
   # Relative path from the mod root to the assets folder
   path_assets: assets
+  # Relative path from the mod root to the collection folder
+  # The folder the manifests index the screenshots of, the tree needs its git rules
+  path_collection: collection
   # Valid file extensions of the assets
   # 'png' is commonly used because 'jpg' is a lossy compression
   asset_ext:

@@ -186,6 +186,10 @@ class ModModel(Struct):
     path_assets: Annotated[str, Meta(extra={"help": [
         "Relative path from the mod root to the assets folder",
     ]})] = 'assets'
+    path_collection: Annotated[str, Meta(extra={"help": [
+        "Relative path from the mod root to the collection folder",
+        "The folder the manifests index the screenshots of, the tree needs its git rules",
+    ]})] = 'collection'
     asset_ext: Annotated[List[str], Meta(extra={"help": [
         "Valid file extensions of the assets",
         "'png' is commonly used because 'jpg' is a lossy compression",
@@ -489,6 +493,14 @@ class ModEntry:
             str: Relative path from the mod root to the assets folder
         """
         return self.data.Mod.path_assets
+
+    @cached_property
+    def path_collection(self):
+        """
+        Returns:
+            str: Relative path from the mod root to the collection folder
+        """
+        return self.data.Mod.path_collection
 
     @cached_property
     def asset_ext(self):

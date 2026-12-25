@@ -8,6 +8,7 @@ holds but no delivery has carried yet: every manifest row that is new or whose
 size/sha1 changed is resolved against the local files and packed into an
 archive that keeps the repository directory structure.
 """
+from alasio.collection.base import CollectionBase
 from alasio.collection.pack.writer import ZipWriter
 from alasio.collection.sync.folder import MANIFEST_NAME
 from alasio.collection.sync.sync import SYNC_POOL
@@ -15,28 +16,28 @@ from alasio.collection.sync.tsvfile import TsvFile
 from alasio.ext.path import PathStr
 from alasio.logger import logger
 
-# Root folder of the collection tree relative to the repository root
-COLLECTION_PATH = 'collection'
 # Alias of the commit input that compares against the empty tree
 EMPTY = 'empty'
 # Alias of the commit input that selects the HEAD commit
 HEAD = 'head'
 
 
-def is_manifest(path):
+def is_manifest(path, prefix):
     """
     Check whether a repository path is a manifest of the collection tree.
 
     Args:
         path (str): File path relative to the repository root
+        prefix (str): Repository relative posix path of the collection tree,
+            e.g. `collection` or `ExampleMod/collection`
 
     Returns:
-        bool: True for `collection/**/manifest.tsv`
+        bool: True for `{prefix}/**/manifest.tsv`
     """
     folder, _, name = path.rpartition('/')
     if name != MANIFEST_NAME:
         return False
-    return folder == COLLECTION_PATH or folder.startswith(f'{COLLECTION_PATH}/')
+    return folder == prefix or folder.startswith(f'{prefix}/')
 
 
 def resolve_commit(repo, name):
@@ -62,27 +63,16 @@ def resolve_commit(repo, name):
     return name
 
 
-class CollectionPack:
+class CollectionPack(CollectionBase):
     """
     Pack the collection images added between two commits.
 
-    Attributes:
-        repo (GitRepo): Repository holding the collection tree, prepared with
-            read_lazy() or read_full() for reading commit files
-        root (PathStr): Absolute path of the repository root
+    The collection tree is the one of CollectionBase: the folder the entry
+    declares, in the repository the commits are read from.
     """
 
-    def __init__(self, repo):
-        """
-        Args:
-            repo (GitRepo): Repository holding the collection tree, prepared
-                with read_lazy() or read_full() for reading commit files
-        """
-        self.repo = repo
-        self.root = PathStr.new(repo.path)
-
     def __repr__(self):
-        return f'{self.__class__.__name__}(root="{self.root}")'
+        return f'{self.__class__.__name__}(root="{self.repo_root}")'
 
     def _blob_text(self, sha1):
         """
@@ -117,17 +107,17 @@ class CollectionPack:
             return {
                 path: ('', entry.sha1)
                 for path, entry in files.items()
-                if is_manifest(path)
+                if is_manifest(path, self.prefix)
             }
 
         added, modified, _ = self.repo.compare_commit(base, target)
         manifests = {
             path: ('', entry.sha1)
             for path, entry in added.items()
-            if is_manifest(path)
+            if is_manifest(path, self.prefix)
         }
         for path, entry in modified.items():
-            if not is_manifest(path):
+            if not is_manifest(path, self.prefix):
                 continue
             base_entry = self.repo.get_file(base, path)
             manifests[path] = (base_entry.sha1 if base_entry else '', entry.sha1)
@@ -140,7 +130,7 @@ class CollectionPack:
         Every manifest that differs between the commits is parsed at both
         commits, the rows that are new or whose size/sha1 changed are resolved
         to the repository relative path of the image, e.g.
-        `collection/combat/boss/hp.webp`. A removed row is not a new image.
+        `{prefix}/combat/boss/hp.webp`. A removed row is not a new image.
 
         Args:
             base (str): Base commit alias or sha1, `empty` for the empty
@@ -176,7 +166,7 @@ class CollectionPack:
 
         The archive keeps the layout of the repository: every entry is the
         repository relative path of the image, e.g.
-        `collection/combat/boss/hp.webp`.
+        `{prefix}/combat/boss/hp.webp`.
 
         A recorded image missing from the local files is logged as a warning
         with every missing path listed. Without force the pack fails and no
@@ -208,7 +198,7 @@ class CollectionPack:
         files = {}
         missing = []
         for image in images:
-            file = self.root.joinpath(image)
+            file = self.repo_root.joinpath(image)
             if file.isfile():
                 files[image] = file
             else:
