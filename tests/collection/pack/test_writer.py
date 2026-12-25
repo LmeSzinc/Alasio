@@ -7,6 +7,7 @@ import zipfile
 import pytest
 
 from alasio.collection.pack.writer import ZipWriter
+from alasio.ext.concurrent.threadpool import ThreadPool
 from alasio.ext.path import PathStr
 from alasio.ext.path.atomic import atomic_read_bytes
 from alasio.testing.filesystem import fs  # noqa: F401
@@ -183,3 +184,34 @@ class TestZipWriter:
 
         assert not output.exists()
         assert os.listdir(root) == ['a.webp']
+
+    def test_add_files_from_threads(self, fs, root):
+        """Several threads can add files to the same writer"""
+        sources = [
+            (
+                f'collection/{index}.webp',
+                make_source(fs, root, f'src/{index}.webp', f'webp-{index}'.encode()),
+            )
+            for index in range(8)
+        ]
+        output = root.joinpath('assets.zip')
+        pool = ThreadPool(pool_size=4)
+
+        with ZipWriter(output) as writer:
+            jobs = [
+                pool.start_thread_soon(writer.add_file, source, arcname)
+                for arcname, source in sources
+            ]
+            for job in jobs:
+                job.get()
+
+        with zipfile.ZipFile(output) as archive:
+            contents = {name: archive.read(name) for name in archive.namelist()}
+            assert all(
+                info.compress_type == zipfile.ZIP_STORED
+                for info in archive.infolist()
+            )
+        assert contents == {
+            arcname: f'webp-{index}'.encode()
+            for index, (arcname, _) in enumerate(sources)
+        }

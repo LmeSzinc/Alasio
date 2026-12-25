@@ -10,6 +10,7 @@ archive that keeps the repository directory structure.
 """
 from alasio.collection.pack.writer import ZipWriter
 from alasio.collection.sync.folder import MANIFEST_NAME
+from alasio.collection.sync.sync import SYNC_POOL
 from alasio.collection.sync.tsvfile import TsvFile
 from alasio.ext.path import PathStr
 from alasio.logger import logger
@@ -169,7 +170,9 @@ class CollectionPack:
         with every missing path listed. Without force the pack fails and no
         archive is written; with force the present images are packed anyway.
         No new image is a successful pack with nothing to write, an empty
-        archive is never written.
+        archive is never written. The local files are scanned by the calling
+        thread and added to the archive concurrently on the collection sync
+        thread pool.
 
         Args:
             output (str): Path of the zip archive to write
@@ -214,7 +217,19 @@ class CollectionPack:
 
         output = PathStr.new(output)
         with ZipWriter(output) as writer:
-            for image, file in files.items():
-                writer.add_file(file, image)
+            jobs = [
+                SYNC_POOL.start_thread_soon(writer.add_file, file, image)
+                for image, file in files.items()
+            ]
+            # Wait for every job, so no thread keeps writing after a failure
+            first_error = None
+            for job in jobs:
+                try:
+                    job.get()
+                except Exception as e:
+                    if first_error is None:
+                        first_error = e
+            if first_error is not None:
+                raise first_error
         logger.info(f'Packed {len(files)} collection image(s) into "{output}"')
         return True
