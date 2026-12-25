@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from "svelte";
   import Loader2 from "@lucide/svelte/icons/loader-circle";
   import Plus from "@lucide/svelte/icons/plus";
   import type { ConfigTopicLike } from "$lib/components/aside/types";
@@ -51,7 +52,16 @@
   $effect(() => {
     forceRefresh;
     const serverData = topicClient.data as Record<string, Config> | undefined;
-    uiGroups = buildGroups(serverData);
+    const groups = buildGroups(serverData);
+    // Assigning `uiGroups` directly inside this effect leaves later keyed-each
+    // updates stale while the state and attributes are correct (Svelte 5.63).
+    // Defer the write to a microtask so it runs outside the effect flush.
+    queueMicrotask(() => {
+      // A newer snapshot that landed before this microtask wins the race
+      if (serverData === topicClient.data) {
+        uiGroups = groups;
+      }
+    });
   });
   // A helper map to lookup the correct acvite object during optimistic update
   const itemMap = $derived.by(() => buildItemMap(uiGroups));
@@ -103,7 +113,11 @@
   $effect(() => {
     if (dndRpc.errorMsg) {
       // Optimistic rollback when DND RPC fails
-      forceRefresh++;
+      // The increment reads and writes `forceRefresh`; untrack it so this
+      // effect depends only on `errorMsg` and cannot retrigger itself.
+      untrack(() => {
+        forceRefresh++;
+      });
     }
   });
 </script>

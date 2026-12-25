@@ -5,20 +5,31 @@
  * it. The websocket layer is mocked (fake-topic.svelte.ts): the tests set the
  * topic data and read the rpc calls the page makes, so they are about what the
  * page shows and what it asks the backend to do, without a connection. The dnd
- * gestures themselves cannot be driven in jsdom (dnd-kit needs a laid out
- * page); the drop logic is covered by configDnd.test.ts.
+ * gestures cannot be driven in jsdom (dnd-kit needs a laid out page); the stub
+ * provider reports drops directly, so the optimistic layout is asserted too,
+ * and the drop logic itself is covered by configDnd.test.ts.
  */
 import { mount, unmount } from "svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ConfigLike, ConfigTopicLike } from "$lib/components/aside/types";
 import { type FakeRpcCall, fakeTopic, resetFakeTopics } from "$lib/test-utils/fake-topic.svelte";
 import { flushEffects } from "$lib/test-utils/flush-effects";
+import { dropStub } from "$lib/test-utils/dndStub";
 import ConfigScan from "./ConfigScan.svelte";
 
 // The page and the mod selector read a topic; give them the fake one.
 vi.mock("$lib/ws", async () => {
   const { useFakeTopic } = await import("$lib/test-utils/fake-topic.svelte");
   return { useTopic: useFakeTopic };
+});
+
+// DndProvider drives drags through dnd-kit sensors, which need a laid out
+// page; the stub keeps the real DndContext (ConfigGroup and ConfigItem
+// register on it) and lets the tests report finished drops directly.
+vi.mock("$lib/components/dnd", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("$lib/components/dnd")>();
+  const { default: DndProvider } = await import("$lib/test-utils/DndProviderStub.svelte");
+  return { ...actual, DndProvider };
 });
 
 /**
@@ -338,5 +349,148 @@ describe("TestConfigScanRowActions", () => {
     expect(calls()).toEqual([]);
     // Every dialog is closed again
     expect(scanTopic().rpcs.every((rpc) => !rpc.isOpen)).toBe(true);
+  });
+});
+
+/** The ids of a config fixture, for the drop payloads. */
+type DropItem = { id: number; type: "item" };
+type DropGroup = { id: string; type: "group" };
+
+/** Reports a finished drag through the stub provider and waits for the DOM. */
+async function drop(active: DropItem | DropGroup, over: DropItem | DropGroup, position: "top" | "bottom" = "bottom") {
+  dropStub({ id: active.id, data: { type: active.type } }, { id: over.id, data: { type: over.type } }, position);
+  await settle();
+}
+
+describe("TestConfigScanDragAndDrop", () => {
+  it("shows a config dropped next to another member of the target group", async () => {
+    const target = await mountPage();
+    const a = config("a", 1, 1);
+    const b = config("b", 2, 1);
+    const c = config("c", 3, 1);
+    const d = config("d", 3, 2);
+    await push({ a, b, c, d });
+
+    await drop({ id: b.id, type: "item" }, { id: a.id, type: "item" }, "bottom");
+
+    // The optimistic layout is rendered before the backend answers
+    expect(groupNames(target)).toEqual([
+      ["a", "b"],
+      ["c", "d"],
+    ]);
+    expect(calls()).toEqual([
+      {
+        topic: "ConfigScan",
+        func: "config_dnd",
+        args: { configs: [{ name: "b", gid: 1, iid: 1.01 }] },
+      },
+    ]);
+
+    // The backend renumbers the merged group: the snapshot keeps the layout
+    await push({
+      a: { ...a, gid: 1, iid: 1 },
+      b: { ...b, gid: 1, iid: 2 },
+      c: { ...c, gid: 2, iid: 1 },
+      d: { ...d, gid: 2, iid: 2 },
+    });
+    expect(groupNames(target)).toEqual([
+      ["a", "b"],
+      ["c", "d"],
+    ]);
+  });
+
+  it("shows a config dropped on a group in a group of its own", async () => {
+    const target = await mountPage();
+    const a = config("a", 1, 1);
+    const b = config("b", 2, 1);
+    await push({ a, b });
+
+    await drop({ id: b.id, type: "item" }, { id: "group-1", type: "group" }, "top");
+
+    expect(groupNames(target)).toEqual([["b"], ["a"]]);
+    expect(calls()).toEqual([
+      {
+        topic: "ConfigScan",
+        func: "config_dnd",
+        args: { configs: [{ name: "b", gid: 0.99, iid: 1 }] },
+      },
+    ]);
+  });
+
+  it("shows a config dropped out of its group and back again", async () => {
+    const target = await mountPage();
+    const a = config("a", 1, 1);
+    const b = config("b", 2, 1);
+    const c = config("c", 3, 1);
+    const d = config("d", 3, 2);
+    await push({ a, b, c, d });
+    await drop({ id: b.id, type: "item" }, { id: a.id, type: "item" }, "bottom");
+    await push({
+      a: { ...a, gid: 1, iid: 1 },
+      b: { ...b, gid: 1, iid: 2 },
+      c: { ...c, gid: 2, iid: 1 },
+      d: { ...d, gid: 2, iid: 2 },
+    });
+    expect(groupNames(target)).toEqual([
+      ["a", "b"],
+      ["c", "d"],
+    ]);
+
+    // A second drop must repaint the groups, not only update state and attributes
+    await drop({ id: b.id, type: "item" }, { id: "group-1", type: "group" }, "top");
+
+    expect(groupNames(target)).toEqual([["b"], ["a"], ["c", "d"]]);
+    expect(calls()[1]).toEqual({
+      topic: "ConfigScan",
+      func: "config_dnd",
+      args: { configs: [{ name: "b", gid: 0.99, iid: 1 }] },
+    });
+  });
+
+  it("shows a group dropped before another group", async () => {
+    const target = await mountPage();
+    const a = config("a", 1, 1);
+    const b = config("b", 2, 1);
+    const c = config("c", 3, 1);
+    await push({ a, b, c });
+
+    await drop({ id: "group-3", type: "group" }, { id: "group-1", type: "group" }, "top");
+
+    expect(groupNames(target)).toEqual([["c"], ["a"], ["b"]]);
+    expect(calls()).toEqual([
+      {
+        topic: "ConfigScan",
+        func: "config_dnd",
+        args: { configs: [{ name: "c", gid: 0.99, iid: 1 }] },
+      },
+    ]);
+  });
+
+  it("leaves the layout and the rpc alone for a drop on itself", async () => {
+    const target = await mountPage();
+    const a = config("a", 1, 1);
+    const b = config("b", 2, 1);
+    await push({ a, b });
+
+    await drop({ id: a.id, type: "item" }, { id: a.id, type: "item" }, "bottom");
+
+    expect(groupNames(target)).toEqual([["a"], ["b"]]);
+    expect(calls()).toEqual([]);
+  });
+
+  it("shows the drag error and restores the snapshot when the rpc fails", async () => {
+    const target = await mountPage();
+    const a = config("a", 1, 1);
+    const b = config("b", 2, 1);
+    await push({ a, b });
+    await drop({ id: b.id, type: "item" }, { id: a.id, type: "item" }, "bottom");
+    expect(groupNames(target)).toEqual([["a", "b"]]);
+
+    // The dnd rpc is the last one the page creates
+    scanTopic().rpcs.at(-1)!.errorMsg = "backend rejected";
+    await settle();
+
+    expect(target.textContent).toContain("Drag and drop failed: backend rejected");
+    expect(groupNames(target)).toEqual([["a"], ["b"]]);
   });
 });
