@@ -236,7 +236,15 @@ class TestDiff:
             'collection/combat/manifest.tsv': manifest_text([(SHA1_A, 10, 'a.webp')]),
         })
 
-        assert pack.diff(base='c1', target='') == []
+        assert pack.diff(base='c1', target='empty') == []
+
+    def test_default_aliases(self, pack, repo):
+        """The default inputs are the empty and head aliases"""
+        register_commit(repo, 'c1', {
+            'collection/combat/manifest.tsv': manifest_text([(SHA1_A, 10, 'a.webp')]),
+        })
+
+        assert pack.diff() == pack.diff(base='empty', target='head')
 
 
 class TestPack:

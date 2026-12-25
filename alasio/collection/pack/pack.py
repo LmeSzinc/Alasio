@@ -19,6 +19,10 @@ from alasio.logger import logger
 COLLECTION_PATH = 'collection'
 # Separator of the repository relative paths
 SEP = '/'
+# Alias of the commit input that compares against the empty tree
+EMPTY = 'empty'
+# Alias of the commit input that selects the HEAD commit
+HEAD = 'head'
 
 
 class CollectionPack:
@@ -59,19 +63,27 @@ class CollectionPack:
             return False
         return folder == COLLECTION_PATH or folder.startswith(f'{COLLECTION_PATH}{SEP}')
 
-    def _target_commit(self, target):
+    def _resolve_commit(self, name):
         """
-        Resolve the target commit, HEAD when omitted.
+        Resolve a commit input to a commit sha1.
+
+        The known aliases are `empty` for the empty tree and `head` for the
+        HEAD commit of the repository, any other value is taken as a commit
+        sha1. New aliases are added here, so the callers keep a string
+        interface.
 
         Args:
-            target (str | None): Commit sha1, None for HEAD
+            name (str): Commit alias or commit sha1
 
         Returns:
-            str: Commit sha1, empty when the repository has no HEAD yet
+            str: Commit sha1, empty for the empty tree or when the repository
+                has no HEAD yet
         """
-        if target is None:
+        if name == EMPTY:
+            return ''
+        if name == HEAD:
             return self.repo.head_get()
-        return target
+        return name
 
     def _blob_text(self, sha1):
         """
@@ -89,11 +101,11 @@ class CollectionPack:
         """
         List the manifests whose content differs between two commits.
 
-        A base given as None or an empty string is the empty tree: every
-        manifest of the target is listed against an empty base manifest.
+        An empty base sha1 is the empty tree: every manifest of the target is
+        listed against an empty base manifest.
 
         Args:
-            base (str | None): Base commit sha1, None for the empty tree
+            base (str): Base commit sha1, empty string for the empty tree
             target (str): Target commit sha1
 
         Returns:
@@ -122,7 +134,7 @@ class CollectionPack:
             manifests[path] = (base_entry.sha1 if base_entry else '', entry.sha1)
         return manifests
 
-    def diff(self, base=None, target=None):
+    def diff(self, base=EMPTY, target=HEAD):
         """
         List the images added or modified between two commits.
 
@@ -132,25 +144,26 @@ class CollectionPack:
         `collection/combat/boss/hp.webp`. A removed row is not a new image.
 
         Args:
-            base (str | None): Base commit sha1, None for the empty tree.
-                Defaults to None.
-            target (str | None): Target commit sha1, None for HEAD.
-                Defaults to None.
+            base (str): Base commit alias or sha1, `empty` for the empty
+                tree. Defaults to 'empty'.
+            target (str): Target commit alias or sha1, `head` for the HEAD
+                commit. Defaults to 'head'.
 
         Returns:
             list[str]: Repository relative paths of the images, sorted by path
         """
-        target = self._target_commit(target)
-        if not target:
+        target_sha1 = self._resolve_commit(target)
+        if not target_sha1:
             return []
+        base_sha1 = self._resolve_commit(base)
         images = set()
-        for path, (base_sha1, target_sha1) in self._manifest_blobs(base, target).items():
+        for path, (old_sha1, new_sha1) in self._manifest_blobs(base_sha1, target_sha1).items():
             folder, _, _ = path.rpartition(SEP)
             new = TsvFile(path)
-            new.read_text(self._blob_text(target_sha1))
+            new.read_text(self._blob_text(new_sha1))
             old = TsvFile(path)
-            if base_sha1:
-                old.read_text(self._blob_text(base_sha1))
+            if old_sha1:
+                old.read_text(self._blob_text(old_sha1))
             for name, stat in new.rows.items():
                 previous = old.rows.get(name)
                 if previous is not None and previous.sha1 == stat.sha1 and previous.size == stat.size:
@@ -158,7 +171,7 @@ class CollectionPack:
                 images.add(f'{folder}{SEP}{name}')
         return sorted(images)
 
-    def pack(self, output, base=None, target=None, force=False):
+    def pack(self, output, base=EMPTY, target=HEAD, force=False):
         """
         Pack the images added between two commits into a zip archive.
 
@@ -176,10 +189,10 @@ class CollectionPack:
 
         Args:
             output (str): Path of the zip archive to write
-            base (str | None): Base commit sha1, None for the empty tree.
-                Defaults to None.
-            target (str | None): Target commit sha1, None for HEAD.
-                Defaults to None.
+            base (str): Base commit alias or sha1, `empty` for the empty
+                tree. Defaults to 'empty'.
+            target (str): Target commit alias or sha1, `head` for the HEAD
+                commit. Defaults to 'head'.
             force (bool): True to pack the present images when some recorded
                 images are missing. Defaults to False.
 
