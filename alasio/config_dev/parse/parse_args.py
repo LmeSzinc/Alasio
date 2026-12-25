@@ -6,8 +6,8 @@ from msgspec import UNSET, Struct, UnsetType
 
 from alasio.backport import to_literal
 from alasio.codegen.python import ReprWrapper
-from alasio.config.const import ADVANCED_MODIFIED, ADVANCED_NONE
 from alasio.config_dev.parse.base import DefinitionError
+from alasio.config_dev.parse.parse_advanced_utils import ADVANCED_NONE, convert_advanced
 from alasio.config_dev.parse.parse_arg_utils import TYPE_ARG_LITERAL, validate_option, validate_range_default
 from alasio.config_dev.parse.parse_filter_utils import (
     TYPE_ARG_FILTER_ORDER, TYPE_ARG_FILTER_REGEX, expand_filter_order_group_items, expand_filter_order_items,
@@ -219,14 +219,10 @@ def preprocess_arg(arg: dict) -> dict:
         arg['hide'] = True
         arg['dt'] = dt = 'static'
 
-    # "advanced" used to be a bool, where True put the row behind the advanced
-    # settings (level 1 now) and False was a plain row. Keep the old definitions
-    # working, so a config author does not have to rewrite every row.
-    advanced = arg.get('advanced', None)
-    if advanced is True:
-        arg['advanced'] = ADVANCED_MODIFIED
-    elif advanced is False:
-        arg['advanced'] = ADVANCED_NONE
+    # "advanced" used to be a bool, the legacy syntax is converted to the level
+    # of the row here
+    if 'advanced' in arg:
+        arg['advanced'] = convert_advanced(arg['advanced'])
 
     # check if dt valid
     if dt not in TYPE_DT_TO_PYTHON:

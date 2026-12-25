@@ -15,6 +15,7 @@ import msgspec
 import pytest
 from msgspec import UNSET
 
+from alasio.config.const import ADVANCED_MODIFIED, ADVANCED_NONE, ADVANCED_TOGGLE
 from alasio.config_dev.parse.base import DefinitionError
 from alasio.config_dev.parse.parse_args import ArgData
 from alasio.config_dev.parse.parse_groups import GroupData
@@ -33,6 +34,7 @@ class TestGroupDataDefaults:
         assert group.override_args == {}
         assert group.override_i18n is False
         assert group.dashboard == ''
+        assert group.advanced == ADVANCED_NONE
 
     def test_dashboard_is_populated_explicitly(self):
         """Assigning dashboard does not populate args, the call is explicit."""
@@ -70,7 +72,7 @@ args:
             b'{"name":"Group","args":{"Enable":{"dt":"checkbox","value":true}},'
             b'"parent":["Base"],"dashboard_color":"","mro":[],'
             b'"override_args":{"Enable":{"dt":"checkbox","value":true}},'
-            b'"override_i18n":false,"dashboard":""}'
+            b'"override_i18n":false,"dashboard":"","advanced":0}'
         )
 
     def test_round_trip(self):
@@ -92,6 +94,7 @@ args:
         assert msgspec.to_builtins(group) == {
             'name': 'Group', 'args': {}, 'parent': (), 'dashboard_color': '#fff',
             'mro': (), 'override_args': {}, 'override_i18n': False, 'dashboard': '',
+            'advanced': 0,
         }
 
     def test_parser_is_ignored_on_input(self):
@@ -143,9 +146,9 @@ class TestGroupDataFromGroupData:
 
     def test_input_data_is_not_mutated(self):
         """from_group_data works on a copy, the yaml data can be reused."""
-        data = {'args': {'A': 1}, 'parent': 'Base', 'dashboard': 'progress'}
+        data = {'args': {'A': 1}, 'parent': 'Base', 'dashboard': 'progress', 'advanced': 2}
         GroupData.from_group_data('Group', data)
-        assert data == {'args': {'A': 1}, 'parent': 'Base', 'dashboard': 'progress'}
+        assert data == {'args': {'A': 1}, 'parent': 'Base', 'dashboard': 'progress', 'advanced': 2}
 
     def test_internal_fields_are_ignored(self):
         """mro / override_args / dashboard are output fields, not input."""
@@ -423,3 +426,51 @@ args:
 """)
         assert e.value.msg == 'ValidationError(Object contains unknown field `modo`)'
         assert e.value.keys == ['Group', 'A']
+
+
+class TestGroupDataAdvanced:
+    """Group level advanced, the level of the whole group behind the advanced settings."""
+
+    def test_not_declared_is_plain(self):
+        """The level is not inherited, a group without the key is a plain group."""
+        group = GroupData.from_group_data('Group', {'args': {'A': 1}})
+        assert group.advanced == ADVANCED_NONE
+
+    @pytest.mark.parametrize('value, expected', [
+        (ADVANCED_NONE, ADVANCED_NONE),
+        (ADVANCED_MODIFIED, ADVANCED_MODIFIED),
+        (ADVANCED_TOGGLE, ADVANCED_TOGGLE),
+    ], ids=['none', 'modified', 'toggle'])
+    def test_declared_level(self, value, expected):
+        group = GroupData.from_group_data('Group', {'advanced': value})
+        assert group.advanced == expected
+
+    @pytest.mark.parametrize('value, expected', [
+        (True, ADVANCED_MODIFIED),
+        (False, ADVANCED_NONE),
+    ], ids=['true', 'false'])
+    def test_legacy_bool_is_normalized(self, value, expected):
+        """`advanced: true` is the old syntax of level 1, like the arg level."""
+        group = GroupData.from_group_data('Group', {'advanced': value})
+        assert group.advanced == expected
+        assert type(group.advanced) is int
+
+    def test_a_variant_declares_its_own_level(self):
+        """Like dashboard_color, the level of a parent is not inherited."""
+        group = GroupData.from_group_data('Group', {'parent': 'Base'})
+        assert group.advanced == ADVANCED_NONE
+        group = GroupData.from_group_data('Group', {'parent': 'Base', 'advanced': 2})
+        assert group.advanced == ADVANCED_TOGGLE
+
+    @pytest.mark.parametrize('value', [
+        3, -1, '2', None, [1], 1.0, 1.5, {},
+    ], ids=[
+        'too-high', 'negative', 'str', 'none', 'list', 'float-int',
+        'float', 'dict',
+    ])
+    def test_invalid_level(self, value):
+        with pytest.raises(DefinitionError) as e:
+            GroupData.from_group_data('Group', {'advanced': value})
+        assert e.value.msg == f'Invalid group advanced: "{value}", expected 0, 1, 2 or a bool'
+        assert e.value.keys == ['Group', 'advanced']
+        assert e.value.value == value

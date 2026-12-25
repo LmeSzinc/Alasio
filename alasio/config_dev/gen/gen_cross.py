@@ -1,6 +1,7 @@
 from typing import Optional
 
 from alasio.backport import removeprefix
+from alasio.config.const import ADVANCED_NONE
 from alasio.config.entry.mod_entry import ModEntry
 from alasio.config_dev.gen.gen_config import ConfigGenerator, remove_stale_file
 from alasio.config_dev.parse.base import DefinitionError
@@ -204,6 +205,16 @@ class CrossNavGenerator:
 
             group.args = args
             group.dashboard = dashboard
+            # The rows of the Scheduler family render in the card header, which
+            # is not behind the advanced settings, so they can not be hidden.
+            # The level of a group is not inherited, a variant that declares
+            # none is a plain group like any other.
+            if group.advanced != ADVANCED_NONE and 'Scheduler' in mro:
+                raise DefinitionError(
+                    f'Group "{group.name}" must not be advanced, '
+                    f'the Scheduler rows render in the card header',
+                    file=group.parser.file if group.parser else '',
+                    keys=[group.name, 'advanced'], value=group.advanced)
             # dashboard is assigned after construction, populate its args explicitly
             group.populate_dashboard()
 
@@ -696,6 +707,16 @@ class CrossNavGenerator:
                 for group_name, ref in card.groups.items():
                     group = self.groups_data[ref.model]
                     args = {}
+                    if group.advanced != ADVANCED_NONE:
+                        # Display meta of the group block: the level of the whole
+                        # group and its name, see
+                        # doc/2026-12-25_group-advanced-settings.md. A group has no
+                        # i18n of its own, only a card has a title and a help, so
+                        # the caption of a group block is the group name. A plain
+                        # group writes no row, so the generated json of a nav that
+                        # does not use the group level stays unchanged.
+                        meta = {'group': ref.model, 'advanced': group.advanced}
+                        args['_group'] = NoIndent(meta)
                     if group.dashboard:
                         # group_name is the display key of the task group, which
                         # may alias another model; the i18n entry follows the model

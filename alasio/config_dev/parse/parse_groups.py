@@ -1,5 +1,5 @@
 import copy
-from typing import Dict, Optional, Tuple
+from typing import Dict, Literal, Optional, Tuple
 
 import msgspec
 from msgspec import Struct
@@ -7,6 +7,7 @@ from msgspec import Struct
 from alasio.config.entry.utils import validate_task_name
 from alasio.config_dev.format.validate_color import validate_dashboard_color
 from alasio.config_dev.parse.base import DefinitionError, ParseBase
+from alasio.config_dev.parse.parse_advanced_utils import ADVANCED_NONE, convert_advanced, validate_group_advanced
 from alasio.config_dev.parse.parse_arg_utils import has_range_constraint, validate_range_default
 from alasio.config_dev.parse.parse_args import TYPE_ARG_NUMERIC, ArgData
 from alasio.ext.cache import cached_property
@@ -61,6 +62,13 @@ class GroupData(Struct, forbid_unknown_fields=True, dict=True):
     # real value will be set in MRO build
     # if parent or any ancestor is dashboard group, `dashboard` will be set
     dashboard: str = ''
+
+    # Level of the advanced settings of this group, see ADVANCED_* in
+    # alasio/config/const.py. It is declared on the group itself and is not
+    # inherited: a variant is a plain group unless it declares a level, like
+    # dashboard_color. The legacy bool is normalized by from_group_data():
+    # True is ADVANCED_MODIFIED and False is ADVANCED_NONE.
+    advanced: Literal[0, 1, 2] = ADVANCED_NONE
 
     @property
     def parser(self) -> "Optional[ParseGroups]":
@@ -139,6 +147,14 @@ class GroupData(Struct, forbid_unknown_fields=True, dict=True):
         data.pop('override_args', None)
         data.pop('dashboard', None)
         data.pop('parser', None)
+        # "advanced" declares the level of the whole group, the rows inherit it as
+        # a floor. The legacy bool is converted to its level here, then the raw
+        # level is validated before convert, like dashboard_color: msgspec would
+        # report a wrong value as a group level error
+        if 'advanced' in data:
+            advanced = convert_advanced(data['advanced'])
+            validate_group_advanced(advanced, group=group)
+            data['advanced'] = advanced
         # Validate the raw color before convert: msgspec would report a wrong
         # type as a group level error, which points one level too high
         validate_dashboard_color(data.get('dashboard_color', ''), group=group)

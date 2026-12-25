@@ -44,9 +44,11 @@ class Const:
     GUI_LANGUAGE_DEFAULT = 'en-US'
 
 
-# Levels of the "advanced" attribute of an arg (ArgData.advanced): how a setting
-# of a card gets behind the advanced settings of that card. The frontend reads
-# the same numbers, see getAdvancedLevel() of $lib/components/arg/utils.svelte.
+# Levels of the "advanced" attribute of an arg (ArgData.advanced) and of a group
+# (GroupData.advanced): how a setting of a card gets behind the advanced
+# settings of that card. The frontend reads the same numbers, see
+# getAdvancedLevel() and getGroupAdvancedLevel() of
+# $lib/components/arg/utils.svelte.
 # 0: a plain setting, always on screen
 ADVANCED_NONE = 0
 # 1: an advanced setting, also on screen while its value differs from the
