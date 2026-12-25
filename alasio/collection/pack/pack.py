@@ -17,12 +17,49 @@ from alasio.logger import logger
 
 # Root folder of the collection tree relative to the repository root
 COLLECTION_PATH = 'collection'
-# Separator of the repository relative paths
-SEP = '/'
 # Alias of the commit input that compares against the empty tree
 EMPTY = 'empty'
 # Alias of the commit input that selects the HEAD commit
 HEAD = 'head'
+
+
+def is_manifest(path):
+    """
+    Check whether a repository path is a manifest of the collection tree.
+
+    Args:
+        path (str): File path relative to the repository root
+
+    Returns:
+        bool: True for `collection/**/manifest.tsv`
+    """
+    folder, _, name = path.rpartition('/')
+    if name != MANIFEST_NAME:
+        return False
+    return folder == COLLECTION_PATH or folder.startswith(f'{COLLECTION_PATH}/')
+
+
+def resolve_commit(repo, name):
+    """
+    Resolve a commit input to a commit sha1.
+
+    The known aliases are `empty` for the empty tree and `head` for the HEAD
+    commit of the repository, any other value is taken as a commit sha1. New
+    aliases are added here, so the callers keep a string interface.
+
+    Args:
+        repo (GitRepo): Repository to resolve the HEAD alias on
+        name (str): Commit alias or commit sha1
+
+    Returns:
+        str: Commit sha1, empty for the empty tree or when the repository has
+            no HEAD yet
+    """
+    if name == EMPTY:
+        return ''
+    if name == HEAD:
+        return repo.head_get()
+    return name
 
 
 class CollectionPack:
@@ -46,44 +83,6 @@ class CollectionPack:
 
     def __repr__(self):
         return f'{self.__class__.__name__}(root="{self.root}")'
-
-    @staticmethod
-    def _is_manifest(path):
-        """
-        Check whether a repository path is a manifest of the collection tree.
-
-        Args:
-            path (str): File path relative to the repository root
-
-        Returns:
-            bool: True for `collection/**/manifest.tsv`
-        """
-        folder, _, name = path.rpartition(SEP)
-        if name != MANIFEST_NAME:
-            return False
-        return folder == COLLECTION_PATH or folder.startswith(f'{COLLECTION_PATH}{SEP}')
-
-    def _resolve_commit(self, name):
-        """
-        Resolve a commit input to a commit sha1.
-
-        The known aliases are `empty` for the empty tree and `head` for the
-        HEAD commit of the repository, any other value is taken as a commit
-        sha1. New aliases are added here, so the callers keep a string
-        interface.
-
-        Args:
-            name (str): Commit alias or commit sha1
-
-        Returns:
-            str: Commit sha1, empty for the empty tree or when the repository
-                has no HEAD yet
-        """
-        if name == EMPTY:
-            return ''
-        if name == HEAD:
-            return self.repo.head_get()
-        return name
 
     def _blob_text(self, sha1):
         """
@@ -118,17 +117,17 @@ class CollectionPack:
             return {
                 path: ('', entry.sha1)
                 for path, entry in files.items()
-                if self._is_manifest(path)
+                if is_manifest(path)
             }
 
         added, modified, _ = self.repo.compare_commit(base, target)
         manifests = {
             path: ('', entry.sha1)
             for path, entry in added.items()
-            if self._is_manifest(path)
+            if is_manifest(path)
         }
         for path, entry in modified.items():
-            if not self._is_manifest(path):
+            if not is_manifest(path):
                 continue
             base_entry = self.repo.get_file(base, path)
             manifests[path] = (base_entry.sha1 if base_entry else '', entry.sha1)
@@ -152,13 +151,13 @@ class CollectionPack:
         Returns:
             list[str]: Repository relative paths of the images, sorted by path
         """
-        target_sha1 = self._resolve_commit(target)
+        target_sha1 = resolve_commit(self.repo, target)
         if not target_sha1:
             return []
-        base_sha1 = self._resolve_commit(base)
+        base_sha1 = resolve_commit(self.repo, base)
         images = set()
         for path, (old_sha1, new_sha1) in self._manifest_blobs(base_sha1, target_sha1).items():
-            folder, _, _ = path.rpartition(SEP)
+            folder, _, _ = path.rpartition('/')
             new = TsvFile(path)
             new.read_text(self._blob_text(new_sha1))
             old = TsvFile(path)
@@ -168,7 +167,7 @@ class CollectionPack:
                 previous = old.rows.get(name)
                 if previous is not None and previous.sha1 == stat.sha1 and previous.size == stat.size:
                     continue
-                images.add(f'{folder}{SEP}{name}')
+                images.add(f'{folder}/{name}')
         return sorted(images)
 
     def pack(self, output, base=EMPTY, target=HEAD, force=False):
