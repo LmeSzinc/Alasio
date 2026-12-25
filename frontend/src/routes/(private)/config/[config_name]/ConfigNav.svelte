@@ -205,17 +205,15 @@
 <nav class={cn("w-full", className)} aria-label="Configuration Navigation">
   <div class="flex flex-col">
     <!-- 
-      Overview and Device are the entries of the nav at its root: rows of the
-      sidebar accordion family that open a page instead of a group, so they
-      carry the metrics of the group triggers below and the active indicator.
-      The metrics (sidebar-accordion/row.ts) own the whole box of a row, so the
-      entries here and the group triggers below line up by construction.
+      Overview is the entry of the nav at its root: a row of the sidebar
+      accordion family that opens a page instead of a group, so it carries
+      the metrics of the group triggers below and the active indicator.
+      The metrics (sidebar-accordion/row.ts) own the whole box of a row, so
+      the entry here and the group triggers below line up by construction.
+      The device page keeps its route but has no entry in the sidebar.
     -->
     <SidebarRow active={ui.isOverview} onclick={onOverviewClick}>
       <SafeBold active={ui.isOverview} text={t.Overview.OverviewTitle()} normalClass="font-medium" />
-    </SidebarRow>
-    <SidebarRow active={ui.isDevice} onclick={onDeviceClick}>
-      <SafeBold active={ui.isDevice} text={t.Device.DeviceTitle()} normalClass="font-medium" />
     </SidebarRow>
   </div>
 
