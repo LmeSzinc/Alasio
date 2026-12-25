@@ -56,11 +56,11 @@ async function mountInput(arg: ArgData = makeArg()) {
 }
 
 function trigger(target: HTMLElement): HTMLButtonElement {
-  return target.querySelector<HTMLButtonElement>("[data-slot='popover-trigger']")!;
+  return target.querySelector<HTMLButtonElement>("[data-slot='select-trigger']")!;
 }
 
 function content(): HTMLElement | null {
-  return document.querySelector<HTMLElement>("[data-slot='popover-content']");
+  return document.querySelector<HTMLElement>("[data-slot='select-content']");
 }
 
 function labels(selector: string): string[] {
@@ -73,7 +73,7 @@ function activeTab(): string | undefined {
 
 /** The option the listbox points at with aria-activedescendant. */
 function activeOption(): string | undefined {
-  const id = document.querySelector('[role="listbox"]')?.getAttribute("aria-activedescendant");
+  const id = content()?.querySelector('[role="listbox"]')?.getAttribute("aria-activedescendant");
   return id ? (document.getElementById(id)?.textContent?.trim() ?? undefined) : undefined;
 }
 
@@ -307,12 +307,27 @@ describe("TestSecondarySelectColumnIndicator", () => {
     await hover(document.querySelector('[role="tablist"]'));
     expect(indicatorRow()).toBe("Chapter 2");
 
-    await hover(document.querySelector('[role="listbox"]'));
+    await hover(content()?.querySelector('[role="listbox"]') ?? null);
     expect(indicatorRow()).toBe("2-2");
   });
 });
 
 describe("TestSecondarySelectFocus", () => {
+  it("focuses the options list when opened and reclaims it from the trigger", async () => {
+    const { target } = await mountInput();
+    await openPopup(target);
+    const listbox = content()?.querySelector<HTMLElement>('[role="listbox"]');
+    expect(listbox).not.toBeNull();
+    expect(document.activeElement).toBe(listbox);
+
+    // Real mouse clicks focus the trigger after the popup mounts (browser
+    // mousedown default and bits-ui's click handler); the open popup keeps
+    // the keyboard on the options list instead.
+    trigger(target).focus();
+    await settle();
+    expect(document.activeElement).toBe(listbox);
+  });
+
   it("moves the focus between the columns with the arrow keys", async () => {
     const { target } = await mountInput();
     await openPopup(target);
@@ -323,7 +338,7 @@ describe("TestSecondarySelectFocus", () => {
 
     // Right hands it back to the listbox, which owns the highlight
     await press("ArrowRight");
-    expect(document.activeElement).toBe(document.querySelector('[role="listbox"]'));
+    expect(document.activeElement).toBe(content()?.querySelector('[role="listbox"]'));
   });
 
   it("follows the previewed group with the focus", async () => {
