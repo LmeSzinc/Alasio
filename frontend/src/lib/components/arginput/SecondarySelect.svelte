@@ -42,6 +42,23 @@
     return { ...DEFAULT_COLUMN_WIDTHS };
   }
 
+  // Quantize the available height bits-ui computed for the floating layer
+  // (0.001px with a 1e-6 epsilon) before applying it as an inline max-height on
+  // the column viewports. Following --bits-floating-available-height directly
+  // makes the popover size itself and loops the size middleware reset.
+  function quantizedAvailableHeight(wrapperProps: Record<string, unknown>): number | null {
+    const style = wrapperProps.style;
+    let raw: string | null = null;
+    if (typeof style === "string") {
+      raw = /--bits-floating-available-height:\s*([^;]+)/.exec(style)?.[1] ?? null;
+    } else if (style && typeof style === "object") {
+      const value = (style as Record<string, unknown>)["--bits-floating-available-height"];
+      raw = typeof value === "string" ? value : null;
+    }
+    if (raw === null) return null;
+    const value = Math.floor((Number.parseFloat(raw) + 1e-6) * 1000) / 1000;
+    return Number.isFinite(value) ? Math.max(0, value) : null;
+  }
   let { data = $bindable(), class: className, handleEdit, isDesc = false }: InputProps = $props();
 
   const arg = $derived(useArgValue<string>(data));
@@ -256,98 +273,106 @@
       collisionPadding={{ top: 56, right: 8, bottom: 8, left: 8 }}
       onkeydown={onContentKeydown}
     >
-      {#if groups.length > 0}
-        <div class="grid text-sm" style={`grid-template-columns: ${columnWidths.group}fr ${columnWidths.option}fr;`}>
-          <ScrollArea
-            class="border-r border-border"
-            viewportClasses="max-h-(--bits-floating-available-height) overscroll-contain"
-          >
-            <div
-              role="tablist"
-              aria-orientation="vertical"
-              tabindex={-1}
-              onpointerenter={() => (focusColumn = "group")}
-              class="py-1"
-            >
-              {#each groups as group, index (group)}
-                <button
-                  type="button"
-                  role="tab"
-                  id={tabId(index)}
-                  aria-selected={group === activeGroup}
-                  aria-controls={panelId}
-                  tabindex={-1}
-                  bind:this={tabEls[group]}
-                  class={cn(
-                    "flex w-full cursor-default items-center gap-1 px-2 py-1 text-left outline-hidden",
-                    "hover:bg-accent hover:text-accent-foreground",
-                    group === activeGroup ? "bg-accent text-accent-foreground" : "text-muted-foreground",
-                  )}
-                  onclick={() => {
-                    // Safari does not focus a button on click, so the column is
-                    // tracked here instead of relying on the focus event.
-                    focusColumn = "group";
-                    previewGroup(group);
-                  }}
-                >
-                  <span class="flex-1 truncate">{arg.getLabel(group)}</span>
-                  {#if focusColumn === "group" && index === activeTabIndex}
-                    <ChevronRight class="size-3.5 shrink-0 opacity-70" />
-                  {/if}
-                </button>
-              {/each}
-            </div>
-          </ScrollArea>
-
-          <div role="tabpanel" id={panelId} aria-labelledby={tabId(activeTabIndex)} class="min-w-0">
-            <ScrollArea viewportClasses="max-h-(--bits-floating-available-height) overscroll-contain">
+      {#snippet child({ wrapperProps, props })}
+        {@const availableHeight = quantizedAvailableHeight(wrapperProps)}
+        {@const viewportStyle = availableHeight === null ? undefined : `max-height: ${availableHeight}px`}
+        <div {...wrapperProps}>
+          <div {...props}>
+            {#if groups.length > 0}
               <div
-                role="listbox"
-                id={listboxId}
-                aria-label={i18nTextToOneLine(getArgName(data))}
-                aria-activedescendant={options.length ? optionId(highlighted) : undefined}
-                tabindex={0}
-                bind:this={listboxEl}
-                onfocus={() => (focusColumn = "option")}
-                onpointerenter={() => (focusColumn = "option")}
-                class="py-1 outline-hidden"
+                class="grid text-sm"
+                style={`grid-template-columns: ${columnWidths.group}fr ${columnWidths.option}fr;`}
               >
-                {#each options as option, index (option)}
-                  <!-- Selection by keyboard is handled by the listbox container
+                <ScrollArea class="border-r border-border" viewportClasses="overscroll-contain" {viewportStyle}>
+                  <div
+                    role="tablist"
+                    aria-orientation="vertical"
+                    tabindex={-1}
+                    onpointerenter={() => (focusColumn = "group")}
+                    class="py-1"
+                  >
+                    {#each groups as group, index (group)}
+                      <button
+                        type="button"
+                        role="tab"
+                        id={tabId(index)}
+                        aria-selected={group === activeGroup}
+                        aria-controls={panelId}
+                        tabindex={-1}
+                        bind:this={tabEls[group]}
+                        class={cn(
+                          "flex w-full cursor-default items-center gap-1 px-2 py-1 text-left outline-hidden",
+                          "hover:bg-accent hover:text-accent-foreground",
+                          group === activeGroup ? "bg-accent text-accent-foreground" : "text-muted-foreground",
+                        )}
+                        onclick={() => {
+                          // Safari does not focus a button on click, so the column is
+                          // tracked here instead of relying on the focus event.
+                          focusColumn = "group";
+                          previewGroup(group);
+                        }}
+                      >
+                        <span class="flex-1 truncate">{arg.getLabel(group)}</span>
+                        {#if focusColumn === "group" && index === activeTabIndex}
+                          <ChevronRight class="size-3.5 shrink-0 opacity-70" />
+                        {/if}
+                      </button>
+                    {/each}
+                  </div>
+                </ScrollArea>
+
+                <div role="tabpanel" id={panelId} aria-labelledby={tabId(activeTabIndex)} class="min-w-0">
+                  <ScrollArea viewportClasses="overscroll-contain" {viewportStyle}>
+                    <div
+                      role="listbox"
+                      id={listboxId}
+                      aria-label={i18nTextToOneLine(getArgName(data))}
+                      aria-activedescendant={options.length ? optionId(highlighted) : undefined}
+                      tabindex={0}
+                      bind:this={listboxEl}
+                      onfocus={() => (focusColumn = "option")}
+                      onpointerenter={() => (focusColumn = "option")}
+                      class="py-1 outline-hidden"
+                    >
+                      {#each options as option, index (option)}
+                        <!-- Selection by keyboard is handled by the listbox container
                        (aria-activedescendant pattern), so an option needs no key
                        handler of its own and must stay out of the tab order -->
-                  <!-- svelte-ignore a11y_click_events_have_key_events -->
-                  <div
-                    role="option"
-                    id={optionId(index)}
-                    aria-selected={option === arg.value}
-                    tabindex={-1}
-                    bind:this={optionEls[option]}
-                    class={cn(
-                      "flex cursor-default items-center gap-2 px-2 py-1",
-                      index === highlighted && "bg-accent text-accent-foreground",
-                    )}
-                    onclick={() => commit(option)}
-                    onpointermove={() => (highlighted = index)}
-                  >
-                    <span class="flex-1 truncate">{arg.getLabel(option)}</span>
-                    <!-- Same column indicator as the groups column, so it is
+                        <!-- svelte-ignore a11y_click_events_have_key_events -->
+                        <div
+                          role="option"
+                          id={optionId(index)}
+                          aria-selected={option === arg.value}
+                          tabindex={-1}
+                          bind:this={optionEls[option]}
+                          class={cn(
+                            "flex cursor-default items-center gap-2 px-2 py-1",
+                            index === highlighted && "bg-accent text-accent-foreground",
+                          )}
+                          onclick={() => commit(option)}
+                          onpointermove={() => (highlighted = index)}
+                        >
+                          <span class="flex-1 truncate">{arg.getLabel(option)}</span>
+                          <!-- Same column indicator as the groups column, so it is
                          visible which column the arrow keys act on -->
-                    {#if focusColumn === "option" && index === highlighted}
-                      <ChevronRight class="size-3.5 shrink-0 opacity-70" />
-                    {/if}
-                    {#if option === arg.value}
-                      <Check class="size-3.5 shrink-0" />
-                    {/if}
-                  </div>
-                {/each}
+                          {#if focusColumn === "option" && index === highlighted}
+                            <ChevronRight class="size-3.5 shrink-0 opacity-70" />
+                          {/if}
+                          {#if option === arg.value}
+                            <Check class="size-3.5 shrink-0" />
+                          {/if}
+                        </div>
+                      {/each}
+                    </div>
+                  </ScrollArea>
+                </div>
               </div>
-            </ScrollArea>
+            {:else}
+              <div class="p-2 text-sm text-muted-foreground">No options available</div>
+            {/if}
           </div>
         </div>
-      {:else}
-        <div class="p-2 text-sm text-muted-foreground">No options available</div>
-      {/if}
+      {/snippet}
     </Popover.Content>
   </Popover.Root>
 </div>

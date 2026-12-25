@@ -8,6 +8,7 @@
 		viewportRef = $bindable(null),
 		class: className,
 		viewportClasses = "",
+		viewportStyle = undefined,
 		orientation = "vertical",
 		scrollbarXClasses = "",
 		scrollbarYClasses = "",
@@ -33,6 +34,8 @@
 		 * once the cap is reached.
 		 */
 		viewportClasses?: string | undefined;
+		/** Inline style of the scroll port (the viewport), e.g. a max-height. */
+		viewportStyle?: string | undefined;
 	} = $props();
 </script>
 
@@ -49,6 +52,7 @@
 			"cn-scroll-area-viewport size-full rounded-[inherit] transition-[color,box-shadow] outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-1",
 			viewportClasses
 		)}
+		style={viewportStyle}
 	>
 		{@render children?.()}
 	</ScrollAreaPrimitive.Viewport>
