@@ -730,6 +730,37 @@ describe("TestArgCardScrollAnchor", () => {
     expect(page.offset).toBe(1220);
   });
 
+  it("keeps the page still when the toggle folds the card into its bar", async () => {
+    // Closing a card of advanced rows only replaces the whole card, its toggle
+    // included, with the folded bar: the detached toggle reports a rect of
+    // zeros, which must not pull the page up to where the card started
+    const page = scrollPort(1200);
+    const target = document.createElement("div");
+    page.port.appendChild(target);
+    const data = $state(makeFullAdvancedCard());
+    mounted.push(
+      mount(ArgCard, {
+        target,
+        props: {
+          cardData: data,
+          parentWidth: 800,
+          handleEdit: () => {},
+          handleReset: () => {},
+          autoExpand: 1,
+        },
+      }),
+    );
+    await settle();
+    const toggle = advancedToggle(target)!;
+    rectTops(toggle, [640, 0]);
+
+    toggle.click();
+    await settle();
+
+    expect(target.querySelector('[data-slot="advanced-card-bar"]')).not.toBeNull();
+    expect(page.offset).toBe(1200);
+  });
+
   it("scrolls the page with the question mark when the help opens", async () => {
     const page = scrollPort(1200);
     const target = await mountCard(makeAdvancedCard(), undefined, page.port);

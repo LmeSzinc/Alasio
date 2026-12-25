@@ -58,6 +58,12 @@ export async function pinToAnchor(anchor: HTMLElement | null, change: () => void
   change();
   if (!anchor || !port) return;
   await tick();
+  // A change may take the control itself off the page, e.g. the toggle of a
+  // card that folds back into its bar while it closes: a detached element
+  // reports a rect of zeros, which reads as the anchor having jumped a whole
+  // viewport up and would pull the page there. Nothing is left to keep under
+  // the pointer, so the page keeps the offset the user scrolled to.
+  if (!anchor.isConnected) return;
   const moved = anchor.getBoundingClientRect().top - beforeTop;
   if (moved !== 0) port.scrollTop += moved;
 }

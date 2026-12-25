@@ -117,4 +117,16 @@ describe("TestPinToAnchor", () => {
 
     expect(changed).toBe(true);
   });
+
+  it("leaves the offset when the change removes the anchor", async () => {
+    // The toggle of a card that folds back into its bar is taken off the page
+    // by the change: a detached element reports an empty rect, which must not
+    // pull the page up to where the control used to be
+    const page = scrollPort([640, 0], 1200);
+    page.anchor.remove();
+
+    await pinToAnchor(page.anchor, () => {});
+
+    expect(page.offset).toBe(1200);
+  });
 });
