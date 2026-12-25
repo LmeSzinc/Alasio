@@ -127,6 +127,19 @@ def read_local(project, path):
     return atomic_read_bytes(project.joinpath(path))
 
 
+def sorted_log_lines(capture):
+    """
+    Captured log lines sorted, worker threads may log in any order
+
+    Args:
+        capture: Mock capture writer context object
+
+    Returns:
+        list[str]: Captured log lines sorted
+    """
+    return sorted(capture.concat().splitlines())
+
+
 class TestUnpack:
     """Tests for CollectionUnpack.unpack()"""
 
@@ -147,10 +160,10 @@ class TestUnpack:
         assert result is True
         assert read_local(project, 'collection/combat/a.webp') == b'webp-a'
         assert read_local(project, 'collection/combat/boss/hp.webp') == b'webp-hp'
-        assert capture.concat() == (
-            'INFO | Extracted "anything/random.bin" to "collection/combat/a.webp"\n'
-            'INFO | Extracted "other/deep/name" to "collection/combat/boss/hp.webp"\n'
-        )
+        assert sorted_log_lines(capture) == [
+            'INFO | Extracted "anything/random.bin" to "collection/combat/a.webp"',
+            'INFO | Extracted "other/deep/name" to "collection/combat/boss/hp.webp"',
+        ]
 
     def test_skips_directory_entries(self, fs, unpack, repo, project):
         """Directory entries of the archive are skipped silently"""
@@ -183,11 +196,11 @@ class TestUnpack:
             result = unpack.unpack(archive)
 
         assert result is True
-        assert capture.concat() == (
-            'INFO | Ignored archive file "undeclared_size.bin" (size not declared by the manifest)\n'
-            'INFO | Ignored archive file "same_size.bin" (content not declared by the manifest)\n'
-            'INFO | Extracted "a.bin" to "collection/combat/a.webp"\n'
-        )
+        assert sorted_log_lines(capture) == [
+            'INFO | Extracted "a.bin" to "collection/combat/a.webp"',
+            'INFO | Ignored archive file "same_size.bin" (content not declared by the manifest)',
+            'INFO | Ignored archive file "undeclared_size.bin" (size not declared by the manifest)',
+        ]
 
     def test_duplicate_content_extracted_once(self, fs, unpack, repo, project):
         """The second archive entry with extracted content is ignored"""
@@ -203,10 +216,10 @@ class TestUnpack:
             result = unpack.unpack(archive)
 
         assert result is True
-        assert capture.concat() == (
-            'INFO | Extracted "first.bin" to "collection/combat/a.webp"\n'
-            'INFO | Ignored archive file "second.bin" (content already extracted)\n'
-        )
+        assert sorted_log_lines(capture) == [
+            'INFO | Extracted "first.bin" to "collection/combat/a.webp"',
+            'INFO | Ignored archive file "second.bin" (content already extracted)',
+        ]
 
     def test_shared_content_written_to_every_path(self, fs, unpack, repo, project):
         """One archive file fills every manifest path expecting its content"""
@@ -224,10 +237,10 @@ class TestUnpack:
         assert result is True
         assert read_local(project, 'collection/combat/a.webp') == b'webp-a'
         assert read_local(project, 'collection/combat/copy.webp') == b'webp-a'
-        assert capture.concat() == (
-            'INFO | Extracted "x.bin" to "collection/combat/a.webp"\n'
-            'INFO | Extracted "x.bin" to "collection/combat/copy.webp"\n'
-        )
+        assert sorted_log_lines(capture) == [
+            'INFO | Extracted "x.bin" to "collection/combat/a.webp"',
+            'INFO | Extracted "x.bin" to "collection/combat/copy.webp"',
+        ]
 
     def test_missing_declared_images(self, fs, unpack, repo, project):
         """A declared image missing from the archive fails the unpack"""
@@ -268,10 +281,10 @@ class TestUnpack:
         assert result is True
         assert read_local(project, 'collection/combat/new.webp') == b'webp-new'
         assert not project.joinpath('collection/combat/old.webp').exists()
-        assert capture.concat() == (
-            'INFO | Ignored archive file "old.bin" (content not declared by the manifest)\n'
-            'INFO | Extracted "new.bin" to "collection/combat/new.webp"\n'
-        )
+        assert sorted_log_lines(capture) == [
+            'INFO | Extracted "new.bin" to "collection/combat/new.webp"',
+            'INFO | Ignored archive file "old.bin" (content not declared by the manifest)',
+        ]
 
     def test_base_commit_selects_older_manifest(self, fs, unpack, repo, project):
         """An explicit base commit reads the manifests of that commit"""

@@ -12,6 +12,7 @@ from hashlib import sha1
 
 from alasio.collection.pack.pack import HEAD, is_manifest, resolve_commit
 from alasio.collection.pack.reader import ZipReader
+from alasio.collection.sync.sync import SYNC_POOL
 from alasio.collection.sync.tsvfile import TsvFile
 from alasio.ext.cache import cached_property
 from alasio.ext.path import PathStr
@@ -23,6 +24,20 @@ from alasio.logger import logger
 # Images neither stored nor deflated compress by a few percent at most, so a
 # legitimate archive stays far below this ratio even with ignored members.
 MAX_COMPRESSION_RATIO = 20
+
+
+def _write_image(file, data, name, path):
+    """
+    Write one extracted image to the repository and log the extraction.
+
+    Args:
+        file (PathStr): Absolute path of the image to write
+        data (bytes): Content of the image
+        name (str): Name of the archive member holding the content
+        path (str): Repository relative path of the image
+    """
+    atomic_write(file, data)
+    logger.info(f'Extracted "{name}" to "{path}"')
 
 
 class CollectionUnpack:
@@ -108,7 +123,10 @@ class CollectionUnpack:
         to the repository path of the row, whatever path or name the member
         holds inside the archive. An archive member matching no row is ignored
         and logged. The archive is read with a budget proportional to its file
-        size, so a zip bomb can not expand past the ratio limit.
+        size, so a zip bomb can not expand past the ratio limit. The matched
+        images are written on the collection sync thread pool while the calling
+        thread keeps reading the archive; each worker logs the extracted image
+        once its write completes.
 
         Args:
             file (str): Path of the zip archive to unpack
@@ -129,6 +147,7 @@ class CollectionUnpack:
         sizes = {size for _, size in expected}
         extracted = set()
         exhausted = False
+        jobs = []
         with ZipReader(file, budget=budget) as reader:
             if not expected:
                 logger.info('No collection image declared by the manifest, every archive file is ignored')
@@ -167,8 +186,19 @@ class CollectionUnpack:
                     continue
                 extracted.add(key)
                 for path in paths:
-                    atomic_write(self.root.joinpath(path), data)
-                    logger.info(f'Extracted "{name}" to "{path}"')
+                    job = SYNC_POOL.start_thread_soon(_write_image, self.root.joinpath(path), data, name, path)
+                    jobs.append(job)
+
+        # Wait for every write, so no thread keeps writing after a failure
+        first_error = None
+        for job in jobs:
+            try:
+                job.get()
+            except Exception as e:
+                if first_error is None:
+                    first_error = e
+        if first_error is not None:
+            raise first_error
 
         total = sum(len(paths) for paths in expected.values())
         missing = sorted(
