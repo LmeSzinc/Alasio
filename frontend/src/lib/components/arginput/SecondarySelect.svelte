@@ -235,7 +235,7 @@
   >
     <Select.Trigger
       class={cn(
-        "group relative flex h-7! w-full items-center gap-1 rounded-md border-0 bg-card p-1 pl-2 shadow-none",
+        "group relative flex h-7! w-full items-center gap-1 rounded-md border-0 bg-card p-1 pl-2 shadow-none dark:bg-card",
         "focus:shadow-none",
         "focus:z-10 focus:ring-2 focus:ring-ring focus:ring-offset-5 focus:ring-offset-background",
         // Focus moves into the popup, so the trigger cannot show a real :focus
