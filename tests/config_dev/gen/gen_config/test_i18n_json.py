@@ -379,15 +379,16 @@ Group:
                 'PlateT4': 'Plate', 'gun': 'Gun',
             }}}},
         }, languages=('zh-CN',))
-        assert gen.i18n_data['Group']['Order']['zh-CN']['option_i18n'] == {
-            'PlateT4': 'Plate',
-            'Chip': 'Chip',
-            'gun': 'Gun',
-            'general': 'general',
-        }
+        option_i18n = gen.i18n_data['Group']['Order']['zh-CN']['option_i18n']
+        assert list(option_i18n.items()) == [
+            ('PlateT4', 'Plate'),
+            ('Chip', 'Chip'),
+            ('general', 'general'),
+            ('gun', 'Gun'),
+        ]
 
     def test_filter_order_select_group_translates_group_names(self, fs):
-        """The display group names are translated like items and options."""
+        """The groups and items keep the declaration order, the options are sorted."""
         gen = make_generator(fs, yaml="""\
 Group:
   args:
@@ -395,24 +396,71 @@ Group:
       dt: filter-order-select-group
       value: PlateT4-gun > Chip
       option_group:
-        Equipment: [PlateT4, Chip]
+        Shelf: [PlateT4]
+        Equipment: [Chip]
       option_dict:
         PlateT4: [gun, general]
 """, i18n={
             'Group': {'Order': {'zh-CN': {'option_i18n': {
-                'Equipment': 'Equip', 'PlateT4': 'Plate', 'gun': 'Gun',
+                'Shelf': 'Shelf CN', 'Equipment': 'Equip', 'PlateT4': 'Plate', 'gun': 'Gun',
             }}}},
         }, languages=('zh-CN',))
-        assert gen.i18n_data['Group']['Order']['zh-CN']['option_i18n'] == {
-            'PlateT4': 'Plate',
-            'Chip': 'Chip',
-            'Equipment': 'Equip',
-            'gun': 'Gun',
-            'general': 'general',
-        }
+        option_i18n = gen.i18n_data['Group']['Order']['zh-CN']['option_i18n']
+        assert list(option_i18n.items()) == [
+            ('Shelf', 'Shelf CN'),
+            ('Equipment', 'Equip'),
+            ('PlateT4', 'Plate'),
+            ('Chip', 'Chip'),
+            ('general', 'general'),
+            ('gun', 'Gun'),
+        ]
+
+    def test_filter_order_options_are_sorted_in_their_role(self, fs):
+        """The items keep the declaration order, the options are sorted."""
+        gen = make_generator(fs, yaml="""\
+Group:
+  args:
+    Order:
+      dt: filter-order-select
+      value: A-y > B-x
+      option: [B, A]
+      option_dict:
+        A: [y]
+        B: [x]
+""", languages=('zh-CN',))
+        option_i18n = gen.i18n_data['Group']['Order']['zh-CN']['option_i18n']
+        assert list(option_i18n.items()) == [
+            ('B', 'B'),
+            ('A', 'A'),
+            ('x', 'x'),
+            ('y', 'y'),
+        ]
+
+    def test_filter_order_pair_ends_with_commands(self, fs):
+        """A filter-order-pair lists the items, their options, then the commands."""
+        gen = make_generator(fs, yaml="""\
+Group:
+  args:
+    Order:
+      dt: filter-order-pair
+      value: A-x > B-y > shortest
+      option: [A, B]
+      option_dict:
+        A: [x]
+        B: [y]
+      option_command: [shortest]
+""", languages=('zh-CN',))
+        option_i18n = gen.i18n_data['Group']['Order']['zh-CN']['option_i18n']
+        assert list(option_i18n.items()) == [
+            ('A', 'A'),
+            ('B', 'B'),
+            ('x', 'x'),
+            ('y', 'y'),
+            ('shortest', 'shortest'),
+        ]
 
     def test_filter_order_group_translates_group_names(self, fs):
-        """A filter-order-group translates its group names and options."""
+        """A filter-order-group lists the groups, the items, then the commands."""
         gen = make_generator(fs, yaml="""\
 Group:
   args:
@@ -427,12 +475,13 @@ Group:
                 'BookT4': 'Book T4', 'RedT4': 'Red book',
             }}}},
         }, languages=('zh-CN',))
-        assert gen.i18n_data['Group']['Order']['zh-CN']['option_i18n'] == {
-            'SameT4': 'SameT4',
-            'RedT4': 'Red book',
-            'BookT4': 'Book T4',
-            'first': 'first',
-        }
+        option_i18n = gen.i18n_data['Group']['Order']['zh-CN']['option_i18n']
+        assert list(option_i18n.items()) == [
+            ('BookT4', 'Book T4'),
+            ('SameT4', 'SameT4'),
+            ('RedT4', 'Red book'),
+            ('first', 'first'),
+        ]
 
     def test_help_breaks_the_inline_layout(self, fs):
         """An arg with help is written one line per field."""

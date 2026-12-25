@@ -479,6 +479,55 @@ class ConfigGenerator(ParseGroups, ParseTasks):
         deep_set(new, key, value)
         return inline
 
+    @staticmethod
+    def _arg_i18n_options(arg: ArgData):
+        """
+        The labels of an arg, in a fixed order
+
+        The labels are grouped by role: the display groups come first, then the
+        items, then the options and the commands last. The groups, the items and
+        the commands keep the declaration order of the yaml, they are written by
+        hand. The options are derived from the items and are sorted by their
+        text, so the generated file keeps one order whatever the declaration
+        order of the yaml is. A label is listed once, several items or levels
+        may offer it.
+
+        Args:
+            arg (ArgData): The arg
+
+        Returns:
+            list: The labels to translate, in role order
+        """
+        # The display groups of the grouped filter-order datatypes, a name only
+        # orders and labels the unused column of the editor
+        groups = list(arg.option_group or ())
+        # The items, the "option" of a grouped filter-order datatype is its
+        # flattened "option_group"
+        items = list(arg.option or ())
+        # The secondary options. A secondary select holds the display groups as
+        # the keys of "option_dict" and its options as the values, and has no
+        # "option" of its own
+        options = []
+        if arg.option_dict:
+            if arg.dt in ('secondary-select', 'secondary-select-compact'):
+                groups.extend(arg.option_dict.keys())
+            options.extend(o for values in arg.option_dict.values() for o in values)
+        # A filter-regex has no "option": its candidates live in the level
+        # tables, they are translated like the plain options
+        options.extend(
+            o
+            for level in arg.levels or ()
+            for table in level['option']
+            for values in table['option'].values()
+            for o in values
+        )
+        # Commands are shown by the editor as well (the pair dialog and the regex
+        # command list), so they are translated like every other option
+        commands = list(arg.option_command or ())
+        # An option may be a number while the key of the file is always a str
+        return list(dict.fromkeys(
+            groups + items + sorted(options, key=str) + commands))
+
     def _update_arg_i18n(self, group_name, arg_name, arg: ArgData):
         """
         Update i18n of {group_name}.{arg_name}
@@ -490,29 +539,8 @@ class ConfigGenerator(ParseGroups, ParseTasks):
                 value: translation
         """
         old = deep_get(self._i18n_old, [group_name, arg_name], default={})
-        # Every option of the arg, in the order the editor shows them: the plain
-        # options, then the display groups of "option_group" (their names only
-        # order and label the unused column), the groups and the values of
-        # "option_dict" (a secondary select and the two level filter-order
-        # datatypes hold their candidates there), then the commands and the
-        # candidates of a filter-regex level.
-        i18n_options = list(arg.option or [])
-        if arg.option_group:
-            i18n_options.extend(arg.option_group.keys())
-        if arg.option_dict:
-            i18n_options.extend(arg.option_dict.keys())
-            i18n_options.extend(o for options in arg.option_dict.values() for o in options)
-        # Commands are shown by the editor as well (the pair dialog and the regex
-        # command list), so they are translated like every other option
-        i18n_options.extend(arg.option_command or ())
-        # A filter-regex has no "option": its candidates live in the level
-        # tables, they are translated the same way as the plain options
-        for level in arg.levels or []:
-            i18n_options.extend(
-                o for table in level['option']
-                for candidates in table['option'].values() for o in candidates)
-        # A value is translated once, several levels may offer it
-        i18n_options = list(dict.fromkeys(i18n_options))
+        # The labels of the arg, in the order the editor shows them
+        i18n_options = self._arg_i18n_options(arg)
         old = LoadAlasI18n().load_arg(
             old, group_name, arg_name, languages=self.entry.gui_language, options=i18n_options)
         new = {}
