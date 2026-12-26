@@ -11,12 +11,13 @@ the uploader made.
 """
 
 import hashlib
+import re
 
 import pytest
 
 from alasio.base.pretty import pretty_size
 from alasio.deploy_dev.pack_server.model import ConfigError, PackRepoConfig
-from alasio.deploy_dev.pack_server.progress import SIZE_COLUMN
+from alasio.deploy_dev.pack_server.progress import ACTION_COLUMN, INDEX_COLUMN, NUMBER_COLUMN, SIZE_COLUMN
 from alasio.deploy_dev.pack_server.publish.channel import (
     COMPARE_SAME, COMPARE_UPLOAD, STATUS_DRY_RUN, STATUS_FAILED, STATUS_OK, STATUS_SKIPPED, ChannelUpload, compare
 )
@@ -36,6 +37,186 @@ from tests.deploy_dev.pack_server.publish.helpers import PREFIX, data_of, info, 
 pytestmark = [
     pytest.mark.parallel,
 ]
+
+# the files and sizes of the workspace fixture, in manifest order
+FULL_PACK = 'packrepo/aaaaaaaa/full.pack'
+UPDATE_PACK = 'packrepo/aaaaaaaa/update_00000001.pack'
+WHEEL_PACK = 'wheel/msgspec/0.22.0/msgspec-0.22.0-py3-none-any.whl'
+BARRIER_PACK = 'packrepo/latest.pack'
+MANIFEST_PACK = 'manifest.json'
+
+
+def normalize_upload_log(text):
+    """Normalize progress numbers and ordering for a complete log comparison."""
+    pattern = r'(\b(?:WOULD PUT|WOULD DEL|PUT|SAME|DEL|VARI))\s+\d+/'
+    return sorted(re.sub(pattern, r'\1 #/', line) for line in text.splitlines())
+
+
+def assert_upload_log(capture, expected):
+    """Assert the complete upload log, allowing concurrent order and numbering."""
+    assert normalize_upload_log(capture.concat()) == normalize_upload_log(expected)
+
+
+async def run_logged(upload, expected, dry_run=False):
+    """Run an upload with its log captured, and assert the complete expected log."""
+    with logger.mock_capture_writer() as capture:
+        result = await upload.run(dry_run=dry_run)
+    assert_upload_log(capture, expected)
+    return result
+
+
+def progress_line(action, relative, size=None, number=None, total=None, note=''):
+    """One progress line as the uploader logs it."""
+    action_column = f'{action:<{ACTION_COLUMN}}'
+    if number is None:
+        index_column = ' ' * INDEX_COLUMN
+    else:
+        index_column = f'{number:>{NUMBER_COLUMN}}/{total:<{NUMBER_COLUMN}}'
+    if size is None:
+        column = ' ' * SIZE_COLUMN
+    else:
+        column = pretty_size(size).rjust(SIZE_COLUMN)
+    suffix = f'  {note}' if note else ''
+    return f'INFO |   {action_column} {index_column} {column} {relative}{suffix}'
+
+
+def upload_run_log(
+        entries, version='aaaaaaaa', *, warmed=True, contract_read=False,
+        cleanup=(), summary=True, listing=True, listing_done=True,
+        sync=True, total=None, remote='cos-main', extra=()):
+    """Complete log of one upload run, including its optional cleanup section."""
+    lines = ['INFO | Update publish']
+    if listing:
+        lines.append(progress_line(
+            'LIST', 'LmeSzinc_Repo_master', number=1, total=1))
+    if listing_done:
+        lines.append('INFO | Update listing done')
+    if contract_read:
+        lines.append(progress_line(
+            'GET', MANIFEST_PACK, note='the contract of the mirror'))
+    if warmed:
+        lines.append('INFO | Update warmup done')
+    if sync:
+        lines.append('INFO | Update sync')
+    if total is None:
+        total = len(entries) + len(cleanup)
+    upload_count = 0
+    upload_size = 0
+    unchanged = 0
+    for index, entry in enumerate(entries, 1):
+        action, relative, size = entry[:3]
+        note = entry[3] if len(entry) > 3 else ''
+        if action in ('PUT', 'WOULD PUT'):
+            upload_count += 1
+            upload_size += size or 0
+        elif action == 'SAME':
+            unchanged += 1
+        lines.append(progress_line(
+            action, relative, size, number=index, total=total, note=note))
+    lines.extend(extra)
+    if summary:
+        retire_size = sum(entry[2] or 0 for entry in cleanup)
+        lines.append(
+            f'INFO | [{remote}] LmeSzinc_Repo_master: version={version} '
+            f'{upload_count} to upload ({pretty_size(upload_size)}), '
+            f'{unchanged} unchanged, {len(cleanup)} to retire ({pretty_size(retire_size)})')
+    if cleanup:
+        lines.append(' CLEANUP LMESZINC_REPO_MASTER '.center(100, '-'))
+        lines.append('INFO | CLEANUP LMESZINC_REPO_MASTER')
+        for offset, entry in enumerate(cleanup, len(entries) + 1):
+            action, relative, size = entry[:3]
+            note = entry[3] if len(entry) > 3 else ''
+            lines.append(progress_line(
+                action, relative, size, number=offset, total=total, note=note))
+    return '\n'.join(lines) + '\n'
+
+
+def first_upload_log(warmed=True, remote='cos-main'):
+    """Complete log of the first upload of the fixture generation."""
+    return upload_run_log([
+        ('PUT', FULL_PACK, 21),
+        ('PUT', UPDATE_PACK, 11),
+        ('PUT', WHEEL_PACK, 11),
+        ('PUT', BARRIER_PACK, 28, 'barrier'),
+        ('PUT', MANIFEST_PACK, 353, 'manifest'),
+    ], warmed=warmed, remote=remote)
+
+
+def same_upload_log(warmed=True, remote='cos-main'):
+    """Complete log of a run that skips every file of the fixture generation."""
+    return upload_run_log([
+        ('SAME', FULL_PACK, 21),
+        ('SAME', UPDATE_PACK, 11),
+        ('SAME', WHEEL_PACK, 11),
+        ('SAME', BARRIER_PACK, 28, 'barrier'),
+        ('SAME', MANIFEST_PACK, 353, 'manifest'),
+    ], warmed=warmed, remote=remote)
+
+
+def put_failure_lines(relative):
+    """Lines the serial store failure logs for one failing PUT."""
+    url = f'http://fake-cos.local:9000/pack/{CHANNEL}/{relative}'
+    key = f'pack/{CHANNEL}/{relative}'
+    return [
+        f'WARNING | Request to "{url}" failed (attempt 1/1): '
+        f"HTTPStatusError: Server error '500 Internal Server Error' for url '{url}'",
+        f'WARNING | Request to "{url}" failed (attempt 1/3): '
+        f"HTTPStatusError: Server error '500 Internal Server Error' for url '{url}'",
+        f'ERROR | [cos-main] LmeSzinc_Repo_master: CosError: Request of "{key}" '
+        'failed: 500 InternalError: injected put failure',
+    ]
+
+
+def dry_upload_log(warmed=True):
+    """Complete log of a dry run over the fixture generation."""
+    return upload_run_log([
+        ('WOULD PUT', FULL_PACK, 21),
+        ('WOULD PUT', UPDATE_PACK, 11),
+        ('WOULD PUT', WHEEL_PACK, 11),
+        ('WOULD PUT', BARRIER_PACK, 28, 'barrier'),
+        ('WOULD PUT', MANIFEST_PACK, 353, 'manifest'),
+    ], warmed=warmed)
+
+
+def updated_upload_log(
+        version='bbbbbbbb', *, with_wheel=True, manifest_size=307,
+        contract_read=True, warmed=True, cleanup=(), extra=()):
+    """Complete log of the switching run that publishes a new generation."""
+    entries = [('PUT', f'packrepo/{version}/full.pack', 21)]
+    if with_wheel:
+        entries.append(('SAME', WHEEL_PACK, 11))
+    entries.extend([
+        ('PUT', BARRIER_PACK, 28, 'barrier'),
+        ('PUT', MANIFEST_PACK, manifest_size, 'manifest'),
+    ])
+    return upload_run_log(
+        entries, version=version, warmed=warmed,
+        contract_read=contract_read, cleanup=cleanup, extra=extra)
+
+
+def current_upload_log(
+        version='bbbbbbbb', *, with_wheel=True, manifest_size=307,
+        contract_read=False, warmed=True, cleanup=(), extra=()):
+    """Complete log of a steady run that keeps the current generation."""
+    entries = [('SAME', f'packrepo/{version}/full.pack', 21)]
+    if with_wheel:
+        entries.append(('SAME', WHEEL_PACK, 11))
+    entries.extend([
+        ('SAME', BARRIER_PACK, 28, 'barrier'),
+        ('SAME', MANIFEST_PACK, manifest_size, 'manifest'),
+    ])
+    return upload_run_log(
+        entries, version=version, warmed=warmed,
+        contract_read=contract_read, cleanup=cleanup, extra=extra)
+
+
+def upload_banner(remote):
+    """Log lines of the beginning of one remote publication."""
+    remote_name = remote.upper()
+    return (
+        f' {f"PUBLISH LMESZINC_REPO_MASTER -> {remote_name}"} '.center(100, '-') + '\n'
+        f'INFO | PUBLISH LMESZINC_REPO_MASTER -> {remote_name}\n'
+    )
 
 
 class TestCompare:
@@ -246,7 +427,9 @@ class TestGuards:
         workspace.remove(MANIFEST_KEY)
         store = make_store(make_remote(), CHANNEL, credentials_env)
         try:
-            result = await make_upload(workspace, store).run()
+            result = await run_logged(
+                make_upload(workspace, store),
+                'INFO | [cos-main] LmeSzinc_Repo_master: skipped, manifest.json is not there yet\n')
         finally:
             await store.aclose()
         assert result.status == STATUS_SKIPPED
@@ -259,7 +442,9 @@ class TestGuards:
         workspace.remove(BARRIER_KEY)
         store = make_store(make_remote(), CHANNEL, credentials_env)
         try:
-            result = await make_upload(workspace, store).run()
+            result = await run_logged(
+                make_upload(workspace, store),
+                f'INFO | [cos-main] LmeSzinc_Repo_master: skipped, {BARRIER_KEY} is not there yet\n')
         finally:
             await store.aclose()
         assert result.status == STATUS_SKIPPED
@@ -275,7 +460,11 @@ class TestGuards:
         workspace._write(BARRIER_KEY, b'bbbbbbbb' + stale[8:])
         store = make_store(make_remote(), CHANNEL, credentials_env)
         try:
-            result = await make_upload(workspace, store).run()
+            result = await run_logged(
+                make_upload(workspace, store),
+                f'INFO | [cos-main] LmeSzinc_Repo_master: skipped, manifest.json is version '
+                f'aaaaaaaa/{workspace.checksum[:12]}, {BARRIER_KEY} is '
+                f'bbbbbbbb/{workspace.checksum[:12]}\n')
         finally:
             await store.aclose()
         assert result.status == STATUS_SKIPPED
@@ -294,7 +483,10 @@ class TestGuards:
         ).write(workspace.path(MANIFEST_KEY))
         store = make_store(make_remote(), CHANNEL, credentials_env)
         try:
-            result = await make_upload(workspace, store).run()
+            result = await run_logged(
+                make_upload(workspace, store),
+                'INFO | [cos-main] LmeSzinc_Repo_master: skipped, manifest.json names channel '
+                '"Someone_Else_master", the folder is "LmeSzinc_Repo_master"\n')
         finally:
             await store.aclose()
         assert result.status == STATUS_SKIPPED
@@ -313,7 +505,10 @@ class TestGuards:
         ).write(workspace.path(MANIFEST_KEY))
         store = make_store(make_remote(), CHANNEL, credentials_env)
         try:
-            result = await make_upload(workspace, store).run()
+            result = await run_logged(
+                make_upload(workspace, store),
+                f'INFO | [cos-main] LmeSzinc_Repo_master: skipped, {BARRIER_KEY} '
+                'is not one of the published files\n')
         finally:
             await store.aclose()
         assert result.status == STATUS_SKIPPED
@@ -325,7 +520,10 @@ class TestGuards:
         workspace._write(MANIFEST_KEY, b'{"not": "a manifest"}')
         store = make_store(make_remote(), CHANNEL, credentials_env)
         try:
-            result = await make_upload(workspace, store).run()
+            result = await run_logged(
+                make_upload(workspace, store),
+                'INFO | [cos-main] LmeSzinc_Repo_master: skipped, manifest.json is not a '
+                'manifest: Object missing required field `schema`\n')
         finally:
             await store.aclose()
         assert result.status == STATUS_SKIPPED
@@ -338,7 +536,10 @@ class TestGuards:
         workspace._write(BARRIER_KEY, b'x')
         store = make_store(make_remote(), CHANNEL, credentials_env)
         try:
-            result = await make_upload(workspace, store).run()
+            result = await run_logged(
+                make_upload(workspace, store),
+                f'INFO | [cos-main] LmeSzinc_Repo_master: skipped, manifest.json and {BARRIER_KEY} '
+                'are not one generation: the barrier is not the one the record would write\n')
         finally:
             await store.aclose()
         assert result.status == STATUS_SKIPPED
@@ -361,7 +562,10 @@ class TestGuards:
         ).write(workspace.path(MANIFEST_KEY))
         store = make_store(make_remote(), CHANNEL, credentials_env)
         try:
-            result = await make_upload(workspace, store).run()
+            result = await run_logged(
+                make_upload(workspace, store),
+                f'INFO | [cos-main] LmeSzinc_Repo_master: skipped, manifest.json lists '
+                f'"{FULL_PACK}" twice\n')
         finally:
             await store.aclose()
         assert result.status == STATUS_SKIPPED
@@ -380,7 +584,10 @@ class TestGuards:
         ).write(workspace.path(MANIFEST_KEY))
         store = make_store(make_remote(), CHANNEL, credentials_env)
         try:
-            result = await make_upload(workspace, store).run()
+            result = await run_logged(
+                make_upload(workspace, store),
+                'INFO | [cos-main] LmeSzinc_Repo_master: skipped, manifest.json lists itself '
+                'as a published file\n')
         finally:
             await store.aclose()
         assert result.status == STATUS_SKIPPED
@@ -399,7 +606,10 @@ class TestGuards:
         ).write(workspace.path(MANIFEST_KEY))
         store = make_store(make_remote(), CHANNEL, credentials_env)
         try:
-            result = await make_upload(workspace, store).run()
+            result = await run_logged(
+                make_upload(workspace, store),
+                'INFO | [cos-main] LmeSzinc_Repo_master: skipped, manifest.json lists an '
+                'unusable path: Path component cannot be directory pointer: ".."\n')
         finally:
             await store.aclose()
         assert result.status == STATUS_SKIPPED
@@ -412,7 +622,14 @@ class TestGuards:
         workspace.remove('wheel/msgspec/0.22.0/msgspec-0.22.0-py3-none-any.whl')
         store = make_store(make_remote(), CHANNEL, credentials_env)
         try:
-            result = await make_upload(workspace, store).run()
+            expected = upload_run_log(
+                [('PUT', FULL_PACK, 21), ('PUT', UPDATE_PACK, 11)],
+                warmed=True, summary=False, total=5,
+                extra=[
+                    'INFO | [cos-main] LmeSzinc_Repo_master: skipped, the published file '
+                    f'is missing on the disk: {WHEEL_PACK}',
+                ])
+            result = await run_logged(make_upload(workspace, store), expected)
         finally:
             await store.aclose()
         assert result.status == STATUS_SKIPPED
@@ -431,7 +648,14 @@ class TestGuards:
         workspace.path(relative).makedirs(exist_ok=True)
         store = make_store(make_remote(), CHANNEL, credentials_env)
         try:
-            result = await make_upload(workspace, store).run()
+            expected = upload_run_log(
+                [('PUT', FULL_PACK, 21), ('PUT', UPDATE_PACK, 11)],
+                warmed=True, summary=False, total=5,
+                extra=[
+                    f'INFO | [cos-main] LmeSzinc_Repo_master: skipped, cannot read "{relative}": '
+                    f"[Errno 21] Is a directory: '{workspace.path(relative)}'",
+                ])
+            result = await run_logged(make_upload(workspace, store), expected)
         finally:
             await store.aclose()
         assert result.status == STATUS_SKIPPED
@@ -450,7 +674,7 @@ class TestGuards:
         workspace._write('wheel/leftover-0.1-py3-none-any.whl', b'leftover')
         store = make_store(make_remote(), CHANNEL, credentials_env)
         try:
-            result = await make_upload(workspace, store).run()
+            result = await run_logged(make_upload(workspace, store), first_upload_log())
         finally:
             await store.aclose()
         assert result.status == STATUS_OK
@@ -466,7 +690,7 @@ class TestUpload:
         remote = make_remote()
         store = make_store(remote, CHANNEL, credentials_env)
         try:
-            result = await make_upload(workspace, store).run()
+            result = await run_logged(make_upload(workspace, store), first_upload_log())
         finally:
             await store.aclose()
         assert result.status == STATUS_OK
@@ -488,7 +712,7 @@ class TestUpload:
         """
         store = make_store(make_remote(), CHANNEL, credentials_env)
         try:
-            await make_upload(workspace, store).run()
+            await run_logged(make_upload(workspace, store), first_upload_log())
         finally:
             await store.aclose()
         assert data_of(credentials_env, MANIFEST_KEY) == (
@@ -502,9 +726,9 @@ class TestUpload:
         remote = make_remote()
         store = make_store(remote, CHANNEL, credentials_env)
         try:
-            await make_upload(workspace, store).run()
+            await run_logged(make_upload(workspace, store), first_upload_log())
             before = len(credentials_env.requests)
-            result = await make_upload(workspace, store).run()
+            result = await run_logged(make_upload(workspace, store), same_upload_log())
         finally:
             await store.aclose()
         assert result.status == STATUS_OK
@@ -517,13 +741,20 @@ class TestUpload:
         remote = make_remote()
         store = make_store(remote, CHANNEL, credentials_env)
         try:
-            await make_upload(workspace, store).run()
+            await run_logged(make_upload(workspace, store), first_upload_log())
             workspace.write(workspace.version, {
                 **workspace.files,
                 'wheel/msgspec/0.22.0/msgspec-0.22.0-py3-none-any.whl': b'other wheel',
             })
             before = len(credentials_env.requests)
-            result = await make_upload(workspace, store).run()
+            expected = upload_run_log([
+                ('SAME', FULL_PACK, 21),
+                ('SAME', UPDATE_PACK, 11),
+                ('PUT', WHEEL_PACK, len(b'other wheel')),
+                ('SAME', BARRIER_PACK, 28, 'barrier'),
+                ('SAME', MANIFEST_PACK, 353, 'manifest'),
+            ])
+            result = await run_logged(make_upload(workspace, store), expected)
         finally:
             await store.aclose()
         puts = [key for method, key in requests_of(credentials_env)[before:] if method == 'PUT']
@@ -538,7 +769,7 @@ class TestUpload:
         remote = make_remote()
         store = make_store(remote, CHANNEL, credentials_env)
         try:
-            await make_upload(workspace, store).run()
+            await run_logged(make_upload(workspace, store), first_upload_log())
         finally:
             await store.aclose()
         keys = [key for method, key in requests_of(credentials_env) if method == 'PUT']
@@ -551,12 +782,18 @@ class TestUpload:
         remote = make_remote()
         store = make_store(remote, CHANNEL, credentials_env)
         try:
-            await make_upload(workspace, store).run()
+            await run_logged(make_upload(workspace, store), first_upload_log())
             workspace.write('bbbbbbbb', {
                 'packrepo/bbbbbbbb/full.pack': b'full pack of bbbbbbbb',
                 'wheel/msgspec/0.22.0/msgspec-0.22.0-py3-none-any.whl': b'wheel bytes',
             })
-            result = await make_upload(workspace, store).run()
+            expected = upload_run_log([
+                ('PUT', 'packrepo/bbbbbbbb/full.pack', 21),
+                ('SAME', WHEEL_PACK, 11),
+                ('PUT', BARRIER_PACK, 28, 'barrier'),
+                ('PUT', MANIFEST_PACK, 307, 'manifest'),
+            ], version='bbbbbbbb', contract_read=True)
+            result = await run_logged(make_upload(workspace, store), expected)
         finally:
             await store.aclose()
         assert result.status == STATUS_OK
@@ -571,7 +808,7 @@ class TestUpload:
         remote = make_remote()
         store = make_store(remote, CHANNEL, credentials_env)
         try:
-            await make_upload(workspace, store).run()
+            await run_logged(make_upload(workspace, store), first_upload_log())
         finally:
             await store.aclose()
         manifest = credentials_env.objects[f'{PREFIX}{MANIFEST_KEY}']
@@ -596,7 +833,8 @@ class TestDryRun:
         remote = make_remote()
         store = make_store(remote, CHANNEL, credentials_env)
         try:
-            result = await make_upload(workspace, store).run(dry_run=True)
+            result = await run_logged(
+                make_upload(workspace, store), dry_upload_log(), dry_run=True)
         finally:
             await store.aclose()
         assert result.status == STATUS_DRY_RUN
@@ -615,7 +853,7 @@ class TestNoLocalState:
         remote = make_remote()
         store = make_store(remote, CHANNEL, credentials_env)
         try:
-            result = await make_upload(workspace, store).run()
+            result = await run_logged(make_upload(workspace, store), first_upload_log())
         finally:
             await store.aclose()
         assert result.status == STATUS_OK
@@ -631,9 +869,9 @@ class TestNoLocalState:
         remote = make_remote()
         store = make_store(remote, CHANNEL, credentials_env)
         try:
-            await make_upload(workspace, store).run()
+            await run_logged(make_upload(workspace, store), first_upload_log())
             before = len(credentials_env.requests)
-            result = await make_upload(workspace, store).run()
+            result = await run_logged(make_upload(workspace, store), same_upload_log())
         finally:
             await store.aclose()
         assert result.uploaded == 0
@@ -645,9 +883,9 @@ class TestNoLocalState:
         remote = make_remote()
         store = make_store(remote, CHANNEL, credentials_env)
         try:
-            await make_upload(workspace, store).run()
+            await run_logged(make_upload(workspace, store), first_upload_log())
             before = len(credentials_env.requests)
-            await make_upload(workspace, store).run()
+            await run_logged(make_upload(workspace, store), same_upload_log())
         finally:
             await store.aclose()
         requests = credentials_env.requests[before:]
@@ -699,7 +937,9 @@ INFO |   PUT     5/5    {pretty_size(manifest_size).rjust(SIZE_COLUMN)} manifest
         upload = make_upload(workspace, store)
         try:
             await prewarm(upload.local)
-            await upload.run()
+            with logger.mock_capture_writer() as first_capture:
+                await upload.run()
+            assert_upload_log(first_capture, first_upload_log(warmed=False))
             with logger.mock_capture_writer() as capture:
                 result = await upload.run()
         finally:
@@ -757,17 +997,24 @@ class TestRetire:
         """A run whose barrier is already in place retires the files it replaced."""
         store = make_store(make_remote(), CHANNEL, credentials_env)
         try:
-            await make_upload(workspace, store).run()
+            await run_logged(make_upload(workspace, store), first_upload_log())
             workspace.write('bbbbbbbb', {
                 'packrepo/bbbbbbbb/full.pack': b'full pack of bbbbbbbb',
                 'wheel/msgspec/0.22.0/msgspec-0.22.0-py3-none-any.whl': b'wheel bytes',
             })
             # the run that switches the version leaves the retirement to the next one
-            switched = await make_upload(workspace, store).run()
+            switched = await run_logged(make_upload(workspace, store), updated_upload_log())
             assert switched.deleted == 0
             age_objects(credentials_env, 3600 + 1)
             with logger.mock_capture_writer() as capture:
                 result = await make_upload(workspace, store).run()
+            expected = current_upload_log(
+                'bbbbbbbb',
+                cleanup=[
+                    ('DEL', 'packrepo/aaaaaaaa/full.pack', 21),
+                    ('DEL', UPDATE_PACK, 11),
+                ])
+            assert_upload_log(capture, expected)
         finally:
             await store.aclose()
         assert result.status == STATUS_OK
@@ -794,19 +1041,28 @@ class TestRetire:
         """
         store = make_store(make_remote(), CHANNEL, credentials_env)
         try:
-            await make_upload(workspace, store).run()
+            await run_logged(make_upload(workspace, store), first_upload_log())
             age_objects(credentials_env, 3600 + 1)
             workspace.write('bbbbbbbb', {
                 'packrepo/bbbbbbbb/full.pack': b'full pack of bbbbbbbb',
             })
-            switched = await make_upload(workspace, store).run()
+            switched = await run_logged(
+                make_upload(workspace, store),
+                updated_upload_log(with_wheel=False, manifest_size=247))
             assert switched.deleted == 0
             assert f'{PREFIX}packrepo/aaaaaaaa/full.pack' in credentials_env.objects
 
             # the barrier this run wrote has been in place for the grace: the
             # next run retires what it replaced
             age_objects(credentials_env, 3600 + 1)
-            result = await make_upload(workspace, store).run()
+            expected = current_upload_log(
+                'bbbbbbbb', with_wheel=False, manifest_size=247,
+                cleanup=[
+                    ('DEL', 'packrepo/aaaaaaaa/full.pack', 21),
+                    ('DEL', UPDATE_PACK, 11),
+                    ('DEL', WHEEL_PACK, 11),
+                ])
+            result = await run_logged(make_upload(workspace, store), expected)
         finally:
             await store.aclose()
         assert result.status == STATUS_OK
@@ -828,12 +1084,16 @@ class TestRetire:
         """
         store = make_store(make_remote(), CHANNEL, credentials_env)
         try:
-            await make_upload(workspace, store).run()
+            await run_logged(make_upload(workspace, store), first_upload_log())
             workspace.write('bbbbbbbb', {
                 'packrepo/bbbbbbbb/full.pack': b'full pack of bbbbbbbb',
             })
-            await make_upload(workspace, store).run()
-            result = await make_upload(workspace, store).run()
+            await run_logged(
+                make_upload(workspace, store),
+                updated_upload_log(with_wheel=False, manifest_size=247))
+            result = await run_logged(
+                make_upload(workspace, store),
+                current_upload_log('bbbbbbbb', with_wheel=False, manifest_size=247))
         finally:
             await store.aclose()
         assert result.deleted == 0
@@ -852,14 +1112,14 @@ class TestRetire:
         """
         store = make_store(make_remote(), CHANNEL, credentials_env)
         try:
-            await make_upload(workspace, store).run()
+            await run_logged(make_upload(workspace, store), first_upload_log())
             # every object of the mirror is far older than the grace
             age_objects(credentials_env, 86400 * 7)
             workspace.write('bbbbbbbb', {
                 'packrepo/bbbbbbbb/full.pack': b'full pack of bbbbbbbb',
                 'wheel/msgspec/0.22.0/msgspec-0.22.0-py3-none-any.whl': b'wheel bytes',
             })
-            switched = await make_upload(workspace, store).run()
+            switched = await run_logged(make_upload(workspace, store), updated_upload_log())
         finally:
             await store.aclose()
         assert switched.status == STATUS_OK
@@ -879,20 +1139,27 @@ class TestRetire:
         """
         store = make_store(make_remote(), CHANNEL, credentials_env)
         try:
-            await make_upload(workspace, store).run()
+            await run_logged(make_upload(workspace, store), first_upload_log())
             age_objects(credentials_env, 3600 + 1)
             workspace.write('bbbbbbbb', {
                 'packrepo/bbbbbbbb/full.pack': b'full pack of bbbbbbbb',
                 'wheel/msgspec/0.22.0/msgspec-0.22.0-py3-none-any.whl': b'wheel bytes',
             })
-            assert (await make_upload(workspace, store).run()).deleted == 0
+            switched = await run_logged(make_upload(workspace, store), updated_upload_log())
+            assert switched.deleted == 0
 
             age_objects(credentials_env, 3600 + 1)
             workspace.write('cccccccc', {
                 'packrepo/cccccccc/full.pack': b'full pack of cccccccc',
                 'wheel/msgspec/0.22.0/msgspec-0.22.0-py3-none-any.whl': b'wheel bytes',
             })
-            result = await make_upload(workspace, store).run()
+            expected = updated_upload_log(
+                'cccccccc',
+                cleanup=[
+                    ('DEL', 'packrepo/aaaaaaaa/full.pack', 21),
+                    ('DEL', UPDATE_PACK, 11),
+                ])
+            result = await run_logged(make_upload(workspace, store), expected)
         finally:
             await store.aclose()
         assert result.status == STATUS_OK
@@ -915,20 +1182,29 @@ class TestRetire:
         """
         store = make_store(make_remote(), CHANNEL, credentials_env)
         try:
-            await make_upload(workspace, store).run()
+            await run_logged(make_upload(workspace, store), first_upload_log())
             for version in ('bbbbbbbb', 'cccccccc'):
                 workspace.write(version, {
                     f'packrepo/{version}/full.pack': f'full pack of {version}'.encode(),
                     'wheel/msgspec/0.22.0/msgspec-0.22.0-py3-none-any.whl': b'wheel bytes',
                 })
-                assert (await make_upload(workspace, store).run()).deleted == 0
+                switched = await run_logged(
+                    make_upload(workspace, store), updated_upload_log(version))
+                assert switched.deleted == 0
 
             # the three generations are on the mirror, and the contract of the
             # last one has been in place for the grace
             assert f'{PREFIX}packrepo/aaaaaaaa/full.pack' in credentials_env.objects
             assert f'{PREFIX}packrepo/bbbbbbbb/full.pack' in credentials_env.objects
             age_objects(credentials_env, 3600 + 1)
-            result = await make_upload(workspace, store).run()
+            expected = current_upload_log(
+                'cccccccc',
+                cleanup=[
+                    ('DEL', 'packrepo/aaaaaaaa/full.pack', 21),
+                    ('DEL', UPDATE_PACK, 11),
+                    ('DEL', 'packrepo/bbbbbbbb/full.pack', 21),
+                ])
+            result = await run_logged(make_upload(workspace, store), expected)
         finally:
             await store.aclose()
         assert result.status == STATUS_OK
@@ -949,7 +1225,7 @@ class TestRetire:
         """
         store = make_store(make_remote(), CHANNEL, credentials_env)
         try:
-            await make_upload(workspace, store).run()
+            await run_logged(make_upload(workspace, store), first_upload_log())
             # a newer barrier than the contract beside it: the switch of a run
             # that never published its contract
             credentials_env.objects[f'{PREFIX}{BARRIER_KEY}'].last_modified = 1.0
@@ -957,7 +1233,9 @@ class TestRetire:
             workspace.write('bbbbbbbb', {
                 'packrepo/bbbbbbbb/full.pack': b'full pack of bbbbbbbb',
             })
-            result = await make_upload(workspace, store).run()
+            result = await run_logged(
+                make_upload(workspace, store),
+                updated_upload_log(with_wheel=False, manifest_size=247))
         finally:
             await store.aclose()
         assert result.status == STATUS_OK
@@ -974,10 +1252,10 @@ class TestRetire:
         """
         store = make_store(make_remote(), CHANNEL, credentials_env)
         try:
-            await make_upload(workspace, store).run()
+            await run_logged(make_upload(workspace, store), first_upload_log())
             age_objects(credentials_env, 3600 + 1)
             before = len(credentials_env.requests)
-            result = await make_upload(workspace, store).run()
+            result = await run_logged(make_upload(workspace, store), same_upload_log())
         finally:
             await store.aclose()
         assert result.status == STATUS_OK
@@ -995,13 +1273,13 @@ class TestRetire:
         """
         store = make_store(make_remote(), CHANNEL, credentials_env)
         try:
-            await make_upload(workspace, store).run()
+            await run_logged(make_upload(workspace, store), first_upload_log())
             workspace.write('bbbbbbbb', {
                 'packrepo/bbbbbbbb/full.pack': b'full pack of bbbbbbbb',
                 'wheel/msgspec/0.22.0/msgspec-0.22.0-py3-none-any.whl': b'wheel bytes',
             })
             before = len(credentials_env.requests)
-            result = await make_upload(workspace, store).run()
+            result = await run_logged(make_upload(workspace, store), updated_upload_log())
         finally:
             await store.aclose()
         assert result.status == STATUS_OK
@@ -1017,7 +1295,7 @@ class TestRetire:
         """An empty mirror has no previous generation to read or to keep."""
         store = make_store(make_remote(), CHANNEL, credentials_env)
         try:
-            result = await make_upload(workspace, store).run()
+            result = await run_logged(make_upload(workspace, store), first_upload_log())
         finally:
             await store.aclose()
         assert result.status == STATUS_OK
@@ -1034,15 +1312,31 @@ class TestRetire:
         """
         store = make_store(make_remote(), CHANNEL, credentials_env)
         try:
-            await make_upload(workspace, store).run()
+            await run_logged(make_upload(workspace, store), first_upload_log())
             workspace.write('bbbbbbbb', {
                 'packrepo/bbbbbbbb/full.pack': b'full pack of bbbbbbbb',
                 'wheel/msgspec/0.22.0/msgspec-0.22.0-py3-none-any.whl': b'wheel bytes',
             })
-            await make_upload(workspace, store).run()
+            await run_logged(make_upload(workspace, store), updated_upload_log())
             age_objects(credentials_env, 3600 + 1)
             credentials_env.fail_delete_keys = {f'{PREFIX}packrepo/aaaaaaaa/full.pack'}
-            result = await make_upload(workspace, store).run()
+            full_url = (
+                f'http://fake-cos.local:9000/pack/{CHANNEL}/packrepo/aaaaaaaa/full.pack')
+            extra = [
+                f'WARNING | Request to "{full_url}" failed (attempt 1/3): '
+                f"HTTPStatusError: Server error '500 Internal Server Error' for url '{full_url}'",
+                f'WARNING | [cos-main] LmeSzinc_Repo_master: cannot delete '
+                f'"packrepo/aaaaaaaa/full.pack": Request of '
+                f'"pack/{CHANNEL}/packrepo/aaaaaaaa/full.pack" failed: '
+                '500 InternalError: injected delete failure',
+            ]
+            expected = current_upload_log(
+                'bbbbbbbb',
+                cleanup=[
+                    ('DEL', 'packrepo/aaaaaaaa/full.pack', 21),
+                    ('DEL', UPDATE_PACK, 11),
+                ], extra=extra)
+            result = await run_logged(make_upload(workspace, store), expected)
         finally:
             await store.aclose()
         assert result.status == STATUS_OK
@@ -1056,15 +1350,22 @@ class TestRetire:
         """A dry run prints the keys it would delete and deletes nothing."""
         store = make_store(make_remote(), CHANNEL, credentials_env)
         try:
-            await make_upload(workspace, store).run()
+            await run_logged(make_upload(workspace, store), first_upload_log())
             workspace.write('bbbbbbbb', {
                 'packrepo/bbbbbbbb/full.pack': b'full pack of bbbbbbbb',
                 'wheel/msgspec/0.22.0/msgspec-0.22.0-py3-none-any.whl': b'wheel bytes',
             })
-            await make_upload(workspace, store).run()
+            await run_logged(make_upload(workspace, store), updated_upload_log())
             age_objects(credentials_env, 3600 + 1)
             with logger.mock_capture_writer() as capture:
                 result = await make_upload(workspace, store).run(dry_run=True)
+            expected = current_upload_log(
+                'bbbbbbbb',
+                cleanup=[
+                    ('WOULD DEL', 'packrepo/aaaaaaaa/full.pack', 21),
+                    ('WOULD DEL', UPDATE_PACK, 11),
+                ])
+            assert_upload_log(capture, expected)
         finally:
             await store.aclose()
         assert result.status == STATUS_DRY_RUN
@@ -1092,7 +1393,10 @@ class TestStoreFailure:
         # the listing of the workspace succeeds, the first content file does not
         credentials_env.fail_put_keys = {f'{PREFIX}packrepo/aaaaaaaa/full.pack'}
         try:
-            result = await make_upload(workspace, store).run()
+            expected = upload_run_log(
+                [('PUT', FULL_PACK, 21)], warmed=True, summary=False,
+                total=5, extra=put_failure_lines(FULL_PACK))
+            result = await run_logged(make_upload(workspace, store), expected)
         finally:
             await store.aclose()
         assert result.status == STATUS_FAILED
@@ -1105,7 +1409,15 @@ class TestStoreFailure:
         store = make_store(make_remote(), CHANNEL, credentials_env)
         credentials_env.fail_put_keys = {f'{PREFIX}packrepo/aaaaaaaa/full.pack'}
         try:
-            result = await make_upload(workspace, store, concurrency=4).run()
+            expected = upload_run_log(
+                [
+                    ('PUT', WHEEL_PACK, 11),
+                    ('PUT', FULL_PACK, 21),
+                    ('PUT', UPDATE_PACK, 11),
+                ], warmed=True, summary=False, total=5,
+                extra=put_failure_lines(FULL_PACK))
+            result = await run_logged(
+                make_upload(workspace, store, concurrency=4), expected)
         finally:
             await store.aclose()
         assert result.status == STATUS_FAILED
@@ -1118,7 +1430,10 @@ class TestStoreFailure:
         store = make_store(make_remote(), CHANNEL, credentials_env)
         credentials_env.fail_put_keys = {f'{PREFIX}packrepo/aaaaaaaa/full.pack'}
         try:
-            result = await make_upload(workspace, store).run()
+            expected = upload_run_log(
+                [('PUT', FULL_PACK, 21)], warmed=True, summary=False,
+                total=5, extra=put_failure_lines(FULL_PACK))
+            result = await run_logged(make_upload(workspace, store), expected)
         finally:
             await store.aclose()
         assert result.status == STATUS_FAILED
@@ -1142,8 +1457,12 @@ class TestVerify:
 
         monkeypatch.setattr(store, 'put', lying_put)
         try:
-            with pytest.raises(PublishError) as caught:
-                await make_upload(workspace, store).run()
+            expected = upload_run_log(
+                [('PUT', FULL_PACK, 21)], warmed=True, summary=False, total=5)
+            with logger.mock_capture_writer() as capture:
+                with pytest.raises(PublishError) as caught:
+                    await make_upload(workspace, store).run()
+            assert_upload_log(capture, expected)
         finally:
             await store.aclose()
         assert 'was written but the mirror reports' in str(caught.value)
@@ -1165,14 +1484,25 @@ class TestResume:
         second = 'packrepo/aaaaaaaa/update_00000001.pack'
         credentials_env.fail_put_keys = {f'{PREFIX}{second}'}
         try:
-            failed = await make_upload(workspace, store).run()
+            expected = upload_run_log(
+                [('PUT', FULL_PACK, 21), ('PUT', UPDATE_PACK, 11)],
+                warmed=True, summary=False, total=5,
+                extra=put_failure_lines(UPDATE_PACK))
+            failed = await run_logged(make_upload(workspace, store), expected)
             assert failed.status == STATUS_FAILED
             assert f'{PREFIX}packrepo/aaaaaaaa/full.pack' in credentials_env.objects
             assert f'{PREFIX}{BARRIER_KEY}' not in credentials_env.objects
             assert f'{PREFIX}{MANIFEST_KEY}' not in credentials_env.objects
             credentials_env.fail_put_keys = set()
             before = len(credentials_env.requests)
-            result = await make_upload(workspace, store).run()
+            expected = upload_run_log([
+                ('SAME', FULL_PACK, 21),
+                ('PUT', UPDATE_PACK, 11),
+                ('PUT', WHEEL_PACK, 11),
+                ('PUT', BARRIER_PACK, 28, 'barrier'),
+                ('PUT', MANIFEST_PACK, 353, 'manifest'),
+            ])
+            result = await run_logged(make_upload(workspace, store), expected)
         finally:
             await store.aclose()
         puts = [key for method, key in requests_of(credentials_env)[before:] if method == 'PUT']
@@ -1199,10 +1529,14 @@ class TestRecord:
         store = make_store(make_remote(), CHANNEL, credentials_env)
         workspace.remove(MANIFEST_KEY)
         try:
-            first = await make_upload(workspace, store, local=local).run()
+            first = await run_logged(
+                make_upload(workspace, store, local=local),
+                'INFO | [cos-main] LmeSzinc_Repo_master: skipped, '
+                'manifest.json is not there yet\n')
             assert first.status == STATUS_SKIPPED
             workspace.write(workspace.version, workspace.files)
-            second = await make_upload(workspace, store, local=local).run()
+            second = await run_logged(
+                make_upload(workspace, store, local=local), first_upload_log())
         finally:
             await store.aclose()
         assert second.status == STATUS_OK
@@ -1216,7 +1550,12 @@ class TestRun:
     async def test_one_repo_one_remote(self, workspace, credentials_env, config):
         """The workspace of the config is published to the remote it names."""
         run = UploadRun(config, client=credentials_env.client())
-        results = await run.run()
+        expected = (
+            ' UPLOAD '.center(100, '=') + '\nINFO | UPLOAD\n'
+            + upload_banner(REMOTE) + first_upload_log())
+        with logger.mock_capture_writer() as capture:
+            results = await run.run()
+        assert_upload_log(capture, expected)
         assert [result.status for result in results] == [STATUS_OK]
         assert results[0].channel == CHANNEL
         assert results[0].remote == REMOTE
@@ -1236,8 +1575,28 @@ class TestRun:
         # the first remote the run reaches answers one request with a 500
         credentials_env.fail_next_requests = 1
         run = UploadRun(config, client=credentials_env.client())
-        with pytest.raises(PublishRunError) as caught:
-            await run.run()
+        list_failure = (
+            f'WARNING | Request to "http://fake-cos.local:9000/?list-type=2&max-keys=1000'
+            f'&prefix=pack/{CHANNEL}/" failed (attempt 1/3): HTTPStatusError: '
+            "Server error '500 Internal Server Error' for url "
+            f"'http://fake-cos.local:9000/?list-type=2&max-keys=1000&prefix=pack/{CHANNEL}/'")
+        list_error = (
+            f'ERROR | [cos-main] LmeSzinc_Repo_master: PublishError: '
+            f'[cos-main] LmeSzinc_Repo_master: cannot list the workspace: '
+            'Request of "alasio-test-1250000000" failed: '
+            '500 InternalError: injected failure')
+        expected = (
+            ' UPLOAD '.center(100, '=') + '\nINFO | UPLOAD\n'
+            + upload_banner(REMOTE)
+            + upload_run_log(
+                [], warmed=True, summary=False, listing_done=False, sync=False,
+                extra=[list_failure, list_error])
+            + upload_banner('backup')
+            + first_upload_log(warmed=False, remote='backup'))
+        with logger.mock_capture_writer() as capture:
+            with pytest.raises(PublishRunError) as caught:
+                await run.run()
+        assert_upload_log(capture, expected)
         assert [pair[1] for pair in caught.value.failed] == [REMOTE]
         # the other remote was published before the run reported the failure
         assert keys_of(credentials_env)
@@ -1251,8 +1610,13 @@ class TestRun:
         """
         config = write_config(
             run_dir, make_model({REMOTE: make_remote(Prefix='pack//x')}))
-        with pytest.raises(ConfigError, match='Prefix'):
-            await UploadRun(config, client=credentials_env.client()).run()
+        expected = (
+            ' UPLOAD '.center(100, '=') + '\nINFO | UPLOAD\n'
+            + upload_banner(REMOTE))
+        with logger.mock_capture_writer() as capture:
+            with pytest.raises(ConfigError, match='Prefix'):
+                await UploadRun(config, client=credentials_env.client()).run()
+        assert_upload_log(capture, expected)
         assert credentials_env.objects == {}
 
     @pytest.mark.trio
@@ -1265,7 +1629,14 @@ class TestRun:
         """
         config = write_config(
             run_dir, make_model(remotes={REMOTE: make_remote(), 'backup': make_remote()}))
-        results = await UploadRun(config, client=credentials_env.client()).run(remotes=[])
+        expected = (
+            ' UPLOAD '.center(100, '=') + '\nINFO | UPLOAD\n'
+            + upload_banner(REMOTE) + first_upload_log()
+            + upload_banner('backup') + same_upload_log(warmed=False, remote='backup'))
+        with logger.mock_capture_writer() as capture:
+            results = await UploadRun(
+                config, client=credentials_env.client()).run(remotes=[])
+        assert_upload_log(capture, expected)
         assert [result.remote for result in results] == [REMOTE, 'backup']
         assert [result.status for result in results] == [STATUS_OK, STATUS_OK]
 
@@ -1276,7 +1647,13 @@ class TestRun:
         config = write_config(
             run_dir, make_model(remotes={'zeta': make_remote(), 'alpha': make_remote()}))
         assert list(config.data.Publish) == ['zeta', 'alpha']
-        results = await UploadRun(config, client=credentials_env.client()).run()
+        expected = (
+            ' UPLOAD '.center(100, '=') + '\nINFO | UPLOAD\n'
+            + upload_banner('zeta') + first_upload_log(remote='zeta')
+            + upload_banner('alpha') + same_upload_log(warmed=False, remote='alpha'))
+        with logger.mock_capture_writer() as capture:
+            results = await UploadRun(config, client=credentials_env.client()).run()
+        assert_upload_log(capture, expected)
         assert [result.remote for result in results] == ['zeta', 'alpha']
         assert [result.status for result in results] == [STATUS_OK, STATUS_OK]
 
@@ -1285,7 +1662,13 @@ class TestRun:
         """A non-empty selection publishes to exactly those remotes."""
         config = write_config(
             run_dir, make_model(remotes={REMOTE: make_remote(), 'backup': make_remote()}))
-        results = await UploadRun(config, client=credentials_env.client()).run(remotes=['backup'])
+        expected = (
+            ' UPLOAD '.center(100, '=') + '\nINFO | UPLOAD\n'
+            + upload_banner('backup') + first_upload_log(remote='backup'))
+        with logger.mock_capture_writer() as capture:
+            results = await UploadRun(
+                config, client=credentials_env.client()).run(remotes=['backup'])
+        assert_upload_log(capture, expected)
         assert [result.remote for result in results] == ['backup']
         assert results[0].status == STATUS_OK
 
@@ -1300,7 +1683,10 @@ class TestRun:
     async def test_a_repo_that_publishes_nowhere(self, workspace, credentials_env, run_dir):
         """An empty Remotes map is a run that does nothing, not a failure."""
         config = write_config(run_dir, make_model(remotes={}))
-        results = await UploadRun(config, client=credentials_env.client()).run()
+        expected = ' UPLOAD '.center(100, '=') + '\nINFO | UPLOAD\n'
+        with logger.mock_capture_writer() as capture:
+            results = await UploadRun(config, client=credentials_env.client()).run()
+        assert_upload_log(capture, expected)
         assert results == []
         assert keys_of(credentials_env) == []
 
@@ -1312,8 +1698,14 @@ class TestRun:
         so a run that trusted the result would publish with a value nobody
         wrote: the file is refused before any request.
         """
-        config = write_text_config(run_dir, BROKEN_VALUE_CONFIG)
-        config = PackRepoConfig(config.name)
+        file = write_text_config(run_dir, BROKEN_VALUE_CONFIG)
+        with logger.mock_capture_writer() as capture:
+            config = PackRepoConfig(file.name)
+        expected = ''.join(
+            f'WARNING | Invalid pack config value: {error}, file={file}\n'
+            for error in config.errors)
+        expected += f'INFO | Write config {file}\n'
+        assert capture.concat() == expected
         with pytest.raises(ConfigError, match='Concurrency'):
             await UploadRun(config, client=credentials_env.client()).run()
         assert keys_of(credentials_env) == []
@@ -1351,7 +1743,7 @@ class TestRemotePrefix:
         """
         store = make_store(make_remote(Prefix='pack'), CHANNEL, credentials_env)
         try:
-            result = await make_upload(workspace, store).run()
+            result = await run_logged(make_upload(workspace, store), first_upload_log())
         finally:
             await store.aclose()
         assert result.status == STATUS_OK
@@ -1369,7 +1761,7 @@ class TestRemotePrefix:
         """An empty Prefix makes the workspace the first segment of the key."""
         store = make_store(make_remote(Prefix=''), CHANNEL, credentials_env)
         try:
-            result = await make_upload(workspace, store).run()
+            result = await run_logged(make_upload(workspace, store), first_upload_log())
         finally:
             await store.aclose()
         assert result.status == STATUS_OK
