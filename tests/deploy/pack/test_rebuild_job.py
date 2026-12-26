@@ -167,11 +167,53 @@ def server_of(old_pack, new_pack):
     return server
 
 
+async def unpack(pack, *, old_index_missing=True):
+    """Run an unpack job and assert the complete log of the run."""
+    with logger.mock_capture_writer() as capture:
+        await UnpackJob(pack).run()
+    if old_index_missing:
+        assert capture.concat() == f"""\
+INFO | Unpacking data to "{env.PROJECT_ROOT}"
+WARNING | Failed to read the old index pack: [Errno 2] No such file or directory: '{env.PROJECT_ROOT}/.pack/index.pack'
+INFO | Replacing files to "{env.PROJECT_ROOT}"
+INFO | Unpack done
+"""
+    else:
+        assert capture.concat() == f"""\
+INFO | Unpacking data to "{env.PROJECT_ROOT}"
+INFO | Replacing files to "{env.PROJECT_ROOT}"
+INFO | Unpack done
+"""
+
+
 async def setup_old():
     """
     Unpack the old pack, so .pack/index.pack and all files exist.
     """
-    await UnpackJob(OLD_PACK).run()
+    await unpack(OLD_PACK)
+
+
+async def run_rebuild(job):
+    """Run a rebuild job that keeps the local files and assert the complete log."""
+    with logger.mock_capture_writer() as capture:
+        result = await job.run()
+    assert capture.concat() == f"""\
+INFO | Rebuilding files to "{env.PROJECT_ROOT}"
+INFO | Rebuild done
+"""
+    return result
+
+
+async def run_rebuild_download(job, version):
+    """Run a rebuild job that downloads the full pack and assert the complete log."""
+    with logger.mock_capture_writer() as capture:
+        result = await job.run()
+    assert capture.concat() == f"""\
+INFO | Rebuilding files to "{env.PROJECT_ROOT}"
+INFO | Downloading the full pack of {version}
+INFO | Rebuild done
+"""
+    return result
 
 
 def no_file_downloads(server, monkeypatch, message):
@@ -276,7 +318,7 @@ class TestUnconditionalIndex:
     async def test_index_downloaded_when_local_valid(self, app_folder, monkeypatch):
         """A valid and latest local index does not skip the download:
         the download is unconditional, unlike ResetJob."""
-        await UnpackJob(NEW_PACK).run()
+        await unpack(NEW_PACK)
         calls = []
         original = SERVER.get_index_pack
 
@@ -285,7 +327,7 @@ class TestUnconditionalIndex:
             return await original(version, checksum)
         monkeypatch.setattr(SERVER, 'get_index_pack', _counting)
         job = RebuildJob(SERVER)
-        assert await job.run()
+        assert await run_rebuild(job)
         assert job.error == []
         # the index pack is downloaded exactly once, even though the
         # local index is valid and latest
@@ -302,13 +344,13 @@ class TestCleanRebuild:
     async def test_clean_rebuild_outdated_index(self, app_folder, monkeypatch):
         """A clean new tree with an outdated local index is rebuilt
         without any file download: only the index is replaced."""
-        await UnpackJob(NEW_PACK).run()
+        await unpack(NEW_PACK)
         # the local index is outdated (another version), the tree is new
         with open(env.PROJECT_ROOT / '.pack/index.pack', 'wb') as f:
             f.write(OLD_INDEX)
         no_file_downloads(SERVER, monkeypatch, 'no file download expected, the tree is new')
         job = RebuildJob(SERVER)
-        assert await job.run()
+        assert await run_rebuild(job)
         assert job.error == []
         assert file_read_bytes(env.PROJECT_ROOT / '.pack/index.pack') == NEW_INDEX
         assert read_tree() == NEW_TREE
@@ -325,7 +367,7 @@ class TestLeftoverCleanup:
         version."""
         await setup_old()
         job = RebuildJob(SERVER)
-        assert await job.run()
+        assert await run_rebuild_download(job, 'new')
         assert read_tree() == NEW_TREE
         for path in OLD_ONLY:
             assert not os.path.exists(env.PROJECT_ROOT / path), path
@@ -335,7 +377,7 @@ class TestLeftoverCleanup:
     async def test_leftover_and_deleted_marker(self, app_folder):
         """The leftover deletion and the deleted marker of the new
         index work together."""
-        await UnpackJob(NEW_PACK).run()
+        await unpack(NEW_PACK)
         # an outdated local index: legacy.py is old-only then
         with open(env.PROJECT_ROOT / '.pack/index.pack', 'wb') as f:
             f.write(OLD_INDEX)
@@ -347,7 +389,7 @@ class TestLeftoverCleanup:
             with open(target, 'wb') as f:
                 f.write(b'stale')
         job = RebuildJob(SERVER)
-        assert await job.run()
+        assert await run_rebuild(job)
         assert not os.path.exists(env.PROJECT_ROOT / 'backend/legacy.py')
         assert not os.path.exists(env.PROJECT_ROOT / 'scripts/__init__.py')
         assert read_tree() == NEW_TREE
@@ -363,7 +405,7 @@ class TestLeftoverCleanup:
         with open(target, 'wb') as f:
             f.write(b'my notes')
         job = RebuildJob(SERVER)
-        assert await job.run()
+        assert await run_rebuild_download(job, 'new')
         assert file_read_bytes(target) == b'my notes'
         # the user file is not a managed file: the tree is the new
         # tree plus the user file
@@ -375,9 +417,9 @@ class TestLeftoverCleanup:
     @pytest.mark.trio
     async def test_leftover_removes_empty_folder(self, app_folder):
         """The folder of the last leftover file is removed."""
-        await UnpackJob(PKG_ADDED).run()
+        await unpack(PKG_ADDED)
         assert os.path.isdir(env.PROJECT_ROOT / 'pkg')
-        assert await RebuildJob(server_of(PKG_ADDED, PKG_MISSING)).run()
+        assert await run_rebuild(RebuildJob(server_of(PKG_ADDED, PKG_MISSING)))
         assert not os.path.exists(env.PROJECT_ROOT / 'pkg')
         assert not os.path.exists(env.PROJECT_ROOT / '.pack/workspace')
 
@@ -385,11 +427,11 @@ class TestLeftoverCleanup:
     async def test_user_file_keeps_folder(self, app_folder):
         """A file of no index keeps its folder, the managed file of the
         folder is still deleted."""
-        await UnpackJob(PKG_ADDED).run()
+        await unpack(PKG_ADDED)
         user = env.PROJECT_ROOT / 'pkg/notes.txt'
         with open(user, 'wb') as f:
             f.write(b'my notes')
-        assert await RebuildJob(server_of(PKG_ADDED, PKG_MISSING)).run()
+        assert await run_rebuild(RebuildJob(server_of(PKG_ADDED, PKG_MISSING)))
         assert not os.path.exists(env.PROJECT_ROOT / 'pkg/__init__.py')
         assert file_read_bytes(user) == b'my notes'
         assert not os.path.exists(env.PROJECT_ROOT / '.pack/workspace')
@@ -452,7 +494,7 @@ class TestFileRepair:
         await setup_old()
         os.remove(env.PROJECT_ROOT / 'backend/config.py')
         job = RebuildJob(SERVER)
-        assert await job.run()
+        assert await run_rebuild_download(job, 'new')
         assert file_read_bytes(env.PROJECT_ROOT / 'backend/config.py') == \
             NEW_TREE['backend/config.py']
         assert read_tree() == NEW_TREE
@@ -465,14 +507,14 @@ class TestFileRepair:
         with open(env.PROJECT_ROOT / 'backend/main.py', 'wb') as f:
             f.write(b'wrong content')
         job = RebuildJob(SERVER)
-        assert await job.run()
+        assert await run_rebuild_download(job, 'new')
         assert read_tree() == NEW_TREE
         assert not os.path.exists(env.PROJECT_ROOT / '.pack/workspace')
 
     @pytest.mark.trio
     async def test_eol_fix_no_download(self, app_folder, monkeypatch):
         """A fixable EOL mismatch is repaired locally, no download."""
-        await UnpackJob(NEW_PACK).run()
+        await unpack(NEW_PACK)
         with open(env.PROJECT_ROOT / '.pack/index.pack', 'wb') as f:
             f.write(OLD_INDEX)
         # docs/guide.txt is eol=1 (CRLF) in the new index, the local
@@ -482,7 +524,7 @@ class TestFileRepair:
             f.write(NEW_TREE['docs/guide.txt'].replace(b'\r\n', b'\n'))
         no_file_downloads(SERVER, monkeypatch, 'no download expected for an EOL mismatch')
         job = RebuildJob(SERVER)
-        assert await job.run()
+        assert await run_rebuild(job)
         assert file_read_bytes(target) == NEW_TREE['docs/guide.txt']
         assert read_tree() == NEW_TREE
         assert not os.path.exists(env.PROJECT_ROOT / '.pack/workspace')
@@ -490,7 +532,7 @@ class TestFileRepair:
     @pytest.mark.trio
     async def test_mode_fix_no_download(self, app_folder, monkeypatch, fs):
         """A mode-only mismatch is repaired locally, no download."""
-        await UnpackJob(NEW_PACK).run()
+        await unpack(NEW_PACK)
         with open(env.PROJECT_ROOT / '.pack/index.pack', 'wb') as f:
             f.write(OLD_INDEX)
         # tools/tool.sh is mode 644 in the new index, the local file
@@ -500,7 +542,7 @@ class TestFileRepair:
         fs.create_file(target, st_mode=0o100755, contents=NEW_TREE['tools/tool.sh'])
         no_file_downloads(SERVER, monkeypatch, 'no download expected for a mode mismatch')
         job = RebuildJob(SERVER)
-        assert await job.run()
+        assert await run_rebuild(job)
         assert os.stat(target).st_mode & 0o111 == 0
         assert read_tree() == NEW_TREE
         assert not os.path.exists(env.PROJECT_ROOT / '.pack/workspace')
@@ -512,7 +554,7 @@ class TestFileRepair:
         # the tree holds the version except the files to repair: the
         # presence probe keeps the per-file way (the full pack path is
         # covered by TestFullPackPath)
-        await UnpackJob(NEW_PACK).run()
+        await unpack(NEW_PACK)
         for path in PARTIAL_MISSING:
             os.remove(env.PROJECT_ROOT / path)
         server = server_with(NEW_PACK)
@@ -586,7 +628,7 @@ class TestSharedBlockDownload:
             if info.edit != 2 and info.data_size and info.path in SHARED_MISSING
         }
         assert len(missing_blocks) < len(SHARED_MISSING)
-        await UnpackJob(NEW_PACK).run()
+        await unpack(NEW_PACK)
         for path in SHARED_MISSING:
             os.remove(env.PROJECT_ROOT / path)
         server = server_with(NEW_PACK)
@@ -601,7 +643,7 @@ class TestSharedBlockDownload:
                 calls.append((info.data_start, info.data_size))
             return await original(decoder, info)
         monkeypatch.setattr(server, 'get_file_data', _serve)
-        assert await RebuildJob(server).run()
+        assert await run_rebuild(RebuildJob(server))
         assert read_tree() == NEW_TREE
         # every block is fetched exactly once, not once per record
         assert sorted(calls) == sorted(missing_blocks)
@@ -631,7 +673,7 @@ class TestResume:
             return original(self)
         monkeypatch.setattr(RebuildJob, 'replace_data', _check)
         job = RebuildJob(SERVER)
-        assert await job.run()
+        assert await run_rebuild_download(job, 'new')
         assert file_read_bytes(env.PROJECT_ROOT / '.pack/index.pack') == NEW_INDEX
         assert read_tree() == NEW_TREE
         assert not os.path.exists(env.PROJECT_ROOT / '.pack/workspace')
@@ -673,10 +715,10 @@ class TestIdempotent:
     async def test_rebuild_twice(self, app_folder, monkeypatch):
         """Rebuilding a new tree downloads no file."""
         await setup_old()
-        assert await RebuildJob(SERVER).run()
+        assert await run_rebuild_download(RebuildJob(SERVER), 'new')
         no_file_downloads(SERVER, monkeypatch, 'no file download expected, the tree is new')
         # a fresh job, like a new run of the update flow
-        assert await RebuildJob(SERVER).run()
+        assert await run_rebuild(RebuildJob(SERVER))
         assert read_tree() == NEW_TREE
         assert not os.path.exists(env.PROJECT_ROOT / '.pack/workspace')
 
@@ -740,9 +782,9 @@ class TestRebuildMatrix:
     async def test_new_added_local_missing_downloaded(self, app_folder, old):
         """Rows 1/10/19: a missing local file of a new added record
         is downloaded, whatever the old index says."""
-        await UnpackJob(PKGS[old]).run()
+        await unpack(PKGS[old])
         set_local('missing')
-        assert await RebuildJob(server_of(PKGS[old], PKG_ADDED)).run()
+        assert await run_rebuild(RebuildJob(server_of(PKGS[old], PKG_ADDED)))
         assert file_read_bytes(env.PROJECT_ROOT / 'pkg/__init__.py') == GOOD
         assert not os.path.exists(env.PROJECT_ROOT / '.pack/workspace')
 
@@ -751,9 +793,9 @@ class TestRebuildMatrix:
     async def test_new_added_local_bad_downloaded(self, app_folder, old):
         """Rows 2/11/20: a wrong local file of a new added record is
         repaired by a download."""
-        await UnpackJob(PKGS[old]).run()
+        await unpack(PKGS[old])
         set_local('bad')
-        assert await RebuildJob(server_of(PKGS[old], PKG_ADDED)).run()
+        assert await run_rebuild(RebuildJob(server_of(PKGS[old], PKG_ADDED)))
         assert file_read_bytes(env.PROJECT_ROOT / 'pkg/__init__.py') == GOOD
         assert not os.path.exists(env.PROJECT_ROOT / '.pack/workspace')
 
@@ -762,14 +804,14 @@ class TestRebuildMatrix:
     async def test_new_added_local_good_kept(self, app_folder, old, monkeypatch):
         """Rows 3/12/21: a local file that matches the new added
         record is kept without a download."""
-        await UnpackJob(PKGS[old]).run()
+        await unpack(PKGS[old])
         set_local('good')
         # the packed history differs per version and would trigger a
         # download, align it with the target version
         set_history(PKG_ADDED)
         server = server_of(PKGS[old], PKG_ADDED)
         no_file_downloads(server, monkeypatch, 'no download expected, the file matches')
-        assert await RebuildJob(server).run()
+        assert await run_rebuild(RebuildJob(server))
         assert file_read_bytes(env.PROJECT_ROOT / 'pkg/__init__.py') == GOOD
         assert not os.path.exists(env.PROJECT_ROOT / '.pack/workspace')
 
@@ -778,9 +820,9 @@ class TestRebuildMatrix:
     async def test_new_deleted_local_missing_noop(self, app_folder, old):
         """Rows 4/13/22: a deleted marker of the new index expects the
         file to not exist, a missing local file is a no-op."""
-        await UnpackJob(PKGS[old]).run()
+        await unpack(PKGS[old])
         set_local('missing')
-        assert await RebuildJob(server_of(PKGS[old], PKG_DELETED)).run()
+        assert await run_rebuild(RebuildJob(server_of(PKGS[old], PKG_DELETED)))
         assert not os.path.exists(env.PROJECT_ROOT / 'pkg/__init__.py')
         assert not os.path.exists(env.PROJECT_ROOT / '.pack/workspace')
 
@@ -790,9 +832,9 @@ class TestRebuildMatrix:
     async def test_new_deleted_local_exists_removed(self, app_folder, old, local):
         """Rows 5/6/14/15/23/24: a deleted marker of the new index
         removes the local file, whatever its content."""
-        await UnpackJob(PKGS[old]).run()
+        await unpack(PKGS[old])
         set_local(local)
-        assert await RebuildJob(server_of(PKGS[old], PKG_DELETED)).run()
+        assert await run_rebuild(RebuildJob(server_of(PKGS[old], PKG_DELETED)))
         assert not os.path.exists(env.PROJECT_ROOT / 'pkg/__init__.py')
         assert not os.path.exists(env.PROJECT_ROOT / '.pack/workspace')
 
@@ -801,9 +843,9 @@ class TestRebuildMatrix:
     async def test_old_added_new_missing_local_deleted(self, app_folder, local):
         """Rows 7/8/9: a leftover file (old record, new index without
         the path) is deleted, a missing one is a no-op."""
-        await UnpackJob(PKG_ADDED).run()
+        await unpack(PKG_ADDED)
         set_local(local)
-        assert await RebuildJob(server_of(PKG_ADDED, PKG_MISSING)).run()
+        assert await run_rebuild(RebuildJob(server_of(PKG_ADDED, PKG_MISSING)))
         assert not os.path.exists(env.PROJECT_ROOT / 'pkg/__init__.py')
         assert not os.path.exists(env.PROJECT_ROOT / '.pack/workspace')
 
@@ -812,9 +854,9 @@ class TestRebuildMatrix:
     async def test_old_deleted_new_missing_local_kept(self, app_folder, local):
         """Rows 16/17/18: a deleted marker of the old index is ignored
         by the leftover check, a local file is kept."""
-        await UnpackJob(PKG_DELETED).run()
+        await unpack(PKG_DELETED)
         set_local(local)
-        assert await RebuildJob(server_of(PKG_DELETED, PKG_MISSING)).run()
+        assert await run_rebuild(RebuildJob(server_of(PKG_DELETED, PKG_MISSING)))
         if local == 'missing':
             assert not os.path.exists(env.PROJECT_ROOT / 'pkg/__init__.py')
         else:
@@ -826,9 +868,9 @@ class TestRebuildMatrix:
     @pytest.mark.parametrize('local', ['missing', 'good', 'bad'])
     async def test_old_missing_new_missing_local_kept(self, app_folder, local):
         """Rows 25/26/27: a file of no index is a user file, kept."""
-        await UnpackJob(PKG_MISSING).run()
+        await unpack(PKG_MISSING)
         set_local(local)
-        assert await RebuildJob(server_of(PKG_MISSING, PKG_MISSING)).run()
+        assert await run_rebuild(RebuildJob(server_of(PKG_MISSING, PKG_MISSING)))
         if local == 'missing':
             assert not os.path.exists(env.PROJECT_ROOT / 'pkg/__init__.py')
         else:
@@ -870,7 +912,7 @@ INFO | Rebuild done
         """A tree that holds the version takes the per-file way, a missing
         or corrupted index aside: the files are kept and the whole pack is
         never downloaded."""
-        await UnpackJob(NEW_PACK).run()
+        await unpack(NEW_PACK)
         if state == 'missing':
             os.remove(env.PROJECT_ROOT / '.pack/index.pack')
         else:
@@ -881,7 +923,20 @@ INFO | Rebuild done
         no_file_downloads(
             server, monkeypatch, 'no file download expected, the tree holds the version')
         job = RebuildJob(server)
-        assert await job.run()
+        with logger.mock_capture_writer() as capture:
+            assert await job.run()
+        if state == 'missing':
+            assert capture.concat() == f"""\
+INFO | Rebuilding files to "{env.PROJECT_ROOT}"
+WARNING | Failed to read the old index pack: [Errno 2] No such file or directory: '{env.PROJECT_ROOT}/.pack/index.pack'
+INFO | Rebuild done
+"""
+        else:
+            assert capture.concat() == f"""\
+INFO | Rebuilding files to "{env.PROJECT_ROOT}"
+WARNING | Failed to read the old index pack: Failed to decode header: not a pack file: b'brok'
+INFO | Rebuild done
+"""
         assert read_tree() == NEW_TREE
         assert file_read_bytes(env.PROJECT_ROOT / '.pack/index.pack') == NEW_INDEX
         assert server.full_bytes == 0
@@ -999,7 +1054,14 @@ INFO | Rebuild done
             return await original(version, checksum)
         monkeypatch.setattr(server, 'get_full_pack', _counting)
         job = RebuildJob(server)
-        assert await job.run()
+        with logger.mock_capture_writer() as capture:
+            assert await job.run()
+        assert capture.concat() == f"""\
+INFO | Rebuilding files to "{env.PROJECT_ROOT}"
+INFO | Downloading the full pack of new
+WARNING | Failed to read the old index pack: [Errno 2] No such file or directory: '{env.PROJECT_ROOT}/.pack/index.pack'
+INFO | Rebuild done
+"""
         assert calls == ['new']
         assert read_tree() == NEW_TREE
         assert not os.path.exists(env.PROJECT_ROOT / '.pack/workspace')
@@ -1015,7 +1077,7 @@ class TestBudgetGuard:
         """101 missing small blocks: over the budget of 100, the whole
         full pack is downloaded (the present bytes alone would keep the
         per-file way)."""
-        await UnpackJob(GUARD_PACK).run()
+        await unpack(GUARD_PACK)
         for i in range(101):
             os.remove(env.PROJECT_ROOT / f'small{i}.txt')
         server = server_with(GUARD_PACK)
@@ -1036,7 +1098,7 @@ INFO | Rebuild done
     async def test_missing_within_budget_per_file(self, app_folder, monkeypatch):
         """100 missing small blocks: inside the budget, the per-file way
         repairs exactly them and the whole pack is not downloaded."""
-        await UnpackJob(GUARD_PACK).run()
+        await unpack(GUARD_PACK)
         for i in range(100):
             os.remove(env.PROJECT_ROOT / f'small{i}.txt')
         server = server_with(GUARD_PACK)

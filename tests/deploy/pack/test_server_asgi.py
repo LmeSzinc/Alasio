@@ -24,6 +24,7 @@ from alasio.deploy_dev import main as deploy_main
 from alasio.deploy_dev.main import PACK_URL, create_serve_app, pack_folder
 from alasio.ext import env
 from alasio.ext.path import PathStr
+from alasio.logger import logger
 from alasio.testing.filesystem import fs  # noqa: F401
 from tests.deploy_dev.pack.conftest import COMMIT, WEBSITE_FILES, WEBSITE_FULL_PACK, WEBSITE_INDEX_PACK, FakeMirrorTable
 
@@ -160,10 +161,16 @@ class TestPackClientAgainstTheServer:
         (the app answers it), then the ranges of the flow."""
         requests = []
         mirrors = {'g': {'served': MIRROR_URL, 'missing': MISSING_URL}}
-        async with make_client(run_dir, requests) as client:
-            server = ServerFile(mirrors, client=client)
-            server.RECORD_TABLE = FakeMirrorTable()
-            decoder = await server.get_index_pack(COMMIT)
+        with logger.mock_capture_writer() as capture:
+            async with make_client(run_dir, requests) as client:
+                server = ServerFile(mirrors, client=client)
+                server.RECORD_TABLE = FakeMirrorTable()
+                decoder = await server.get_index_pack(COMMIT)
+        assert capture.concat() == f"""\
+INFO | Probing `repo` for "/{COMMIT}/full.pack": served, missing
+INFO | Mirror "served" responded in 0ms
+INFO | [Mirror `repo`] served
+"""
         assert decoder.data.tobytes() == WEBSITE_INDEX_PACK
         assert requests == [
             ('HEAD', f'{CHANNEL_URL}/{COMMIT}/full.pack', ''),
@@ -189,10 +196,18 @@ class TestPackClientAgainstTheServer:
         served (a 404), the second one serves the channel."""
         requests = []
         mirrors = {'g': {'missing': MISSING_URL, 'served': MIRROR_URL}}
-        async with make_client(run_dir, requests) as client:
-            server = ServerFile(mirrors, client=client)
-            server.RECORD_TABLE = FakeMirrorTable()
-            info = await server.get_latest_info()
+        with logger.mock_capture_writer() as capture:
+            async with make_client(run_dir, requests) as client:
+                server = ServerFile(mirrors, client=client)
+                server.RECORD_TABLE = FakeMirrorTable()
+                info = await server.get_latest_info()
+        assert capture.concat() == f"""\
+INFO | Probing `repo` for "/latest.pack": missing, served
+WARNING | Request to "{MISSING_URL}/latest.pack" failed (attempt 1/3): HTTPStatusError: Client error '404 Not Found' for url '{MISSING_URL}/latest.pack'
+WARNING | Mirror "missing" is not usable: HTTPStatusError: Client error '404 Not Found' for url '{MISSING_URL}/latest.pack'
+INFO | Mirror "served" responded in 0ms
+INFO | [Mirror `repo`] served
+"""
         assert info.version == COMMIT
         assert requests == [
             ('GET', f'{PACK_URL}/Author_Repo_master/latest.pack', ''),
@@ -203,8 +218,12 @@ class TestPackClientAgainstTheServer:
     async def test_a_missing_update_pack_is_a_404(self, run_dir):
         """A file the app does not serve is a 404: the failure is the answer
         of the server, the caller keeps its rebuild fallback."""
-        async with make_client(run_dir) as client:
-            server = ServerFile(MIRROR_URL, client=client)
-            with pytest.raises(httpx2.HTTPStatusError) as e:
-                await server.get_update_pack('c0', COMMIT)
+        with logger.mock_capture_writer() as capture:
+            async with make_client(run_dir) as client:
+                server = ServerFile(MIRROR_URL, client=client)
+                with pytest.raises(httpx2.HTTPStatusError) as e:
+                    await server.get_update_pack('c0', COMMIT)
+        assert capture.concat() == f"""\
+WARNING | Request to "{MIRROR_URL}/{COMMIT}/update_c0.pack" failed (attempt 1/3): HTTPStatusError: Client error '404 Not Found' for url '{MIRROR_URL}/{COMMIT}/update_c0.pack'
+"""
         assert e.value.response.status_code == 404

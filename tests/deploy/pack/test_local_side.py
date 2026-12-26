@@ -344,7 +344,11 @@ class TestOldFileinfo:
         """A target without a ledger is read from the side of the caller."""
         job = JobBase(b'', root='/app', name='demo')
         job.local_side = LocalSidePip(site, 'demo')
-        assert 'demo/core.py' in job.old_fileinfo
+        with logger.mock_capture_writer() as capture:
+            assert 'demo/core.py' in job.old_fileinfo
+        assert capture.concat() == f"""\
+INFO | Using the local files of the target as the old version: "/app", name="demo", 1.0
+"""
 
     def test_read_once_per_flow(self, fs, app_folder):
         """The property is cached on the job: the second access answers the

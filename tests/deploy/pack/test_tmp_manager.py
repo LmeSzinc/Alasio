@@ -15,6 +15,7 @@ from threading import Lock, Thread
 from time import sleep
 
 from alasio.deploy.pack.tmp_manager import TmpManager as _TmpManager
+from alasio.logger import logger
 
 
 class TmpManager(_TmpManager):
@@ -55,7 +56,11 @@ class TestAtomicLeftovers:
         fs.create_file(f'{root}/new_index.tmp', contents='index pack')
         fs.create_file(f'{root}/3_{"a" * 40}_0.tmp', contents='abc')
 
-        manager = TmpManager(root)
+        with logger.mock_capture_writer() as capture:
+            manager = TmpManager(root)
+        assert capture.concat() == f"""\
+INFO | Removed the leftover of an interrupted atomic write: {root}/job.pack.sTD2kF.tmp
+"""
 
         assert not os.path.exists(f'{root}/job.pack.sTD2kF.tmp')
         assert os.path.exists(f'{root}/new_index.tmp')
@@ -225,7 +230,12 @@ class TestScan:
         # the valid tmp file of a job is indexed
         digest = digest_of(b'content')
         write_file(workspace().joinpath(f'7_{digest.hex()}_0.tmp'), b'content')
-        manager = TmpManager(workspace())
+        root = workspace()
+        with logger.mock_capture_writer() as capture:
+            manager = TmpManager(root)
+        assert capture.concat() == f"""\
+INFO | Removed the leftover of an interrupted atomic write: {root}/7_0123456789abcdef0123456789abcdef01234567_0.a1B2c3.tmp
+"""
         assert [rank for rank, _ in manager.candidates(7, digest)] == [0]
         assert manager.candidates(7, digest_of(b'other')) == []
 

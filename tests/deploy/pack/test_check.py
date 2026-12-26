@@ -36,15 +36,40 @@ SERVER_C2.register_version('c2', WEBSITE_FULL_PACK, WEBSITE_INDEX_PACK)
 LATEST_CHECKSUM = PackDecodeBase(WEBSITE_INDEX_PACK).index_checksum
 
 
+async def unpack(pack, *, old_index_missing=True):
+    """Run an unpack job and assert the complete log of the run."""
+    with logger.mock_capture_writer() as capture:
+        await UnpackJob(pack).run()
+    if old_index_missing:
+        assert capture.concat() == f"""\
+INFO | Unpacking data to "{env.PROJECT_ROOT}"
+WARNING | Failed to read the old index pack: [Errno 2] No such file or directory: '{env.PROJECT_ROOT}/.pack/index.pack'
+INFO | Replacing files to "{env.PROJECT_ROOT}"
+INFO | Unpack done
+"""
+    else:
+        assert capture.concat() == f"""\
+INFO | Unpacking data to "{env.PROJECT_ROOT}"
+INFO | Replacing files to "{env.PROJECT_ROOT}"
+INFO | Unpack done
+"""
+
+
 class TestDeployCheck:
     """The read-only check of one deploy target."""
 
     @pytest.mark.trio
     async def test_uptodate(self, app_folder):
         """The local version is the latest one."""
-        await UnpackJob(WEBSITE_FULL_PACK).run()
+        await unpack(WEBSITE_FULL_PACK)
 
-        check = await DeployJob(server=SERVER_C1).check()
+        with logger.mock_capture_writer() as capture:
+            check = await DeployJob(server=SERVER_C1).check()
+        assert capture.concat() == f"""\
+INFO | [CurrentVersion] c1
+INFO | [LatestVersion] c1
+INFO | Already up to date: c1
+"""
 
         assert isinstance(check, DeployCheck)
         assert check.local == 'c1'
@@ -55,9 +80,15 @@ class TestDeployCheck:
     @pytest.mark.trio
     async def test_available(self, app_folder):
         """The local version is older than the latest one."""
-        await UnpackJob(WEBSITE_FULL_PACK).run()
+        await unpack(WEBSITE_FULL_PACK)
 
-        check = await DeployJob(server=SERVER_C2).check()
+        with logger.mock_capture_writer() as capture:
+            check = await DeployJob(server=SERVER_C2).check()
+        assert capture.concat() == f"""\
+INFO | [CurrentVersion] c1
+INFO | [LatestVersion] c2
+INFO | Update available: c1 -> c2
+"""
 
         assert (check.local, check.latest) == ('c1', 'c2')
         assert check.checksum == LATEST_CHECKSUM
@@ -66,7 +97,13 @@ class TestDeployCheck:
     @pytest.mark.trio
     async def test_local_missing(self, app_folder):
         """Without a local index pack the version is unknown: never up to date."""
-        check = await DeployJob(server=SERVER_C1).check()
+        with logger.mock_capture_writer() as capture:
+            check = await DeployJob(server=SERVER_C1).check()
+        assert capture.concat() == f"""\
+INFO | [CurrentVersion] 
+INFO | [LatestVersion] c1
+INFO | Update available: no local version, latest is c1
+"""
 
         assert (check.local, check.latest) == ('', 'c1')
         assert check.uptodate() is False
@@ -78,7 +115,13 @@ class TestDeployCheck:
         with open(env.PROJECT_ROOT.joinpath('.pack/index.pack'), 'wb') as f:
             f.write(b'garbage')
 
-        check = await DeployJob(server=SERVER_C1).check()
+        with logger.mock_capture_writer() as capture:
+            check = await DeployJob(server=SERVER_C1).check()
+        assert capture.concat() == f"""\
+INFO | [CurrentVersion] 
+INFO | [LatestVersion] c1
+INFO | Update available: no local version, latest is c1
+"""
 
         assert check.local == ''
         assert check.uptodate() is False
@@ -87,9 +130,15 @@ class TestDeployCheck:
     async def test_known_version(self, app_folder):
         """The version-driven check accepts the version the server publishes
         as its latest: the pair is the one of the latest-driven check."""
-        await UnpackJob(WEBSITE_FULL_PACK).run()
+        await unpack(WEBSITE_FULL_PACK)
 
-        check = await DeployJob(server=SERVER_C2).check(version='c2')
+        with logger.mock_capture_writer() as capture:
+            check = await DeployJob(server=SERVER_C2).check(version='c2')
+        assert capture.concat() == f"""\
+INFO | [CurrentVersion] c1
+INFO | [LatestVersion] c2
+INFO | Update available: c1 -> c2
+"""
 
         assert (check.local, check.latest) == ('c1', 'c2')
         assert check.checksum == LATEST_CHECKSUM
@@ -100,10 +149,15 @@ class TestDeployCheck:
         """A server that does not publish the requested version provides no
         valid update, even when the local version already is the requested
         one."""
-        await UnpackJob(WEBSITE_FULL_PACK).run()
+        await unpack(WEBSITE_FULL_PACK)
 
-        with pytest.raises(ValueError, match='no valid update'):
-            await DeployJob(server=SERVER_C2).check(version='c1')
+        with logger.mock_capture_writer() as capture:
+            with pytest.raises(ValueError, match='no valid update'):
+                await DeployJob(server=SERVER_C2).check(version='c1')
+        assert capture.concat() == f"""\
+INFO | [CurrentVersion] c1
+INFO | [LatestVersion] c2
+"""
 
     @pytest.mark.trio
     async def test_no_server(self, app_folder):
@@ -116,10 +170,16 @@ class TestDeployCheck:
     @pytest.mark.trio
     async def test_read_only(self, app_folder):
         """check() takes no lock and writes nothing."""
-        await UnpackJob(WEBSITE_FULL_PACK).run()
+        await unpack(WEBSITE_FULL_PACK)
         index_before = file_read_bytes(env.PROJECT_ROOT.joinpath('.pack/index.pack'))
 
-        await DeployJob(server=SERVER_C2).check()
+        with logger.mock_capture_writer() as capture:
+            await DeployJob(server=SERVER_C2).check()
+        assert capture.concat() == f"""\
+INFO | [CurrentVersion] c1
+INFO | [LatestVersion] c2
+INFO | Update available: c1 -> c2
+"""
 
         assert file_read_bytes(env.PROJECT_ROOT.joinpath('.pack/index.pack')) == index_before
         assert not os.path.exists(env.PROJECT_ROOT.joinpath('.pack/workspace'))
@@ -131,7 +191,7 @@ class TestCheckLogs:
 
     @pytest.mark.trio
     async def test_check_logs_the_versions(self, app_folder):
-        await UnpackJob(WEBSITE_FULL_PACK).run()
+        await unpack(WEBSITE_FULL_PACK)
         with logger.mock_capture_writer() as capture:
             await DeployJob(server=SERVER_C2).check()
         assert capture.concat() == """\
@@ -143,7 +203,7 @@ INFO | Update available: c1 -> c2
     @pytest.mark.trio
     async def test_update_logs_the_versions_once(self, app_folder):
         """update() takes the versions from check(), the pair is logged once."""
-        await UnpackJob(WEBSITE_FULL_PACK).run()
+        await unpack(WEBSITE_FULL_PACK)
         with logger.mock_capture_writer() as capture:
             assert await DeployJob(server=SERVER_C2).update()
         # the pair is logged once, by the check of the flow (the server
@@ -162,7 +222,7 @@ INFO | Rebuild done
     async def test_check_logs_the_pair_with_a_version(self, app_folder):
         """A given version only verifies the latest one: the pair is logged
         like the latest-driven check logs it."""
-        await UnpackJob(WEBSITE_FULL_PACK).run()
+        await unpack(WEBSITE_FULL_PACK)
         with logger.mock_capture_writer() as capture:
             await DeployJob(server=SERVER_C2).check(version='c2')
         assert capture.concat() == """\
@@ -175,7 +235,7 @@ INFO | Update available: c1 -> c2
     async def test_update_with_a_version_logs_the_pair_once(self, app_folder):
         """The version-driven update() takes the pair from check(version),
         the pair is logged once."""
-        await UnpackJob(WEBSITE_FULL_PACK).run()
+        await unpack(WEBSITE_FULL_PACK)
         with logger.mock_capture_writer() as capture:
             assert await DeployJob(server=SERVER_C2).update(version='c2')
         # the pair is logged once, by the check(version) of the flow (the

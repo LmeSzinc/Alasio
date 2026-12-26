@@ -1,4 +1,5 @@
 """Tests for the dependency snapshot of a packed tree."""
+import os
 from types import SimpleNamespace
 
 import pytest
@@ -13,6 +14,7 @@ from alasio.logger import logger
 from alasio.testing.filesystem import fs  # noqa: F401
 
 CHECKSUM = bytes.fromhex('11' * 20)
+ROOT = '/tree'
 
 
 def make_pack(dep_gen=None):
@@ -36,11 +38,24 @@ PACK = make_pack()
 PLAIN_PACK = make_pack(dep_gen=SimpleNamespace(published={}))
 
 
+async def unpack(pack):
+    """Unpack a tree pack to ROOT and assert the complete log of the run."""
+    missing = os.path.abspath(f'{ROOT}/.pack/index.pack').replace(os.sep, '/')
+    with logger.mock_capture_writer() as capture:
+        await UnpackJob(pack, root=ROOT).run()
+    assert capture.concat() == f"""\
+INFO | Unpacking data to "{ROOT}"
+WARNING | Failed to read the old index pack: [Errno 2] No such file or directory: '{missing}'
+INFO | Replacing files to "{ROOT}"
+INFO | Unpack done
+"""
+
+
 @pytest.mark.trio
 async def test_reads_the_snapshot_of_a_valid_tree(fs):
     """The snapshot is returned when its index record matches the file."""
-    await UnpackJob(PACK, root='/tree').run()
-    assert PackDep.read('/tree') == {
+    await unpack(PACK)
+    assert PackDep.read(ROOT) == {
         'demo': LatestInfo(version='1.0', checksum=CHECKSUM.hex()),
     }
 
@@ -48,10 +63,10 @@ async def test_reads_the_snapshot_of_a_valid_tree(fs):
 @pytest.mark.trio
 async def test_a_tampered_file_is_not_used(fs):
     """A snapshot that does not match its index record is refused as a whole."""
-    await UnpackJob(PACK, root='/tree').run()
+    await unpack(PACK)
     file_write('/tree/.pack/packdep.pack', b'PDEP\x00tampered')
     with logger.mock_capture_writer() as capture:
-        assert PackDep.read('/tree') == {}
+        assert PackDep.read(ROOT) == {}
     assert capture.fd.any_contains('does not match its index record')
 
 
@@ -59,19 +74,19 @@ async def test_a_tampered_file_is_not_used(fs):
 async def test_a_missing_file_is_not_used(fs):
     """A tree whose index records the file but whose file is gone has no
     usable snapshot."""
-    await UnpackJob(PACK, root='/tree').run()
+    await unpack(PACK)
     fs.remove('/tree/.pack/packdep.pack')
     with logger.mock_capture_writer() as capture:
-        assert PackDep.read('/tree') == {}
+        assert PackDep.read(ROOT) == {}
     assert capture.fd.any_contains('file is missing')
 
 
 @pytest.mark.trio
 async def test_a_tree_without_packdep(fs):
     """A tree of an older pack has no snapshot and no warning."""
-    await UnpackJob(PLAIN_PACK, root='/tree').run()
+    await unpack(PLAIN_PACK)
     with logger.mock_capture_writer() as capture:
-        assert PackDep.read('/tree') == {}
+        assert PackDep.read(ROOT) == {}
     assert not capture.fd.any_contains('packdep')
 
 
@@ -79,5 +94,5 @@ async def test_a_tree_without_packdep(fs):
 async def test_a_missing_index_is_not_used(fs):
     """A tree without an index has no snapshot and no warning."""
     with logger.mock_capture_writer() as capture:
-        assert PackDep.read('/tree') == {}
+        assert PackDep.read(ROOT) == {}
     assert not capture.fd.any_contains('Failed to read the packdep')

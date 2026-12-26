@@ -133,6 +133,25 @@ def read(path):
     return file_read_bytes(env.PROJECT_ROOT.joinpath(path))
 
 
+async def unpack(pack, *, old_index_missing=True):
+    """Run an unpack job and assert the complete log of the run."""
+    with logger.mock_capture_writer() as capture:
+        await UnpackJob(pack).run()
+    if old_index_missing:
+        assert capture.concat() == f"""\
+INFO | Unpacking data to "{env.PROJECT_ROOT}"
+WARNING | Failed to read the old index pack: [Errno 2] No such file or directory: '{env.PROJECT_ROOT}/.pack/index.pack'
+INFO | Replacing files to "{env.PROJECT_ROOT}"
+INFO | Unpack done
+"""
+    else:
+        assert capture.concat() == f"""\
+INFO | Unpacking data to "{env.PROJECT_ROOT}"
+INFO | Replacing files to "{env.PROJECT_ROOT}"
+INFO | Unpack done
+"""
+
+
 # ════════════════════════════════════════════════════════════════════════════
 #  a deleted path that is a folder
 # ════════════════════════════════════════════════════════════════════════════
@@ -145,7 +164,7 @@ class TestDeletedPathIsFolder:
     async def test_file_replaced_by_folder(self, app_folder):
         """The new version replaces a file with a folder of the same name: the
         update applies, the folder is kept and the file is gone."""
-        await UnpackJob(F2D_OLD_PACK).run()
+        await unpack(F2D_OLD_PACK)
         assert not is_folder('x')
 
         job = UpdateJob(F2D_UPDATE, server=F2D_SERVER)
@@ -165,8 +184,19 @@ class TestDeletedPathIsFolder:
     async def test_file_replaced_by_folder_full_pack(self, app_folder):
         """The full pack of the new version applies to the old tree too: the
         same records, the same folder."""
-        await UnpackJob(F2D_OLD_PACK).run()
-        assert await UnpackJob(F2D_NEW_PACK).run()
+        with logger.mock_capture_writer() as capture:
+            await UnpackJob(F2D_OLD_PACK).run()
+            assert await UnpackJob(F2D_NEW_PACK).run()
+        assert capture.concat() == f"""\
+INFO | Unpacking data to "{env.PROJECT_ROOT}"
+WARNING | Failed to read the old index pack: [Errno 2] No such file or directory: '{env.PROJECT_ROOT}/.pack/index.pack'
+INFO | Replacing files to "{env.PROJECT_ROOT}"
+INFO | Unpack done
+INFO | Unpacking data to "{env.PROJECT_ROOT}"
+INFO | Replacing files to "{env.PROJECT_ROOT}"
+INFO | Skipped the deletion of "x": the new version has a folder there
+INFO | Unpack done
+"""
 
         assert is_folder('x')
         assert read('x/y.py') == FILE_TO_FOLDER_NEW['x/y.py']
@@ -181,7 +211,7 @@ class TestDeletedPathIsFolder:
         access error on Windows), so the entry in the way is removed by
         file_replace() before the write.
         """
-        await UnpackJob(D2F_OLD_PACK).run()
+        await unpack(D2F_OLD_PACK)
         assert is_folder('d')
         assert read('d/a.py') == FOLDER_TO_FILE_OLD['d/a.py']
 
@@ -198,8 +228,18 @@ class TestDeletedPathIsFolder:
     @pytest.mark.trio
     async def test_folder_replaced_by_file_full_pack(self, app_folder):
         """The full pack of the new version applies to the old tree too."""
-        await UnpackJob(D2F_OLD_PACK).run()
-        assert await UnpackJob(D2F_NEW_PACK).run()
+        with logger.mock_capture_writer() as capture:
+            await UnpackJob(D2F_OLD_PACK).run()
+            assert await UnpackJob(D2F_NEW_PACK).run()
+        assert capture.concat() == f"""\
+INFO | Unpacking data to "{env.PROJECT_ROOT}"
+WARNING | Failed to read the old index pack: [Errno 2] No such file or directory: '{env.PROJECT_ROOT}/.pack/index.pack'
+INFO | Replacing files to "{env.PROJECT_ROOT}"
+INFO | Unpack done
+INFO | Unpacking data to "{env.PROJECT_ROOT}"
+INFO | Replacing files to "{env.PROJECT_ROOT}"
+INFO | Unpack done
+"""
 
         assert not is_folder('d')
         assert read('d') == FOLDER_TO_FILE_NEW['d']
@@ -209,7 +249,7 @@ class TestDeletedPathIsFolder:
     async def test_folder_replaced_by_file_repairs_a_stray_file(self, app_folder):
         """A file that appeared inside the folder does not survive: the folder
         belongs to the old version and the new one has no folder there."""
-        await UnpackJob(D2F_OLD_PACK).run()
+        await unpack(D2F_OLD_PACK)
         file_write(env.PROJECT_ROOT.joinpath('d/stray.txt'), b'the user put it here\n')
 
         job = UpdateJob(D2F_UPDATE, server=D2F_SERVER)
@@ -223,7 +263,7 @@ class TestDeletedPathIsFolder:
     async def test_folder_from_a_previous_run_is_kept(self, app_folder):
         """A folder the new version owns is kept whatever it already holds: a
         previous run wrote the same record, the deletion must not remove it."""
-        await UnpackJob(F2D_OLD_PACK).run()
+        await unpack(F2D_OLD_PACK)
         # the tree of an interrupted run: the folder exists with its file
         os.remove(env.PROJECT_ROOT.joinpath('x'))
         os.makedirs(env.PROJECT_ROOT.joinpath('x'))
@@ -239,7 +279,7 @@ class TestDeletedPathIsFolder:
     @pytest.mark.trio
     async def test_missing_path_is_a_no_op(self, app_folder):
         """A deleted file that is already gone is not an error."""
-        await UnpackJob(RM_OLD_PACK).run()
+        await unpack(RM_OLD_PACK)
         os.remove(env.PROJECT_ROOT.joinpath('gone.py'))
 
         job = UpdateJob(RM_UPDATE, server=RM_SERVER)
@@ -255,7 +295,7 @@ class TestDeletedPathIsFolder:
     async def test_unowned_folder_is_removed(self, app_folder):
         """A folder on the path of a deleted file that the new version does not
         own is a leftover: the path must not exist, the folder goes."""
-        await UnpackJob(RM_OLD_PACK).run()
+        await unpack(RM_OLD_PACK)
         # a folder (and its content) on the path a file of the old version had,
         # e.g. a leftover of an interrupted run
         os.remove(env.PROJECT_ROOT.joinpath('gone.py'))
@@ -273,7 +313,7 @@ class TestDeletedPathIsFolder:
     @pytest.mark.trio
     async def test_file_is_still_removed(self, app_folder):
         """The common case is unchanged: a deleted file is unlinked."""
-        await UnpackJob(RM_OLD_PACK).run()
+        await unpack(RM_OLD_PACK)
         assert exists('gone.py')
 
         job = UpdateJob(RM_UPDATE, server=RM_SERVER)
@@ -334,7 +374,11 @@ class TestRemoveDeleted:
 
         # the folder holds a record of the new version: it is kept, and the
         # kind came from the exception alone
-        assert job._remove_deleted('x', {'x'}) is False
+        with logger.mock_capture_writer() as capture:
+            assert job._remove_deleted('x', {'x'}) is False
+        assert capture.concat() == f"""\
+INFO | Skipped the deletion of "x": the new version has a folder there
+"""
         assert is_folder('x')
 
     def test_posix_unowned_folder_removed_without_lookup(self, app_folder, monkeypatch):
@@ -354,7 +398,11 @@ class TestRemoveDeleted:
         monkeypatch.setattr(job_base.os, 'lstat', no_lstat)
         job = UpdateJob(b'')
 
-        assert job._remove_deleted('gone', set()) is True
+        with logger.mock_capture_writer() as capture:
+            assert job._remove_deleted('gone', set()) is True
+        assert capture.concat() == f"""\
+INFO | Removing the folder of a deleted path: "{env.PROJECT_ROOT}/gone"
+"""
         assert not exists('gone')
 
     def test_macos_directory_is_looked_up(self, app_folder, monkeypatch):
@@ -516,9 +564,14 @@ class TestOccupiedFolders:
         job.new_fileinfo = NoWalk()
         job.pending = NoWalk()
 
-        assert job._remove_deleted('x', {'x'}) is False
-        assert is_folder('x')
-        assert job._remove_deleted('x', set()) is True
+        with logger.mock_capture_writer() as capture:
+            assert job._remove_deleted('x', {'x'}) is False
+            assert is_folder('x')
+            assert job._remove_deleted('x', set()) is True
+        assert capture.concat() == f"""\
+INFO | Skipped the deletion of "x": the new version has a folder there
+INFO | Removing the folder of a deleted path: "{env.PROJECT_ROOT}/x"
+"""
         assert not exists('x')
 
 

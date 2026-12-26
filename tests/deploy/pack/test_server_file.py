@@ -12,6 +12,7 @@ import pytest
 from alasio.deploy.httpclient.probe_mirrors import RangeUnsupportedError
 from alasio.deploy.pack.decode_base import PackDecodeBase, PackDecodeError
 from alasio.deploy.pack.server_file import LatestInfo, ServerFile, ServerFileWithLatestInfo
+from alasio.logger import logger
 from tests.deploy_dev.pack.conftest import (
     COMMIT, WEBSITE_FULL_PACK, WEBSITE_INDEX_PACK, WEBSITE_SERVER, FakeMirrorTable, make_server_file
 )
@@ -142,8 +143,12 @@ class TestPackRequests:
         def handler(request):
             return httpx2.Response(200, content=WEBSITE_FULL_PACK)
         server = ServerFile('http://test', client=make_aclient(handler))
-        with pytest.raises(RangeUnsupportedError):
-            await server.get_index_pack(COMMIT)
+        with logger.mock_capture_writer() as capture:
+            with pytest.raises(RangeUnsupportedError):
+                await server.get_index_pack(COMMIT)
+        assert capture.concat() == f"""\
+WARNING | Request to "http://test/{COMMIT}/full.pack" failed (attempt 1/3): RangeUnsupportedError: The mirror does not support range requests: http://test/{COMMIT}/full.pack
+"""
 
     @pytest.mark.trio
     async def test_get_full_pack(self):
@@ -206,8 +211,12 @@ class TestPackRequests:
         def handler(request):
             return httpx2.Response(404)
         server = ServerFile('http://test', client=make_aclient(handler))
-        with pytest.raises(httpx2.HTTPStatusError):
-            await server.get_update_pack('old', 'new')
+        with logger.mock_capture_writer() as capture:
+            with pytest.raises(httpx2.HTTPStatusError):
+                await server.get_update_pack('old', 'new')
+        assert capture.concat() == f"""\
+WARNING | Request to "http://test/new/update_old.pack" failed (attempt 1/3): HTTPStatusError: Client error '404 Not Found' for url 'http://test/new/update_old.pack'
+"""
 
     @pytest.mark.trio
     async def test_get_update_pack_checksum(self):
@@ -253,7 +262,13 @@ class TestConstruction:
                                   table=table,
                                   client=make_aclient(lambda request: httpx2.Response(
                                       200, content=COMMIT.encode() + CHECKSUM)))
-        await server.get_latest_info()
+        with logger.mock_capture_writer() as capture:
+            await server.get_latest_info()
+        assert capture.concat() == f"""\
+INFO | Probing `repo/alas` for "/latest.pack": b, a
+INFO | Mirror "b" responded in 0ms
+INFO | [Mirror `repo/alas`] b
+"""
         row = table.select_one(scene='repo', name='alas')
         # the first member of the group wins the race
         assert row.result == 'b'

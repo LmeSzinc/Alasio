@@ -107,9 +107,37 @@ PKG_SUB = make_pack({'pkg/sub/tool.py': b'x\n'}, commit='sub')
 PKG_DEEP = make_pack({'a/b/c/tool.py': b'x\n'}, commit='deep')
 
 
-async def run_job(data=WEBSITE_FULL_PACK):
+async def unpack(pack, *, old_index_missing=True):
+    """Run an unpack job and assert the complete log of the run."""
+    with logger.mock_capture_writer() as capture:
+        await UnpackJob(pack).run()
+    if old_index_missing:
+        assert capture.concat() == f"""\
+INFO | Unpacking data to "{env.PROJECT_ROOT}"
+WARNING | Failed to read the old index pack: [Errno 2] No such file or directory: '{env.PROJECT_ROOT}/.pack/index.pack'
+INFO | Replacing files to "{env.PROJECT_ROOT}"
+INFO | Unpack done
+"""
+    else:
+        assert capture.concat() == f"""\
+INFO | Unpacking data to "{env.PROJECT_ROOT}"
+INFO | Replacing files to "{env.PROJECT_ROOT}"
+INFO | Unpack done
+"""
+
+
+def unpack_phase(job):
+    """Run the unpack phase of a job and assert the complete log."""
+    with logger.mock_capture_writer() as capture:
+        job.unpack()
+    assert capture.concat() == f"""\
+WARNING | Failed to read the old index pack: [Errno 2] No such file or directory: '{env.PROJECT_ROOT}/.pack/index.pack'
+"""
+
+
+async def run_job(data=WEBSITE_FULL_PACK, *, old_index_missing=True):
     """The caller flow: run() does write, unpack and replace."""
-    await UnpackJob(data).run()
+    await unpack(data, old_index_missing=old_index_missing)
 
 
 class TestJobFile:
@@ -131,7 +159,7 @@ class TestUnpack:
         job = UnpackJob(WEBSITE_FULL_PACK)
         await job.tmp_manager_init()
         job.write()
-        job.unpack()
+        unpack_phase(job)
         # real files are not applied yet
         assert not os.path.exists(env.PROJECT_ROOT / 'backend/main.py')
         # the index pack is prepared to the workspace, not applied yet
@@ -145,7 +173,7 @@ class TestUnpack:
         """unpack() does not write the job file, the caller does."""
         job = UnpackJob(WEBSITE_FULL_PACK)
         await job.tmp_manager_init()
-        job.unpack()
+        unpack_phase(job)
         assert not os.path.exists(env.PROJECT_ROOT / '.pack/workspace/job.pack')
 
     @pytest.mark.trio
@@ -155,7 +183,7 @@ class TestUnpack:
         job = UnpackJob(WEBSITE_FULL_PACK)
         await job.tmp_manager_init()
         job.write()
-        job.unpack()
+        unpack_phase(job)
         tmp = env.PROJECT_ROOT / f'.pack/workspace/{JobBase.NEW_INDEX}'
         data = file_read_bytes(tmp)
         assert data == WEBSITE_INDEX_PACK
@@ -175,7 +203,7 @@ class TestUnpack:
         job = UnpackJob(WEBSITE_FULL_PACK)
         await job.tmp_manager_init()
         job.write()
-        job.unpack()
+        unpack_phase(job)
         assert isinstance(job.pending, list)
         assert job.pending
         assert all(isinstance(item, PendingFile) for item in job.pending)
@@ -240,7 +268,7 @@ class TestUnpackIndex:
         job = UnpackJob(WEBSITE_FULL_PACK)
         await job.tmp_manager_init()
         job.write()
-        job.unpack()
+        unpack_phase(job)
         # the valid leftover tmp is reused: the index pack is not
         # written again (job.pack and the other tmp files still are)
         assert tmp not in writes
@@ -256,7 +284,7 @@ class TestUnpackIndex:
         job = UnpackJob(WEBSITE_FULL_PACK)
         await job.tmp_manager_init()
         job.write()
-        job.unpack()
+        unpack_phase(job)
         # the broken tmp fails the content check and is overwritten
         assert file_read_bytes(tmp) == WEBSITE_INDEX_PACK
 
@@ -298,7 +326,7 @@ class TestUnpackReplace:
     async def test_unpack_replace_twice_is_idempotent(self, app_folder):
         """Running into a folder with valid files succeeds and skips."""
         await run_job()
-        await run_job()
+        await run_job(old_index_missing=False)
         for path, (content, _) in WEBSITE_FILES.items():
             assert file_read_bytes(env.PROJECT_ROOT / path) == content, path
         assert not os.path.exists(env.PROJECT_ROOT / '.pack/workspace')
@@ -596,7 +624,7 @@ class TestTmpNames:
         tmp file is moved to its own target by replace_data()."""
         job = UnpackJob(WEBSITE_FULL_PACK)
         await job.tmp_manager_init()
-        job.unpack()
+        unpack_phase(job)
         pending = {item.info.path: item for item in job.pending}
         same = ['backend/config.py', 'backend/settings.py', 'backend/utils.py']
         tmps = [pending[path].tmp for path in same]
@@ -615,7 +643,7 @@ class TestTmpNames:
         job = UnpackJob(WEBSITE_FULL_PACK)
         await job.tmp_manager_init()
         job.write()
-        job.unpack()
+        unpack_phase(job)
         tmps = [item.tmp for item in job.pending if item.tmp]
         assert tmps
         # the workspace is kept (as an interrupted run leaves it), the
@@ -630,7 +658,7 @@ class TestTmpNames:
         monkeypatch.setattr(module, 'file_write', _counting)
         second = UnpackJob(WEBSITE_FULL_PACK)
         await second.tmp_manager_init()
-        second.unpack()
+        unpack_phase(second)
         assert writes == []
         assert {item.tmp for item in second.pending if item.tmp} == set(tmps)
 
@@ -649,7 +677,7 @@ class TestTmpNames:
             f.write(WEBSITE_FILES['backend/config.py'][0])
         job = UnpackJob(WEBSITE_FULL_PACK)
         await job.tmp_manager_init()
-        job.unpack()
+        unpack_phase(job)
         pending = {item.info.path: item for item in job.pending}
         # only the records that need a tmp file applied for a name
         assert 'backend/config.py' not in pending
@@ -675,7 +703,7 @@ class TestParallelRecords:
         # across the batches of the loop
         job.VALIDATE_BATCH = 1
         await job.tmp_manager_init()
-        job.unpack()
+        unpack_phase(job)
         # an empty tree: every record needs a change, the deleted markers
         # included
         assert [item.info.path for item in job.pending] == list(decoder.fileinfo)
@@ -702,7 +730,7 @@ class TestParallelRecords:
         # one record per batch: every record is a worker of its own
         job.VALIDATE_BATCH = 1
         await job.tmp_manager_init()
-        job.unpack()
+        unpack_phase(job)
         # every worker that was the first of a round had a partner
         assert overlapped
         assert all(overlapped)
@@ -732,8 +760,12 @@ class TestParallelRecords:
         # the slow one keeps running
         job.VALIDATE_BATCH = 1
         await job.tmp_manager_init()
-        with pytest.raises(PermissionError, match='locked'):
-            job.unpack()
+        with logger.mock_capture_writer() as capture:
+            with pytest.raises(PermissionError, match='locked'):
+                job.unpack()
+        assert capture.concat() == f"""\
+WARNING | Failed to read the old index pack: [Errno 2] No such file or directory: '{env.PROJECT_ROOT}/.pack/index.pack'
+"""
         # every other record was checked, the slow worker included, before
         # the error left unpack()
         assert sorted(done) == sorted(set(paths) - {failing})
@@ -924,8 +956,8 @@ class TestUnpackRebuild:
     async def test_leftover_files_deleted(self, app_folder):
         """Unpacking the new pack over the old one deletes the old-only
         files and converges the tree."""
-        await UnpackJob(OLD_PACK).run()
-        await UnpackJob(NEW_PACK).run()
+        await unpack(OLD_PACK)
+        await unpack(NEW_PACK, old_index_missing=False)
         assert read_tree() == NEW_TREE
         for path in OLD_ONLY:
             assert not os.path.exists(env.PROJECT_ROOT / path), path
@@ -936,13 +968,13 @@ class TestUnpackRebuild:
     async def test_leftover_and_deleted_marker(self, app_folder):
         """The leftover deletion and the deleted marker of the new
         pack work together."""
-        await UnpackJob(OLD_PACK).run()
+        await unpack(OLD_PACK)
         # a file the new pack marks as deleted
         target = env.PROJECT_ROOT / 'scripts/__init__.py'
         os.makedirs(target.uppath(), exist_ok=True)
         with open(target, 'wb') as f:
             f.write(b'stale')
-        await UnpackJob(NEW_PACK).run()
+        await unpack(NEW_PACK, old_index_missing=False)
         assert read_tree() == NEW_TREE
         for path in OLD_ONLY:
             assert not os.path.exists(env.PROJECT_ROOT / path), path
@@ -953,12 +985,12 @@ class TestUnpackRebuild:
     async def test_user_file_kept(self, app_folder):
         """A file outside every index is not a managed file and is
         kept."""
-        await UnpackJob(OLD_PACK).run()
+        await unpack(OLD_PACK)
         target = env.PROJECT_ROOT / 'user/notes.txt'
         os.makedirs(target.uppath(), exist_ok=True)
         with open(target, 'wb') as f:
             f.write(b'my notes')
-        await UnpackJob(NEW_PACK).run()
+        await unpack(NEW_PACK, old_index_missing=False)
         # the user file is not a managed file: the tree is the new
         # tree plus the user file
         tree = read_tree()
@@ -970,7 +1002,7 @@ class TestUnpackRebuild:
     async def test_old_index_missing_ignored(self, app_folder):
         """A missing old index is ignored: the unpack proceeds, the
         leftovers are kept, a warning is logged."""
-        await UnpackJob(OLD_PACK).run()
+        await unpack(OLD_PACK)
         os.remove(env.PROJECT_ROOT / '.pack/index.pack')
         with logger.mock_capture_writer() as capture:
             await UnpackJob(NEW_PACK).run()
@@ -993,7 +1025,7 @@ INFO | Unpack done
     async def test_old_index_corrupted_ignored(self, app_folder):
         """A corrupted old index is ignored: the unpack proceeds, the
         leftovers are kept, a warning is logged."""
-        await UnpackJob(OLD_PACK).run()
+        await unpack(OLD_PACK)
         bad = bytearray(OLD_INDEX)
         # flip a byte inside the checksum digest (the last 20 bytes)
         bad[-5] ^= 0xFF
@@ -1019,7 +1051,7 @@ INFO | Unpack done
         """The new index pack is the commit record, not a pending data
         file: replace_index() commits it after the data files, the
         leftover deletions are pending data records."""
-        await UnpackJob(OLD_PACK).run()
+        await unpack(OLD_PACK)
         job = UnpackJob(NEW_PACK)
         await job.tmp_manager_init()
         job.write()
@@ -1041,7 +1073,7 @@ INFO | Unpack done
         """An interruption during the data pass keeps the old index: the
         new index pack is committed by replace_index() only after every
         data file landed."""
-        await UnpackJob(OLD_PACK).run()
+        await unpack(OLD_PACK)
         import alasio.deploy.pack.job_base as job_base
         original = job_base.atomic_replace
         calls = []
@@ -1071,8 +1103,8 @@ ERROR | Failed to replace file: interrupted, keeping the workspace for the next 
     async def test_old_deleted_new_added_downloaded(self, app_folder):
         """Old D marker + new added record counts as added: the file
         is unpacked, never treated as a leftover."""
-        await UnpackJob(PKG_NO_INIT).run()
-        await UnpackJob(PKG_WITH_INIT).run()
+        await unpack(PKG_NO_INIT)
+        await unpack(PKG_WITH_INIT, old_index_missing=False)
         # pkg/__init__.py is a record of the new pack, unpacked
         assert file_read_bytes(env.PROJECT_ROOT / 'pkg/__init__.py') == b''
         assert not os.path.exists(env.PROJECT_ROOT / '.pack/workspace')
@@ -1081,12 +1113,12 @@ ERROR | Failed to replace file: interrupted, keeping the workspace for the next 
     async def test_old_deleted_new_missing_local_kept(self, app_folder):
         """Old D marker + new pack without the path: the old D marker
         is ignored by the leftover check, a local file is kept."""
-        await UnpackJob(PKG_NO_INIT).run()
+        await unpack(PKG_NO_INIT)
         target = env.PROJECT_ROOT / 'pkg/__init__.py'
         os.makedirs(target.uppath(), exist_ok=True)
         with open(target, 'wb') as f:
             f.write(b'stale')
-        await UnpackJob(PKG_NO_PKG).run()
+        await unpack(PKG_NO_PKG, old_index_missing=False)
         # not a managed file of the new pack, kept
         assert file_read_bytes(target) == b'stale'
         assert not os.path.exists(env.PROJECT_ROOT / '.pack/workspace')
@@ -1095,8 +1127,8 @@ ERROR | Failed to replace file: interrupted, keeping the workspace for the next 
     async def test_old_added_new_deleted_local_good_deleted(self, app_folder):
         """Old record + new D marker: the file is removed by the
         deleted marker of the new pack."""
-        await UnpackJob(PKG_WITH_INIT).run()
-        await UnpackJob(PKG_NO_INIT).run()
+        await unpack(PKG_WITH_INIT)
+        await unpack(PKG_NO_INIT, old_index_missing=False)
         assert not os.path.exists(env.PROJECT_ROOT / 'pkg/__init__.py')
         assert not os.path.exists(env.PROJECT_ROOT / '.pack/workspace')
 
@@ -1107,9 +1139,9 @@ class TestEmptyFolderCleanup:
     @pytest.mark.trio
     async def test_leftover_removes_empty_folder(self, app_folder):
         """The folder of the last leftover file is removed."""
-        await UnpackJob(PKG_WITH_INIT).run()
+        await unpack(PKG_WITH_INIT)
         assert os.path.isdir(env.PROJECT_ROOT / 'pkg')
-        await UnpackJob(PKG_NO_PKG).run()
+        await unpack(PKG_NO_PKG, old_index_missing=False)
         assert not os.path.exists(env.PROJECT_ROOT / 'pkg')
         assert file_read_bytes(env.PROJECT_ROOT / 'app.py') == b'y\n'
         assert not os.path.exists(env.PROJECT_ROOT / '.pack/workspace')
@@ -1118,20 +1150,20 @@ class TestEmptyFolderCleanup:
     async def test_empty_folder_chain_removed(self, app_folder):
         """A parent folder that becomes empty because its child folder
         was removed is removed too."""
-        await UnpackJob(PKG_DEEP).run()
+        await unpack(PKG_DEEP)
         assert os.path.isdir(env.PROJECT_ROOT / 'a/b/c')
-        await UnpackJob(PKG_NO_PKG).run()
+        await unpack(PKG_NO_PKG, old_index_missing=False)
         assert not os.path.exists(env.PROJECT_ROOT / 'a')
 
     @pytest.mark.trio
     async def test_user_file_keeps_folder(self, app_folder):
         """A folder that still holds a file the pack does not manage is
         kept."""
-        await UnpackJob(PKG_WITH_INIT).run()
+        await unpack(PKG_WITH_INIT)
         user = env.PROJECT_ROOT / 'pkg/notes.txt'
         with open(user, 'wb') as f:
             f.write(b'my notes')
-        await UnpackJob(PKG_NO_PKG).run()
+        await unpack(PKG_NO_PKG, old_index_missing=False)
         # the managed files are gone, the folder is kept by the user file
         assert not os.path.exists(env.PROJECT_ROOT / 'pkg/__init__.py')
         assert not os.path.exists(env.PROJECT_ROOT / 'pkg/tool.py')
@@ -1141,10 +1173,10 @@ class TestEmptyFolderCleanup:
     async def test_recorded_file_keeps_folder(self, app_folder):
         """A folder that still holds a file of the new version, at any
         depth, is kept."""
-        await UnpackJob(PKG_WITH_INIT).run()
+        await unpack(PKG_WITH_INIT)
         # the new pack records pkg/tool.py and marks pkg/__init__.py as
         # deleted: the folder is not empty
-        await UnpackJob(PKG_NO_INIT).run()
+        await unpack(PKG_NO_INIT, old_index_missing=False)
         assert not os.path.exists(env.PROJECT_ROOT / 'pkg/__init__.py')
         assert os.path.isdir(env.PROJECT_ROOT / 'pkg')
         assert file_read_bytes(env.PROJECT_ROOT / 'pkg/tool.py') == b'x\n'
@@ -1154,10 +1186,10 @@ class TestEmptyFolderCleanup:
         """A folder that holds no file of its own but a subfolder with a
         file of the new version is kept."""
         # pkg/ holds pkg/__init__.py only
-        await UnpackJob(PKG_INIT).run()
+        await unpack(PKG_INIT)
         # the new pack records pkg/sub/tool.py and marks pkg/__init__.py
         # and pkg/sub/__init__.py as deleted
-        await UnpackJob(PKG_SUB).run()
+        await unpack(PKG_SUB, old_index_missing=False)
         assert not os.path.exists(env.PROJECT_ROOT / 'pkg/__init__.py')
         assert os.path.isdir(env.PROJECT_ROOT / 'pkg')
         assert file_read_bytes(env.PROJECT_ROOT / 'pkg/sub/tool.py') == b'x\n'

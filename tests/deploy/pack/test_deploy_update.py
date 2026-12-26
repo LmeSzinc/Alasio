@@ -158,6 +158,25 @@ def make_server():
     return server
 
 
+async def unpack(pack, *, old_index_missing=True):
+    """Run an unpack job and assert the complete log of the run."""
+    with logger.mock_capture_writer() as capture:
+        await UnpackJob(pack).run()
+    if old_index_missing:
+        assert capture.concat() == f"""\
+INFO | Unpacking data to "{env.PROJECT_ROOT}"
+WARNING | Failed to read the old index pack: [Errno 2] No such file or directory: '{env.PROJECT_ROOT}/.pack/index.pack'
+INFO | Replacing files to "{env.PROJECT_ROOT}"
+INFO | Unpack done
+"""
+    else:
+        assert capture.concat() == f"""\
+INFO | Unpacking data to "{env.PROJECT_ROOT}"
+INFO | Replacing files to "{env.PROJECT_ROOT}"
+INFO | Unpack done
+"""
+
+
 NEW_TREE = {
     path: bytes(NEW_DECODER.catfile(info))
     for path, info in NEW_DECODER.fileinfo.items()
@@ -259,7 +278,7 @@ INFO | Rebuild done
     async def test_update_pack_missing_falls_back(self, app_folder):
         """A 404 of the update pack falls back to RebuildJob, the tree
         is rebuilt from the latest index."""
-        await UnpackJob(OLD_PACK).run()
+        await unpack(OLD_PACK)
         with logger.mock_capture_writer() as capture:
             assert await DeployJob(server=SERVER_NO_UPDATE).update()
         assert capture.concat() == f"""\
@@ -281,7 +300,7 @@ INFO | Rebuild done
     async def test_update_pack_corrupt_falls_back(self, app_folder):
         """A corrupt update pack fails to apply and falls back to
         RebuildJob, the tree is rebuilt from the latest index."""
-        await UnpackJob(OLD_PACK).run()
+        await unpack(OLD_PACK)
         with logger.mock_capture_writer() as capture:
             assert await DeployJob(server=SERVER_CORRUPT_UPDATE).update()
         assert capture.concat() == f"""\
@@ -305,7 +324,7 @@ INFO | Rebuild done
         rebuilt from the latest index."""
         server = make_server()
         server.register_update('old', 'new', MISMATCHED_UPDATE)
-        await UnpackJob(OLD_PACK).run()
+        await unpack(OLD_PACK)
         with logger.mock_capture_writer() as capture:
             assert await DeployJob(server=server).update()
         assert capture.concat() == f"""\
@@ -329,7 +348,7 @@ INFO | Rebuild done
         checksum is bound to the latest one, then the tree is rebuilt."""
         server = make_server()
         server.register_update('old', 'new', WRONG_INDEX_UPDATE)
-        await UnpackJob(OLD_PACK).run()
+        await unpack(OLD_PACK)
         other_checksum = WRONG_INDEX_CHECKSUM
         with logger.mock_capture_writer() as capture:
             assert await DeployJob(server=server).update()
@@ -353,7 +372,7 @@ INFO | Rebuild done
     @pytest.mark.trio
     async def test_unfinished_rebuild_finished_first(self, app_folder):
         """An unfinished rebuild job is finished before the update."""
-        await UnpackJob(OLD_PACK).run()
+        await unpack(OLD_PACK)
         RebuildJob(SERVER).write()
         with logger.mock_capture_writer() as capture:
             assert await DeployJob(server=SERVER).update()
@@ -431,7 +450,7 @@ class TestLatestInfoSnapshot:
     @pytest.mark.trio
     async def test_up_to_date(self, app_folder, monkeypatch):
         """The same version path: the entry fetch serves ResetJob too."""
-        await UnpackJob(NEW_PACK).run()
+        await unpack(NEW_PACK)
         calls = self.count_latest(SERVER, monkeypatch)
         with logger.mock_capture_writer() as capture:
             assert await DeployJob(server=SERVER).update()
@@ -466,7 +485,7 @@ INFO | Rebuild done
     @pytest.mark.trio
     async def test_update_pack_missing(self, app_folder, monkeypatch):
         """The update pack 404 fallback: RebuildJob reuses the entry snapshot."""
-        await UnpackJob(OLD_PACK).run()
+        await unpack(OLD_PACK)
         calls = self.count_latest(SERVER_NO_UPDATE, monkeypatch)
         with logger.mock_capture_writer() as capture:
             assert await DeployJob(server=SERVER_NO_UPDATE).update()
@@ -485,7 +504,7 @@ INFO | Rebuild done
     @pytest.mark.trio
     async def test_update_pack_corrupt(self, app_folder, monkeypatch):
         """The corrupt update pack fallback: RebuildJob reuses the entry snapshot."""
-        await UnpackJob(OLD_PACK).run()
+        await unpack(OLD_PACK)
         calls = self.count_latest(SERVER_CORRUPT_UPDATE, monkeypatch)
         with logger.mock_capture_writer() as capture:
             assert await DeployJob(server=SERVER_CORRUPT_UPDATE).update()
@@ -503,7 +522,7 @@ INFO | Rebuild done
     @pytest.mark.trio
     async def test_incremental(self, app_folder, monkeypatch):
         """The incremental path: UpdateJob never reads latest.pack."""
-        await UnpackJob(OLD_PACK).run()
+        await unpack(OLD_PACK)
         calls = self.count_latest(SERVER, monkeypatch)
         with logger.mock_capture_writer() as capture:
             assert await DeployJob(server=SERVER).update()
@@ -587,7 +606,7 @@ class TestUpdatePhases:
 
     @pytest.mark.trio
     async def test_incremental_reports_checking_downloading_updating(self, app_folder):
-        await UnpackJob(OLD_PACK).run()
+        await unpack(OLD_PACK)
         phases = FakePhaseManager()
         with logger.mock_capture_writer() as capture:
             assert await DeployJob(server=SERVER).update(phases)
@@ -606,7 +625,7 @@ INFO | Update done
     async def test_rebuild_fallback_reports_checking_downloading_updating(self, app_folder):
         """The rebuild fallback (no update pack) reports the same phases: the
         download was attempted (and failed), the rebuild follows."""
-        await UnpackJob(OLD_PACK).run()
+        await unpack(OLD_PACK)
         phases = FakePhaseManager()
         with logger.mock_capture_writer() as capture:
             assert await DeployJob(server=SERVER_NO_UPDATE).update(phases)
@@ -647,7 +666,7 @@ INFO | Rebuild done
     async def test_up_to_date_reports_checking_then_updating(self, app_folder):
         """The same version has no pack to download: the repair path reports
         the check and the local changes."""
-        await UnpackJob(NEW_PACK).run()
+        await unpack(NEW_PACK)
         phases = FakePhaseManager()
         with logger.mock_capture_writer() as capture:
             assert await DeployJob(server=SERVER).update(phases)
@@ -664,7 +683,7 @@ INFO | Reset done
     @pytest.mark.trio
     async def test_without_manager_nothing_is_reported(self, app_folder):
         """The CLI form runs the same flow without a callback."""
-        await UnpackJob(OLD_PACK).run()
+        await unpack(OLD_PACK)
         with logger.mock_capture_writer() as capture:
             assert await DeployJob(server=SERVER).update()
         assert capture.concat() == f"""\
@@ -688,7 +707,7 @@ INFO | Update done
         flow): the phase in flight is interrupted, the next phase never starts
         (the download is not requested, the local changes are not applied) and
         no real file is touched."""
-        await UnpackJob(OLD_PACK).run()
+        await unpack(OLD_PACK)
         phases = []
         scope = trio.CancelScope()
 
@@ -730,7 +749,7 @@ class TestVersionDrivenUpdate:
     @pytest.mark.trio
     async def test_incremental(self, app_folder, monkeypatch):
         """A version mismatch applies the update pack of the version."""
-        await UnpackJob(OLD_PACK).run()
+        await unpack(OLD_PACK)
         latest_calls = TestLatestInfoSnapshot.count_latest(SERVER, monkeypatch)
         with logger.mock_capture_writer() as capture:
             assert await DeployJob(server=SERVER).update(version='new')
@@ -781,7 +800,7 @@ INFO | Rebuild done
     async def test_same_version_repairs(self, app_folder, monkeypatch):
         """The same version verifies the local files against the published
         index and repairs a damaged one from the full pack of the version."""
-        await UnpackJob(NEW_PACK).run()
+        await unpack(NEW_PACK)
         file_write(env.PROJECT_ROOT / 'backend/main.py', b'damaged\n')
         latest_calls = TestLatestInfoSnapshot.count_latest(SERVER, monkeypatch)
         with logger.mock_capture_writer() as capture:
@@ -800,7 +819,7 @@ INFO | Reset done
     async def test_update_pack_missing_falls_back(self, app_folder, monkeypatch):
         """A 404 of the update pack falls back to a rebuild from the index
         pack of the version."""
-        await UnpackJob(OLD_PACK).run()
+        await unpack(OLD_PACK)
         latest_calls = TestLatestInfoSnapshot.count_latest(SERVER_NO_UPDATE, monkeypatch)
         with logger.mock_capture_writer() as capture:
             assert await DeployJob(server=SERVER_NO_UPDATE).update(version='new')
@@ -823,8 +842,13 @@ INFO | Rebuild done
     async def test_version_not_published(self, app_folder):
         """A server that does not publish the requested version provides no
         valid update: the flow is refused before anything runs."""
-        with pytest.raises(ValueError, match='no valid update'):
-            await DeployJob(server=SERVER).update(version='gone')
+        with logger.mock_capture_writer() as capture:
+            with pytest.raises(ValueError, match='no valid update'):
+                await DeployJob(server=SERVER).update(version='gone')
+        assert capture.concat() == f"""\
+INFO | [CurrentVersion] 
+INFO | [LatestVersion] new
+"""
         assert read_tree() == {}
         assert not os.path.exists(env.PROJECT_ROOT / '.pack')
 
@@ -832,7 +856,7 @@ INFO | Rebuild done
     async def test_phases(self, app_folder):
         """The version-driven flow reports the same phases as the
         latest-driven one."""
-        await UnpackJob(OLD_PACK).run()
+        await unpack(OLD_PACK)
         phases = FakePhaseManager()
         with logger.mock_capture_writer() as capture:
             assert await DeployJob(server=SERVER).update(phases, version='new')
@@ -897,7 +921,7 @@ class TestUpdatePackReuse:
         """The server serves the digest of the kept pack: the flow applies it
         without transferring the body again."""
         server = make_server()
-        await UnpackJob(OLD_PACK).run()
+        await unpack(OLD_PACK)
         UpdateJob(UPDATE, server=server).write()
         with logger.mock_capture_writer() as capture:
             assert await DeployJob(server=server).update()
@@ -920,7 +944,7 @@ INFO | Update done
         """A run killed after its download: the next run reuses the kept pack
         once the server confirmed its digest, and does not write it again."""
         server = make_server()
-        await UnpackJob(OLD_PACK).run()
+        await unpack(OLD_PACK)
 
         # the first run dies right after the download, before the apply: the
         # job file stays in the workspace (a killed process leaves exactly
@@ -976,9 +1000,14 @@ INFO | Update done
         downloaded."""
         server = make_server()
         server.register_update('old', 'new', OTHER_UPDATE)
-        await UnpackJob(OLD_PACK).run()
+        await unpack(OLD_PACK)
         UpdateJob(UPDATE, server=server).write()
-        data, kept = await DeployJob(server=server)._get_update_pack('old', 'new')
+        with logger.mock_capture_writer() as capture:
+            data, kept = await DeployJob(server=server)._get_update_pack('old', 'new')
+        assert capture.concat() == f"""\
+WARNING | Request to "http://mock/new/update_old.pack" failed (attempt 1/3): HTTPStatusError: Client error '416 Range Not Satisfiable' for url 'http://mock/new/update_old.pack'
+WARNING | Failed to read the checksum of the update pack old -> new: Client error '416 Range Not Satisfiable' for url 'http://mock/new/update_old.pack', downloading it
+"""
         assert bytes(data.data) == OTHER_UPDATE
         assert kept is False
         assert server.update_bytes == len(OTHER_UPDATE)
@@ -989,7 +1018,7 @@ INFO | Update done
         another one: the digest of the hint is read back and differs, the body
         is downloaded (equal digests mean byte-identical files)."""
         server = make_server()
-        await UnpackJob(OLD_PACK).run()
+        await unpack(OLD_PACK)
         UpdateJob(OTHER_UPDATE, server=server).write()
         data, kept = await DeployJob(server=server)._get_update_pack('old', 'new')
         assert bytes(data.data) == UPDATE
@@ -1009,7 +1038,7 @@ INFO | Update done
     async def test_a_matching_snapshot_skips_latest(self, app_folder, monkeypatch):
         """A local index that is exactly the trusted snapshot is validated
         without a latest.pack request."""
-        await UnpackJob(NEW_PACK).run()
+        await unpack(NEW_PACK)
         info = LatestInfo(version='new', checksum=NEW_DECODER.index_checksum)
 
         async def unexpected():
@@ -1031,7 +1060,7 @@ INFO | Reset done
         """A snapshot is the target of the flow: a local version different
         from it is updated, and latest.pack is never requested."""
         server = make_server()
-        await UnpackJob(OLD_PACK).run()
+        await unpack(OLD_PACK)
         info = LatestInfo(version='new', checksum=NEW_DECODER.index_checksum)
 
         async def unexpected():
@@ -1054,7 +1083,7 @@ INFO | Update done
     async def test_without_a_kept_pack_downloads(self, app_folder):
         """Without a kept pack the flow downloads the body as before."""
         server = make_server()
-        await UnpackJob(OLD_PACK).run()
+        await unpack(OLD_PACK)
         with logger.mock_capture_writer() as capture:
             assert await DeployJob(server=server).update()
         assert capture.concat() == f"""\

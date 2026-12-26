@@ -294,11 +294,31 @@ async def run_update(update=UPDATE, server=SERVER, tree=NEW_TREE):
         UpdateJob: The finished job
     """
     job = UpdateJob(update, server=server)
-    assert await job.run()
+    assert await run_update_job(job)
     assert job.error == []
     assert read_tree() == tree
     assert not os.path.exists(env.PROJECT_ROOT / '.pack/workspace')
     return job
+
+
+async def run_update_job(job):
+    """
+    Run an update job and assert the complete log of the run.
+
+    Args:
+        job (UpdateJob): Job to run
+
+    Returns:
+        bool: Result of run()
+    """
+    with logger.mock_capture_writer() as capture:
+        result = await job.run()
+    assert capture.concat() == f"""\
+INFO | Updating files to "{env.PROJECT_ROOT}"
+INFO | Replacing files to "{env.PROJECT_ROOT}"
+INFO | Update done
+"""
+    return result
 
 
 async def setup_app(pack=OLD_PACK):
@@ -309,7 +329,14 @@ async def setup_app(pack=OLD_PACK):
     Args:
         pack (bytes): Full pack of the version
     """
-    await UnpackJob(pack).run()
+    with logger.mock_capture_writer() as capture:
+        await UnpackJob(pack).run()
+    assert capture.concat() == f"""\
+INFO | Unpacking data to "{env.PROJECT_ROOT}"
+WARNING | Failed to read the old index pack: [Errno 2] No such file or directory: '{env.PROJECT_ROOT}/.pack/index.pack'
+INFO | Replacing files to "{env.PROJECT_ROOT}"
+INFO | Unpack done
+"""
 
 
 # ════════════════════════════════════════════════════════════════════════════
@@ -607,7 +634,7 @@ ERROR | Failed to replace file: interrupted, keeping the workspace for the next 
         # the next run removes the leftover source and converges
         monkeypatch.setattr(job_base, 'file_remove', original_file_remove)
         monkeypatch.setattr(job_base, 'atomic_remove', original_remove)
-        assert await UpdateJob(UPDATE, server=SERVER).run()
+        assert await run_update_job(UpdateJob(UPDATE, server=SERVER))
         assert not os.path.exists(env.PROJECT_ROOT / 'scripts/run.sh')
         assert read_tree() == NEW_TREE
 
@@ -633,7 +660,7 @@ ERROR | Failed to replace file: interrupted, keeping the workspace for the next 
         # the optimistic unlink is the deletion of the common case: the
         # ordering of the two groups is what this test is about
         monkeypatch.setattr(job_base, 'file_remove', _remove)
-        assert await UpdateJob(UPDATE, server=SERVER).run()
+        assert await run_update_job(UpdateJob(UPDATE, server=SERVER))
         kinds = [kind for kind, target in calls]
         first_remove = kinds.index('remove')
         # every data write lands before the first deletion
@@ -763,9 +790,9 @@ class TestEolRename:
         assert info.edit == 3
         assert info.data_size == 0
         assert info.eol == 1
-        await UnpackJob(EOL_RENAME_OLD_PACK).run()
+        await setup_app(EOL_RENAME_OLD_PACK)
         job = UpdateJob(EOL_RENAME_UPDATE, server=EOL_RENAME_SERVER)
-        assert await job.run()
+        assert await run_update_job(job)
         assert job.error == []
         assert read_tree() == EOL_RENAME_NEW_TREE
 
@@ -783,7 +810,7 @@ class TestCopyChain:
     async def test_chain_encoded_and_decoded(self, app_folder):
         """Every new file references the previous record, the decoder
         resolves the chain in record order."""
-        await UnpackJob(CHAIN_OLD_PACK).run()
+        await setup_app(CHAIN_OLD_PACK)
         # the encoder links b -> a, c -> b, d -> c
         fileinfo = CHAIN_DECODER.fileinfo
         assert fileinfo['b.txt'].source_path == 'a.txt'
@@ -798,7 +825,7 @@ class TestCopyChain:
         """A source record that needs no write leaves no tmp file behind:
         the copies read the source content from the working tree instead,
         no download happens."""
-        await UnpackJob(CHAIN_OLD_PACK).run()
+        await setup_app(CHAIN_OLD_PACK)
         # the local b.txt already is the new content: the b.txt record
         # is skipped and writes no tmp file
         with open(env.PROJECT_ROOT / 'b.txt', 'wb') as f:
@@ -825,7 +852,7 @@ class TestRenameCopySource:
     async def test_copy_from_rename_source(self, app_folder, monkeypatch):
         """c.txt copies the old a.txt (the rename source), d.txt copies
         the new b.txt (the rename target), both resolve on the client."""
-        await UnpackJob(RENAME_COPY_OLD_PACK).run()
+        await setup_app(RENAME_COPY_OLD_PACK)
         # the encoder: a.txt -> b.txt is a rename, c.txt copies the old
         # a.txt content, d.txt copies the rename target b.txt
         fileinfo = RENAME_COPY_DECODER.fileinfo
@@ -855,7 +882,7 @@ class TestRenameCopySource:
     async def test_copy_from_matched_rename_target(self, app_folder, monkeypatch):
         """The rename target already matches locally (no tmp file): the
         copy of it reads the working tree instead, no download happens."""
-        await UnpackJob(RENAME_COPY_OLD_PACK).run()
+        await setup_app(RENAME_COPY_OLD_PACK)
         # the local b.txt already is the new content: the b.txt record
         # is skipped and writes no tmp file
         with open(env.PROJECT_ROOT / 'b.txt', 'wb') as f:
@@ -883,7 +910,7 @@ class TestIndexUpdate:
         await setup_app(_simple_old_pack)
         os.remove(env.PROJECT_ROOT / '.pack/index.pack')
         job = UpdateJob(SIMPLE_UPDATE, server=SIMPLE_SERVER)
-        assert await job.run()
+        assert await run_update_job(job)
         assert job.error == []
         assert file_read_bytes(env.PROJECT_ROOT / '.pack/index.pack') == SIMPLE_NEW_INDEX
         assert read_tree() == {'keep.txt': b'keep\n', 'add.txt': b'hello\n'}
@@ -897,7 +924,7 @@ class TestIndexUpdate:
         with open(env.PROJECT_ROOT / '.pack/index.pack', 'wb') as f:
             f.write(bad)
         job = UpdateJob(SIMPLE_UPDATE, server=SIMPLE_SERVER)
-        assert await job.run()
+        assert await run_update_job(job)
         assert job.error == []
         assert file_read_bytes(env.PROJECT_ROOT / '.pack/index.pack') == SIMPLE_NEW_INDEX
         assert read_tree() == {'keep.txt': b'keep\n', 'add.txt': b'hello\n'}
@@ -912,7 +939,7 @@ class TestIndexUpdate:
         with open(env.PROJECT_ROOT / '.pack/index.pack', 'wb') as f:
             f.write(OTHER_INDEX)
         job = UpdateJob(SIMPLE_UPDATE, server=SIMPLE_SERVER)
-        assert await job.run()
+        assert await run_update_job(job)
         assert job.error == []
         assert file_read_bytes(env.PROJECT_ROOT / '.pack/index.pack') == SIMPLE_NEW_INDEX
         assert read_tree() == {'keep.txt': b'keep\n', 'add.txt': b'hello\n'}
@@ -927,7 +954,7 @@ class TestIndexUpdate:
         with open(env.PROJECT_ROOT / '.pack/index.pack', 'wb') as f:
             f.write(bad)
         job = UpdateJob(UPDATE, server=SERVER)
-        assert await job.run()
+        assert await run_update_job(job)
         assert job.error == []
         assert file_read_bytes(env.PROJECT_ROOT / '.pack/index.pack') == \
             bytes(NEW_DECODER.extract_index_pack())
@@ -1078,7 +1105,7 @@ class TestUpdateRecords:
             UPDATE, server=SERVER,
             expected_old_version='old', expected_new_version='new')
         job.index_checksum = NEW_DECODER.index_checksum
-        assert await job.run()
+        assert await run_update_job(job)
         assert job._dropped in OLD_TREE
         assert job._dropped not in NEW_TREE
         assert job._dropped not in read_tree()
@@ -1171,7 +1198,7 @@ class TestSourceDownload:
         await setup_app()
         os.remove(env.PROJECT_ROOT / 'docs/readme.md')
         job = UpdateJob(UPDATE, server=SERVER)
-        assert await job.run()
+        assert await run_update_job(job)
         assert job.error == []
         # the copies are downloaded from the new full pack
         assert file_read_bytes(env.PROJECT_ROOT / 'docs/readme_copy.txt') == b'# Website\r\n'
@@ -1223,7 +1250,7 @@ class TestSourceDownload:
             f.write(b'the user edited this one too\n')
 
         job = UpdateJob(UPDATE, server=SERVER)
-        assert await job.run()
+        assert await run_update_job(job)
 
         assert job.error == []
         assert not os.path.exists(env.PROJECT_ROOT / 'scripts/run.sh')
@@ -1241,7 +1268,7 @@ class TestSourceDownload:
             raise AssertionError('no download expected for an EOL mismatch')
         monkeypatch.setattr(SERVER, 'get_file_data', _fail)
         job = UpdateJob(UPDATE, server=SERVER)
-        assert await job.run()
+        assert await run_update_job(job)
         assert job.error == []
         # the copy records are computed from the converted source blob,
         # the copies keep their own eol (crlf)
@@ -1365,7 +1392,7 @@ WARNING | Failed to update: 1 file(s) stayed in error, the workspace is kept for
         with open(target, 'wb') as f:
             f.write(b'corrupt content')
         job = UpdateJob(UPDATE)
-        assert await job.run()
+        assert await run_update_job(job)
         assert job.error == []
         # the damaged remaining file is left as-is, no server to repair it
         assert file_read_bytes(target) == b'corrupt content'
@@ -1378,7 +1405,7 @@ WARNING | Failed to update: 1 file(s) stayed in error, the workspace is kept for
         version."""
         await setup_app()
         job = UpdateJob(UPDATE, server=SERVER)
-        assert await job.run()
+        assert await run_update_job(job)
         assert job.error == []
         # a file the update pack itself records is still part of the
         # bound dict, the filtered view of the remaining check drops it
@@ -1401,7 +1428,7 @@ WARNING | Failed to update: 1 file(s) stayed in error, the workspace is kept for
         os.remove(env.PROJECT_ROOT / 'docs/readme.md')
         job = UpdateJob(UPDATE, server=SERVER)
         job.write()
-        assert await job.run()
+        assert await run_update_job(job)
         assert job.error == []
         names = {
             item.info.path: item.tmp
@@ -1478,7 +1505,7 @@ class TestDownload:
             return await original(decoder, info)
         monkeypatch.setattr(SERVER, 'get_file_data', _serve)
         job = UpdateJob(UPDATE, server=SERVER)
-        assert await job.run()
+        assert await run_update_job(job)
         assert job.error == []
         # the leftover was claimed as the tmp file of one of the records
         # (it is moved to its target by replace_data(), no rewrite)
@@ -1501,7 +1528,7 @@ class TestDownload:
             raise AssertionError('no download expected for a healthy tree')
         monkeypatch.setattr(SERVER, 'get_file_data', _fail)
         job = UpdateJob(UPDATE, server=SERVER)
-        assert await job.run()
+        assert await run_update_job(job)
         assert job.error == []
         assert read_tree() == NEW_TREE
 
@@ -1719,7 +1746,7 @@ async def unpack_intermediate():
     failed run applied before the failure - and the local index is still
     V1 (it is committed only when the flow fully succeeds).
     """
-    await UnpackJob(INTER_FULL_OLD).run()
+    await setup_app(INTER_FULL_OLD)
     UpdateJob(INTER_UPDATE_12, server=INTER_SERVER).write()
     with open(env.PROJECT_ROOT / 'b.txt', 'wb') as f:
         f.write(b'b\n')
@@ -1799,7 +1826,7 @@ class TestEmptyFolderCleanup:
         await setup_app(FOLDER_OLD_PACK)
         assert os.path.isdir(env.PROJECT_ROOT / 'pkg')
         job = UpdateJob(FOLDER_UPDATE, server=FOLDER_SERVER)
-        assert await job.run()
+        assert await run_update_job(job)
         assert job.error == []
         assert not os.path.exists(env.PROJECT_ROOT / 'pkg')
         assert read_tree() == FOLDER_NEW_TREE
@@ -1811,7 +1838,7 @@ class TestEmptyFolderCleanup:
         await setup_app(FOLDER_OLD_PACK)
         assert os.path.isdir(env.PROJECT_ROOT / 'a/b/c')
         job = UpdateJob(FOLDER_UPDATE, server=FOLDER_SERVER)
-        assert await job.run()
+        assert await run_update_job(job)
         assert not os.path.exists(env.PROJECT_ROOT / 'a')
 
     @pytest.mark.trio
@@ -1820,7 +1847,7 @@ class TestEmptyFolderCleanup:
         is kept."""
         await setup_app(FOLDER_OLD_PACK)
         job = UpdateJob(FOLDER_UPDATE, server=FOLDER_SERVER)
-        assert await job.run()
+        assert await run_update_job(job)
         assert not os.path.exists(env.PROJECT_ROOT / 'keep/gone.txt')
         assert file_read_bytes(env.PROJECT_ROOT / 'keep/keep.txt') == b'keep\n'
 
@@ -1833,7 +1860,7 @@ class TestEmptyFolderCleanup:
         with open(user, 'wb') as f:
             f.write(b'my notes')
         job = UpdateJob(FOLDER_UPDATE, server=FOLDER_SERVER)
-        assert await job.run()
+        assert await run_update_job(job)
         assert not os.path.exists(env.PROJECT_ROOT / 'pkg/tool.py')
         assert file_read_bytes(user) == b'my notes'
 
@@ -1844,7 +1871,7 @@ class TestEmptyFolderCleanup:
         folder is removed too. keep/ is kept by the unchanged file."""
         await setup_app(FOLDER_OLD_PACK)
         job = UpdateJob(FOLDER_UPDATE)
-        assert await job.run()
+        assert await run_update_job(job)
         assert job.error == []
         assert not os.path.exists(env.PROJECT_ROOT / 'pkg')
         assert not os.path.exists(env.PROJECT_ROOT / 'a')

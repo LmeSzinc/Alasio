@@ -55,11 +55,29 @@ async def setup_app(fs):
     platform: pyfakefs does not apply os.chmod on Windows, so the
     unpacked 755 files would have no execute bits there.
     """
-    await UnpackJob(WEBSITE_FULL_PACK).run()
+    with logger.mock_capture_writer() as capture:
+        await UnpackJob(WEBSITE_FULL_PACK).run()
+    assert capture.concat() == f"""\
+INFO | Unpacking data to "{env.PROJECT_ROOT}"
+WARNING | Failed to read the old index pack: [Errno 2] No such file or directory: '{env.PROJECT_ROOT}/.pack/index.pack'
+INFO | Replacing files to "{env.PROJECT_ROOT}"
+INFO | Unpack done
+"""
     for path in ('scripts/deploy.sh', 'scripts/run.sh'):
         target = env.PROJECT_ROOT / path
         fs.remove(target)
         fs.create_file(target, st_mode=0o100755, contents=WEBSITE_FILES[path][0])
+
+
+async def run_reset(job):
+    """Run a reset job and assert the complete log of the run."""
+    with logger.mock_capture_writer() as capture:
+        result = await job.run()
+    assert capture.concat() == f"""\
+INFO | Resetting files to "{env.PROJECT_ROOT}"
+INFO | Reset done
+"""
+    return result
 
 
 def bad_content(return_value=b'bad data'):
@@ -114,14 +132,22 @@ WARNING | Failed to validate the index pack: [Errno 2] No such file or directory
         os.makedirs(env.PROJECT_ROOT / '.pack', exist_ok=True)
         with open(env.PROJECT_ROOT / '.pack/index.pack', 'wb') as f:
             f.write(bad)
-        assert not ResetJob(WEBSITE_SERVER).validate_index()
+        with logger.mock_capture_writer() as capture:
+            assert not ResetJob(WEBSITE_SERVER).validate_index()
+        assert capture.concat() == """\
+WARNING | Failed to validate the index pack: Failed to validate index checksum: checksum mismatch
+"""
 
     def test_broken_structure(self, app_folder):
         """A file that is not a pack fails."""
         os.makedirs(env.PROJECT_ROOT / '.pack', exist_ok=True)
         with open(env.PROJECT_ROOT / '.pack/index.pack', 'wb') as f:
             f.write(b'garbage')
-        assert not ResetJob(WEBSITE_SERVER).validate_index()
+        with logger.mock_capture_writer() as capture:
+            assert not ResetJob(WEBSITE_SERVER).validate_index()
+        assert capture.concat() == """\
+WARNING | Failed to validate the index pack: Failed to decode header: not a pack file: b'garb'
+"""
 
     @pytest.mark.trio
     async def test_index_pack_read_once(self, app_folder, fs, monkeypatch):
@@ -425,7 +451,7 @@ class TestValidateEolFix:
             raise AssertionError('no download expected for an EOL mismatch')
         monkeypatch.setattr(WEBSITE_SERVER, 'get_file_data', _fail)
         job = ResetJob(WEBSITE_SERVER)
-        assert await job.run()
+        assert await run_reset(job)
         assert job.error == []
         assert file_read_bytes(target) == WEBSITE_FILES['backend/config.py'][0]
         assert not os.path.exists(env.PROJECT_ROOT / '.pack/workspace')
@@ -440,7 +466,7 @@ class TestValidateEolFix:
             f.write(WEBSITE_FILES['scripts/deploy.sh'][0].replace(b'\n', b'\r\n'))
         monkeypatch.setattr(WEBSITE_SERVER, 'get_file_data', bad_content())
         job = ResetJob(WEBSITE_SERVER)
-        assert await job.run()
+        assert await run_reset(job)
         assert file_read_bytes(target) == WEBSITE_FILES['scripts/deploy.sh'][0]
         # the fake filesystem simulates the POSIX file modes
         assert os.stat(target).st_mode & 0o111 == 0o111
@@ -481,7 +507,7 @@ class TestValidateModeFix:
             raise AssertionError('no download expected for a mode mismatch')
         monkeypatch.setattr(WEBSITE_SERVER, 'get_file_data', _fail)
         job = ResetJob(WEBSITE_SERVER)
-        assert await job.run()
+        assert await run_reset(job)
         assert job.error == []
         assert file_read_bytes(target) == WEBSITE_FILES['backend/main.py'][0]
         # the fake filesystem simulates the POSIX file modes, the
@@ -498,7 +524,7 @@ class TestValidateModeFix:
         fs.create_file(target, st_mode=0o100644, contents=WEBSITE_FILES['scripts/deploy.sh'][0])
         monkeypatch.setattr(WEBSITE_SERVER, 'get_file_data', bad_content())
         job = ResetJob(WEBSITE_SERVER)
-        assert await job.run()
+        assert await run_reset(job)
         assert file_read_bytes(target) == WEBSITE_FILES['scripts/deploy.sh'][0]
         assert os.stat(target).st_mode & 0o111 == 0o111
 
@@ -522,7 +548,11 @@ class TestDownloadIndex:
             return file_read_bytes(file)
         monkeypatch.setattr(module, 'atomic_read_bytes', _counting)
         job = ResetJob(WEBSITE_SERVER)
-        assert not job.validate_index()
+        with logger.mock_capture_writer() as capture:
+            assert not job.validate_index()
+        assert capture.concat() == """\
+WARNING | Failed to validate the index pack: Failed to validate index checksum: checksum mismatch
+"""
         await job.download_index()
         # the decoder of the downloaded index pack is cached, the next
         # validation reads it without the file again
@@ -706,7 +736,7 @@ WARNING | Failed to download backend/__init__.py: Failed to decode header: not a
             return await original(dec, info)
         monkeypatch.setattr(WEBSITE_SERVER, 'get_file_data', _serve)
         job = ResetJob(WEBSITE_SERVER)
-        assert await job.run()
+        assert await run_reset(job)
         assert job.error == []
         for path in same:
             assert file_read_bytes(env.PROJECT_ROOT / path) == WEBSITE_FILES[path][0]
@@ -778,7 +808,7 @@ class TestRun:
         """A valid folder passes and the workspace is cleaned."""
         await setup_app(fs)
         job = ResetJob(WEBSITE_SERVER)
-        assert await job.run()
+        assert await run_reset(job)
         assert job.error == []
         assert not os.path.exists(env.PROJECT_ROOT / '.pack/workspace')
 
@@ -790,7 +820,7 @@ class TestRun:
         with open(env.PROJECT_ROOT / 'backend/main.py', 'wb') as f:
             f.write(b'wrong')
         job = ResetJob(WEBSITE_SERVER)
-        assert await job.run()
+        assert await run_reset(job)
         assert job.error == []
         assert file_read_bytes(env.PROJECT_ROOT / 'backend/__init__.py') == b''
         assert file_read_bytes(env.PROJECT_ROOT / 'backend/main.py') == \
@@ -823,7 +853,13 @@ INFO | Reset done
         with open(env.PROJECT_ROOT / '.pack/index.pack', 'wb') as f:
             f.write(bad)
         job = ResetJob(WEBSITE_SERVER)
-        assert await job.run()
+        with logger.mock_capture_writer() as capture:
+            assert await job.run()
+        assert capture.concat() == f"""\
+INFO | Resetting files to "{env.PROJECT_ROOT}"
+WARNING | Failed to validate the index pack: Failed to validate index checksum: checksum mismatch
+INFO | Reset done
+"""
         assert file_read_bytes(env.PROJECT_ROOT / '.pack/index.pack') == WEBSITE_INDEX_PACK
         assert not os.path.exists(env.PROJECT_ROOT / '.pack/workspace')
 
@@ -849,7 +885,13 @@ INFO | Reset done
             raise AssertionError('no download expected, the tmp file is reused')
         monkeypatch.setattr(WEBSITE_SERVER, 'get_index_pack', _fail)
         job = ResetJob(WEBSITE_SERVER)
-        assert await job.run()
+        with logger.mock_capture_writer() as capture:
+            assert await job.run()
+        assert capture.concat() == f"""\
+INFO | Resetting files to "{env.PROJECT_ROOT}"
+WARNING | Failed to validate the index pack: Failed to validate index checksum: checksum mismatch
+INFO | Reset done
+"""
         assert job.error == []
         # the new index pack is applied by replace()
         assert file_read_bytes(env.PROJECT_ROOT / '.pack/index.pack') == WEBSITE_INDEX_PACK
@@ -865,7 +907,13 @@ INFO | Reset done
         with open(env.PROJECT_ROOT / '.pack/index.pack', 'wb') as f:
             f.write(OTHER_INDEX)
         job = ResetJob(WEBSITE_SERVER)
-        assert await job.run()
+        with logger.mock_capture_writer() as capture:
+            assert await job.run()
+        assert capture.concat() == f"""\
+INFO | Resetting files to "{env.PROJECT_ROOT}"
+WARNING | Failed to validate the latest index: local checksum d7431ce092c43d751ef433cabd431ee3b003cad6 != 887e26978116304ea3a5b23c8b41f88a838d0e61
+INFO | Reset done
+"""
         assert job.error == []
         assert file_read_bytes(env.PROJECT_ROOT / '.pack/index.pack') == WEBSITE_INDEX_PACK
         assert not os.path.exists(env.PROJECT_ROOT / '.pack/workspace')
@@ -902,7 +950,13 @@ WARNING | Failed to reset: Failed to validate index checksum: checksum mismatch,
         server = WEBSITE_SERVER
         monkeypatch.setattr(server, 'get_file_data', bad_content())
         job = ResetJob(server)
-        assert not await job.run()
+        with logger.mock_capture_writer() as capture:
+            assert not await job.run()
+        assert capture.concat() == f"""\
+INFO | Resetting files to "{env.PROJECT_ROOT}"
+WARNING | Failed to download backend/__init__.py: Failed to decode header: not a pack file: b'bad '
+WARNING | Failed to reset: 1 file(s) stayed in error, the workspace is kept for the next run
+"""
         assert [item.info.path for item in job.error] == ['backend/__init__.py']
         # the failed record is retried by the next run from the kept
         # workspace
@@ -940,7 +994,14 @@ WARNING | Failed to reset: Failed to download the index pack: no server provided
         monkeypatch.setattr(server, 'get_index_pack', _index_pack)
         monkeypatch.setattr(server, 'get_file_data', bad_content())
         job = ResetJob(server)
-        assert not await job.run()
+        with logger.mock_capture_writer() as capture:
+            assert not await job.run()
+        assert capture.concat() == f"""\
+INFO | Resetting files to "{env.PROJECT_ROOT}"
+WARNING | Failed to validate the latest index: local checksum d7431ce092c43d751ef433cabd431ee3b003cad6 != 887e26978116304ea3a5b23c8b41f88a838d0e61
+WARNING | Failed to download backend/__init__.py: Failed to decode header: not a pack file: b'bad '
+WARNING | Failed to reset: 1 file(s) stayed in error, the workspace is kept for the next run
+"""
         assert [item.info.path for item in job.error] == ['backend/__init__.py']
         # the new index pack was prepared but not committed: the local
         # index pack is still the outdated one, the next check still
