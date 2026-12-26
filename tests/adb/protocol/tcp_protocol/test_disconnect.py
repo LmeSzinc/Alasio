@@ -23,6 +23,21 @@ pytestmark = [
 ]
 
 
+def normalize_broken_line(line):
+    """Normalize the OS-specific reason of a broken connection warning."""
+    marker = ' is broken, receiving ended: '
+    if marker in line:
+        return line.split(marker, 1)[0] + marker
+    return line
+
+
+def assert_log_unordered(capture, expected):
+    """Assert the complete set of captured lines regardless of order."""
+    actual = [normalize_broken_line(line) for line in capture.concat().splitlines()]
+    wanted = [normalize_broken_line(line) for line in expected.splitlines()]
+    assert sorted(actual) == sorted(wanted)
+
+
 class TestDisconnect:
     """The life of a connection"""
 
@@ -157,54 +172,74 @@ class TestDisconnect:
         assert isinstance(errors[0], AdbConnectionClosed)
         assert 'while opening' in str(errors[0])
 
+    @pytest.mark.manual_connection_logs
     def test_a_dropped_connection_wakes_a_reader(self):
         """A device that resets the link ends the reads of its streams"""
         with FakeAdbd(responder=lambda command, shell_v2: ShellReply(close=False)) as adbd:
-            client = AdbProtocolTCP(port=adbd.port)
-            client.connect()
-            stream = client.open_stream('shell:cat')
-            errors = []
+            port = adbd.port
+            client = AdbProtocolTCP(port=port)
+            with logger.mock_capture_writer() as capture:
+                client.connect()
+                stream = client.open_stream('shell:cat')
+                errors = []
 
-            def read():
-                try:
-                    stream.recv_until_close(timeout=20)
-                except Exception as e:
-                    errors.append(e)
+                def read():
+                    try:
+                        stream.recv_until_close(timeout=20)
+                    except Exception as e:
+                        errors.append(e)
 
-            thread = threading.Thread(target=read, daemon=True)
-            thread.start()
-            start = time.perf_counter()
-            adbd.drop_connections()
-            thread.join(timeout=5)
-            elapsed = time.perf_counter() - start
+                thread = threading.Thread(target=read, daemon=True)
+                thread.start()
+                start = time.perf_counter()
+                adbd.drop_connections()
+                thread.join(timeout=5)
+                elapsed = time.perf_counter() - start
 
+            assert_log_unordered(capture, f"""\
+INFO | Connecting to 127.0.0.1:{port}
+INFO | Connected to 127.0.0.1:{port}
+WARNING | Connection to 127.0.0.1:{port} is broken, receiving ended: AdbConnectionClosed: No data when receiving header
+""")
         assert thread.is_alive() is False
         assert len(errors) == 1
         assert isinstance(errors[0], AdbConnectionClosed)
         assert elapsed < 3
 
+    @pytest.mark.manual_connection_logs
     def test_a_connection_the_device_dropped_is_rebuilt(self):
         """A device that restarts does not leave the client dead forever"""
         with FakeAdbd() as adbd:
-            client = AdbProtocolTCP(port=adbd.port)
+            port = adbd.port
+            client = AdbProtocolTCP(port=port)
             client.timeout = 0.3
-            client.connect()
-            try:
-                adbd.drop_connections()
-                assert adbd.wait_for(lambda: client._broken)
-
-                # the first call fails, a connection that is known to be dead is
-                # not used for a request that would only time out
-                with pytest.raises(AdbConnectionClosed):
-                    client.open_stream('shell:x')
-
-                # connect() rebuilds the connection, the next call works
+            with logger.mock_capture_writer() as capture:
                 client.connect()
-                assert adbd.wait_for(lambda: adbd.connections == 2)
-                with client.open_stream('shell:x') as stream:
-                    assert stream.recv_until_close(timeout=5) == b''
-            finally:
-                client.disconnect()
+                try:
+                    adbd.drop_connections()
+                    assert adbd.wait_for(lambda: client._broken)
+
+                    # the first call fails, a connection that is known to be dead is
+                    # not used for a request that would only time out
+                    with pytest.raises(AdbConnectionClosed):
+                        client.open_stream('shell:x')
+
+                    # connect() rebuilds the connection, the next call works
+                    client.connect()
+                    assert adbd.wait_for(lambda: adbd.connections == 2)
+                    with client.open_stream('shell:x') as stream:
+                        assert stream.recv_until_close(timeout=5) == b''
+                finally:
+                    client.disconnect()
+            assert_log_unordered(capture, f"""\
+INFO | Connecting to 127.0.0.1:{port}
+INFO | Connected to 127.0.0.1:{port}
+WARNING | Connection to 127.0.0.1:{port} is broken, receiving ended: AdbConnectionClosed: No data when receiving header
+INFO | Connecting to 127.0.0.1:{port}
+INFO | Connected to 127.0.0.1:{port}
+INFO | Disconnecting to 127.0.0.1:{port}
+INFO | Disconnected to 127.0.0.1:{port}
+""")
 
 
 class _HalfCloseSocket:
@@ -282,6 +317,7 @@ class TestGracefulClose:
 
         assert sock.calls == [('shutdown', socket.SHUT_WR), ('close', True)]
 
+    @pytest.mark.manual_connection_logs
     def test_a_device_that_does_not_answer_is_given_the_timeout(self, monkeypatch):
         """A reader that does not end is waited for at most the join timeout"""
         monkeypatch.setattr(tcp_protocol, 'DISCONNECT_JOIN_TIMEOUT', 0.1)
@@ -290,8 +326,11 @@ class TestGracefulClose:
         thread = self.reader(reader_ended)
 
         start = time.perf_counter()
-        AdbProtocolTCP._graceful_close(sock, thread)
+        with logger.mock_capture_writer() as capture:
+            AdbProtocolTCP._graceful_close(sock, thread)
         elapsed = time.perf_counter() - start
+        assert capture.concat() == (
+            'WARNING | Dispatch thread did not end within 0.1s after the connection was closed\n')
 
         # join() may return a little before the timeout it was given, the
         # resolution of the clock on Windows is 15.6ms
@@ -487,28 +526,38 @@ class TestConnectionRelease:
             assert str(e.value) == 'of the block'
             assert client._sock is None
 
+    @pytest.mark.manual_connection_logs
     def test_a_broken_connection_releases_its_descriptor(self):
         """A connection the device dropped does not keep its socket open"""
         with FakeAdbd() as adbd:
-            client = AdbProtocolTCP(port=adbd.port)
+            port = adbd.port
+            client = AdbProtocolTCP(port=port)
             client.timeout = 0.3
-            client.connect()
-            try:
-                sock = client._sock
-                assert sock.fileno() != -1
+            with logger.mock_capture_writer() as capture:
+                client.connect()
+                try:
+                    sock = client._sock
+                    assert sock.fileno() != -1
 
-                adbd.drop_connections()
-                adbd.wait_for(lambda: sock.fileno() == -1, message='the descriptor is still open')
+                    adbd.drop_connections()
+                    adbd.wait_for(lambda: sock.fileno() == -1, message='the descriptor is still open')
 
-                # the object is kept for the error message and for a reconnect
-                assert client._sock is sock
-                assert client._broken is True
-                with pytest.raises(AdbConnectionClosed) as e:
-                    client.open_stream('shell:x')
-                assert 'broken' in str(e.value)
-            finally:
-                # a socket already closed is not an error of the disconnect
-                client.disconnect()
+                    # the object is kept for the error message and for a reconnect
+                    assert client._sock is sock
+                    assert client._broken is True
+                    with pytest.raises(AdbConnectionClosed) as e:
+                        client.open_stream('shell:x')
+                    assert 'broken' in str(e.value)
+                finally:
+                    # a socket already closed is not an error of the disconnect
+                    client.disconnect()
+            assert_log_unordered(capture, f"""\
+INFO | Connecting to 127.0.0.1:{port}
+INFO | Connected to 127.0.0.1:{port}
+WARNING | Connection to 127.0.0.1:{port} is broken, receiving ended: AdbConnectionClosed: No data when receiving header
+INFO | Disconnecting to 127.0.0.1:{port}
+INFO | Disconnected to 127.0.0.1:{port}
+""")
 
         assert client._sock is None
 
@@ -552,6 +601,7 @@ class TestDetachConnection:
         thread.join(timeout=1)
         assert not thread.is_alive()
 
+    @pytest.mark.manual_connection_logs
     def test_disconnect_releases_a_reader_without_a_socket(self, monkeypatch):
         """disconnect() is not a no-op while a reader of the object is alive"""
         monkeypatch.setattr(tcp_protocol, 'DISCONNECT_JOIN_TIMEOUT', 0.05)
@@ -562,10 +612,14 @@ class TestDetachConnection:
         with logger.mock_capture_writer() as capture:
             protocol.disconnect()
 
+        assert capture.concat() == f"""\
+INFO | Disconnecting to {protocol.host}:{protocol.port}
+WARNING | Dispatch thread did not end within 0.05s after the connection was closed
+INFO | Disconnected to {protocol.host}:{protocol.port}
+"""
         # the object holds no thread after the call, and a reader that outlived
         # the wait is reported instead of being dropped silently
         assert protocol._recv_thread is None
-        assert capture.fd.any_contains('Dispatch thread did not end')
 
         ended.set()
         thread.join(timeout=1)

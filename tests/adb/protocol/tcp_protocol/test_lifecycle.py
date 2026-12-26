@@ -32,6 +32,21 @@ OPEN_TIMEOUT = 0.3
 CLIENT_TIMEOUT = AdbProtocolTCP().timeout
 
 
+def normalize_broken_line(line):
+    """Normalize the OS-specific reason of a broken connection warning."""
+    marker = ' is broken, receiving ended: '
+    if marker in line:
+        return line.split(marker, 1)[0] + marker
+    return line
+
+
+def assert_log_unordered(capture, expected):
+    """Assert the complete set of captured lines regardless of order."""
+    actual = [normalize_broken_line(line) for line in capture.concat().splitlines()]
+    wanted = [normalize_broken_line(line) for line in expected.splitlines()]
+    assert sorted(actual) == sorted(wanted)
+
+
 class TestUnansweredOpen:
     """A device that answers the handshake but leaves OPENs unanswered
 
@@ -72,36 +87,49 @@ class TestUnansweredOpen:
             finally:
                 client.disconnect()
 
+    @pytest.mark.manual_connection_logs
     def test_the_connection_is_dropped_after_the_limit(self):
         """The timeout of the last OPEN drops the connection, connect() rebuilds it"""
         with FakeAdbd() as adbd:
+            port = adbd.port
             adbd.open_fault = 'silent'
-            client = self.connected(AdbProtocolTCP(port=adbd.port))
-            try:
-                for _ in range(ADB_OPEN_TIMEOUT_LIMIT - 1):
+            client = AdbProtocolTCP(port=port)
+            with logger.mock_capture_writer() as capture:
+                self.connected(client)
+                try:
+                    for _ in range(ADB_OPEN_TIMEOUT_LIMIT - 1):
+                        with pytest.raises(AdbConnectionTimeout):
+                            client.open_stream('shell:x')
+                        assert client.is_connected is True
+
                     with pytest.raises(AdbConnectionTimeout):
                         client.open_stream('shell:x')
+
+                    # the peer is still there, the client is the one that gave up
+                    assert client.is_connected is False
+                    assert client._sock is None
+                    with pytest.raises(AdbConnectionClosed) as e:
+                        client.open_stream('shell:x')
+                    assert 'Not connected' in str(e.value)
+
+                    # a device that answers again is served by a new connection
+                    adbd.open_fault = ''
+                    self.connected(client)
                     assert client.is_connected is True
-
-                with pytest.raises(AdbConnectionTimeout):
-                    client.open_stream('shell:x')
-
-                # the peer is still there, the client is the one that gave up
-                assert client.is_connected is False
-                assert client._sock is None
-                with pytest.raises(AdbConnectionClosed) as e:
-                    client.open_stream('shell:x')
-                assert 'Not connected' in str(e.value)
-
-                # a device that answers again is served by a new connection
-                adbd.open_fault = ''
-                self.connected(client)
-                assert client.is_connected is True
-                assert client._open_timeouts == 0
-                with client.open_stream('shell:x') as stream:
-                    assert stream.recv_until_close(timeout=5) == b''
-            finally:
-                client.disconnect()
+                    assert client._open_timeouts == 0
+                    with client.open_stream('shell:x') as stream:
+                        assert stream.recv_until_close(timeout=5) == b''
+                finally:
+                    client.disconnect()
+            assert_log_unordered(capture, f"""\
+INFO | Connecting to 127.0.0.1:{port}
+INFO | Connected to 127.0.0.1:{port}
+WARNING | Dropped the connection to 127.0.0.1:{port}: 3 OPENs in a row timed out, call connect() to rebuild it
+INFO | Connecting to 127.0.0.1:{port}
+INFO | Connected to 127.0.0.1:{port}
+INFO | Disconnecting to 127.0.0.1:{port}
+INFO | Disconnected to 127.0.0.1:{port}
+""")
 
         assert adbd.connections == 2
         assert adbd.violations == []
@@ -195,16 +223,26 @@ class TestConnectionLifecycle:
             client.disconnect()
             assert client.is_connected is False
 
+    @pytest.mark.manual_connection_logs
     def test_is_connected_after_the_device_dropped_the_link(self):
         """A link the device dropped is not a connection"""
         with FakeAdbd() as adbd:
-            client = AdbProtocolTCP(port=adbd.port)
-            client.connect()
-            try:
-                adbd.drop_connections()
-                assert adbd.wait_for(lambda: not client.is_connected, message='still connected')
-            finally:
-                client.disconnect()
+            port = adbd.port
+            client = AdbProtocolTCP(port=port)
+            with logger.mock_capture_writer() as capture:
+                client.connect()
+                try:
+                    adbd.drop_connections()
+                    assert adbd.wait_for(lambda: not client.is_connected, message='still connected')
+                finally:
+                    client.disconnect()
+            assert_log_unordered(capture, f"""\
+INFO | Connecting to 127.0.0.1:{port}
+INFO | Connected to 127.0.0.1:{port}
+WARNING | Connection to 127.0.0.1:{port} is broken, receiving ended: AdbConnectionClosed: No data when receiving header
+INFO | Disconnecting to 127.0.0.1:{port}
+INFO | Disconnected to 127.0.0.1:{port}
+""")
 
     def test_disconnect_then_connect_replaces_the_connection(self):
         """The two calls a retry loop makes open a second connection"""
@@ -229,22 +267,34 @@ class TestConnectionLifecycle:
             finally:
                 client.disconnect()
 
+    @pytest.mark.manual_connection_logs
     def test_connect_after_the_device_restarted(self):
         """The ensure step brings a client whose link died back to a device"""
         with FakeAdbd(responder=lambda command, shell_v2: ShellReply(stdout=b'back\n')) as adbd:
-            client = AdbProtocolTCP(port=adbd.port)
-            client.connect()
-            try:
-                adbd.drop_connections()
-                adbd.wait_for(lambda: not client.is_connected, message='still connected')
-
+            port = adbd.port
+            client = AdbProtocolTCP(port=port)
+            with logger.mock_capture_writer() as capture:
                 client.connect()
+                try:
+                    adbd.drop_connections()
+                    adbd.wait_for(lambda: not client.is_connected, message='still connected')
 
-                assert client.is_connected is True
-                with client.open_stream('shell:echo back') as stream:
-                    assert stream.recv_until_close(timeout=5) == b'back\n'
-            finally:
-                client.disconnect()
+                    client.connect()
+
+                    assert client.is_connected is True
+                    with client.open_stream('shell:echo back') as stream:
+                        assert stream.recv_until_close(timeout=5) == b'back\n'
+                finally:
+                    client.disconnect()
+            assert_log_unordered(capture, f"""\
+INFO | Connecting to 127.0.0.1:{port}
+INFO | Connected to 127.0.0.1:{port}
+WARNING | Connection to 127.0.0.1:{port} is broken, receiving ended: AdbConnectionClosed: No data when receiving header
+INFO | Connecting to 127.0.0.1:{port}
+INFO | Connected to 127.0.0.1:{port}
+INFO | Disconnecting to 127.0.0.1:{port}
+INFO | Disconnected to 127.0.0.1:{port}
+""")
 
     def test_a_new_connection_does_not_rewind_the_stream_ids(self):
         """A message of the old connection can not reach a stream of the new one"""
@@ -263,10 +313,12 @@ class TestConnectionLifecycle:
             finally:
                 client.disconnect()
 
+    @pytest.mark.manual_connection_logs
     def test_concurrent_connect_opens_one_connection(self):
         """Many callers of the ensure step share the one connection"""
         with FakeAdbd() as adbd:
-            client = AdbProtocolTCP(port=adbd.port)
+            port = adbd.port
+            client = AdbProtocolTCP(port=port)
             start = threading.Event()
             errors = []
 
@@ -278,35 +330,55 @@ class TestConnectionLifecycle:
                     errors.append(e)
 
             threads = [threading.Thread(target=connect, daemon=True) for _ in range(8)]
-            for thread in threads:
-                thread.start()
-            start.set()
-            for thread in threads:
-                thread.join(timeout=10)
-            try:
-                assert errors == []
-                assert adbd.connections == 1
-                assert client.is_connected is True
-            finally:
-                client.disconnect()
+            with logger.mock_capture_writer() as capture:
+                for thread in threads:
+                    thread.start()
+                start.set()
+                for thread in threads:
+                    thread.join(timeout=10)
+                try:
+                    assert errors == []
+                    assert adbd.connections == 1
+                    assert client.is_connected is True
+                finally:
+                    client.disconnect()
+            assert_log_unordered(capture, f"""\
+INFO | Connecting to 127.0.0.1:{port}
+INFO | Connected to 127.0.0.1:{port}
+INFO | Disconnecting to 127.0.0.1:{port}
+INFO | Disconnected to 127.0.0.1:{port}
+""")
 
+    @pytest.mark.manual_connection_logs
     def test_the_owner_pattern_survives_a_dropped_link(self):
         """The ensure step repairs the link before the command is sent"""
         with FakeAdbd(responder=lambda command, shell_v2: ShellReply(stdout=b'ok\n')) as adbd:
-            client = AdbProtocolTCP(port=adbd.port)
-            client.connect()
-            try:
-                assert self.retrying_command(client, 'shell:echo 1') == b'ok\n'
+            port = adbd.port
+            client = AdbProtocolTCP(port=port)
+            with logger.mock_capture_writer() as capture:
+                client.connect()
+                try:
+                    assert self.retrying_command(client, 'shell:echo 1') == b'ok\n'
 
-                adbd.drop_connections()
-                adbd.wait_for(lambda: not client.is_connected, message='still connected')
+                    adbd.drop_connections()
+                    adbd.wait_for(lambda: not client.is_connected, message='still connected')
 
-                # the caller never sees the failure of the link
-                assert self.retrying_command(client, 'shell:echo 2') == b'ok\n'
-                assert adbd.connections == 2
-            finally:
-                client.disconnect()
+                    # the caller never sees the failure of the link
+                    assert self.retrying_command(client, 'shell:echo 2') == b'ok\n'
+                    assert adbd.connections == 2
+                finally:
+                    client.disconnect()
+            assert_log_unordered(capture, f"""\
+INFO | Connecting to 127.0.0.1:{port}
+INFO | Connected to 127.0.0.1:{port}
+WARNING | Connection to 127.0.0.1:{port} is broken, receiving ended: AdbConnectionClosed: No data when receiving header
+INFO | Connecting to 127.0.0.1:{port}
+INFO | Connected to 127.0.0.1:{port}
+INFO | Disconnecting to 127.0.0.1:{port}
+INFO | Disconnected to 127.0.0.1:{port}
+""")
 
+    @pytest.mark.manual_connection_logs
     def test_the_owner_pattern_retries_after_a_lost_link(self):
         """A command that lost the link midway is repeated on a new one
 
@@ -315,8 +387,8 @@ class TestConnectionLifecycle:
         can report that the link died.
         """
         with FakeAdbd(responder=lambda command, shell_v2: ShellReply(stdout=b'hi\n')) as adbd:
-            client = AdbProtocolTCP(port=adbd.port)
-            client.connect()
+            port = adbd.port
+            client = AdbProtocolTCP(port=port)
             results, errors = [], []
 
             def run():
@@ -325,21 +397,34 @@ class TestConnectionLifecycle:
                 except Exception as e:
                     errors.append(e)
 
-            adbd.open_fault = 'silent'
-            thread = threading.Thread(target=run, daemon=True)
-            thread.start()
-            try:
-                adbd.wait_for(lambda: adbd.opens == ['shell:echo hi'])
-                adbd.open_fault = ''
-                adbd.drop_connections()
-                thread.join(timeout=10)
+            with logger.mock_capture_writer() as capture:
+                client.connect()
+                adbd.open_fault = 'silent'
+                thread = threading.Thread(target=run, daemon=True)
+                thread.start()
+                try:
+                    adbd.wait_for(lambda: adbd.opens == ['shell:echo hi'])
+                    adbd.open_fault = ''
+                    adbd.drop_connections()
+                    thread.join(timeout=10)
 
-                assert thread.is_alive() is False
-                assert errors == []
-                assert results == [b'hi\n']
-                assert adbd.connections == 2
-            finally:
-                client.disconnect()
+                    assert thread.is_alive() is False
+                    assert errors == []
+                    assert results == [b'hi\n']
+                    assert adbd.connections == 2
+                finally:
+                    client.disconnect()
+            assert_log_unordered(capture, f"""\
+INFO | Connecting to 127.0.0.1:{port}
+INFO | Connected to 127.0.0.1:{port}
+WARNING | Connection to 127.0.0.1:{port} is broken, receiving ended: AdbConnectionClosed: No data when receiving header
+INFO | Disconnecting to 127.0.0.1:{port}
+INFO | Disconnected to 127.0.0.1:{port}
+INFO | Connecting to 127.0.0.1:{port}
+INFO | Connected to 127.0.0.1:{port}
+INFO | Disconnecting to 127.0.0.1:{port}
+INFO | Disconnected to 127.0.0.1:{port}
+""")
 
 
 class TestLogging:

@@ -22,6 +22,7 @@ import pytest
 
 from alasio.adb.protocol.const import AdbConnectionClosed, ShellResult
 from alasio.adb.protocol.tcp_protocol import AdbProtocolTCP
+from alasio.logger import logger
 from tests.adb.protocol.fake_adbd.process import FakeAdbdProcess
 
 pytestmark = [
@@ -153,23 +154,43 @@ class TestProcessPeer:
         assert client._sock is None
         assert ends_of(adbd, 1) == ['eof']
 
+    @pytest.mark.manual_connection_logs
     def test_a_connection_the_device_dropped_is_rebuilt(self, adbd):
         """A device that restarts does not leave the client dead forever"""
-        client = connect(adbd)
-        try:
-            adbd.drop()
-            wait_for(lambda: not client.is_connected, message='the client did not notice the dropped link')
-
-            # a connection that is known to be dead is not used for a request
-            # that would only time out
-            with pytest.raises(AdbConnectionClosed):
-                client.open_stream('shell:x')
-
+        port = adbd.port
+        client = AdbProtocolTCP(port=port)
+        with logger.mock_capture_writer() as capture:
             client.connect()
-            with client.open_stream('shell,v2:echo again') as stream:
-                data = stream.recv_until_close(timeout=10)
-        finally:
-            client.disconnect()
+            try:
+                adbd.drop()
+                wait_for(lambda: not client.is_connected, message='the client did not notice the dropped link')
+
+                # a connection that is known to be dead is not used for a request
+                # that would only time out
+                with pytest.raises(AdbConnectionClosed):
+                    client.open_stream('shell:x')
+
+                client.connect()
+                with client.open_stream('shell,v2:echo again') as stream:
+                    data = stream.recv_until_close(timeout=10)
+            finally:
+                client.disconnect()
+
+        def normalize(line):
+            marker = ' is broken, receiving ended: '
+            return line.split(marker, 1)[0] + marker if marker in line else line
+
+        actual = [normalize(line) for line in capture.concat().splitlines()]
+        wanted = [normalize(line) for line in f"""\
+INFO | Connecting to 127.0.0.1:{port}
+INFO | Connected to 127.0.0.1:{port}
+WARNING | Connection to 127.0.0.1:{port} is broken, receiving ended: AdbConnectionClosed: No data when receiving header
+INFO | Connecting to 127.0.0.1:{port}
+INFO | Connected to 127.0.0.1:{port}
+INFO | Disconnecting to 127.0.0.1:{port}
+INFO | Disconnected to 127.0.0.1:{port}
+""".splitlines()]
+        assert sorted(actual) == sorted(wanted)
 
         assert ShellResult.from_shell_v2(data).stdout == b'echo again\n'
         report = adbd.report()

@@ -116,6 +116,7 @@ class TestMessageRecvValidation:
             with pytest.raises(AdbMessageInvalid):
                 client.connect()
 
+    @pytest.mark.manual_connection_logs
     def test_an_invalid_message_ends_the_connection(self):
         """A bad message mid session drops the connection, it is not skipped
 
@@ -125,19 +126,28 @@ class TestMessageRecvValidation:
         streams of it must end at once instead of waiting for their timeouts.
         """
         with FakeAdbd(responder=lambda command, shell_v2: ShellReply(stdout=b'x')) as adbd:
-            client = AdbProtocolTCP(port=adbd.port)
+            port = adbd.port
+            client = AdbProtocolTCP(port=port)
             client.timeout = 0.3
-            client.connect()
-            try:
-                adbd.fault_on_reply = 'bad_magic'
-                with pytest.raises(AdbConnectionClosed):
-                    client.open_stream('shell:x')
-                assert adbd.wait_for(lambda: client._broken)
-                with pytest.raises(AdbConnectionClosed) as e:
-                    client.open_stream('shell:x')
-                assert 'broken' in str(e.value)
-            finally:
-                client.disconnect()
+            with logger.mock_capture_writer() as capture:
+                client.connect()
+                try:
+                    adbd.fault_on_reply = 'bad_magic'
+                    with pytest.raises(AdbConnectionClosed):
+                        client.open_stream('shell:x')
+                    assert adbd.wait_for(lambda: client._broken)
+                    with pytest.raises(AdbConnectionClosed) as e:
+                        client.open_stream('shell:x')
+                    assert 'broken' in str(e.value)
+                finally:
+                    client.disconnect()
+        assert sorted(capture.concat().splitlines()) == sorted(f"""\
+INFO | Connecting to 127.0.0.1:{port}
+INFO | Connected to 127.0.0.1:{port}
+WARNING | Connection to 127.0.0.1:{port} is broken, receiving ended: AdbMessageInvalid: Magic not match, expect 2797515952, got 2797515953
+INFO | Disconnecting to 127.0.0.1:{port}
+INFO | Disconnected to 127.0.0.1:{port}
+""".splitlines())
 
     def test_a_message_of_an_unknown_stream_is_dropped(self):
         """A stale message of a stream that ended does not kill the thread"""
