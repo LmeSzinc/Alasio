@@ -19,6 +19,7 @@ import trio
 from alasio.git.fetch.argument import Arguments
 from alasio.git.fetch.pkt import FetchPayload
 from alasio.git.fetch.transport_http import HttpTransport
+from alasio.logger import logger
 from alasio.testing import git_server
 
 # A fetch of a few hundreds of kilobytes over the loopback interface is a
@@ -65,6 +66,16 @@ def build_payload(transport, sha, have=None):
     return payload
 
 
+def http_url(served):
+    """The url of the http server of a test."""
+    return served.url
+
+
+FETCH_PACK_V2_LOG = (
+    'INFO | fetch_pack_v2: {url}\n'
+    "WARNING | Unexpected pkt line, channel: b'p', content=b'ackfile\\n'\n")
+
+
 def check_pack(pack_file, thin=False):
     """
     Check a downloaded pack, the way a reader of it sees the file.
@@ -100,7 +111,9 @@ def check_pack(pack_file, thin=False):
 async def test_fetch_refs_http(transport, served_http_repo):
     """The server advertises the tags and the branch of the repository."""
     with trio.fail_after(TIMEOUT):
-        refs = await transport.fetch_refs()
+        with logger.mock_capture_writer() as capture:
+            refs = await transport.fetch_refs()
+        assert capture.concat() == f'INFO | fetch_refs: {http_url(served_http_repo)}/info/refs?service=git-upload-pack\n'
 
     assert b'refs/tags/v0.5.1' in refs.values(), 'Should contain v0.5.1 tag'
     assert b'refs/tags/v0.5.2' in refs.values(), 'Should contain v0.5.2 tag'
@@ -120,8 +133,10 @@ async def test_fetch_pack_v1_initial_http(transport, served_http_repo):
     """A fetch of a commit without any `have` transfers the whole history."""
     pack_file = str(served_http_repo.work.joinpath('http_initial.pack'))
     with trio.fail_after(TIMEOUT):
-        await transport.fetch_pack_v1(
-            build_payload(transport, served_http_repo.sha_v052), output_file=pack_file)
+        with logger.mock_capture_writer() as capture:
+            await transport.fetch_pack_v1(
+                build_payload(transport, served_http_repo.sha_v052), output_file=pack_file)
+        assert capture.concat() == f'INFO | fetch_refs: {http_url(served_http_repo)}/git-upload-pack\n'
 
     pack_size = check_pack(pack_file)
     assert pack_size > 1000, f'Pack file should be substantial (got {pack_size} bytes)'
@@ -133,7 +148,9 @@ async def test_fetch_pack_v1_incremental_http(transport, served_http_repo):
     pack_file = str(served_http_repo.work.joinpath('http_incremental.pack'))
     payload = build_payload(transport, served_http_repo.sha_v052, have=served_http_repo.sha_v051)
     with trio.fail_after(TIMEOUT):
-        await transport.fetch_pack_v1(payload, output_file=pack_file)
+        with logger.mock_capture_writer() as capture:
+            await transport.fetch_pack_v1(payload, output_file=pack_file)
+        assert capture.concat() == f'INFO | fetch_refs: {http_url(served_http_repo)}/git-upload-pack\n'
 
     assert check_pack(pack_file, thin=True) > 0, 'Incremental pack should have content'
 
@@ -145,12 +162,14 @@ async def test_http_negotiation_bandwidth_savings(transport, served_http_repo):
     incremental_pack = str(served_http_repo.work.joinpath('inc_v052.pack'))
 
     with trio.fail_after(TIMEOUT):
-        await transport.fetch_pack_v1(
-            build_payload(transport, served_http_repo.sha_v052), output_file=full_pack)
-        await transport.fetch_pack_v1(
-            build_payload(transport, served_http_repo.sha_v052, have=served_http_repo.sha_v051),
-            output_file=incremental_pack,
-        )
+        with logger.mock_capture_writer() as capture:
+            await transport.fetch_pack_v1(
+                build_payload(transport, served_http_repo.sha_v052), output_file=full_pack)
+            await transport.fetch_pack_v1(
+                build_payload(transport, served_http_repo.sha_v052, have=served_http_repo.sha_v051),
+                output_file=incremental_pack,
+            )
+        assert capture.concat() == f'INFO | fetch_refs: {http_url(served_http_repo)}/git-upload-pack\n' * 2
 
     size_full = check_pack(full_pack)
     size_incremental = check_pack(incremental_pack, thin=True)
@@ -170,8 +189,10 @@ async def test_fetch_pack_v2_http(transport, served_http_repo):
     """A fetch of a commit over Protocol v2 transfers the whole history."""
     pack_file = str(served_http_repo.work.joinpath('http_v2.pack'))
     with trio.fail_after(TIMEOUT):
-        await transport.fetch_pack_v2(
-            build_payload(transport, served_http_repo.sha_v051), output_file=pack_file)
+        with logger.mock_capture_writer() as capture:
+            await transport.fetch_pack_v2(
+                build_payload(transport, served_http_repo.sha_v051), output_file=pack_file)
+        assert capture.concat() == FETCH_PACK_V2_LOG.format(url=f'{http_url(served_http_repo)}/git-upload-pack')
 
     pack_size = check_pack(pack_file)
     assert pack_size > 1000, f'Pack should have content (got {pack_size} bytes)'
@@ -183,7 +204,9 @@ async def test_fetch_pack_v2_incremental_http(transport, served_http_repo):
     pack_file = str(served_http_repo.work.joinpath('http_v2_inc.pack'))
     payload = build_payload(transport, served_http_repo.sha_v052, have=served_http_repo.sha_v051)
     with trio.fail_after(TIMEOUT):
-        await transport.fetch_pack_v2(payload, output_file=pack_file)
+        with logger.mock_capture_writer() as capture:
+            await transport.fetch_pack_v2(payload, output_file=pack_file)
+        assert capture.concat() == FETCH_PACK_V2_LOG.format(url=f'{http_url(served_http_repo)}/git-upload-pack')
 
     assert check_pack(pack_file, thin=True) > 0, 'Incremental v2 pack should have content'
 
@@ -195,10 +218,14 @@ async def test_http_v1_vs_v2_compatibility(transport, served_http_repo):
     pack_v2 = str(served_http_repo.work.joinpath('compat_v2.pack'))
 
     with trio.fail_after(TIMEOUT):
-        await transport.fetch_pack_v1(
-            build_payload(transport, served_http_repo.sha_v051), output_file=pack_v1)
-        await transport.fetch_pack_v2(
-            build_payload(transport, served_http_repo.sha_v051), output_file=pack_v2)
+        with logger.mock_capture_writer() as capture:
+            await transport.fetch_pack_v1(
+                build_payload(transport, served_http_repo.sha_v051), output_file=pack_v1)
+            await transport.fetch_pack_v2(
+                build_payload(transport, served_http_repo.sha_v051), output_file=pack_v2)
+        assert capture.concat() == (
+            f'INFO | fetch_refs: {http_url(served_http_repo)}/git-upload-pack\n'
+            + FETCH_PACK_V2_LOG.format(url=f'{http_url(served_http_repo)}/git-upload-pack'))
 
     size_v1 = check_pack(pack_v1)
     size_v2 = check_pack(pack_v2)
@@ -216,7 +243,10 @@ async def test_http_v1_vs_v2_compatibility(transport, served_http_repo):
 async def test_refs_structure_http(transport):
     """The advertisement holds the branches and the tags of the repository."""
     with trio.fail_after(TIMEOUT):
-        refs = await transport.fetch_refs()
+        with logger.mock_capture_writer() as capture:
+            refs = await transport.fetch_refs()
+        assert capture.concat() == (
+            f'INFO | fetch_refs: {transport._http_url()}/info/refs?service=git-upload-pack\n')
 
     assert any(ref.startswith(b'refs/heads/') for ref in refs.values()), 'Should have branch references'
     assert any(ref.startswith(b'refs/tags/') for ref in refs.values()), 'Should have tag references'

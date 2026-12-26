@@ -19,6 +19,7 @@ import trio
 from alasio.git.fetch.argument import Arguments
 from alasio.git.fetch.pkt import FetchPayload
 from alasio.git.fetch.transport_git import GitTransport
+from alasio.logger import logger
 from alasio.testing import git_server
 
 # A fetch of a few hundreds of kilobytes over the loopback interface is a
@@ -65,11 +66,19 @@ def build_payload(transport, sha, have=None):
     return payload
 
 
+def git_url(served):
+    """The url the git transport logs, without the .git suffix."""
+    url = served.url
+    return url[:-4] if url.endswith('.git') else url
+
+
 @pytest.mark.trio
 async def test_fetch_refs(transport, served_repo):
     """The server advertises the tags and the remote tracking ref of the repository."""
     with trio.fail_after(TIMEOUT):
-        refs = await transport.fetch_refs()
+        with logger.mock_capture_writer() as capture:
+            refs = await transport.fetch_refs()
+        assert capture.concat() == f'INFO | fetch_refs: {git_url(served_repo)}\n'
 
     assert b'refs/tags/v0.5.1' in refs.values()
     assert b'refs/tags/v0.5.2' in refs.values()
@@ -87,7 +96,9 @@ async def test_fetch_pack_v1_initial(transport, served_repo):
     """A fetch of a commit without any `have` transfers the whole history."""
     pack_file = str(served_repo.work.joinpath('initial.pack'))
     with trio.fail_after(TIMEOUT):
-        await transport.fetch_pack_v1(build_payload(transport, served_repo.sha_v052), output_file=pack_file)
+        with logger.mock_capture_writer() as capture:
+            await transport.fetch_pack_v1(build_payload(transport, served_repo.sha_v052), output_file=pack_file)
+        assert capture.concat() == f'INFO | fetch_pack_v1: {git_url(served_repo)}\n'
 
     assert os.path.exists(pack_file), 'Pack file should be created'
     pack_size = os.path.getsize(pack_file)
@@ -107,7 +118,9 @@ async def test_fetch_pack_v1_incremental(transport, served_repo):
     pack_file = str(served_repo.work.joinpath('incremental.pack'))
     payload = build_payload(transport, served_repo.sha_v052, have=served_repo.sha_v051)
     with trio.fail_after(TIMEOUT):
-        await transport.fetch_pack_v1(payload, output_file=pack_file)
+        with logger.mock_capture_writer() as capture:
+            await transport.fetch_pack_v1(payload, output_file=pack_file)
+        assert capture.concat() == f'INFO | fetch_pack_v1: {git_url(served_repo)}\n'
 
     assert os.path.exists(pack_file), 'Incremental pack should be created'
     pack_size = os.path.getsize(pack_file)
@@ -124,9 +137,11 @@ async def test_fetch_pack_v1_negotiation_reduces_size(transport, served_repo):
     incremental_pack = str(served_repo.work.joinpath('reduced.pack'))
 
     with trio.fail_after(TIMEOUT):
-        await transport.fetch_pack_v1(build_payload(transport, served_repo.sha_v052), output_file=full_pack)
-        payload = build_payload(transport, served_repo.sha_v052, have=served_repo.sha_v051)
-        await transport.fetch_pack_v1(payload, output_file=incremental_pack)
+        with logger.mock_capture_writer() as capture:
+            await transport.fetch_pack_v1(build_payload(transport, served_repo.sha_v052), output_file=full_pack)
+            payload = build_payload(transport, served_repo.sha_v052, have=served_repo.sha_v051)
+            await transport.fetch_pack_v1(payload, output_file=incremental_pack)
+        assert capture.concat() == f'INFO | fetch_pack_v1: {git_url(served_repo)}\n' * 2
 
     size_full = os.path.getsize(full_pack)
     size_incremental = os.path.getsize(incremental_pack)
@@ -158,7 +173,9 @@ async def test_fetch_pack_v2(transport, served_repo):
 async def test_refs_contain_expected_structure(transport):
     """The advertisement holds the branches and the tags of the repository."""
     with trio.fail_after(TIMEOUT):
-        refs = await transport.fetch_refs()
+        with logger.mock_capture_writer() as capture:
+            refs = await transport.fetch_refs()
+        assert capture.concat() == f'INFO | fetch_refs: {transport.client.url}\n'
 
     has_heads = any(ref.startswith(b'refs/heads/') for ref in refs.values())
     has_tags = any(ref.startswith(b'refs/tags/') for ref in refs.values())

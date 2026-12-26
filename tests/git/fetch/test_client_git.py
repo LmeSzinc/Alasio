@@ -24,6 +24,20 @@ PORT = 9418
 PATH = '/server.git'
 URL = f'git://{HOST}:{PORT}{PATH}'
 
+PACK_BROKEN = (
+    'PackBroken: Pack checksum mismatch: '
+    'computed=cff06d9d13ebeaa11d81cf570921532d9a6f23c2, '
+    'received=7878787878787878787878787878787878787878')
+PKT_LINE_BROKEN = (
+    'PktLineBroken: pkt-line stream ended in the middle of a line: '
+    '26 of 79 bytes of the payload arrived')
+
+
+def attempt_warning(attempt, attempts, error):
+    """The warning line of one failed request attempt."""
+    return f'WARNING | Request to "{URL}" failed (attempt {attempt}/{attempts}): {error}\n'
+
+
 # The bytes of an empty pack: a header that announces no object at all
 EMPTY_PACK = b'PACK\x00\x00\x00\x02\x00\x00\x00\x00'
 # The sha1 a server advertises its only branch with
@@ -348,7 +362,9 @@ class TestFetchPack:
         connections.add(second)
 
         client = AsyncGitClient(HOST, PORT, PATH)
-        await client.fetch_pack(build_payload())
+        with logger.mock_capture_writer() as capture:
+            await client.fetch_pack(build_payload())
+        assert capture.concat() == attempt_warning(1, 3, PACK_BROKEN)
 
         payload = build_payload().build()
         assert len(first.sent) == 2
@@ -384,8 +400,13 @@ class TestFetchPack:
             connections.add(FakeServer(answer=side_band(pack[:-100])))
 
         client = AsyncGitClient(HOST, PORT, PATH)
-        with pytest.raises(PackBroken):
-            await client.fetch_pack(build_payload())
+        with logger.mock_capture_writer() as capture:
+            with pytest.raises(PackBroken):
+                await client.fetch_pack(build_payload())
+        assert capture.concat() == (
+            attempt_warning(1, 3, PACK_BROKEN)
+            + attempt_warning(2, 3, PACK_BROKEN)
+            + attempt_warning(3, 3, PACK_BROKEN))
 
         assert len(connections.opened) == 3
 
@@ -410,8 +431,10 @@ class TestFetchPack:
         connections.add(FakeServer(answer=side_band(pack[:-100])))
 
         client = AsyncGitClient(HOST, PORT, PATH)
-        with pytest.raises(PackBroken):
-            await client.fetch_pack(build_payload(), attempts=1)
+        with logger.mock_capture_writer() as capture:
+            with pytest.raises(PackBroken):
+                await client.fetch_pack(build_payload(), attempts=1)
+        assert capture.concat() == attempt_warning(1, 1, PACK_BROKEN)
 
         assert len(connections.opened) == 1
 
@@ -425,7 +448,9 @@ class TestFetchPack:
         connections.add(FakeServer(answer=side_band(pack)))
 
         client = AsyncGitClient(HOST, PORT, PATH)
-        data = await client.fetch_pack(build_payload(), output_file='/work/initial.pack')
+        with logger.mock_capture_writer() as capture:
+            data = await client.fetch_pack(build_payload(), output_file='/work/initial.pack')
+        assert capture.concat() == attempt_warning(1, 3, PACK_BROKEN)
 
         assert data == pack
         with open('/work/initial.pack', 'rb') as f:
@@ -441,8 +466,13 @@ class TestFetchPack:
             connections.add(FakeServer(answer=side_band(pack[:-100])))
 
         client = AsyncGitClient(HOST, PORT, PATH)
-        with pytest.raises(PackBroken):
-            await client.fetch_pack(build_payload(), output_file='/work/initial.pack')
+        with logger.mock_capture_writer() as capture:
+            with pytest.raises(PackBroken):
+                await client.fetch_pack(build_payload(), output_file='/work/initial.pack')
+        assert capture.concat() == (
+            attempt_warning(1, 3, PACK_BROKEN)
+            + attempt_warning(2, 3, PACK_BROKEN)
+            + attempt_warning(3, 3, PACK_BROKEN))
 
         with pytest.raises(FileNotFoundError):
             open('/work/initial.pack', 'rb')
@@ -501,7 +531,12 @@ class TestRefs:
             connections.add(FakeServer(advertisement=ADVERTISEMENT[:30]))
 
         client = AsyncGitClient(HOST, PORT, PATH)
-        with pytest.raises(PktLineBroken):
-            await client.refs()
+        with logger.mock_capture_writer() as capture:
+            with pytest.raises(PktLineBroken):
+                await client.refs()
+        assert capture.concat() == (
+            attempt_warning(1, 3, PKT_LINE_BROKEN)
+            + attempt_warning(2, 3, PKT_LINE_BROKEN)
+            + attempt_warning(3, 3, PKT_LINE_BROKEN))
 
         assert len(connections.opened) == 3
