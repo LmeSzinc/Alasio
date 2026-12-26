@@ -32,6 +32,7 @@ from alasio.ext.file.yamlconfig import YamlConfig
 from alasio.ext.path import PathStr
 from alasio.ext.path.atomic import atomic_write
 from alasio.ext.path.calc import subpath_to, to_posix
+from alasio.logger import logger
 from alasio.testing.filesystem import fs  # noqa: F401
 from tests.deploy_dev.pack_server.conftest import use_memory_lock
 from tests.deploy_dev.store.cos.fake_cos import FakeCos
@@ -170,8 +171,23 @@ def write_config(run_dir, model=None, name=CONFIG_FILE):
     model = make_model() if model is None else model
     folder = PathStr.new(run_dir).joinpath(PackRepoConfig.CONFIG_FOLDER)
     folder.makedirs(exist_ok=True)
-    YamlConfig(folder.joinpath(name), model=PackRepoModel).write_data(model)
-    return PackRepoConfig(name)
+    path = folder.joinpath(name)
+    with logger.mock_capture_writer() as capture:
+        YamlConfig(path, model=PackRepoModel).write_data(model)
+    assert capture.concat() == f"""\
+INFO | Write config {path}
+"""
+    with logger.mock_capture_writer() as capture:
+        config = PackRepoConfig(name)
+    if config.errors:
+        expected = ''
+        for error in config.errors:
+            expected += f'WARNING | Invalid pack config value: {error}, file={path}\n'
+        expected += f'INFO | Write config {path}\n'
+        assert capture.concat() == expected
+    else:
+        assert capture.concat() == ''
+    return config
 
 
 def make_store(remote, workspace, service):

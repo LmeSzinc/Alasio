@@ -24,7 +24,7 @@ from alasio.ext.path import PathStr
 from alasio.logger import logger
 from alasio.testing.filesystem import fs  # noqa: F401
 from tests.deploy_dev.pack_server.publish.conftest import (
-    BARRIER_KEY, CHANNEL, REMOTE, make_model, make_remote, make_store, write_config
+    BARRIER_KEY, CHANNEL, REMOTE, make_model, make_remote, make_store, prewarm, prewarm_upload_runs, write_config
 )
 
 pytestmark = [
@@ -44,7 +44,7 @@ ALL_FILES = (BARRIER_KEY, MANIFEST_KEY, FULL_PACK,
 
 
 @asynccontextmanager
-async def warming(local):
+async def warming(local, expect_log=True):
     """
     Read the generation beside the block, as a publication does.
 
@@ -54,14 +54,25 @@ async def warming(local):
 
     Args:
         local (LocalGeneration): The generation to read
+        expect_log (bool): Capture and assert the warmup completion line
 
     Yields:
         None: The block that runs beside the reads
     """
-    await local.prepare()
-    async with trio.open_nursery() as nursery:
-        local.start(nursery)
-        yield
+    if not expect_log:
+        await local.prepare()
+        async with trio.open_nursery() as nursery:
+            local.start(nursery)
+            yield
+        return
+    with logger.mock_capture_writer() as capture:
+        await local.prepare()
+        async with trio.open_nursery() as nursery:
+            local.start(nursery)
+            yield
+    assert capture.concat() == """\
+INFO | Update warmup done
+"""
 
 
 def count_digests(monkeypatch):
@@ -219,7 +230,7 @@ class TestLocalGeneration:
         async with warming(local):
             for relative in ALL_FILES:
                 await local.item(relative)
-        async with warming(local):
+        async with warming(local, expect_log=False):
             for relative in ALL_FILES:
                 await local.item(relative)
         assert len(calls) == GENERATION_FILES
@@ -230,10 +241,10 @@ class TestLocalGeneration:
         """The whole generation read logs one line; a later start logs none."""
         local = LocalGeneration(workspace.workspace, workspace.latest)
         with logger.mock_capture_writer() as capture:
-            async with warming(local):
+            async with warming(local, expect_log=False):
                 for relative in ALL_FILES:
                     await local.item(relative)
-            async with warming(local):
+            async with warming(local, expect_log=False):
                 for relative in ALL_FILES:
                     await local.item(relative)
         assert capture.concat() == 'INFO | Update warmup done\n'
@@ -328,12 +339,16 @@ class TestLocalGeneration:
         store = make_store(make_remote(), CHANNEL, credentials_env)
         upload = ChannelUpload(
             LocalGeneration(workspace.workspace, workspace.latest), store, remote_name=REMOTE)
-        try:
-            result = await upload.run()
-        finally:
-            await store.aclose()
+        with logger.mock_capture_writer() as capture:
+            try:
+                result = await upload.run()
+            finally:
+                await store.aclose()
         assert result.status == STATUS_SKIPPED
         assert credentials_env.requests == []
+        assert capture.concat() == """\
+INFO | [cos-main] LmeSzinc_Repo_master: skipped, manifest.json is not there yet
+"""
 
     @pytest.mark.trio
     async def test_a_missing_manifest_is_a_skip(self, workspace):
@@ -385,13 +400,47 @@ class TestOncePerChannel:
         five files again; with it the digest of a generation costs one pass over
         the channel, whatever the number of mirrors.
         """
+        prewarm_upload_runs(monkeypatch)
         config = write_config(
-            run_dir, make_model({REMOTE: make_remote(), 'backup': make_remote()}))
+            run_dir, make_model({
+                REMOTE: make_remote(Concurrency=1),
+                'backup': make_remote(Concurrency=1),
+            }))
         calls = count_digests(monkeypatch)
-        results = await UploadRun(config, client=credentials_env.client()).run()
+        with logger.mock_capture_writer() as capture:
+            results = await UploadRun(
+                config, client=credentials_env.client(), concurrency=1).run()
         assert [result.status for result in results] == [STATUS_OK, STATUS_OK]
         assert len(calls) == GENERATION_FILES
         assert len(set(calls)) == GENERATION_FILES
+        assert capture.concat() == """\
+============================================== UPLOAD ==============================================
+INFO | UPLOAD
+----------------------------- PUBLISH LMESZINC_REPO_MASTER -> COS-MAIN -----------------------------
+INFO | PUBLISH LMESZINC_REPO_MASTER -> COS-MAIN
+INFO | Update publish
+INFO |   LIST    1/1              LmeSzinc_Repo_master
+INFO | Update listing done
+INFO | Update sync
+INFO |   PUT     1/5       21.00B packrepo/aaaaaaaa/full.pack
+INFO |   PUT     2/5       11.00B packrepo/aaaaaaaa/update_00000001.pack
+INFO |   PUT     3/5       11.00B wheel/msgspec/0.22.0/msgspec-0.22.0-py3-none-any.whl
+INFO | [cos-main] LmeSzinc_Repo_master: version=aaaaaaaa 5 to upload (424.00B), 0 unchanged, 0 to retire (0.00B)
+INFO |   PUT     4/5       28.00B packrepo/latest.pack  barrier
+INFO |   PUT     5/5      353.00B manifest.json  manifest
+------------------------------ PUBLISH LMESZINC_REPO_MASTER -> BACKUP ------------------------------
+INFO | PUBLISH LMESZINC_REPO_MASTER -> BACKUP
+INFO | Update publish
+INFO |   LIST    1/1              LmeSzinc_Repo_master
+INFO | Update listing done
+INFO | Update sync
+INFO |   SAME    1/5       21.00B packrepo/aaaaaaaa/full.pack
+INFO |   SAME    2/5       11.00B packrepo/aaaaaaaa/update_00000001.pack
+INFO |   SAME    3/5       11.00B wheel/msgspec/0.22.0/msgspec-0.22.0-py3-none-any.whl
+INFO | [backup] LmeSzinc_Repo_master: version=aaaaaaaa 0 to upload (0.00B), 5 unchanged, 0 to retire (0.00B)
+INFO |   SAME    4/5       28.00B packrepo/latest.pack  barrier
+INFO |   SAME    5/5      353.00B manifest.json  manifest
+"""
 
     @pytest.mark.trio
     async def test_the_run_holds_one_generation(self, workspace, credentials_env, run_dir):
@@ -405,16 +454,31 @@ class TestOncePerChannel:
     async def test_a_channel_shares_the_generation_it_is_given(self, workspace,
                                                                credentials_env):
         """A channel publishes the generation it was handed, it does not read one."""
-        local = LocalGeneration(workspace.workspace, workspace.latest)
+        local = LocalGeneration(workspace.workspace, workspace.latest, concurrency=1)
         store = make_store(make_remote(), CHANNEL, credentials_env)
+        await prewarm(local)
         try:
-            result = await ChannelUpload(local, store, remote_name=REMOTE).run()
+            with logger.mock_capture_writer() as capture:
+                result = await ChannelUpload(
+                    local, store, remote_name=REMOTE, concurrency=1).run()
         finally:
             await store.aclose()
         assert result.status == STATUS_OK
         assert result.uploaded == len(workspace.files) + 2
         # every file of the report was read through this instance
         assert set(local._slots) == set(workspace.files) | {BARRIER_KEY, MANIFEST_KEY}
+        assert capture.concat() == """\
+INFO | Update publish
+INFO |   LIST    1/1              LmeSzinc_Repo_master
+INFO | Update listing done
+INFO | Update sync
+INFO |   PUT     1/5       21.00B packrepo/aaaaaaaa/full.pack
+INFO |   PUT     2/5       11.00B packrepo/aaaaaaaa/update_00000001.pack
+INFO |   PUT     3/5       11.00B wheel/msgspec/0.22.0/msgspec-0.22.0-py3-none-any.whl
+INFO | [cos-main] LmeSzinc_Repo_master: version=aaaaaaaa 5 to upload (424.00B), 0 unchanged, 0 to retire (0.00B)
+INFO |   PUT     4/5       28.00B packrepo/latest.pack  barrier
+INFO |   PUT     5/5      353.00B manifest.json  manifest
+"""
 
     @pytest.mark.trio
     async def test_a_broken_generation_skips_every_remote(self, workspace, credentials_env,
@@ -423,6 +487,17 @@ class TestOncePerChannel:
         workspace.remove('packrepo/latest.pack')
         config = write_config(
             run_dir, make_model({REMOTE: make_remote(), 'backup': make_remote()}))
-        results = await UploadRun(config, client=credentials_env.client()).run()
+        with logger.mock_capture_writer() as capture:
+            results = await UploadRun(config, client=credentials_env.client()).run()
         assert [result.status for result in results] == [STATUS_SKIPPED, STATUS_SKIPPED]
         assert all('latest.pack' in result.reason for result in results)
+        assert capture.concat() == """\
+============================================== UPLOAD ==============================================
+INFO | UPLOAD
+----------------------------- PUBLISH LMESZINC_REPO_MASTER -> COS-MAIN -----------------------------
+INFO | PUBLISH LMESZINC_REPO_MASTER -> COS-MAIN
+INFO | [cos-main] LmeSzinc_Repo_master: skipped, packrepo/latest.pack is not there yet
+------------------------------ PUBLISH LMESZINC_REPO_MASTER -> BACKUP ------------------------------
+INFO | PUBLISH LMESZINC_REPO_MASTER -> BACKUP
+INFO | [backup] LmeSzinc_Repo_master: skipped, packrepo/latest.pack is not there yet
+"""
