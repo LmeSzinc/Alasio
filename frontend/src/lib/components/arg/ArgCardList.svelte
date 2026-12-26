@@ -110,23 +110,15 @@
    * 32px tall and would be skipped at a fixed 68px, so a card shorter than that
    * uses 3/4 of its own height instead.
    */
-  function trackCardHeight(node: HTMLElement, key: string) {
-    const observer = new ResizeObserver((entries) => {
-      if (entries[0]) groupTotalHeights[key] = entries[0].contentRect.height;
-    });
-    observer.observe(node);
-    return {
-      update(newKey: string) {
-        if (newKey !== key) {
-          delete groupTotalHeights[key];
-          key = newKey;
-          observer.disconnect();
-          observer.observe(node);
-        }
-      },
-      destroy() {
+  function trackCardHeight(key: string) {
+    return (node: HTMLElement) => {
+      const observer = new ResizeObserver((entries) => {
+        if (entries[0]) groupTotalHeights[key] = entries[0].contentRect.height;
+      });
+      observer.observe(node);
+      return () => {
         observer.disconnect();
-      },
+      };
     };
   }
 
@@ -174,17 +166,17 @@
   const cardClass = $derived(cardWidth(parentWidth));
 </script>
 
-<div bind:this={root} use:elementSize={containerSize} class={cn("relative space-y-4", className)}>
+<div bind:this={root} {@attach elementSize(containerSize)} class={cn("relative space-y-4", className)}>
   {#each Object.entries(data || {}) as [cardKey] (cardKey)}
     <div
       bind:this={groupElements[cardKey]}
-      use:elementViewportSize={{
+      {@attach elementViewportSize({
         onChange: (width, height) => {
           groupViewportSizes[cardKey] = { width, height };
         },
         root: scrollParent,
-      }}
-      use:trackCardHeight={cardKey}
+      })}
+      {@attach trackCardHeight(cardKey)}
       data-group-key={cardKey}
       class="scroll-mt-6"
     >

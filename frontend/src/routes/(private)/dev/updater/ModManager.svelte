@@ -40,7 +40,7 @@
 <!-- the outer box measures the width the cards may use, the inner box is the
      centered column: the cards, the update line and the placeholder all share
      it, so every edge lines up -->
-<div use:elementSize={containerSize} class={cn("flex flex-col", className)}>
+<div {@attach elementSize(containerSize)} class={cn("flex flex-col", className)}>
   <div class={cn("mx-auto flex w-full flex-col gap-4", cardClass)}>
     {#if mods.length === 0}
       <div

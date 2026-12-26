@@ -63,7 +63,7 @@
 </script>
 
 <!-- A wrapper div to listen container size that does not affect by dynamic padding -->
-<div class="h-full w-full" use:elementSize={containerSize}>
+<div class="h-full w-full" {@attach elementSize(containerSize)}>
   <!-- ========================================================================
        Landscape (width/height >= 1.2) -- left-right split, equal half width
 
@@ -120,7 +120,7 @@
   -->
   <div
     class={cn("flex h-full w-full", isLandscape ? "flex-row" : "flex-col", isCompact ? "gap-2.5 p-2.5" : "gap-4 p-4")}
-    use:elementSize={stackSize}
+    {@attach elementSize(stackSize)}
   >
     <!--
       Wraps Preview+Progress (left-col) and Dashboard.

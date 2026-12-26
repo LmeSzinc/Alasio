@@ -123,7 +123,7 @@
         </div>
       {:else}
         {#each assetList as asset}
-          {@const item: AssetSelectionItem = { type: "asset", name: asset.name }}
+          {const item: AssetSelectionItem = $derived({ type: "asset", name: asset.name })}
           <AssetDisplay
             name={asset.name}
             {item}

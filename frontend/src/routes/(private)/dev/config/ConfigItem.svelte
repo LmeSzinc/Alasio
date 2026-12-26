@@ -1,5 +1,6 @@
 <script lang="ts">
   import { useDraggable, useDroppable } from "@dnd-kit-svelte/core";
+  import { fromAction } from "svelte/attachments";
   import Copy from "@lucide/svelte/icons/copy";
   import FilePenLine from "@lucide/svelte/icons/file-pen-line";
   import GripVertical from "@lucide/svelte/icons/grip-vertical";
@@ -54,8 +55,8 @@
 </script>
 
 <div
-  use:setDraggableNode
-  use:setDroppableNode
+  {@attach fromAction<HTMLElement>(setDraggableNode)}
+  {@attach fromAction<HTMLElement>(setDroppableNode)}
   data-dragging={isDragging.current}
   class="drag-placeholder relative rounded-md"
 >

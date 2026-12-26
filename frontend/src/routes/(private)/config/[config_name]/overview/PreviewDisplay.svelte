@@ -226,7 +226,7 @@
 
     <Popover.Content class="w-48 p-1" align="end">
       {#each modeOptions as option}
-        {@const variant = previewMode === option.value ? "default" : "ghost"}
+        {const variant = $derived(previewMode === option.value ? "default" : "ghost")}
         <Button
           class="w-full justify-between font-normal"
           {variant}

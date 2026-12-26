@@ -163,8 +163,8 @@
       {/snippet}
 
       {#snippet dragOverlay({ active })}
-        {@const activeType = active?.data?.type}
-        {@const activeData = active ? itemMap.get(active.id) : null}
+        {const activeType = $derived(active?.data?.type)}
+        {const activeData = $derived(active ? itemMap.get(active.id) : null)}
         {#if activeType === "item"}
           <div class="opacity-95 shadow-xl">
             <ConfigItem config={activeData as Config} />

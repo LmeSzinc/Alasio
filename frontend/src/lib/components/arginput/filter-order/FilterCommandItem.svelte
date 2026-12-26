@@ -1,5 +1,6 @@
 <script lang="ts">
   import { useDraggable } from "@dnd-kit-svelte/core";
+  import { fromAction } from "svelte/attachments";
   import Check from "@lucide/svelte/icons/check";
   import GripVertical from "@lucide/svelte/icons/grip-vertical";
   import Plus from "@lucide/svelte/icons/plus";
@@ -48,7 +49,7 @@
 </script>
 
 <div
-  use:setNodeRef
+  {@attach fromAction<HTMLElement>(setNodeRef)}
   data-dragging={isDragging.current}
   data-used={used}
   data-slot="filter-command"

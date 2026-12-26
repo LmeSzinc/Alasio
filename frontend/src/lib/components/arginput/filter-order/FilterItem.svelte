@@ -1,6 +1,7 @@
 <script lang="ts">
   import { useDraggable, useDroppable } from "@dnd-kit-svelte/core";
   import type { Snippet } from "svelte";
+  import { fromAction } from "svelte/attachments";
   import GripVertical from "@lucide/svelte/icons/grip-vertical";
   import Plus from "@lucide/svelte/icons/plus";
   import { type DropIndicatorState, Indicator } from "$lib/components/dnd";
@@ -129,8 +130,8 @@
 </script>
 
 <div
-  use:setRowNode
-  use:visibleOnce={() => onVisible?.()}
+  {@attach fromAction<HTMLElement>(setRowNode)}
+  {@attach visibleOnce(() => onVisible?.())}
   data-dragging={isDragging.current}
   data-slot={rowSlot}
   class="drag-placeholder relative rounded-md"

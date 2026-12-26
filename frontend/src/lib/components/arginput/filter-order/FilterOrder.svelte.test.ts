@@ -32,7 +32,7 @@ vi.mock("svelte-sonner", () => ({
   toast: { info: vi.fn(), error: vi.fn(), success: vi.fn() },
 }));
 
-/** The slice of a ResizeObserverEntry the elementSize action reads */
+/** The slice of a ResizeObserverEntry the elementSize attachment reads */
 type ProbeEntry = { contentRect: { width: number; height: number } };
 
 /**
@@ -179,7 +179,7 @@ function probe(target: HTMLElement): HTMLElement {
  * jsdom lays nothing out, so the geometry the cut reads is faked here (lines of
  * `perLine` pills of 100px with a 4px gap in between, `lineWidth` for the
  * wrapping line, `markerWidth` for the marker), then the probe size is handed
- * to the elementSize action, as a width change of the card would.
+ * to the elementSize attachment, as a width change of the card would.
  */
 async function fakeLayout(target: HTMLElement, lineWidth: number, markerWidth = 40, perLine = 2) {
   const el = probe(target);

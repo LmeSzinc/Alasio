@@ -132,7 +132,7 @@
 </script>
 
 <ScrollAreaOnBackground>
-  <div class="container mx-auto flex w-full flex-col gap-6 p-4 pb-20" use:elementSize={containerSize}>
+  <div class="container mx-auto flex w-full flex-col gap-6 p-4 pb-20" {@attach elementSize(containerSize)}>
     <h1 class="text-3xl font-bold">RestartStatus Debug Page</h1>
 
     <section class="space-y-2">

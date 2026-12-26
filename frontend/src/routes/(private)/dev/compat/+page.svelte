@@ -42,7 +42,7 @@
 </script>
 
 <ScrollAreaOnBackground>
-  <div class={cn("w-full space-y-4 px-2.5 py-4", className)} use:elementSize={containerSize}>
+  <div class={cn("w-full space-y-4 px-2.5 py-4", className)} {@attach elementSize(containerSize)}>
     <!--
       No page title here: the layout header already shows the entry's label
       ("Browser Compatibility"), so a heading would repeat it. The intro keeps

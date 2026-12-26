@@ -1,6 +1,7 @@
 <script lang="ts">
   import { useDroppable } from "@dnd-kit-svelte/core";
   import type { Snippet } from "svelte";
+  import { fromAction } from "svelte/attachments";
   import { ScrollArea } from "$lib/components/ui/scroll-area";
   import { cn } from "$lib/utils";
 
@@ -41,7 +42,7 @@
 </script>
 
 <div
-  use:setNodeRef
+  {@attach fromAction<HTMLElement>(setNodeRef)}
   data-slot="filter-order-list"
   data-column={column}
   class={cn("relative min-h-0 flex-1 rounded-md", isOver.current && "bg-accent/30")}

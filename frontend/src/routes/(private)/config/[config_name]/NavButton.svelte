@@ -77,7 +77,7 @@
     </span>
   {/if}
   {#if scheduler !== undefined}
-    {@const Icon = scheduler ? CircleCheck : CircleMinus}
+    {const Icon = $derived(scheduler ? CircleCheck : CircleMinus)}
     <!--
       The scheduler state of the card, a badge at the right end of the row.
       Every task carries a badge so the column tells tasks apart from plain

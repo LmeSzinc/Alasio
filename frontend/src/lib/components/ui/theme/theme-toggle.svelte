@@ -49,7 +49,7 @@
 
   <Popover.Content class="z-70 w-48 p-1" align="end">
     {#each themeOptions as opt}
-      {@const Icon = opt.icon}
+      {const Icon = $derived(opt.icon)}
       <Button
         class="w-full justify-between font-normal"
         variant={userPrefersMode.current === opt.value ? "default" : "ghost"}

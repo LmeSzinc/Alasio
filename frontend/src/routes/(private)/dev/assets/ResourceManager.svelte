@@ -276,7 +276,7 @@
               aria-label="Resource list"
             >
               {#each folders as folderName}
-                {@const item = { type: "folder" as const, name: folderName }}
+                {const item = $derived({ type: "folder" as const, name: folderName })}
                 <ResourceFolder
                   name={folderName}
                   {item}
@@ -289,7 +289,7 @@
               {/each}
 
               {#each resourceList as resource}
-                {@const item = { type: "resource" as const, name: resource.name }}
+                {const item = $derived({ type: "resource" as const, name: resource.name })}
                 <ResourceFile
                   {mod_name}
                   resourceItem={resource}

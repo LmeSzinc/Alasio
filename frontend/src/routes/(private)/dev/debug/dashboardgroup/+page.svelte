@@ -300,7 +300,7 @@
 </script>
 
 <ScrollAreaOnBackground>
-  <div class="container mx-auto flex flex-col gap-8 p-6 pb-20" use:elementSize={containerSize}>
+  <div class="container mx-auto flex flex-col gap-8 p-6 pb-20" {@attach elementSize(containerSize)}>
     <h1 class="text-3xl font-bold">Dashboard Group Types</h1>
     <p class="text-muted-foreground">
       Each dashboard datatype has a card of its own, holding exactly one group with

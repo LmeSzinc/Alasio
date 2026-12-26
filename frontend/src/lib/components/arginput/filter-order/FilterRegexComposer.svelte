@@ -1,5 +1,6 @@
 <script lang="ts">
   import { useDraggable } from "@dnd-kit-svelte/core";
+  import { fromAction } from "svelte/attachments";
   import GripVertical from "@lucide/svelte/icons/grip-vertical";
   import Plus from "@lucide/svelte/icons/plus";
   import RotateCcw from "@lucide/svelte/icons/rotate-ccw";
@@ -102,7 +103,7 @@
      border of this row and the borders of the rows above end on the same edge -->
 <div data-slot="filter-regex-composer" class="p-0.5 pr-2.5">
   <div
-    use:setNodeRef
+    {@attach fromAction<HTMLElement>(setNodeRef)}
     data-dragging={isDragging.current}
     data-slot="filter-regex-composer-row"
     class="drag-placeholder relative rounded-md"

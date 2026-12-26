@@ -224,7 +224,7 @@
 </script>
 
 <ScrollAreaOnBackground>
-  <div class="container mx-auto flex flex-col gap-8 p-6 pb-20" use:elementSize={containerSize}>
+  <div class="container mx-auto flex flex-col gap-8 p-6 pb-20" {@attach elementSize(containerSize)}>
     <h1 class="text-3xl font-bold">Config Display Test</h1>
     <p class="text-muted-foreground">
       ArgCard rendering under different data shapes: card header combinations, single-group arg counts, and multi-group

@@ -39,7 +39,7 @@
     <div class="mx-1 border-t border-border"></div>
     <SidebarContent>
       {#each group.items as item (item.path)}
-        {@const isActive = matchPath(item.path)}
+        {const isActive = $derived(matchPath(item.path))}
         <SidebarRow active={isActive} onclick={() => handleNavClick(item.path)}>
           <SafeBold active={isActive} text={item.name} normalClass="font-medium" />
         </SidebarRow>

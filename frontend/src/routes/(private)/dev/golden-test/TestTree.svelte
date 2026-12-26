@@ -63,8 +63,8 @@
 </script>
 
 {#snippet node(entry: GoldenTestEntry, depth: number)}
-  {@const open = entry.is_dir === true && expanded.has(entry.path)}
-  {@const active = entry.is_dir !== true && selected === entry.path}
+  {const open = $derived(entry.is_dir === true && expanded.has(entry.path))}
+  {const active = $derived(entry.is_dir !== true && selected === entry.path)}
   <!-- The metrics and the highlight of a row are the ones of the dev nav (see
        SidebarRow): the tree reads as one list with the nav next to it. gap-1
        puts the icon off the label; the indicator carries no margin of its own,

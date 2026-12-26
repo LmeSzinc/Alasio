@@ -11,13 +11,13 @@
  * 4. keep max-w-240, let the margin auto increase
  *
  * Usage: the size of the container of the cards is measured with
- * `use:elementSize`, the class goes on every card of the container (the cards
+ * `elementSize`, the class goes on every card of the container (the cards
  * keep `mx-auto`, so they stay centered):
  *
  * ```svelte
  * let containerSize = $state({ width: 0, height: 0 });
  * const cardClass = $derived(cardWidth(containerSize.width));
- * <div class="container ..." use:elementSize={containerSize}>
+ * <div class="container ..." {@attach elementSize(containerSize)}>
  *   <Card.Root class={cn("mx-auto", cardClass)}>...</Card.Root>
  * </div>
  * ```

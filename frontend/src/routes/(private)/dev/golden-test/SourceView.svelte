@@ -186,14 +186,14 @@
                  out of this column while it scrolls underneath -->
             <div class="sticky right-0 z-10 min-w-0 border-b border-l border-border/60 bg-background p-2">
               {#if segment.image !== null}
-                {@const image = segment.image}
+                {const image = $derived(segment.image)}
                 {#if image.image === ""}
                   <div class="flex items-start gap-1.5 text-xs text-muted-foreground italic">
                     <TriangleAlert class="mt-0.5 size-3.5 shrink-0" />
                     <span>{image.error || t.GoldenTest.NoImage()}</span>
                   </div>
                 {:else}
-                  {@const src = resolveImage ? resolveImage(image.image) : imageUrl(mod, image.image)}
+                  {const src = $derived(resolveImage ? resolveImage(image.image) : imageUrl(mod, image.image))}
                   <button
                     type="button"
                     class="block w-full cursor-zoom-in"

@@ -33,10 +33,10 @@
 </script>
 
 {#each levels as level (level.name)}
-  {@const current = values[level.name] ?? ""}
-  {@const candidates = regexCandidates(level, values)}
-  {@const outOfTable = current !== "" && !candidates.includes(current)}
-  {@const options = outOfTable ? [current, ...candidates] : candidates}
+  {const current = $derived(values[level.name] ?? "")}
+  {const candidates = $derived(regexCandidates(level, values))}
+  {const outOfTable = $derived(current !== "" && !candidates.includes(current))}
+  {const options = $derived(outOfTable ? [current, ...candidates] : candidates)}
   <Select.Root
     type="single"
     value={current === "" ? ANY_ITEM : current}
@@ -73,8 +73,8 @@
           {t.Input.FilterOrderAny()}
         </Select.Item>
         {#each options as option (option)}
-          {@const optionLabel = label(option)}
-          {@const outOfTableOption = outOfTable && option === current}
+          {const optionLabel = $derived(label(option))}
+          {const outOfTableOption = $derived(outOfTable && option === current)}
           <Select.Item value={option} label={optionLabel}>
             <span
               class={cn("min-w-0 flex-1 truncate", outOfTableOption && "text-blue")}

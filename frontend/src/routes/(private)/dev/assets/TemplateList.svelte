@@ -99,7 +99,7 @@
                 <p class="self-center p-2 text-xs text-muted-foreground">No templates for this language.</p>
               {:else}
                 {#each group.templates as template (template.file)}
-                  {@const isSelected = templateSelection.isSelected({ type: "template", file: template.file })}
+                  {const isSelected = $derived(templateSelection.isSelected({ type: "template", file: template.file }))}
                   <button
                     class={cn(
                       "rounded-sm ring-offset-2 ring-offset-background outline-none focus-visible:ring-2 focus-visible:ring-ring",

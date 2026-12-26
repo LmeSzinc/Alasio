@@ -204,7 +204,7 @@
                     <Badge variant="outline">{t.WebsocketTest.Subscribed()}</Badge>
                   {/if}
                   {#if componentSubscriptions.includes(topicName)}
-                    {@const componentCount = componentSubscriptions.filter((t) => t === topicName).length}
+                    {const componentCount = $derived(componentSubscriptions.filter((t) => t === topicName).length)}
                     <Badge variant="secondary">
                       {t.WebsocketTest.This()} ({componentCount})
                     </Badge>

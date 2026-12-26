@@ -93,7 +93,7 @@
         {/if}
         {#if options.length > 0}
           {#each options as option (option)}
-            {@const label = arg.getLabel(option)}
+            {const label = $derived(arg.getLabel(option))}
             <Select.Item value={String(option)} {label}>
               {label}
             </Select.Item>

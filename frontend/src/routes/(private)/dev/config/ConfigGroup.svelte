@@ -1,5 +1,6 @@
 <script lang="ts">
   import { useDraggable, useDroppable } from "@dnd-kit-svelte/core";
+  import { fromAction } from "svelte/attachments";
   import GripVertical from "@lucide/svelte/icons/grip-vertical";
   import { type DropIndicatorState, Indicator } from "$lib/components/dnd";
   import { t } from "$lib/i18n";
@@ -38,7 +39,12 @@
   const indicator = $derived(dropIndicator?.targetId === group.id ? dropIndicator.position : null);
 </script>
 
-<div use:setDraggableNode use:setDroppableNode data-dragging={isDragging.current} class="drag-placeholder relative">
+<div
+  {@attach fromAction<HTMLElement>(setDraggableNode)}
+  {@attach fromAction<HTMLElement>(setDroppableNode)}
+  data-dragging={isDragging.current}
+  class="drag-placeholder relative"
+>
   <div class="group-container relative rounded-lg p-3 pt-4">
     <div class="absolute -top-2 left-6 z-2 flex items-center">
       <!-- icon and text cover the border -->

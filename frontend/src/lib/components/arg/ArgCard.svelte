@@ -147,12 +147,12 @@
     {/snippet}
     <!-- Group args -->
     {#each Object.entries(Groups) as [groupKey, groupData]}
-      {@const info = groupData._info as ArgData | undefined}
-      {@const dashboardType = info?.dashboard ?? ""}
-      {@const pairText = dashboardType === "Planner" ? getDashboardPairText(groupData) : ""}
+      {const info = $derived(groupData._info as ArgData | undefined)}
+      {const dashboardType = $derived(info?.dashboard ?? "")}
+      {const pairText = $derived(dashboardType === "Planner" ? getDashboardPairText(groupData) : "")}
       <!-- A group whose rows are all behind the advanced toggle keeps no
            separator of its own while the toggle is closed -->
-      {@const rows = dashboardType ? [] : visibleEntries(groupData)}
+      {const rows = $derived(dashboardType ? [] : visibleEntries(groupData))}
       {#if dashboardType ? summaryRowVisible(info as ArgData, groupData) : rows.length > 0}
         <hr />
         {#if dashboardType}

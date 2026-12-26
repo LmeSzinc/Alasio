@@ -126,7 +126,7 @@
          the frame before the selects arrive would look like a different row.
          The boxes take the same widths, so the row never reflows. -->
     {#each levels as level (level.name)}
-      {@const value = values[level.name] ?? ""}
+      {const value = $derived(values[level.name] ?? "")}
       <span
         class="flex h-6 min-w-0 flex-1 items-center rounded-md bg-accent px-1.5 text-xs"
         data-slot="filter-regex-level"

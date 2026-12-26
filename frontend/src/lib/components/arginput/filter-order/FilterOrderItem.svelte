@@ -137,7 +137,7 @@
               </Select.Item>
             {/if}
             {#each secondaries as option (option)}
-              {@const optionLabel = secondaryLabel(option)}
+              {const optionLabel = $derived(secondaryLabel(option))}
               <Select.Item value={option} label={optionLabel}>{optionLabel}</Select.Item>
             {/each}
           </Select.Group>

@@ -277,7 +277,7 @@
   {#if items.length > 0}
     <div
       bind:this={probe}
-      use:elementSize={probeSize}
+      {@attach elementSize(probeSize)}
       data-slot="filter-order-probe"
       aria-hidden="true"
       inert

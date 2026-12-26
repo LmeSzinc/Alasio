@@ -71,7 +71,7 @@
 
   <Popover.Content class="z-70 w-48 p-1" align="end">
     {#each options as opt (opt.value)}
-      {@const variant = i18nState.configLang === opt.value ? "default" : "ghost"}
+      {const variant = $derived(i18nState.configLang === opt.value ? "default" : "ghost")}
       <Button class="w-full justify-between font-normal" {variant} onclick={() => selectLanguage(opt.value)}>
         {opt.name}
         {#if i18nState.configLang === opt.value}

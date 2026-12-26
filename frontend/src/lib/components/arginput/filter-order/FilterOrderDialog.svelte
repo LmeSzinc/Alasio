@@ -630,9 +630,9 @@
             <!-- The rows follow the shell, see the selected column -->
           {:else}
             {#each unused as item (item)}
-              {@const secondaries = hasSecondary ? (optionDict[String(item)] ?? []) : []}
-              {@const secondary = unusedSecondaryOf(String(item))}
-              {@const value = unusedValue(item)}
+              {const secondaries = $derived(hasSecondary ? (optionDict[String(item)] ?? []) : [])}
+              {const secondary = $derived(unusedSecondaryOf(String(item)))}
+              {const value = $derived(unusedValue(item))}
               <FilterOrderItem
                 rowId={`unused-${item}`}
                 item={value}

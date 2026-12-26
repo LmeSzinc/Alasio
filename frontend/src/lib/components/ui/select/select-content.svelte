@@ -59,7 +59,7 @@
 		{...restProps}
 	>
 		{#snippet child({ wrapperProps, props })}
-			{@const availableHeight = availableHeightFrom(wrapperProps)}
+			{const availableHeight = $derived(availableHeightFrom(wrapperProps))}
 			<div {...wrapperProps}>
 				<div
 					{...props}

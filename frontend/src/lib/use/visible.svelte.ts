@@ -1,5 +1,5 @@
 /**
- * A Svelte Action that calls a callback once, when the element first comes into
+ * An attachment that calls a callback once, when the element first comes into
  * the visible part of its scroll container (or of the viewport).
  *
  * A long editor mounts its rows as plain text and turns each of them into its
@@ -12,36 +12,34 @@
  * never stuck as plain text (`rootMargin` then does nothing).
  *
  * example:
- * <div use:visibleOnce={() => (hydrated = true)}></div>
+ * <div {@attach visibleOnce(() => (hydrated = true))}></div>
  */
-export function visibleOnce(node: HTMLElement, onVisible: () => void) {
-  if (typeof IntersectionObserver === "undefined") {
-    onVisible();
-    return;
-  }
-
-  const observer = new IntersectionObserver(
-    (entries) => {
-      // The observer only lives until the first sighting, a row that scrolled
-      // away again before this callback still counts as seen
-      if (!entries.some((entry) => entry.isIntersecting)) return;
-      observer.disconnect();
+export function visibleOnce(onVisible: () => void) {
+  return (node: HTMLElement) => {
+    if (typeof IntersectionObserver === "undefined") {
       onVisible();
-    },
-    {
-      // A row is prepared a little before it scrolls in, so it is already its
-      // real editor when it appears at the edge of the list
-      rootMargin: "100px 0px",
-    },
-  );
-  observer.observe(node);
+      return;
+    }
 
-  return {
-    /**
-     * This `destroy` function is called when the element is removed from the DOM.
-     */
-    destroy() {
+    const observer = new IntersectionObserver(
+      (entries) => {
+        // The observer only lives until the first sighting, a row that scrolled
+        // away again before this callback still counts as seen
+        if (!entries.some((entry) => entry.isIntersecting)) return;
+        observer.disconnect();
+        onVisible();
+      },
+      {
+        // A row is prepared a little before it scrolls in, so it is already its
+        // real editor when it appears at the edge of the list
+        rootMargin: "100px 0px",
+      },
+    );
+    observer.observe(node);
+
+    // Stop observing the element when it is removed from the DOM
+    return () => {
       observer.disconnect();
-    },
+    };
   };
 }

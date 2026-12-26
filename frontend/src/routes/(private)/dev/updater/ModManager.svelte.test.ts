@@ -21,7 +21,7 @@ vi.stubGlobal("WebSocket", FakeWebSocket);
 
 /**
  * jsdom has no layout, so the width the card column follows is reported by
- * hand here (the component measures its container with `use:elementSize`).
+ * hand here (the component measures its container with `elementSize`).
  */
 class ResizeObserverStub {
   static instances: ResizeObserverStub[] = [];

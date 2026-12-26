@@ -64,7 +64,7 @@ Z`;
      Card.Header, see the cardOverlay prop of ArgGroupCard. -->
 <div data-slot="card-overlay" class="pointer-events-none absolute inset-0 z-10 overflow-hidden rounded-xl">
   {#if SchedulerEnable}
-    {@const enable = !!SchedulerEnable?.value}
+    {const enable = $derived(!!SchedulerEnable?.value)}
     <!-- SVG deco tag -->
     <svg viewBox="0 0 {svgW} {svgH}" width={svgW} height={svgH} class="absolute top-0 right-0">
       <defs>

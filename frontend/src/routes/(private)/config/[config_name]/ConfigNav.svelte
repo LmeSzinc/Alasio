@@ -237,7 +237,7 @@
             <SidebarAccordionContent class="border-y bg-accent">
               <div class="flex flex-col">
                 {#each nav.cards as card (card.key)}
-                  {@const active = card.key === ui.card_indicate && nav.key === ui.nav_name}
+                  {const active = $derived(card.key === ui.card_indicate && nav.key === ui.nav_name)}
                   <NavButton
                     name={card.name}
                     {active}

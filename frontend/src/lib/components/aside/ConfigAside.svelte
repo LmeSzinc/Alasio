@@ -96,9 +96,9 @@
       {#each groups as group (group.id)}
         {#if group.items.length === 1}
           <!-- Single item in group - display directly -->
-          {@const item = group.items[0]}
-          {@const active = activeConfigName === item.name}
-          {@const state = workerClient.data?.[item.name] ?? "idle"}
+          {const item = $derived(group.items[0])}
+          {const active = $derived(activeConfigName === item.name)}
+          {const state = $derived(workerClient.data?.[item.name] ?? "idle")}
           <div role="listitem" class="px-1">
             <ConfigItem config={item} {active} {state} flow={restartFlow} {afspin} onclick={handleConfigClick} />
           </div>
@@ -111,8 +111,8 @@
           >
             {#each group.items as item (item.id)}
               <!-- Items in vertical layout -->
-              {@const active = activeConfigName === item.name}
-              {@const state = workerClient.data?.[item.name] ?? "idle"}
+              {const active = $derived(activeConfigName === item.name)}
+              {const state = $derived(workerClient.data?.[item.name] ?? "idle")}
               <div role="listitem">
                 <ConfigItem config={item} {active} {state} flow={restartFlow} {afspin} onclick={handleConfigClick} />
               </div>

@@ -86,7 +86,7 @@
   -->
   <div
     bind:this={probeRef}
-    use:elementSize={probeSize}
+    {@attach elementSize(probeSize)}
     class={cn("pointer-events-none invisible absolute top-0 left-0 w-full", baseClass, boldClass)}
     aria-hidden="true"
   >
