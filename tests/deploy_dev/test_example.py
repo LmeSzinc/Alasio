@@ -294,7 +294,11 @@ trio==0.34.0
         assert result.stdout == '2.0.8\n'
         assert result.stderr == ''
         # the inline regex reads the pin the client parser reads
-        assert Requirements(content).dict_deps['alasio'] == '2.0.8'
+        with logger.mock_capture_writer() as capture:
+            assert Requirements(content).dict_deps['alasio'] == '2.0.8'
+        assert capture.concat() == """\
+WARNING | 3 pins have no provided source, treated as official: the requirements file declares the extra index "https://py38deps.github.io/py38deps/simple/"
+"""
 
     @pytest.mark.parametrize('content, expected', PIN_FORMS)
     def test_pin_forms(self, content, expected):
