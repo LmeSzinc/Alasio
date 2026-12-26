@@ -21,6 +21,7 @@ from alasio.ext.algorithm.vint import encode_vint
 from alasio.ext.path import PathStr
 from alasio.ext.path.atomic import atomic_write, file_read_bytes
 from alasio.git.mock.mock_repo import MockGitRepo
+from alasio.logger import logger
 from alasio.testing.filesystem import fs  # noqa: F401
 
 pytestmark = [
@@ -187,18 +188,31 @@ class TestKeptPack:
 
     def test_another_format(self, fs, full_pack_file):
         """A pack of another format is written again."""
-        assert kept_pack(full_pack_file, 1, 'c2', '') is None
+        with logger.mock_capture_writer() as capture:
+            assert kept_pack(full_pack_file, 1, 'c2', '') is None
+        assert capture.concat() == f"""\
+WARNING | Existing pack is not the pack of this version, writing it again: "{full_pack_file}"
+"""
 
     def test_another_version(self, fs, full_pack_file):
         """A pack of another version pair is written again."""
-        assert kept_pack(full_pack_file, 0, 'c2', 'c1') is None
-        assert kept_pack(full_pack_file, 0, 'c1', '') is None
+        with logger.mock_capture_writer() as capture:
+            assert kept_pack(full_pack_file, 0, 'c2', 'c1') is None
+            assert kept_pack(full_pack_file, 0, 'c1', '') is None
+        assert capture.concat() == f"""\
+WARNING | Existing pack is not the pack of this version, writing it again: "{full_pack_file}"
+WARNING | Existing pack is not the pack of this version, writing it again: "{full_pack_file}"
+"""
 
     def test_not_a_pack(self, fs):
         """A file that cannot be read as a pack is written again."""
         file = PathStr.new(fs.root_dir.path).joinpath('nothing.pack')
         atomic_write(file, b'NOPE' + b'\x00' * 60)
-        assert kept_pack(file, 0, 'c2', '') is None
+        with logger.mock_capture_writer() as capture:
+            assert kept_pack(file, 0, 'c2', '') is None
+        assert capture.concat() == f"""\
+WARNING | Failed to read the existing pack, writing it again: Failed to read the pack: not a pack file: b'NOPE', "{file}"
+"""
 
     def test_not_a_file(self, fs):
         """A folder at the path of a pack is refused, not overwritten."""
@@ -219,26 +233,39 @@ class TestKeptPack:
     def test_expected_record_mismatches(self, packdep_full_pack_file):
         """A pack with another generated record is written again."""
         other = b'PDEP\x00another-content'
-        assert kept_pack(
-            packdep_full_pack_file, 0, 'c2', '',
-            expected={PACKDEP_PATH: (len(other), sha1(other).digest())}) is None
-        assert kept_pack(
-            packdep_full_pack_file, 0, 'c2', '',
-            expected={PACKDEP_PATH: (len(PACKDEP_DATA), b'x' * 20)}) is None
+        with logger.mock_capture_writer() as capture:
+            assert kept_pack(
+                packdep_full_pack_file, 0, 'c2', '',
+                expected={PACKDEP_PATH: (len(other), sha1(other).digest())}) is None
+            assert kept_pack(
+                packdep_full_pack_file, 0, 'c2', '',
+                expected={PACKDEP_PATH: (len(PACKDEP_DATA), b'x' * 20)}) is None
+        assert capture.concat() == f"""\
+WARNING | Existing pack carries another generated file, writing it again: "{packdep_full_pack_file}", path='.pack/packdep.pack'
+WARNING | Existing pack carries another generated file, writing it again: "{packdep_full_pack_file}", path='.pack/packdep.pack'
+"""
 
     def test_expected_record_missing(self, full_pack_file):
         """A pack that misses the expected generated record is written again."""
         expected = {
             PACKDEP_PATH: (len(PACKDEP_DATA), sha1(PACKDEP_DATA).digest()),
         }
-        assert kept_pack(full_pack_file, 0, 'c2', '', expected=expected) is None
+        with logger.mock_capture_writer() as capture:
+            assert kept_pack(full_pack_file, 0, 'c2', '', expected=expected) is None
+        assert capture.concat() == f"""\
+WARNING | Existing pack misses the generated file, writing it again: "{full_pack_file}", path='.pack/packdep.pack'
+"""
 
     def test_expected_record_absent(self, full_pack_file, packdep_full_pack_file):
         """A pack without the generated record is kept when it must be absent."""
-        assert kept_pack(
-            full_pack_file, 0, 'c2', '', expected={PACKDEP_PATH: None}) is not None
-        assert kept_pack(
-            packdep_full_pack_file, 0, 'c2', '', expected={PACKDEP_PATH: None}) is None
+        with logger.mock_capture_writer() as capture:
+            assert kept_pack(
+                full_pack_file, 0, 'c2', '', expected={PACKDEP_PATH: None}) is not None
+            assert kept_pack(
+                packdep_full_pack_file, 0, 'c2', '', expected={PACKDEP_PATH: None}) is None
+        assert capture.concat() == f"""\
+WARNING | Existing pack carries the obsolete generated file, writing it again: "{packdep_full_pack_file}", path='.pack/packdep.pack'
+"""
 
     def test_expected_record_in_update_pack(self, fs, repo):
         """The new side of an update pack carries the expected generated record."""
