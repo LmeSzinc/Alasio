@@ -513,9 +513,13 @@ class TestLookbackWheelWindow:
         repo = _make_chain([100, 200, 300])
         _register_entry(repo, 'c0')
         _register(repo, 'c0', 'requirements.txt', 'httpx==0.27.8\n')
-        wheel = LookbackWheel(repo, _make_config(max_commit_count=1, additional=['c0']))
-        assert wheel.latest_deps == {}
-        assert wheel.lookback_deps == {('httpx', '0.27.8'): pin('httpx', '0.27.8')}
+        with logger.mock_capture_writer() as capture:
+            wheel = LookbackWheel(repo, _make_config(max_commit_count=1, additional=['c0']))
+            assert wheel.latest_deps == {}
+            assert wheel.lookback_deps == {('httpx', '0.27.8'): pin('httpx', '0.27.8')}
+        assert capture.concat() == """\
+WARNING | LookbackWheel: no such dependency file "requirements.txt" at the latest commit c2, declared by module/config/_index/mod_entry.yaml; repo=
+"""
 
     def test_no_lookback_commit(self):
         """A repo of a single commit samples the latest commit only."""
