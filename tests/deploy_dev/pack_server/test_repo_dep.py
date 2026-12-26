@@ -148,6 +148,65 @@ def channel_folder(run_dir, name):
     return join_path(run_dir, CHANNEL_ROOT, name)
 
 
+def dep_download_log(run_dir, versions=('0.28.1', '0.27.8', '0.27.7'), commit='c3'):
+    """Complete log of a RepoDep run that downloads the wheels and writes the packs."""
+    count = len(versions)
+    channel = channel_folder(run_dir, 'httpx')
+    lines = [f'INFO | Using pack_deps of module/config/_index/mod_entry.yaml at {commit}: httpx']
+    for index, version in enumerate(versions, start=1):
+        wheel = f'httpx-{version}-py3-none-any.whl'
+        role = 'target' if index == 1 else 'historical'
+        lines.append(
+            f'INFO | [{index}/{count}] Fetching wheel of "httpx=={version}", '
+            f'index="http://mirror", role={role}')
+        lines.append('INFO | Download index page: "http://mirror/httpx/"')
+        lines.append(
+            f'INFO | Download wheel: "http://mirror/packages/{wheel}" -> '
+            f'"{cache_folder(run_dir, "httpx", version)}/{wheel}"')
+    lines.extend([
+        f'INFO | Generating the dependency packs of "Author_Repo_master": '
+        f'1 dependencies, {count} versions',
+        f'INFO | [1/1] Building dependency packs of "httpx": {count} versions, target={versions[0]}',
+        f'INFO | Writing full pack: "{channel}/{versions[0]}/full.pack"',
+    ])
+    for version in versions[1:]:
+        lines.append(
+            f'INFO | Writing update pack: {version} -> {versions[0]}, '
+            f'"{channel}/{versions[0]}/update_{version}.pack"')
+    lines.append('INFO | Dependency packs of "Author_Repo_master" generated')
+    return '\n'.join(lines) + '\n'
+
+
+def dep_skip_log(run_dir, versions=('0.28.1', '0.27.8', '0.27.7'), commit='c3',
+                 missing_update=None):
+    """Complete log of a RepoDep run over an already warm cache and channel."""
+    count = len(versions)
+    channel = channel_folder(run_dir, 'httpx')
+    lines = [f'INFO | Using pack_deps of module/config/_index/mod_entry.yaml at {commit}: httpx']
+    for index, version in enumerate(versions, start=1):
+        wheel = f'httpx-{version}-py3-none-any.whl'
+        role = 'target' if index == 1 else 'historical'
+        lines.append(
+            f'INFO | [{index}/{count}] Fetching wheel of "httpx=={version}", '
+            f'index="http://mirror", role={role}')
+        lines.append(
+            f'INFO | Wheel exists, skipped: "{cache_folder(run_dir, "httpx", version)}/{wheel}"')
+    lines.extend([
+        f'INFO | Generating the dependency packs of "Author_Repo_master": '
+        f'1 dependencies, {count} versions',
+        f'INFO | [1/1] Building dependency packs of "httpx": {count} versions, target={versions[0]}',
+        f'INFO | Full pack exists, skipped: "{channel}/{versions[0]}/full.pack"',
+    ])
+    for version in versions[1:]:
+        target = f'{channel}/{versions[0]}/update_{version}.pack'
+        if version == missing_update:
+            lines.append(f'INFO | Writing update pack: {version} -> {versions[0]}, "{target}"')
+        else:
+            lines.append(f'INFO | Update pack exists, skipped: "{target}"')
+    lines.append('INFO | Dependency packs of "Author_Repo_master" generated')
+    return '\n'.join(lines) + '\n'
+
+
 def register_demo_wheel(mirror, version='1.0', core=b'DEMO = 1\n'):
     """
     Build a wheel of demo on the fake filesystem and register it in the mirror.
@@ -241,7 +300,9 @@ INFO | Dependency packs of "Author_Repo_master" generated
         """A run over the cache and the packs of an earlier run writes nothing."""
         register_wheels(mirror)
         repo = make_repo()
-        DepFlow(repo, client=mirror.client).run()
+        with logger.mock_capture_writer() as capture:
+            DepFlow(repo, client=mirror.client).run()
+        assert capture.concat() == dep_download_log(run_dir)
         requests = list(mirror.requests)
         tree = read_tree(channel_folder(run_dir, 'httpx'))
 
@@ -274,8 +335,14 @@ INFO | Dependency packs of "Author_Repo_master" generated
         register_wheel(mirror, '0.27.7', CORE_V1)
         gen = DepFlow(make_repo(), client=mirror.client)
 
-        with pytest.raises(WheelNotFoundError) as e:
-            gen.run()
+        with logger.mock_capture_writer() as capture:
+            with pytest.raises(WheelNotFoundError) as e:
+                gen.run()
+        assert capture.concat() == """\
+INFO | Using pack_deps of module/config/_index/mod_entry.yaml at c3: httpx
+INFO | [1/3] Fetching wheel of "httpx==0.28.1", index="http://mirror", role=target
+INFO | Download index page: "http://mirror/httpx/"
+"""
 
         assert str(e.value) == (
             'No usable wheel of the target dependency "httpx==0.28.1", '
@@ -292,8 +359,17 @@ INFO | Dependency packs of "Author_Repo_master" generated
         register_wheel(mirror, '0.27.7', CORE_V1)
         gen = DepFlow(make_repo(), client=mirror.client)
 
-        with pytest.raises(WheelNotFoundError) as e:
-            gen.run()
+        with logger.mock_capture_writer() as capture:
+            with pytest.raises(WheelNotFoundError) as e:
+                gen.run()
+        assert capture.concat() == f"""\
+INFO | Using pack_deps of module/config/_index/mod_entry.yaml at c3: httpx
+INFO | [1/3] Fetching wheel of "httpx==0.28.1", index="http://mirror", role=target
+INFO | Download index page: "http://mirror/httpx/"
+INFO | Download wheel: "http://mirror/packages/httpx-0.28.1-py3-none-any.whl" -> "{cache_folder(run_dir, 'httpx', '0.28.1')}/httpx-0.28.1-py3-none-any.whl"
+INFO | [2/3] Fetching wheel of "httpx==0.27.8", index="http://mirror", role=historical
+INFO | Download index page: "http://mirror/httpx/"
+"""
 
         assert str(e.value) == (
             'No usable wheel of the historical dependency "httpx==0.27.8", '
@@ -397,7 +473,9 @@ class TestPacks:
     def test_full_pack_is_the_wheel_tree(self, fs, run_dir, mirror):
         """The full pack of the target decodes to the install tree of its wheel."""
         register_wheels(mirror)
-        DepFlow(make_repo(), client=mirror.client).run()
+        with logger.mock_capture_writer() as capture:
+            DepFlow(make_repo(), client=mirror.client).run()
+        assert capture.concat() == dep_download_log(run_dir)
 
         decoder = PackDecodeBase(file_read_bytes(pack_file(run_dir, '0.28.1', 'full.pack')))
         decoder.validate()
@@ -416,7 +494,9 @@ class TestPacks:
     def test_update_packs(self, fs, run_dir, mirror):
         """An update pack from every lookback version to the target is written."""
         register_wheels(mirror)
-        DepFlow(make_repo(), client=mirror.client).run()
+        with logger.mock_capture_writer() as capture:
+            DepFlow(make_repo(), client=mirror.client).run()
+        assert capture.concat() == dep_download_log(run_dir)
 
         for old in ('0.27.7', '0.27.8'):
             file = pack_file(run_dir, '0.28.1', f'update_{old}.pack')
@@ -435,7 +515,9 @@ class TestPacks:
     def test_update_pack_records(self, fs, run_dir, mirror):
         """The update pack records the changes of the install tree, not the tree."""
         register_wheels(mirror)
-        DepFlow(make_repo(), client=mirror.client).run()
+        with logger.mock_capture_writer() as capture:
+            DepFlow(make_repo(), client=mirror.client).run()
+        assert capture.concat() == dep_download_log(run_dir)
 
         decoder = PackDecodeBase(file_read_bytes(
             pack_file(run_dir, '0.28.1', 'update_0.27.8.pack')))
@@ -451,7 +533,9 @@ class TestPacks:
         """The published snapshot is the version and the checksum of the full pack."""
         register_wheels(mirror)
         gen = DepFlow(make_repo(), client=mirror.client)
-        gen.run()
+        with logger.mock_capture_writer() as capture:
+            gen.run()
+        assert capture.concat() == dep_download_log(run_dir)
 
         file = pack_file(run_dir, '0.28.1', 'full.pack')
         assert gen.dep.published == {
@@ -460,7 +544,11 @@ class TestPacks:
     def test_single_version(self, fs, run_dir, mirror):
         """A repo of one commit has the full pack only, no update pack."""
         register_wheels(mirror)
-        DepFlow(make_repo({'c1': requirement('httpx==0.28.1')}), client=mirror.client).run()
+        with logger.mock_capture_writer() as capture:
+            DepFlow(
+                make_repo({'c1': requirement('httpx==0.28.1')}), client=mirror.client).run()
+        assert capture.concat() == dep_download_log(
+            run_dir, versions=('0.28.1',), commit='c1')
 
         assert list(channel_folder(run_dir, 'httpx').joinpath('0.28.1').iter_filenames()) == [
             'full.pack']
@@ -470,7 +558,10 @@ class TestPacks:
         register_wheels(mirror)
         config = PackRepoModel(
             Repo=make_config().Repo, Lookback=LookbackConfig(MaxCommitCount=2, MaxCommitDay=0))
-        DepFlow(make_repo(), config, client=mirror.client).run()
+        with logger.mock_capture_writer() as capture:
+            DepFlow(make_repo(), config, client=mirror.client).run()
+        assert capture.concat() == dep_download_log(
+            run_dir, versions=('0.28.1', '0.27.8'))
 
         # the latest commit counts into MaxCommitCount: 0.27.8 is the only
         # lookback version, 0.27.7 is out of the window and is not fetched
@@ -528,7 +619,9 @@ INFO | Dependency packs of "Author_Repo_master" generated
     def test_update_applies(self, fs, run_dir, mirror, monkeypatch):
         """The update pack upgrades the install tree of the old version."""
         register_wheels(mirror)
-        DepFlow(make_repo(), client=mirror.client).run()
+        with logger.mock_capture_writer() as capture:
+            DepFlow(make_repo(), client=mirror.client).run()
+        assert capture.concat() == dep_download_log(run_dir)
         old_pack = PackWheel(join_path(
             cache_folder(run_dir, 'httpx', '0.27.8'), 'httpx-0.27.8-py3-none-any.whl'))
         new_pack = PackWheel(join_path(
@@ -565,7 +658,9 @@ class TestKeptPacks:
         """A complete channel is kept as it is: nothing is built again."""
         register_wheels(mirror)
         repo = make_repo()
-        DepFlow(repo, client=mirror.client).run()
+        with logger.mock_capture_writer() as capture:
+            DepFlow(repo, client=mirror.client).run()
+        assert capture.concat() == dep_download_log(run_dir)
         tree = read_tree(channel_folder(run_dir, 'httpx'))
 
         class NoBuild:
@@ -579,7 +674,9 @@ class TestKeptPacks:
         monkeypatch.setattr(repo_dep, 'PackWheelUpdate', NoBuild)
         monkeypatch.setattr(
             repo_dep, 'atomic_write_stream', lambda file, data: written.append(str(file)))
-        DepFlow(repo, client=mirror.client).run()
+        with logger.mock_capture_writer() as capture:
+            DepFlow(repo, client=mirror.client).run()
+        assert capture.concat() == dep_skip_log(run_dir)
 
         assert written == []
         assert read_tree(channel_folder(run_dir, 'httpx')) == tree
@@ -588,7 +685,9 @@ class TestKeptPacks:
         """Only the update pack that is missing is built again."""
         register_wheels(mirror)
         repo = make_repo()
-        DepFlow(repo, client=mirror.client).run()
+        with logger.mock_capture_writer() as capture:
+            DepFlow(repo, client=mirror.client).run()
+        assert capture.concat() == dep_download_log(run_dir)
         target = pack_file(run_dir, '0.28.1', 'update_0.27.7.pack')
         data = file_read_bytes(target)
         target.atomic_remove()
@@ -605,7 +704,9 @@ class TestKeptPacks:
                 return self._update.iter_pack_data()
 
         monkeypatch.setattr(repo_dep, 'PackWheelUpdate', CountingUpdate)
-        DepFlow(repo, client=mirror.client).run()
+        with logger.mock_capture_writer() as capture:
+            DepFlow(repo, client=mirror.client).run()
+        assert capture.concat() == dep_skip_log(run_dir, missing_update='0.27.7')
 
         assert len(built) == 1
         assert file_read_bytes(target) == data
@@ -614,7 +715,9 @@ class TestKeptPacks:
         """A pack of another version pair is not kept, a channel mixes no versions."""
         register_wheels(mirror)
         repo = make_repo()
-        DepFlow(repo, client=mirror.client).run()
+        with logger.mock_capture_writer() as capture:
+            DepFlow(repo, client=mirror.client).run()
+        assert capture.concat() == dep_download_log(run_dir)
         # the update pack of 0.27.8, put at the path of the update pack of 0.27.7
         atomic_write(pack_file(run_dir, '0.28.1', 'update_0.27.7.pack'), file_read_bytes(
             pack_file(run_dir, '0.28.1', 'update_0.27.8.pack')))
@@ -647,7 +750,9 @@ INFO | Dependency packs of "Author_Repo_master" generated
         """A kept file that cannot be read as a pack is overwritten."""
         register_wheels(mirror)
         repo = make_repo()
-        DepFlow(repo, client=mirror.client).run()
+        with logger.mock_capture_writer() as capture:
+            DepFlow(repo, client=mirror.client).run()
+        assert capture.concat() == dep_download_log(run_dir)
         file = pack_file(run_dir, '0.28.1', 'update_0.27.7.pack')
         atomic_write(file, b'NOPE' + b'\x00' * 60)
 
@@ -682,7 +787,9 @@ INFO | Dependency packs of "Author_Repo_master" generated
         """A full pack that is the pack of another version is written again."""
         register_wheels(mirror)
         repo = make_repo()
-        DepFlow(repo, client=mirror.client).run()
+        with logger.mock_capture_writer() as capture:
+            DepFlow(repo, client=mirror.client).run()
+        assert capture.concat() == dep_download_log(run_dir)
         file = pack_file(run_dir, '0.28.1', 'full.pack')
         atomic_write(file, file_read_bytes(pack_file(run_dir, '0.28.1', 'update_0.27.7.pack')))
 
@@ -771,7 +878,9 @@ INFO | Plan of the dependency packs of "Author_Repo_master": 0 kept, 1 to write
         """A channel of the run before is planned as kept, and its snapshot is known."""
         register_wheels(mirror)
         flow = DepFlow(make_repo(), client=mirror.client)
-        flow.run()
+        with logger.mock_capture_writer() as capture:
+            flow.run()
+        assert capture.concat() == dep_download_log(run_dir)
         requests = list(mirror.requests)
 
         with logger.mock_capture_writer() as capture:
