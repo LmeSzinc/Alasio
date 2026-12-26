@@ -105,7 +105,12 @@ def write_config(root, name=FILE, remotes=None, branch=BRANCH):
     folder.makedirs(exist_ok=True)
     model = make_model(remotes)
     model.Repo.Branch = branch
-    YamlConfig(folder.joinpath(name), model=PackRepoModel).write_data(model)
+    path = folder.joinpath(name)
+    with logger.mock_capture_writer() as capture:
+        YamlConfig(path, model=PackRepoModel).write_data(model)
+    assert capture.concat() == f"""\
+INFO | Write config {path}
+"""
 
 
 def read_config(root, name=FILE):
@@ -261,8 +266,27 @@ class TestPackRun:
 
         monkeypatch.setattr(PackRun, '_generate', checked_generate)
         monkeypatch.setattr(ChannelUpload, 'run', checked_upload)
+        publish_fixtures.prewarm_upload_runs(monkeypatch)
         config = read_config(run_dir)
-        await PackRun(config, client=credentials_env.client()).run_config()
+        with logger.mock_capture_writer() as capture:
+            await PackRun(config, client=credentials_env.client()).run_config()
+        assert capture.concat() == f"""\
+============================================= GENERATE =============================================
+INFO | GENERATE
+INFO | Config "{config.file}": the generation is done, version=aaaaaaaa
+============================================== UPLOAD ==============================================
+INFO | UPLOAD
+----------------------------- PUBLISH LMESZINC_REPO_MASTER -> COS-MAIN -----------------------------
+INFO | PUBLISH LMESZINC_REPO_MASTER -> COS-MAIN
+INFO | Update publish
+INFO |   LIST    1/1              {CHANNEL}
+INFO | Update listing done
+INFO | Update sync
+INFO |   PUT     1/3        9.00B packrepo/aaaaaaaa/full.pack
+INFO | [cos-main] {CHANNEL}: version=aaaaaaaa 3 to upload (284.00B), 0 unchanged, 0 to retire (0.00B)
+INFO |   PUT     2/3       28.00B packrepo/latest.pack  barrier
+INFO |   PUT     3/3      247.00B manifest.json  manifest
+"""
         # the generation gets the object, the publication the folder of the same
         # workspace: one file, one read
         assert seen[0] is config
@@ -275,8 +299,13 @@ class TestPackRun:
         """A config whose generation failed is reported and its mirror untouched."""
         write_config(run_dir)
         stub_generation(monkeypatch, fail=(CHANNEL,))
-        with pytest.raises(ValueError, match=f'cannot pack {CHANNEL}'):
-            await PackRun(read_config(run_dir), client=credentials_env.client()).run_config()
+        with logger.mock_capture_writer() as capture:
+            with pytest.raises(ValueError, match=f'cannot pack {CHANNEL}'):
+                await PackRun(read_config(run_dir), client=credentials_env.client()).run_config()
+        assert capture.concat() == """\
+============================================= GENERATE =============================================
+INFO | GENERATE
+"""
         assert credentials_env.objects == {}
 
     @pytest.mark.trio
@@ -287,9 +316,15 @@ class TestPackRun:
         and records the failure; the run must not publish with a value nobody
         wrote, so require_valid() refuses the file before the first request.
         """
+        path = run_dir.joinpath('config').joinpath(FILE)
         write_text_config(run_dir, BROKEN_VALUE_CONFIG, FILE)
-        with pytest.raises(ConfigError, match='Concurrency'):
-            await PackRun(read_config(run_dir), client=credentials_env.client()).run_config()
+        with logger.mock_capture_writer() as capture:
+            with pytest.raises(ConfigError, match='Concurrency'):
+                await PackRun(read_config(run_dir), client=credentials_env.client()).run_config()
+        assert capture.concat() == f"""\
+WARNING | Invalid pack config value: ErrorInfoDetail(msg='Expected `int`, got `str` - at `$.Publish[...].Concurrency`', type=<ErrorType.TYPE_MISMATCH>, loc=('Publish', 'cos-main', 'Concurrency'), ctx=ErrorCtx(expected='int', got='str'), error_value=UNSET, loc_resolved=True, error_value_resolved=False), file={path}
+INFO | Write config {path}
+"""
         assert credentials_env.objects == {}
 
     @pytest.mark.trio
@@ -301,8 +336,12 @@ class TestPackRun:
         """
         folder = run_dir.joinpath('config')
         folder.makedirs(exist_ok=True)
-        YamlConfig(folder.joinpath(FILE), model=PackRepoModel).write_data(
-            PackRepoModel(Repo=RepoConfig(Remote='u', Author='', Repo=REPO, Branch=BRANCH)))
+        with logger.mock_capture_writer() as capture:
+            YamlConfig(folder.joinpath(FILE), model=PackRepoModel).write_data(
+                PackRepoModel(Repo=RepoConfig(Remote='u', Author='', Repo=REPO, Branch=BRANCH)))
+        assert capture.concat() == f"""\
+INFO | Write config {folder.joinpath(FILE)}
+"""
         generated = stub_generation(monkeypatch)
         # the reader refuses the empty Author, before a run is built
         with pytest.raises(ConfigError, match='Empty Author'):
@@ -520,6 +559,21 @@ INFO | Config "{config.file}": the generation is done, version={VERSION}
 """
 
 
+def generated_workspace_log(config, workspace):
+    """
+    The log of generate_workspace(), the Repo flow without the PackRun wrapper.
+
+    Args:
+        config (PackRepoConfig): The config the run read
+        workspace (PathStr): Folder of the workspace
+
+    Returns:
+        str: The log, one line per file the flow writes
+    """
+    lines = generation_log(config, workspace).splitlines()
+    return "\n".join(lines[2:-1]) + "\n"
+
+
 def generation_plan_log(config, workspace):
     """
     The log of one plan of a generation, the whole plan of Repo.
@@ -655,7 +709,9 @@ class TestTheFiveRuns:
         register_wheels(mirror)
         write_config(run_dir, remotes=ONE_AT_A_TIME)
         config = read_config(run_dir)
-        await trio.to_thread.run_sync(generate_workspace, config, mirror)
+        with logger.mock_capture_writer() as capture:
+            await trio.to_thread.run_sync(generate_workspace, config, mirror)
+        assert capture.concat() == generated_workspace_log(config, workspace_of())
         real_generation(monkeypatch, mirror)
         with logger.mock_capture_writer() as capture:
             results = await PackRun(config, client=credentials_env.client()).run_config(
@@ -686,7 +742,9 @@ class TestTheFiveRuns:
         register_wheels(mirror)
         write_config(run_dir, remotes=ONE_AT_A_TIME)
         config = read_config(run_dir)
-        await trio.to_thread.run_sync(generate_workspace, config, mirror)
+        with logger.mock_capture_writer() as capture:
+            await trio.to_thread.run_sync(generate_workspace, config, mirror)
+        assert capture.concat() == generated_workspace_log(config, workspace_of())
         real_generation(monkeypatch, mirror)
         with logger.mock_capture_writer() as capture:
             results = await PackRun(config, client=credentials_env.client()).run_config(
@@ -866,7 +924,9 @@ class TestWebDavWholeRun:
         monkeypatch.setenv(f'{WEBDAV_ENV}_USERNAME', fake_pan123.username)
         monkeypatch.setenv(f'{WEBDAV_ENV}_PASSWORD', fake_pan123.password)
         config = read_config(run_dir)
-        await trio.to_thread.run_sync(generate_workspace, config, mirror)
+        with logger.mock_capture_writer() as capture:
+            await trio.to_thread.run_sync(generate_workspace, config, mirror)
+        assert capture.concat() == generated_workspace_log(config, workspace_of())
         publish_fixtures.prewarm_upload_runs(monkeypatch)
         with logger.mock_capture_writer() as first_capture:
             [first] = await PackRun(config, client=fake_pan123.client()).run_config(
@@ -948,7 +1008,9 @@ INFO |   SAME    5/5      311.00B manifest.json  manifest
         monkeypatch.setenv(f'{WEBDAV_ENV}_USERNAME', fake_pan123.username)
         monkeypatch.setenv(f'{WEBDAV_ENV}_PASSWORD', fake_pan123.password)
         config = read_config(run_dir)
-        await trio.to_thread.run_sync(generate_workspace, config, mirror)
+        with logger.mock_capture_writer() as capture:
+            await trio.to_thread.run_sync(generate_workspace, config, mirror)
+        assert capture.concat() == generated_workspace_log(config, workspace_of())
         publish_fixtures.prewarm_upload_runs(monkeypatch)
         with logger.mock_capture_writer() as first_capture:
             [first] = await PackRun(config, client=fake_pan123.client()).run_config(
