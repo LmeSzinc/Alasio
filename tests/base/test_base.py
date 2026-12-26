@@ -4,6 +4,7 @@ from alasio.base.base import LoopState, ModuleBase
 from alasio.base.timer import Timer
 from alasio.device.base import DeviceBase
 from alasio.device.config import DeviceConfig
+from alasio.logger import logger
 from alasio.testing.patch_time import PatchTime
 
 pytestmark = [
@@ -24,7 +25,12 @@ class FakeDevice(DeviceBase):
     """
 
     def __init__(self):
-        super().__init__(DeviceConfig())
+        with logger.mock_capture_writer() as capture:
+            super().__init__(DeviceConfig())
+        assert capture.concat() == """\
+============================================== DEVICE ==============================================
+INFO | DEVICE
+"""
         self.screenshots = 0
         self.hierarchies = 0
 

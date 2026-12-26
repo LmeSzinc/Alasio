@@ -27,7 +27,12 @@ class FakeDevice(DeviceBase):
     """
 
     def __init__(self):
-        super().__init__(DeviceConfig())
+        with logger.mock_capture_writer() as capture:
+            super().__init__(DeviceConfig())
+        assert capture.concat() == """\
+============================================== DEVICE ==============================================
+INFO | DEVICE
+"""
 
     def screenshot(self):
         self.image = FakeImage()
