@@ -86,7 +86,11 @@ INFO | Mirror record of `repo/alas` is expired, selecting again: 123pan
         is expired by definition."""
         table = FakeMirrorTable()
         table.seed(scene='repo', name='alas', digest=MIRRORS.digest, result='123pan', expire=0)
-        assert load_result('repo', 'alas', MIRRORS, table=table) == ''
+        with logger.mock_capture_writer() as capture:
+            assert load_result('repo', 'alas', MIRRORS, table=table) == ''
+        assert capture.concat() == """\
+INFO | Mirror record of `repo/alas` is expired, selecting again: 123pan
+"""
 
     def test_record_expiring_too_far_is_ignored(self):
         """No version of this code writes a record expiring further than the
