@@ -40,12 +40,45 @@ def build(fs, entry=None):
     return GenModEntry(entry)
 
 
+def write_entry(gen, **kwargs):
+    """Run generate_mod_entry() and assert the complete log of the write."""
+    with logger.mock_capture_writer() as capture:
+        result = gen.generate_mod_entry(**kwargs)
+    if not result:
+        assert capture.concat() == ''
+    elif gen.entry.path_config != MOD_CONFIG:
+        assert capture.concat() == f"""\
+INFO | Write config {gen.mod_entry_file}
+INFO | Write file {gen.mod_entry_file}
+"""
+    else:
+        assert capture.concat() == f"""\
+INFO | Write config {gen.mod_entry_file}
+INFO | Write file {gen.mod_entry_file}
+INFO | Write file {gen.mod_entry_py_file}
+"""
+    return result
+
+
+def write_entry_py(gen, **kwargs):
+    """Run generate_mod_entry_py() and assert the complete log of the write."""
+    with logger.mock_capture_writer() as capture:
+        result = gen.generate_mod_entry_py(**kwargs)
+    if result:
+        assert capture.concat() == f"""\
+INFO | Write file {gen.mod_entry_py_file}
+"""
+    else:
+        assert capture.concat() == ''
+    return result
+
+
 class TestGenerateModEntry:
     def test_writes_every_key_of_the_model(self, fs):
         """A mod without a declaration gets one, with every key of the model."""
         gen = build(fs)
 
-        assert gen.generate_mod_entry() is True
+        assert write_entry(gen) is True
 
         text = open(gen.mod_entry_file, encoding='utf-8').read()
         keys = [line.partition(':')[0] for line in text.splitlines()
@@ -56,7 +89,7 @@ class TestGenerateModEntry:
         """The help annotation of the model is the comment of the key."""
         gen = build(fs)
 
-        gen.generate_mod_entry()
+        write_entry(gen)
 
         text = open(gen.mod_entry_file, encoding='utf-8').read()
         assert '# Name of the mod, the key the framework identifies it by' in text
@@ -75,23 +108,23 @@ class TestGenerateModEntry:
         )
         gen = build(fs, entry)
 
-        gen.generate_mod_entry()
+        write_entry(gen)
 
         assert ModEntry(fs.root_dir.path).data == entry.data
 
     def test_second_run_writes_nothing(self, fs):
         """The generator is idempotent: the file is written once."""
         gen = build(fs)
-        assert gen.generate_mod_entry() is True
+        assert write_entry(gen) is True
 
-        assert gen.generate_mod_entry() is False
+        assert write_entry(gen) is False
 
     def test_missing_key_is_added_with_the_default(self, fs):
         """A declaration of some keys only is completed with the model defaults."""
         gen = build(fs)
         fs.create_file(gen.mod_entry_file, contents='Mod:\n  name: test\n')
 
-        gen.generate_mod_entry()
+        write_entry(gen)
 
         entry = ModEntry(fs.root_dir.path)
         assert entry.name == 'test'
@@ -103,7 +136,7 @@ class TestGenerateModEntry:
         gen = build(fs, ModEntry(fs.root_dir.path, data=ModEntryModel.build(name='test', path_assets='res')))
         fs.create_file(gen.mod_entry_file, contents='Mod:\n  name: test\n  path_assets: res\n')
 
-        gen.generate_mod_entry()
+        write_entry(gen)
 
         assert ModEntry(fs.root_dir.path).path_assets == 'res'
 
@@ -112,7 +145,7 @@ class TestGenerateModEntry:
         gen = build(fs)
         fs.create_file(gen.mod_entry_file, contents='Mod:\n  name: test\nfuture_key: 1\n')
 
-        gen.generate_mod_entry()
+        write_entry(gen)
 
         assert 'future_key' not in open(gen.mod_entry_file, encoding='utf-8').read()
 
@@ -121,10 +154,10 @@ class TestGenerateModEntry:
         gen = build(fs)
         gitadd = GitAddSpy()
 
-        gen.generate_mod_entry(gitadd=gitadd)
+        write_entry(gen, gitadd=gitadd)
         assert [PathStr.new(f).name for f in gitadd.files] == ['mod_entry.yaml', 'mod_entry.py']
 
-        gen.generate_mod_entry(gitadd=gitadd)
+        write_entry(gen, gitadd=gitadd)
         assert [PathStr.new(f).name for f in gitadd.files] == ['mod_entry.yaml', 'mod_entry.py']
 
     def test_file_of_the_entry_layout(self, fs):
@@ -146,7 +179,7 @@ class TestGenerateModEntry:
         """The entry of the library is a value of its code, no module of it."""
         gen = GenModEntry(ModEntry.alasio)
 
-        gen.generate_mod_entry()
+        write_entry(gen)
 
         assert not PathStr.new(gen.mod_entry_py_file).exists()
 
@@ -179,7 +212,7 @@ class TestConfigVersions:
         fs.create_file(f'{folder}/v1.py', contents='')
         fs.create_file(f'{folder}/v2.py', contents='')
 
-        gen.generate_mod_entry()
+        write_entry(gen)
 
         assert ModEntry(fs.root_dir.path).data.Config.version == 2
 
@@ -192,14 +225,14 @@ class TestConfigVersions:
         fs.create_file(f'{library}/alasio/config/_migrate/v2.py', contents='')
         monkeypatch.setattr(gen_mod_entry.env, 'ALASIO_ROOT', PathStr.new(library))
 
-        gen.generate_mod_entry()
+        write_entry(gen)
 
         assert ModEntry(fs.root_dir.path).data.Config.alasio_version == 3
 
     def test_a_mod_without_a_chain_declares_zero(self, fs):
         gen = build(fs)
 
-        gen.generate_mod_entry()
+        write_entry(gen)
 
         assert ModEntry(fs.root_dir.path).data.Config.version == 0
         assert ModEntry(fs.root_dir.path).data.Config.alasio_version == 0
@@ -212,7 +245,7 @@ class TestGenerateModEntryPy:
         """The module creates the entry from its own depth, 4 levels below the root."""
         gen = build(fs)
 
-        assert gen.generate_mod_entry_py() is True
+        assert write_entry_py(gen) is True
 
         assert open(gen.mod_entry_py_file, encoding='utf-8').read() == """\
 from alasio.config.entry.mod_entry import ModEntry
@@ -236,8 +269,8 @@ MOD_ENTRY = ModEntry.create(__file__, uppath=4)
         """The generator is idempotent: the module is written once."""
         gen = build(fs)
 
-        assert gen.generate_mod_entry_py() is True
-        assert gen.generate_mod_entry_py() is False
+        assert write_entry_py(gen) is True
+        assert write_entry_py(gen) is False
 
 
 class TestModEntryBlockScalar:
@@ -249,7 +282,7 @@ class TestModEntryBlockScalar:
         )
         gen = build(fs, entry)
 
-        gen.generate_mod_entry()
+        write_entry(gen)
 
         text = open(gen.mod_entry_file, encoding='utf-8').read()
         assert '  scheduler_priority: |-\n    A > B\n    > C\n' in text
@@ -263,7 +296,7 @@ class TestModEntryBlockScalar:
         )
         gen = build(fs, entry)
 
-        gen.generate_mod_entry()
+        write_entry(gen)
 
         text = open(gen.mod_entry_file, encoding='utf-8').read()
         assert '  scheduler_priority: A > B\n' in text
