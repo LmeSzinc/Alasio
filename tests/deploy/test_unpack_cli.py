@@ -15,6 +15,7 @@ import pytest
 from alasio.deploy.unpack import main
 from alasio.ext import env
 from alasio.ext.path.atomic import file_read_bytes
+from alasio.logger import logger
 from alasio.testing.filesystem import fs  # noqa: F401
 from tests.deploy_dev.pack.conftest import WEBSITE_FILES, WEBSITE_FULL_PACK, _posix_exec_bits, app_folder  # noqa: F401
 
@@ -26,7 +27,14 @@ class TestUnpackCli:
         """main() unpacks the pack into the working directory."""
         fs.create_file('/full.pack', contents=WEBSITE_FULL_PACK)
         monkeypatch.setattr(sys, 'argv', ['unpack', '/full.pack'])
-        main()
+        with logger.mock_capture_writer() as capture:
+            main()
+        assert capture.concat() == f"""\
+INFO | Unpacking data to "{env.PROJECT_ROOT}"
+WARNING | Failed to read the old index pack: [Errno 2] No such file or directory: '{env.PROJECT_ROOT / '.pack/index.pack'}'
+INFO | Replacing files to "{env.PROJECT_ROOT}"
+INFO | Unpack done
+"""
         for path, (content, _) in WEBSITE_FILES.items():
             assert file_read_bytes(env.PROJECT_ROOT / path) == content, path
         assert not os.path.exists(env.PROJECT_ROOT / '.pack/workspace')
