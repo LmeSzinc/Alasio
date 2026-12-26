@@ -92,6 +92,59 @@ def count_in_flight(store, method):
     return stats
 
 
+def normalize_log(text):
+    """Normalize the progress numbers and order of a concurrent log."""
+    return sorted(
+        re.sub(r'(\b(?:PUT|SAME|DEL))\s+\d+/', r'\1 #/', line)
+        for line in text.splitlines()
+    )
+
+
+def assert_log_complete(capture, expected):
+    """Assert the complete log, allowing concurrent ordering and numbering."""
+    assert normalize_log(capture.concat()) == normalize_log(expected)
+
+
+def first_upload_log():
+    """Complete log of the first upload of the fixture generation."""
+    return """\
+INFO | Update publish
+INFO |   LIST    1/1              LmeSzinc_Repo_master
+INFO | Update listing done
+INFO | Update warmup done
+INFO | Update sync
+INFO |   PUT     1/5       21.00B packrepo/aaaaaaaa/full.pack
+INFO |   PUT     2/5       11.00B packrepo/aaaaaaaa/update_00000001.pack
+INFO |   PUT     3/5       11.00B wheel/msgspec/0.22.0/msgspec-0.22.0-py3-none-any.whl
+INFO | [cos-main] LmeSzinc_Repo_master: version=aaaaaaaa 5 to upload (424.00B), 0 unchanged, 0 to retire (0.00B)
+INFO |   PUT     4/5       28.00B packrepo/latest.pack  barrier
+INFO |   PUT     5/5      353.00B manifest.json  manifest
+"""
+
+
+def retire_log():
+    """Complete log of a run that retires twenty old files."""
+    lines = [
+        'INFO | Update publish',
+        f'INFO |   LIST    1/1              {CHANNEL}',
+        'INFO | Update listing done',
+        'INFO | Update warmup done',
+        'INFO | Update sync',
+        'INFO |   SAME    1/25      21.00B packrepo/aaaaaaaa/full.pack',
+        'INFO |   SAME    2/25      11.00B packrepo/aaaaaaaa/update_00000001.pack',
+        'INFO |   SAME    3/25      11.00B wheel/msgspec/0.22.0/msgspec-0.22.0-py3-none-any.whl',
+        f'INFO | [cos-main] {CHANNEL}: version=aaaaaaaa 0 to upload (0.00B), 5 unchanged, 20 to retire (60.00B)',
+        'INFO |   SAME    4/25      28.00B packrepo/latest.pack  barrier',
+        'INFO |   SAME    5/25     353.00B manifest.json  manifest',
+        '----------------------------------- CLEANUP LMESZINC_REPO_MASTER -----------------------------------',
+        'INFO | CLEANUP LMESZINC_REPO_MASTER',
+    ]
+    for index in range(FILE_COUNT):
+        lines.append(
+            f'INFO |   DEL     {index + 6}/25       3.00B old/w{index:02d}.pack')
+    return '\n'.join(lines) + '\n'
+
+
 class TestUploadConcurrency:
     """The content files of a generation are written a few at a time."""
 
@@ -106,9 +159,40 @@ class TestUploadConcurrency:
             LocalGeneration(workspace.workspace, workspace.latest, MAX_CONCURRENCY), store,
             remote_name='cos-main', concurrency=MAX_CONCURRENCY)
         try:
-            result = await upload.run()
+            with logger.mock_capture_writer() as capture:
+                result = await upload.run()
         finally:
             await store.aclose()
+        assert_log_complete(capture, """\
+INFO | Update publish
+INFO |   LIST    1/1              LmeSzinc_Repo_master
+INFO | Update listing done
+INFO | Update warmup done
+INFO | Update sync
+INFO |   PUT     1/22      10.00B packrepo/aaaaaaaa/w00.pack
+INFO |   PUT     2/22      10.00B packrepo/aaaaaaaa/w01.pack
+INFO |   PUT     3/22      10.00B packrepo/aaaaaaaa/w02.pack
+INFO |   PUT     4/22      10.00B packrepo/aaaaaaaa/w03.pack
+INFO |   PUT     5/22      10.00B packrepo/aaaaaaaa/w04.pack
+INFO |   PUT     6/22      10.00B packrepo/aaaaaaaa/w05.pack
+INFO |   PUT     7/22      10.00B packrepo/aaaaaaaa/w06.pack
+INFO |   PUT     8/22      10.00B packrepo/aaaaaaaa/w07.pack
+INFO |   PUT     9/22      10.00B packrepo/aaaaaaaa/w08.pack
+INFO |   PUT    10/22      10.00B packrepo/aaaaaaaa/w09.pack
+INFO |   PUT    11/22      10.00B packrepo/aaaaaaaa/w10.pack
+INFO |   PUT    12/22      10.00B packrepo/aaaaaaaa/w11.pack
+INFO |   PUT    13/22      10.00B packrepo/aaaaaaaa/w12.pack
+INFO |   PUT    14/22      10.00B packrepo/aaaaaaaa/w13.pack
+INFO |   PUT    15/22      10.00B packrepo/aaaaaaaa/w14.pack
+INFO |   PUT    16/22      10.00B packrepo/aaaaaaaa/w15.pack
+INFO |   PUT    17/22      10.00B packrepo/aaaaaaaa/w16.pack
+INFO |   PUT    18/22      10.00B packrepo/aaaaaaaa/w17.pack
+INFO |   PUT    19/22      10.00B packrepo/aaaaaaaa/w18.pack
+INFO |   PUT    20/22      10.00B packrepo/aaaaaaaa/w19.pack
+INFO | [cos-main] LmeSzinc_Repo_master: version=aaaaaaaa 22 to upload (1.09KB), 0 unchanged, 0 to retire (0.00B)
+INFO |   PUT    21/22      28.00B packrepo/latest.pack  barrier
+INFO |   PUT    22/22     892.00B manifest.json  manifest
+""")
         assert result.status == STATUS_OK
         assert stats['calls'] == FILE_COUNT + 2, stats  # files, barrier, manifest
         assert stats['peak'] == MAX_CONCURRENCY, stats
@@ -221,9 +305,22 @@ class TestUploadConcurrency:
         monkeypatch.setattr(store, 'list', list_objects)
         monkeypatch.setattr(local, '_read', read)
         try:
-            result = await upload.run()
+            with logger.mock_capture_writer() as capture:
+                result = await upload.run()
         finally:
             await store.aclose()
+        assert_log_complete(capture, """\
+INFO | Update publish
+INFO | Update listing done
+INFO | Update warmup done
+INFO | Update sync
+INFO |   PUT     1/5       21.00B packrepo/aaaaaaaa/full.pack
+INFO |   PUT     2/5       11.00B packrepo/aaaaaaaa/update_00000001.pack
+INFO |   PUT     3/5       11.00B wheel/msgspec/0.22.0/msgspec-0.22.0-py3-none-any.whl
+INFO | [cos-main] LmeSzinc_Repo_master: version=aaaaaaaa 5 to upload (424.00B), 0 unchanged, 0 to retire (0.00B)
+INFO |   PUT     4/5       28.00B packrepo/latest.pack  barrier
+INFO |   PUT     5/5      353.00B manifest.json  manifest
+""")
         assert result.status == STATUS_OK
 
 
@@ -258,7 +355,9 @@ class TestRetireConcurrency:
     async def test_delete_lines_follow_the_deletes_in_flight(
             self, workspace, credentials_env, monkeypatch):
         """A queued DELETE prints its line only once the delete request starts."""
-        await fill(workspace, credentials_env)
+        with logger.mock_capture_writer() as capture:
+            await fill(workspace, credentials_env)
+        assert_log_complete(capture, first_upload_log())
         for index in range(FILE_COUNT):
             credentials_env.store_object(
                 f'{PREFIX}old/w%02d.pack' % index, b'old', 'application/octet-stream', None)
@@ -299,6 +398,7 @@ class TestRetireConcurrency:
                         release.set()
         finally:
             await store.aclose()
+        assert_log_complete(capture, retire_log())
         assert results[0].status == STATUS_OK
         assert results[0].deleted == FILE_COUNT
         lines = [
@@ -312,7 +412,9 @@ class TestRetireConcurrency:
     @pytest.mark.trio
     async def test_deletes_run_in_parallel_up_to_the_cap(self, workspace, credentials_env):
         """Twenty leftovers are removed, never more than sixteen at once."""
-        await fill(workspace, credentials_env)
+        with logger.mock_capture_writer() as capture:
+            await fill(workspace, credentials_env)
+        assert_log_complete(capture, first_upload_log())
         for index in range(FILE_COUNT):
             credentials_env.store_object(
                 f'{PREFIX}old/w%02d.pack' % index, b'old', 'application/octet-stream', None)
@@ -326,9 +428,11 @@ class TestRetireConcurrency:
             LocalGeneration(workspace.workspace, workspace.latest, MAX_CONCURRENCY), store,
             remote_name='cos-main', concurrency=MAX_CONCURRENCY)
         try:
-            result = await upload.run()
+            with logger.mock_capture_writer() as capture:
+                result = await upload.run()
         finally:
             await store.aclose()
+        assert_log_complete(capture, retire_log())
         assert result.status == STATUS_OK, result
         assert result.deleted == FILE_COUNT, result
         assert stats['peak'] == MAX_CONCURRENCY, stats
