@@ -1,4 +1,6 @@
 """COS specific upload tests."""
+import re
+
 import pytest
 
 from alasio.deploy_dev.pack_server.model import ConfigError
@@ -16,6 +18,70 @@ pytestmark = [
 ]
 
 
+def normalize_log(text):
+    """Normalize the progress numbers and order of a concurrent log."""
+    pattern = r'(\b(?:WOULD PUT|WOULD DEL|PUT|SAME|DEL|VARI))\s+\d+/'
+    return sorted(re.sub(pattern, r'\1 #/', line) for line in text.splitlines())
+
+
+def assert_log_complete(capture, expected):
+    """Assert the complete log, allowing concurrent ordering and numbering."""
+    assert normalize_log(capture.concat()) == normalize_log(expected)
+
+
+def first_upload_log(warmed=True):
+    """Complete log of the first upload of the fixture generation."""
+    lines = [
+        'INFO | Update publish',
+        'INFO |   LIST    1/1              LmeSzinc_Repo_master',
+        'INFO | Update listing done',
+        'INFO | Update sync',
+        'INFO |   PUT     1/5       21.00B packrepo/aaaaaaaa/full.pack',
+        'INFO |   PUT     2/5       11.00B packrepo/aaaaaaaa/update_00000001.pack',
+        'INFO |   PUT     3/5       11.00B wheel/msgspec/0.22.0/msgspec-0.22.0-py3-none-any.whl',
+        'INFO | [cos-main] LmeSzinc_Repo_master: version=aaaaaaaa 5 to upload (424.00B), 0 unchanged, 0 to retire (0.00B)',
+        'INFO |   PUT     4/5       28.00B packrepo/latest.pack  barrier',
+        'INFO |   PUT     5/5      353.00B manifest.json  manifest',
+    ]
+    if warmed:
+        lines.append('INFO | Update warmup done')
+    return '\n'.join(lines) + '\n'
+
+
+def same_upload_log():
+    """Complete log of a run that skips every file."""
+    return '\n'.join([
+        'INFO | Update publish',
+        'INFO |   LIST    1/1              LmeSzinc_Repo_master',
+        'INFO | Update listing done',
+        'INFO | Update warmup done',
+        'INFO | Update sync',
+        'INFO |   SAME    1/5       21.00B packrepo/aaaaaaaa/full.pack',
+        'INFO |   SAME    2/5       11.00B packrepo/aaaaaaaa/update_00000001.pack',
+        'INFO |   SAME    3/5       11.00B wheel/msgspec/0.22.0/msgspec-0.22.0-py3-none-any.whl',
+        'INFO | [cos-main] LmeSzinc_Repo_master: version=aaaaaaaa 0 to upload (0.00B), 5 unchanged, 0 to retire (0.00B)',
+        'INFO |   SAME    4/5       28.00B packrepo/latest.pack  barrier',
+        'INFO |   SAME    5/5      353.00B manifest.json  manifest',
+    ]) + '\n'
+
+
+def changed_upload_log():
+    """Complete log of a run that uploads the changed wheel only."""
+    return '\n'.join([
+        'INFO | Update publish',
+        'INFO |   LIST    1/1              LmeSzinc_Repo_master',
+        'INFO | Update listing done',
+        'INFO | Update warmup done',
+        'INFO | Update sync',
+        'INFO |   SAME    1/5       21.00B packrepo/aaaaaaaa/full.pack',
+        'INFO |   SAME    2/5       11.00B packrepo/aaaaaaaa/update_00000001.pack',
+        'INFO |   PUT     3/5       13.00B wheel/msgspec/0.22.0/msgspec-0.22.0-py3-none-any.whl',
+        'INFO | [cos-main] LmeSzinc_Repo_master: version=aaaaaaaa 1 to upload (13.00B), 4 unchanged, 0 to retire (0.00B)',
+        'INFO |   SAME    4/5       28.00B packrepo/latest.pack  barrier',
+        'INFO |   SAME    5/5      353.00B manifest.json  manifest',
+    ]) + '\n'
+
+
 class TestCapabilities:
     """A store that cannot prove an object is refused at the object, not guessed."""
 
@@ -29,7 +95,9 @@ class TestCapabilities:
         of sending it again on every run.
         """
         inner = make_store(make_remote(), CHANNEL, credentials_env)
-        await make_upload(workspace, inner).run()
+        with logger.mock_capture_writer() as capture:
+            await make_upload(workspace, inner).run()
+        assert_log_complete(capture, first_upload_log())
         original_list = inner.list
 
         async def list_objects(on_progress=None):
@@ -42,8 +110,13 @@ class TestCapabilities:
 
         monkeypatch.setattr(inner, 'list', list_objects)
         try:
-            with pytest.raises(IncompleteStore):
-                await make_upload(workspace, inner).run()
+            with logger.mock_capture_writer() as capture:
+                with pytest.raises(IncompleteStore):
+                    await make_upload(workspace, inner).run()
+            assert_log_complete(capture, """\
+INFO | Update publish
+INFO | Update listing done
+""")
         finally:
             await inner.aclose()
 
@@ -67,7 +140,26 @@ class TestCapabilities:
 
         monkeypatch.setattr(inner, 'put', put)
         try:
-            result = await make_upload(workspace, inner).run()
+            with logger.mock_capture_writer() as capture:
+                result = await make_upload(workspace, inner).run()
+            assert_log_complete(capture, """\
+INFO | Update publish
+INFO |   LIST    1/1              LmeSzinc_Repo_master
+INFO | Update listing done
+INFO | Update warmup done
+INFO | Update sync
+INFO |   PUT     1/5       21.00B packrepo/aaaaaaaa/full.pack
+INFO |   VARI    1/5              packrepo/aaaaaaaa/full.pack  the checksum of the stored object
+INFO |   PUT     2/5       11.00B packrepo/aaaaaaaa/update_00000001.pack
+INFO |   VARI    2/5              packrepo/aaaaaaaa/update_00000001.pack  the checksum of the stored object
+INFO |   PUT     3/5       11.00B wheel/msgspec/0.22.0/msgspec-0.22.0-py3-none-any.whl
+INFO |   VARI    3/5              wheel/msgspec/0.22.0/msgspec-0.22.0-py3-none-any.whl  the checksum of the stored object
+INFO | [cos-main] LmeSzinc_Repo_master: version=aaaaaaaa 5 to upload (424.00B), 0 unchanged, 0 to retire (0.00B)
+INFO |   PUT     4/5       28.00B packrepo/latest.pack  barrier
+INFO |   VARI    4/5              packrepo/latest.pack  the checksum of the stored object
+INFO |   PUT     5/5      353.00B manifest.json  manifest
+INFO |   VARI    5/5              manifest.json  the checksum of the stored object
+""")
         finally:
             await inner.aclose()
         assert result.status == STATUS_OK
@@ -96,8 +188,17 @@ class TestCapabilities:
         monkeypatch.setattr(inner, 'put', put)
         monkeypatch.setattr(inner.api, 'head', head)
         try:
-            with pytest.raises(PublishError, match='was written but the mirror reports'):
-                await make_upload(workspace, inner).run()
+            with logger.mock_capture_writer() as capture:
+                with pytest.raises(PublishError, match='was written but the mirror reports'):
+                    await make_upload(workspace, inner).run()
+            assert_log_complete(capture, """\
+INFO | Update publish
+INFO |   LIST    1/1              LmeSzinc_Repo_master
+INFO | Update listing done
+INFO | Update warmup done
+INFO | Update sync
+INFO |   PUT     1/5       21.00B packrepo/aaaaaaaa/full.pack
+""")
         finally:
             await inner.aclose()
 
@@ -111,8 +212,14 @@ class TestMissingBucket:
         credentials_env.bucket_missing = True
         store = make_store(make_remote(), CHANNEL, credentials_env)
         try:
-            with pytest.raises(ConfigError) as caught:
-                await make_upload(workspace, store).run()
+            with logger.mock_capture_writer() as capture:
+                with pytest.raises(ConfigError) as caught:
+                    await make_upload(workspace, store).run()
+            assert_log_complete(capture, """\
+INFO | Update publish
+INFO |   LIST    1/1              LmeSzinc_Repo_master
+WARNING | Request to "http://fake-cos.local:9000/?list-type=2&max-keys=1000&prefix=pack/LmeSzinc_Repo_master/" failed (attempt 1/3): HTTPStatusError: Client error '404 Not Found' for url 'http://fake-cos.local:9000/?list-type=2&max-keys=1000&prefix=pack/LmeSzinc_Repo_master/'
+""")
         finally:
             await store.aclose()
         assert 'does not exist' in str(caught.value)
@@ -129,8 +236,19 @@ class TestMissingBucket:
         the operator has to edit.
         """
         credentials_env.bucket_missing = True
-        with pytest.raises(ConfigError) as caught:
-            await UploadRun(config, client=credentials_env.client()).run()
+        with logger.mock_capture_writer() as capture:
+            with pytest.raises(ConfigError) as caught:
+                await UploadRun(config, client=credentials_env.client()).run()
+        assert_log_complete(capture, """\
+============================================== UPLOAD ==============================================
+INFO | UPLOAD
+----------------------------- PUBLISH LMESZINC_REPO_MASTER -> COS-MAIN -----------------------------
+INFO | PUBLISH LMESZINC_REPO_MASTER -> COS-MAIN
+INFO | Update publish
+INFO |   LIST    1/1              LmeSzinc_Repo_master
+WARNING | Request to "http://fake-cos.local:9000/?list-type=2&max-keys=1000&prefix=pack/LmeSzinc_Repo_master/" failed (attempt 1/3): HTTPStatusError: Client error '404 Not Found' for url 'http://fake-cos.local:9000/?list-type=2&max-keys=1000&prefix=pack/LmeSzinc_Repo_master/'
+INFO | Update warmup done
+""")
         assert 'does not exist' in str(caught.value)
 
 
@@ -148,7 +266,9 @@ class TestCosNoReadback:
         """
         store = make_store(make_remote(), CHANNEL, credentials_env)
         try:
-            result = await make_upload(workspace, store).run()
+            with logger.mock_capture_writer() as capture:
+                result = await make_upload(workspace, store).run()
+            assert_log_complete(capture, first_upload_log())
         finally:
             await store.aclose()
         assert result.status == STATUS_OK
@@ -182,20 +302,25 @@ class TestCosNoReadback:
         store.verify = verify
         store.verify_many = verify_many
         try:
-            first = await make_upload(
-                workspace, store, concurrency=concurrency).run()
-            dry = await make_upload(
-                workspace, store, concurrency=concurrency).run(dry_run=True)
-            second = await make_upload(
-                workspace, store, concurrency=concurrency).run()
-            workspace.write('aaaaaaaa', {
-                **workspace.files,
-                'wheel/msgspec/0.22.0/msgspec-0.22.0-py3-none-any.whl': b'changed wheel',
-            })
-            changed = await make_upload(
-                workspace, store, concurrency=concurrency).run()
+            with logger.mock_capture_writer() as capture:
+                first = await make_upload(
+                    workspace, store, concurrency=concurrency).run()
+                dry = await make_upload(
+                    workspace, store, concurrency=concurrency).run(dry_run=True)
+                second = await make_upload(
+                    workspace, store, concurrency=concurrency).run()
+                workspace.write('aaaaaaaa', {
+                    **workspace.files,
+                    'wheel/msgspec/0.22.0/msgspec-0.22.0-py3-none-any.whl': b'changed wheel',
+                })
+                changed = await make_upload(
+                    workspace, store, concurrency=concurrency).run()
         finally:
             await store.aclose()
+        assert_log_complete(
+            capture,
+            first_upload_log() + same_upload_log() + same_upload_log() + changed_upload_log(),
+        )
         assert calls == []
         assert first.status == STATUS_OK
         assert first.uploaded == len(workspace.files) + 2
@@ -229,8 +354,10 @@ class TestCosListProgress:
         local = LocalGeneration(workspace.workspace, workspace.latest, concurrency=1)
         try:
             await prewarm(local)
-            await make_upload(
-                workspace, store, remote_name='cos-main', concurrency=1, local=local).run()
+            with logger.mock_capture_writer() as capture:
+                await make_upload(
+                    workspace, store, remote_name='cos-main', concurrency=1, local=local).run()
+            assert_log_complete(capture, first_upload_log(warmed=False))
             with logger.mock_capture_writer() as capture:
                 result = await make_upload(
                     workspace, store, remote_name='cos-main', concurrency=1, local=local).run()
