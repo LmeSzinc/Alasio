@@ -32,6 +32,9 @@ def loader(monkeypatch):
     """A loader over the real ExampleMod, with the user config stubbed out."""
     # the mod folders resolve against PROJECT_ROOT, which other tests move
     monkeypatch.setattr(env, 'PROJECT_ROOT', env.ALASIO_ROOT)
+    # the backend serves the view: every model file is executed on its own,
+    # not imported through the package of the mod
+    monkeypatch.setattr(env, 'PROCESS_ROLE', 'backend')
     return ModLoader(env.ALASIO_ROOT, mod_folders=('ExampleMod',))
 
 

@@ -23,6 +23,12 @@ def example_mod():
 
 
 @pytest.fixture(autouse=True)
+def backend_role(monkeypatch):
+    """Load model files the way the sweep child does."""
+    monkeypatch.setattr(env, 'PROCESS_ROLE', 'backend')
+
+
+@pytest.fixture(autouse=True)
 def cleanup_memory_db():
     """Clear the in-memory config database after each test"""
     yield
