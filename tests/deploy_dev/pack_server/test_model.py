@@ -246,10 +246,12 @@ Wheel:
   {field}:
     - {value}
 """.encode('utf-8')
-        config = PackRepoConfig.from_source(source)
+        with logger.mock_capture_writer() as capture:
+            config = PackRepoConfig.from_source(source)
         error, = config.errors
         assert error.loc == ('Wheel', field, 0)
         assert error.type is ErrorType.INVALID_ENUM_VALUE
+        assert capture.concat() == f'WARNING | Invalid pack config value: {error}, file=<config>\n'
         with pytest.raises(ConfigError, match=value):
             require_valid(config)
 
@@ -367,14 +369,18 @@ INFO | Write config {run_dir}/config/template.yaml
         """A template that is not up to date, e.g. an edit of the operator, is replaced."""
         file = f'{run_dir}/config/{PackRepoConfig.TEMPLATE_FILE}'
         fs.create_file(file, contents='Repo:\n  Author: LmeSzinc\n')
-        assert PackRepoConfig.write_template() is True
+        with logger.mock_capture_writer() as capture:
+            assert PackRepoConfig.write_template() is True
+        assert capture.concat() == f'INFO | Write config {run_dir}/config/template.yaml\n'
         assert read_config(file) == msgspec.to_builtins(PackRepoModel())
 
     def test_write_template_bad_encoding(self, fs, run_dir):
         """A template that is not valid utf-8 is replaced, the file is generated again."""
         file = f'{run_dir}/config/{PackRepoConfig.TEMPLATE_FILE}'
         fs.create_file(file, contents=b'\xff\xff\xff\xff')
-        assert PackRepoConfig.write_template() is True
+        with logger.mock_capture_writer() as capture:
+            assert PackRepoConfig.write_template() is True
+        assert capture.concat() == f'INFO | Write config {run_dir}/config/template.yaml\n'
         assert read_config(file) == msgspec.to_builtins(PackRepoModel())
 
     def test_read_values(self, fs, run_dir):
@@ -449,11 +455,13 @@ Publishh:
     Bucket: alasio-1250000000
     Region: ap-guangzhou
 """
-        config = PackRepoConfig.from_source(content.encode(), '.github/packconfig.yml')
+        with logger.mock_capture_writer() as capture:
+            config = PackRepoConfig.from_source(content.encode(), '.github/packconfig.yml')
         assert config.data.Publish == {}
         assert len(config.errors) == 1
         error, = config.errors
         assert error.type is ErrorType.UNKNOWN_FIELD
+        assert capture.concat() == f'WARNING | Invalid pack config value: {error}, file=.github/packconfig.yml\n'
         assert error.loc == ('Publishh',)
         with pytest.raises(ConfigError, match='Publishh'):
             require_valid(config)
