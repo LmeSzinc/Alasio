@@ -1,3 +1,5 @@
+from alasio.logger import logger
+
 """
 The COS API layer against the fake COS service.
 
@@ -426,8 +428,12 @@ class TestList:
     async def test_a_missing_bucket_is_a_cos_error_with_the_code(self, api, fake_cos):
         """The API reports the 404 of a missing bucket as a status and a code."""
         fake_cos.bucket_missing = True
-        with pytest.raises(CosError) as caught:
-            await api.list(PREFIX)
+        with logger.mock_capture_writer() as capture:
+            with pytest.raises(CosError) as caught:
+                await api.list(PREFIX)
+        assert capture.concat() == """\
+WARNING | Request to "http://fake-cos.local:9000/?list-type=2&max-keys=1000&prefix=pack/Author_Repo_master/" failed (attempt 1/3): HTTPStatusError: Client error '404 Not Found' for url 'http://fake-cos.local:9000/?list-type=2&max-keys=1000&prefix=pack/Author_Repo_master/'
+"""
         assert caught.value.status == 404
         assert caught.value.code == 'NoSuchBucket'
 
@@ -477,16 +483,24 @@ class TestObjects:
     @pytest.mark.trio
     async def test_get_missing_is_a_cos_error_with_the_code(self, api):
         """The API raises the 404 of a missing key as CosError, not ObjectNotFound."""
-        with pytest.raises(CosError) as caught:
-            await api.get(PREFIX + 'v1/missing.bin')
+        with logger.mock_capture_writer() as capture:
+            with pytest.raises(CosError) as caught:
+                await api.get(PREFIX + 'v1/missing.bin')
+        assert capture.concat() == """\
+WARNING | Request to "http://fake-cos.local:9000/pack/Author_Repo_master/v1/missing.bin" failed (attempt 1/3): HTTPStatusError: Client error '404 Not Found' for url 'http://fake-cos.local:9000/pack/Author_Repo_master/v1/missing.bin'
+"""
         assert caught.value.status == 404
         assert caught.value.code == 'NoSuchKey'
 
     @pytest.mark.trio
     async def test_head_missing_is_a_cos_error_with_the_status(self, api):
         """A HEAD of a missing key carries the status; its body is empty."""
-        with pytest.raises(CosError) as caught:
-            await api.head(PREFIX + 'v1/missing.bin')
+        with logger.mock_capture_writer() as capture:
+            with pytest.raises(CosError) as caught:
+                await api.head(PREFIX + 'v1/missing.bin')
+        assert capture.concat() == """\
+WARNING | Request to "http://fake-cos.local:9000/pack/Author_Repo_master/v1/missing.bin" failed (attempt 1/3): HTTPStatusError: Client error '404 Not Found' for url 'http://fake-cos.local:9000/pack/Author_Repo_master/v1/missing.bin'
+"""
         assert caught.value.status == 404
         assert caught.value.code is None
 
@@ -626,9 +640,13 @@ class TestPutValidation:
         """A declared size that is not the size of the file is refused up front."""
         data = b'x' * 100
         fs.create_file('/short.bin', contents=data)
-        with pytest.raises(CosError) as caught:
-            await api.put(
-                PREFIX + 'v1/short.bin', '/short.bin', 10, hashlib.md5(data).hexdigest())
+        with logger.mock_capture_writer() as capture:
+            with pytest.raises(CosError) as caught:
+                await api.put(
+                    PREFIX + 'v1/short.bin', '/short.bin', 10, hashlib.md5(data).hexdigest())
+        assert capture.concat() == """\
+WARNING | Request to "http://fake-cos.local:9000/pack/Author_Repo_master/v1/short.bin" failed (attempt 1/3): CosError: Size of "pack/Author_Repo_master/v1/short.bin" is declared 10 bytes, the file has 100
+"""
         assert 'declared 10 bytes' in str(caught.value)
         assert fake_cos.requests == []
 
@@ -653,8 +671,13 @@ class TestPutValidation:
         path = '/wrong-md5.bin'
         fs.create_file(path, contents=data)
         key = PREFIX + 'v1/wrong.bin'
-        with pytest.raises(CosError) as caught:
-            await api.put(key, path, len(data), '0' * 32)
+        with logger.mock_capture_writer() as capture:
+            with pytest.raises(CosError) as caught:
+                await api.put(key, path, len(data), '0' * 32)
+        assert capture.concat() == """\
+WARNING | Request to "http://fake-cos.local:9000/pack/Author_Repo_master/v1/wrong.bin" failed (attempt 1/1): HTTPStatusError: Client error '400 Bad Request' for url 'http://fake-cos.local:9000/pack/Author_Repo_master/v1/wrong.bin'
+WARNING | Request to "http://fake-cos.local:9000/pack/Author_Repo_master/v1/wrong.bin" failed (attempt 1/3): HTTPStatusError: Client error '400 Bad Request' for url 'http://fake-cos.local:9000/pack/Author_Repo_master/v1/wrong.bin'
+"""
         assert caught.value.status == 400
         assert caught.value.code == 'BadDigest'
         assert 'local file changed' in str(caught.value)
@@ -671,9 +694,14 @@ class TestPutProgress:
         fake_cos.fail_next_puts = 1
         data = b'retried body'
         calls = []
-        info = await uploader.put(
-            fs, api, PREFIX + 'v1/data.bin', data,
-            on_progress=lambda: calls.append(len(fake_cos.requests)))
+        with logger.mock_capture_writer() as capture:
+            info = await uploader.put(
+                fs, api, PREFIX + 'v1/data.bin', data,
+                on_progress=lambda: calls.append(len(fake_cos.requests)))
+        assert capture.concat() == """\
+WARNING | Request to "http://fake-cos.local:9000/pack/Author_Repo_master/v1/data.bin" failed (attempt 1/1): ReadTimeout: the fake service dropped the connection
+WARNING | Request to "http://fake-cos.local:9000/pack/Author_Repo_master/v1/data.bin" failed (attempt 1/3): ReadTimeout: the fake service dropped the connection
+"""
         assert info.md5 == hashlib.md5(data).hexdigest()
         puts = [request for request in fake_cos.requests if request[0] == 'PUT']
         assert len(puts) == 2
@@ -725,10 +753,14 @@ class TestPutProgress:
         data = b'x' * 100
         fs.create_file('/short.bin', contents=data)
         calls = []
-        with pytest.raises(CosError, match='declared 10 bytes'):
-            await api.put(
-                PREFIX + 'v1/short.bin', '/short.bin', 10, hashlib.md5(data).hexdigest(),
-                on_progress=lambda: calls.append(True))
+        with logger.mock_capture_writer() as capture:
+            with pytest.raises(CosError, match='declared 10 bytes'):
+                await api.put(
+                    PREFIX + 'v1/short.bin', '/short.bin', 10, hashlib.md5(data).hexdigest(),
+                    on_progress=lambda: calls.append(True))
+        assert capture.concat() == """\
+WARNING | Request to "http://fake-cos.local:9000/pack/Author_Repo_master/v1/short.bin" failed (attempt 1/3): CosError: Size of "pack/Author_Repo_master/v1/short.bin" is declared 10 bytes, the file has 100
+"""
         assert calls == [True]
         assert fake_cos.requests == []
 
@@ -762,9 +794,13 @@ class TestRequestProgress:
 
         monkeypatch.setattr(api._client, 'request_once', flaky)
         calls = []
-        assert await api.delete(
-            PREFIX + 'v1/data.bin',
-            on_progress=lambda: calls.append(len(fake_cos.requests))) == 204
+        with logger.mock_capture_writer() as capture:
+            assert await api.delete(
+                PREFIX + 'v1/data.bin',
+                on_progress=lambda: calls.append(len(fake_cos.requests))) == 204
+        assert capture.concat() == """\
+WARNING | Request to "http://fake-cos.local:9000/pack/Author_Repo_master/v1/data.bin" failed (attempt 1/3): ConnectError: dropped
+"""
         assert attempts == ['DELETE', 'DELETE']
         assert calls == [0]
         assert fake_cos.requests[0][0] == 'DELETE'
@@ -867,18 +903,22 @@ class TestRequestConcurrency:
                 acquired.set()
                 await release.wait()
 
-        try:
-            async with trio.open_nursery() as nursery:
-                nursery.start_soon(fetch)
-                nursery.start_soon(holder)
-                with trio.fail_after(1):
-                    await acquired.wait()
-                release.set()
-                with trio.fail_after(20):
-                    await done.wait()
-        finally:
-            await api.aclose()
-            await raw.aclose()
+        with logger.mock_capture_writer() as capture:
+            try:
+                async with trio.open_nursery() as nursery:
+                    nursery.start_soon(fetch)
+                    nursery.start_soon(holder)
+                    with trio.fail_after(1):
+                        await acquired.wait()
+                    release.set()
+                    with trio.fail_after(20):
+                        await done.wait()
+            finally:
+                await api.aclose()
+                await raw.aclose()
+        assert capture.concat() == """\
+WARNING | Request to "http://fake-cos.local:9000/v1/data.bin" failed (attempt 1/3): ConnectError: refused
+"""
         assert calls == ['GET', 'GET']
         assert api._limiter.get_default().borrowed_tokens == 0
 
@@ -903,7 +943,12 @@ class TestRetry:
         fake_cos.fail_next_puts = 1
         data = b'retried body' * 1000
         key = PREFIX + 'v1/data.bin'
-        info = await uploader.put(fs, api, key, data)
+        with logger.mock_capture_writer() as capture:
+            info = await uploader.put(fs, api, key, data)
+        assert capture.concat() == """\
+WARNING | Request to "http://fake-cos.local:9000/pack/Author_Repo_master/v1/data.bin" failed (attempt 1/1): ReadTimeout: the fake service dropped the connection
+WARNING | Request to "http://fake-cos.local:9000/pack/Author_Repo_master/v1/data.bin" failed (attempt 1/3): ReadTimeout: the fake service dropped the connection
+"""
         assert info.size == len(data)
         assert await api.get(key) == data
         puts = [request for request in fake_cos.requests if request[0] == 'PUT']
@@ -927,12 +972,17 @@ class TestRetry:
         raw = httpx2.AsyncClient(transport=httpx2.MockTransport(handler))
         api = CosApi(
             BUCKET, REGION, 'AKID', 'SECRET', endpoint=ENDPOINT, client=raw)
-        try:
-            info = await api.put(
-                PREFIX + 'v1/data.bin', '/retry.bin', len(data), hashlib.md5(data).hexdigest())
-        finally:
-            await api.aclose()
-            await raw.aclose()
+        with logger.mock_capture_writer() as capture:
+            try:
+                info = await api.put(
+                    PREFIX + 'v1/data.bin', '/retry.bin', len(data), hashlib.md5(data).hexdigest())
+            finally:
+                await api.aclose()
+                await raw.aclose()
+        assert capture.concat() == """\
+WARNING | Request to "http://fake-cos.local:9000/pack/Author_Repo_master/v1/data.bin" failed (attempt 1/1): ReadTimeout: read timed out
+WARNING | Request to "http://fake-cos.local:9000/pack/Author_Repo_master/v1/data.bin" failed (attempt 1/3): ReadTimeout: read timed out
+"""
         assert bodies == [len(data), len(data)]
         assert info.size == len(data)
 
@@ -954,26 +1004,34 @@ class TestRetry:
             return httpx2.Response(200)
 
         client = AsyncHttpClient(httpx2.AsyncClient(transport=httpx2.MockTransport(handler)))
-        try:
-            async with await AtomicFile.open('/client-retry.bin', 'rb') as f:
-                await client.request(
-                    'PUT', 'http://h.example/k',
-                    content=f.read_chunks(),
-                    headers={'Content-Length': str(len(data))}, attempts=2)
-        finally:
-            await client.aclose()
+        with logger.mock_capture_writer() as capture:
+            try:
+                async with await AtomicFile.open('/client-retry.bin', 'rb') as f:
+                    await client.request(
+                        'PUT', 'http://h.example/k',
+                        content=f.read_chunks(),
+                        headers={'Content-Length': str(len(data))}, attempts=2)
+            finally:
+                await client.aclose()
+        assert capture.concat() == """\
+WARNING | Request to "http://h.example/k" failed (attempt 1/2): ReadTimeout: read timed out
+"""
         assert bodies == [len(data), 0]
 
     @pytest.mark.trio
     async def test_a_status_error_is_not_retried(self, fake_cos):
         """A refused response is the answer of the server, not a blip to retry."""
         api = make_api(fake_cos)
-        try:
-            fake_cos.fail_next_requests = 2
-            with pytest.raises(CosError) as caught:
-                await api.list(PREFIX)
-        finally:
-            await api.aclose()
+        with logger.mock_capture_writer() as capture:
+            try:
+                fake_cos.fail_next_requests = 2
+                with pytest.raises(CosError) as caught:
+                    await api.list(PREFIX)
+            finally:
+                await api.aclose()
+        assert capture.concat() == """\
+WARNING | Request to "http://fake-cos.local:9000/?list-type=2&max-keys=1000&prefix=pack/Author_Repo_master/" failed (attempt 1/3): HTTPStatusError: Server error '500 Internal Server Error' for url 'http://fake-cos.local:9000/?list-type=2&max-keys=1000&prefix=pack/Author_Repo_master/'
+"""
         assert caught.value.status == 500
         assert caught.value.code == 'InternalError'
         assert len(fake_cos.requests) == 1
@@ -989,14 +1047,23 @@ class TestRetry:
 
         client = AsyncHttpClient(httpx2.AsyncClient(transport=httpx2.MockTransport(handler)))
         api = make_api(fake_cos, client=client)
-        try:
-            api._client.REQUEST_ATTEMPTS = 6
-            start = trio.current_time()
-            with pytest.raises(CosError) as caught:
-                await api.list(PREFIX)
-            elapsed = trio.current_time() - start
-        finally:
-            await api.aclose()
+        with logger.mock_capture_writer() as capture:
+            try:
+                api._client.REQUEST_ATTEMPTS = 6
+                start = trio.current_time()
+                with pytest.raises(CosError) as caught:
+                    await api.list(PREFIX)
+                elapsed = trio.current_time() - start
+            finally:
+                await api.aclose()
+        assert capture.concat() == """\
+WARNING | Request to "http://fake-cos.local:9000/?list-type=2&max-keys=1000&prefix=pack/Author_Repo_master/" failed (attempt 1/6): ConnectError: refused
+WARNING | Request to "http://fake-cos.local:9000/?list-type=2&max-keys=1000&prefix=pack/Author_Repo_master/" failed (attempt 2/6): ConnectError: refused
+WARNING | Request to "http://fake-cos.local:9000/?list-type=2&max-keys=1000&prefix=pack/Author_Repo_master/" failed (attempt 3/6): ConnectError: refused
+WARNING | Request to "http://fake-cos.local:9000/?list-type=2&max-keys=1000&prefix=pack/Author_Repo_master/" failed (attempt 4/6): ConnectError: refused
+WARNING | Request to "http://fake-cos.local:9000/?list-type=2&max-keys=1000&prefix=pack/Author_Repo_master/" failed (attempt 5/6): ConnectError: refused
+WARNING | Request to "http://fake-cos.local:9000/?list-type=2&max-keys=1000&prefix=pack/Author_Repo_master/" failed (attempt 6/6): ConnectError: refused
+"""
         # 5 retries of RETRY_BACKOFF (0.5 s) for six attempts
         assert elapsed == pytest.approx(5 * AsyncHttpClient.RETRY_BACKOFF, abs=0.01)
         assert len(sent) == 6
@@ -1013,12 +1080,19 @@ class TestRetry:
 
         client = AsyncHttpClient(httpx2.AsyncClient(transport=httpx2.MockTransport(handler)))
         api = make_api(fake_cos, client=client)
-        try:
-            api._client.REQUEST_ATTEMPTS = 4
-            with pytest.raises(CosError):
-                await api.list(PREFIX)
-        finally:
-            await api.aclose()
+        with logger.mock_capture_writer() as capture:
+            try:
+                api._client.REQUEST_ATTEMPTS = 4
+                with pytest.raises(CosError):
+                    await api.list(PREFIX)
+            finally:
+                await api.aclose()
+        assert capture.concat() == """\
+WARNING | Request to "http://fake-cos.local:9000/?list-type=2&max-keys=1000&prefix=pack/Author_Repo_master/" failed (attempt 1/4): ConnectError: refused
+WARNING | Request to "http://fake-cos.local:9000/?list-type=2&max-keys=1000&prefix=pack/Author_Repo_master/" failed (attempt 2/4): ConnectError: refused
+WARNING | Request to "http://fake-cos.local:9000/?list-type=2&max-keys=1000&prefix=pack/Author_Repo_master/" failed (attempt 3/4): ConnectError: refused
+WARNING | Request to "http://fake-cos.local:9000/?list-type=2&max-keys=1000&prefix=pack/Author_Repo_master/" failed (attempt 4/4): ConnectError: refused
+"""
         assert len(sent) == 4
 
 
@@ -1029,11 +1103,15 @@ class TestErrors:
     async def test_bad_secret_is_a_signature_error(self, fake_cos):
         """A wrong SecretKey answers 403 SignatureDoesNotMatch."""
         api = make_api(fake_cos, secret_key='WRONG-SECRET')
-        try:
-            with pytest.raises(CosError) as caught:
-                await api.list(PREFIX)
-        finally:
-            await api.aclose()
+        with logger.mock_capture_writer() as capture:
+            try:
+                with pytest.raises(CosError) as caught:
+                    await api.list(PREFIX)
+            finally:
+                await api.aclose()
+        assert capture.concat() == """\
+WARNING | Request to "http://fake-cos.local:9000/?list-type=2&max-keys=1000&prefix=pack/Author_Repo_master/" failed (attempt 1/3): HTTPStatusError: Client error '403 Forbidden' for url 'http://fake-cos.local:9000/?list-type=2&max-keys=1000&prefix=pack/Author_Repo_master/'
+"""
         assert caught.value.status == 403
         assert caught.value.code == 'SignatureDoesNotMatch'
         assert 'WRONG-SECRET' not in str(caught.value)
@@ -1042,11 +1120,15 @@ class TestErrors:
     async def test_bad_secret_id_is_a_signature_error(self, fake_cos):
         """A SecretId the service does not know is refused with InvalidAccessKeyId."""
         api = make_api(fake_cos, secret_id='AKIDOTHER')
-        try:
-            with pytest.raises(CosError) as caught:
-                await api.list(PREFIX)
-        finally:
-            await api.aclose()
+        with logger.mock_capture_writer() as capture:
+            try:
+                with pytest.raises(CosError) as caught:
+                    await api.list(PREFIX)
+            finally:
+                await api.aclose()
+        assert capture.concat() == """\
+WARNING | Request to "http://fake-cos.local:9000/?list-type=2&max-keys=1000&prefix=pack/Author_Repo_master/" failed (attempt 1/3): HTTPStatusError: Client error '403 Forbidden' for url 'http://fake-cos.local:9000/?list-type=2&max-keys=1000&prefix=pack/Author_Repo_master/'
+"""
         assert caught.value.status == 403
         assert caught.value.code == 'InvalidAccessKeyId'
 
