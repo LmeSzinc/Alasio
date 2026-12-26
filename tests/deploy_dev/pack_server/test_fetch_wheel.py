@@ -112,6 +112,49 @@ def fetch(fetcher):
     return files[0].file
 
 
+def download_page(url):
+    """The log line of one index page request."""
+    return f'INFO | Download index page: "{url}"\n'
+
+
+def download_wheel(url, file):
+    """The log line of one wheel transfer."""
+    return f'INFO | Download wheel: "{url}" -> "{file}"\n'
+
+
+def skipped_wheel(file):
+    """The log line of a wheel already on the disk."""
+    return f'INFO | Wheel exists, skipped: "{file}"\n'
+
+
+def capture_log(expected, action, unordered=False):
+    """Run an action capturing its complete log and assert it."""
+    with logger.mock_capture_writer() as capture:
+        error = None
+        try:
+            result = action()
+        except BaseException as e:  # noqa: BLE001 - asserted after the log
+            error = e
+    text = capture.concat()
+    if unordered:
+        assert sorted(text.splitlines()) == sorted(expected.splitlines())
+    else:
+        assert text == expected
+    if error is not None:
+        raise error
+    return result
+
+
+def fetch_logged(fetcher, expected):
+    """Run fetch() and assert the complete log of the fetch."""
+    return capture_log(expected, lambda: fetch(fetcher))
+
+
+def fetch_all_logged(fetcher, mode, expected, unordered=False):
+    """Run fetch_all() and assert the complete log of the fetch."""
+    return capture_log(expected, lambda: fetch_all(fetcher, mode), unordered=unordered)
+
+
 def page_link(filename, digest):
     """
     One link of a PEP 503 index page of the mock mirror.
@@ -458,7 +501,11 @@ class TestWheelFetcher:
         # the index also lists another version: only the asked one is fetched
         mirror.register('httpx', '0.28.0')
         mirror.register('httpx', '0.28.1')
-        file = fetch(make_fetcher('httpx', '0.28.1'))
+        file = fetch_logged(
+            make_fetcher('httpx', '0.28.1'),
+            download_page('http://mirror/httpx/') + download_wheel(
+                'http://mirror/packages/httpx-0.28.1-py3-none-any.whl',
+                wheel_file(root, 'httpx', '0.28.1', 'httpx-0.28.1-py3-none-any.whl')))
         assert file == wheel_file(root, 'httpx', '0.28.1', 'httpx-0.28.1-py3-none-any.whl')
         assert file.atomic_read_bytes() == b'httpx-0.28.1-py3-none-any.whl content'
         # the relative links of the index are resolved against the index url,
@@ -472,7 +519,11 @@ class TestWheelFetcher:
     def test_name_normalized(self, make_fetcher, mirror, root):
         """The index url is built from the normalized name, the folder is the caller's."""
         mirror.register('PyYAML', '6.0.1')
-        file = fetch(make_fetcher('PyYAML', '6.0.1'))
+        file = fetch_logged(
+            make_fetcher('PyYAML', '6.0.1'),
+            download_page('http://mirror/pyyaml/') + download_wheel(
+                'http://mirror/packages/PyYAML-6.0.1-py3-none-any.whl',
+                wheel_file(root, 'PyYAML', '6.0.1', 'PyYAML-6.0.1-py3-none-any.whl')))
         # the folder is the one the caller gave, the name the sample
         # normalized before the fetch, see RepoWheel
         assert file == wheel_file(root, 'PyYAML', '6.0.1', 'PyYAML-6.0.1-py3-none-any.whl')
@@ -484,7 +535,13 @@ class TestWheelFetcher:
     def test_name_with_separators(self, make_fetcher, mirror, root):
         """A name with separators matches the escaped name part of the filename."""
         mirror.register('opencv-python-headless', '4.10.0.84')
-        file = fetch(make_fetcher('opencv-python-headless', '4.10.0.84'))
+        file = fetch_logged(
+            make_fetcher('opencv-python-headless', '4.10.0.84'),
+            download_page('http://mirror/opencv-python-headless/') + download_wheel(
+                'http://mirror/packages/opencv_python_headless-4.10.0.84-py3-none-any.whl',
+                wheel_file(
+                    root, 'opencv-python-headless', '4.10.0.84',
+                    'opencv_python_headless-4.10.0.84-py3-none-any.whl')))
         assert file == wheel_file(
             root, 'opencv-python-headless', '4.10.0.84',
             'opencv_python_headless-4.10.0.84-py3-none-any.whl')
@@ -496,7 +553,10 @@ class TestWheelFetcher:
         # the index links the content of the local file, its sha256 matches
         mirror.register('httpx', '0.28.1', content=content)
         fs.create_file(wheel_file(root, 'httpx', '0.28.1', filename), contents=content)
-        file = fetch(make_fetcher('httpx', '0.28.1'))
+        file = fetch_logged(
+            make_fetcher('httpx', '0.28.1'),
+            download_page('http://mirror/httpx/')
+            + skipped_wheel(wheel_file(root, 'httpx', '0.28.1', filename)))
         assert file == wheel_file(root, 'httpx', '0.28.1', filename)
         assert file.atomic_read_bytes() == content
         # the index page is requested, the wheel itself is kept
@@ -508,7 +568,11 @@ class TestWheelFetcher:
         content = mirror.register('httpx', '0.28.1')
         # the local file is not the file the index describes
         fs.create_file(wheel_file(root, 'httpx', '0.28.1', filename), contents=b'broken wheel')
-        file = fetch(make_fetcher('httpx', '0.28.1'))
+        file = fetch_logged(
+            make_fetcher('httpx', '0.28.1'),
+            download_page('http://mirror/httpx/') + download_wheel(
+                'http://mirror/packages/httpx-0.28.1-py3-none-any.whl',
+                wheel_file(root, 'httpx', '0.28.1', filename)))
         assert file == wheel_file(root, 'httpx', '0.28.1', filename)
         assert file.atomic_read_bytes() == content
         assert mirror.requests == [
@@ -516,19 +580,34 @@ class TestWheelFetcher:
             'http://mirror/packages/httpx-0.28.1-py3-none-any.whl',
         ]
 
-    def test_pure_wheel_selected(self, make_fetcher, mirror):
+    def test_pure_wheel_selected(self, make_fetcher, mirror, root):
         """The pure wheel is selected when the version also has platform wheels."""
         mirror.register('psutil', '5.9.8', filename='psutil-5.9.8-cp38-cp38-win_amd64.whl')
         mirror.register('psutil', '5.9.8')
-        file = fetch(make_fetcher('psutil', '5.9.8'))
+        file = fetch_logged(
+            make_fetcher('psutil', '5.9.8'),
+            download_page('http://mirror/psutil/') + download_wheel(
+                'http://mirror/packages/psutil-5.9.8-py3-none-any.whl',
+                wheel_file(root, 'psutil', '5.9.8', 'psutil-5.9.8-py3-none-any.whl')))
         assert file.name == 'psutil-5.9.8-py3-none-any.whl'
         assert mirror.requests[-1] == 'http://mirror/packages/psutil-5.9.8-py3-none-any.whl'
 
-    def test_every_wheel_of_the_version(self, make_fetcher, mirror):
+    def test_every_wheel_of_the_version(self, make_fetcher, mirror, root):
         """The mode of the pip index fetches every wheel, each with its digest."""
         pure = mirror.register('msgspec', '0.22.0')
         compiled = mirror.register('msgspec', '0.22.0', tags='cp38-cp38-win_amd64')
-        wheels = fetch_all(make_fetcher('msgspec', '0.22.0'), DOWNLOAD_MODE_ALL)
+        wheels = fetch_all_logged(
+            make_fetcher('msgspec', '0.22.0'), DOWNLOAD_MODE_ALL,
+            download_page('http://mirror/msgspec/')
+            + download_wheel(
+                'http://mirror/packages/msgspec-0.22.0-cp38-cp38-win_amd64.whl',
+                wheel_file(
+                    root, 'msgspec', '0.22.0',
+                    'msgspec-0.22.0-cp38-cp38-win_amd64.whl'))
+            + download_wheel(
+                'http://mirror/packages/msgspec-0.22.0-py3-none-any.whl',
+                wheel_file(root, 'msgspec', '0.22.0', 'msgspec-0.22.0-py3-none-any.whl')),
+            unordered=True)
         # the answer is sorted by filename, the order of a page of a name
         assert [wheel.file.name for wheel in wheels] == [
             'msgspec-0.22.0-cp38-cp38-win_amd64.whl',
@@ -544,18 +623,26 @@ class TestWheelFetcher:
         mirror.register('psutil', '5.9.8', filename='psutil-5.9.8-cp38-cp38-win_amd64.whl')
         mirror.register('psutil', '5.9.8', filename='psutil-5.9.8.tar.gz')
         with pytest.raises(WheelNotFoundError, match='No wheel of "psutil==5.9.8" matches "py3-any"'):
-            fetch(make_fetcher('psutil', '5.9.8'))
+            fetch_logged(
+                make_fetcher('psutil', '5.9.8'),
+                download_page('http://mirror/psutil/'))
 
     def test_py2_only_wheel(self, make_fetcher, mirror):
         """A py2 only pure wheel is not fetchable: the pack build runs on python3."""
         mirror.register('foo', '1.0', filename='foo-1.0-py2-none-any.whl')
         with pytest.raises(WheelNotFoundError, match='No wheel of "foo==1.0" matches "py3-any"'):
-            fetch(make_fetcher('foo', '1.0'))
+            fetch_logged(
+                make_fetcher('foo', '1.0'),
+                download_page('http://mirror/foo/'))
 
     def test_no_index(self, make_fetcher, root):
         """A distribution the mirror has no index of is refused, no snapshot is left."""
         with pytest.raises(WheelNotFoundError) as e:
-            fetch(make_fetcher('httpx', '0.28.1'))
+            fetch_logged(
+                make_fetcher('httpx', '0.28.1'),
+                download_page('http://mirror/httpx/')
+                + 'WARNING | Request to "http://mirror/httpx/" failed (attempt 1/3): '
+                  "HTTPStatusError: Client error '404 Not Found' for url 'http://mirror/httpx/'\n")
         assert str(e.value) == 'No index of "httpx" in "http://mirror"'
         assert not index_file(root, 'httpx', '0.28.1').exists()
 
@@ -563,7 +650,9 @@ class TestWheelFetcher:
         """A version the index has no wheel of is refused."""
         mirror.register('httpx', '0.28.0')
         with pytest.raises(WheelNotFoundError) as e:
-            fetch(make_fetcher('httpx', '0.28.1'))
+            fetch_logged(
+                make_fetcher('httpx', '0.28.1'),
+                download_page('http://mirror/httpx/'))
         assert str(e.value) == 'No wheel of "httpx==0.28.1" in the index'
 
     def test_hash_mismatch(self, make_fetcher, mirror, root):
@@ -597,23 +686,33 @@ WARNING | {mismatch}
             'http://mirror/packages/httpx-0.28.1-py3-none-any.whl',
         ]
 
-    def test_sha256_from_the_link(self, make_fetcher, mirror):
+    def test_sha256_from_the_link(self, make_fetcher, mirror, root):
         """The digest of a fetched wheel is the one its index link carries."""
         content = mirror.register('httpx', '0.28.1')
-        wheel = fetch_all(make_fetcher('httpx', '0.28.1'), DOWNLOAD_MODE_PY3_ANY)[0]
+        wheel = fetch_all_logged(
+            make_fetcher('httpx', '0.28.1'), DOWNLOAD_MODE_PY3_ANY,
+            download_page('http://mirror/httpx/') + download_wheel(
+                'http://mirror/packages/httpx-0.28.1-py3-none-any.whl',
+                wheel_file(root, 'httpx', '0.28.1', 'httpx-0.28.1-py3-none-any.whl')))[0]
         assert wheel.hashes['sha256'] == hashlib.sha256(content).hexdigest()
 
-    def test_sha256_of_a_link_without_hash(self, make_fetcher, mirror):
+    def test_sha256_of_a_link_without_hash(self, make_fetcher, mirror, root):
         """A link without a hash: the digest is computed from the local bytes."""
         content = mirror.register('httpx', '0.28.1', digest='')
-        wheel = fetch_all(make_fetcher('httpx', '0.28.1'), DOWNLOAD_MODE_PY3_ANY)[0]
+        wheel = fetch_all_logged(
+            make_fetcher('httpx', '0.28.1'), DOWNLOAD_MODE_PY3_ANY,
+            download_page('http://mirror/httpx/') + download_wheel(
+                'http://mirror/packages/httpx-0.28.1-py3-none-any.whl',
+                wheel_file(root, 'httpx', '0.28.1', 'httpx-0.28.1-py3-none-any.whl')))[0]
         assert wheel.hashes['sha256'] == hashlib.sha256(content).hexdigest()
 
     def test_invalid_mode(self, make_fetcher, mirror):
         """A mode the fetcher does not know fails before any wheel is downloaded."""
         mirror.register('httpx', '0.28.1')
         with pytest.raises(ValueError) as e:
-            fetch_all(make_fetcher('httpx', '0.28.1'), 'everything')
+            fetch_all_logged(
+                make_fetcher('httpx', '0.28.1'), 'everything',
+                download_page('http://mirror/httpx/'))
         assert str(e.value) == (
             "Invalid download mode: 'everything', expected one of ('current', 'py3-any', 'all')")
         # the page is what the selection reads: it is requested, the wheel is not
@@ -625,23 +724,42 @@ WARNING | {mismatch}
         fetcher = WheelFetcher(folder, 'http://mirror', 'httpx', '0.28.1')
         assert trio.run(fetcher.aclose) is None
 
-    def test_injected_client_is_not_closed(self, make_fetcher, mirror):
+    def test_injected_client_is_not_closed(self, make_fetcher, mirror, root):
         """An injected client belongs to the caller: aclose() does not close it."""
         mirror.register('httpx', '0.28.1')
         mirror.register('httpx', '0.28.2')
         fetcher = make_fetcher('httpx', '0.28.1')
-        trio.run(fetcher.fetch_async, DOWNLOAD_MODE_PY3_ANY)
+        capture_log(
+            download_page('http://mirror/httpx/') + download_wheel(
+                'http://mirror/packages/httpx-0.28.1-py3-none-any.whl',
+                wheel_file(root, 'httpx', '0.28.1', 'httpx-0.28.1-py3-none-any.whl')),
+            lambda: trio.run(fetcher.fetch_async, DOWNLOAD_MODE_PY3_ANY))
         trio.run(fetcher.aclose)
         # the client of the caller is still usable by a later fetch
-        assert fetch(make_fetcher('httpx', '0.28.2')).exists()
+        assert fetch_logged(
+            make_fetcher('httpx', '0.28.2'),
+            download_page('http://mirror/httpx/') + download_wheel(
+                'http://mirror/packages/httpx-0.28.2-py3-none-any.whl',
+                wheel_file(root, 'httpx', '0.28.2', 'httpx-0.28.2-py3-none-any.whl'))).exists()
 
-    def test_modes_share_one_page(self, make_fetcher, mirror):
+    def test_modes_share_one_page(self, make_fetcher, mirror, root):
         """Both modes of one fetcher read the page once and download each wheel once."""
         mirror.register('httpx', '0.28.1')
         mirror.register('httpx', '0.28.1', tags='cp38-cp38-win_amd64')
         fetcher = make_fetcher('httpx', '0.28.1')
-        pure = fetch_all(fetcher, DOWNLOAD_MODE_PY3_ANY)
-        every = fetch_all(fetcher, DOWNLOAD_MODE_ALL)
+        pure = fetch_all_logged(
+            fetcher, DOWNLOAD_MODE_PY3_ANY,
+            download_page('http://mirror/httpx/') + download_wheel(
+                'http://mirror/packages/httpx-0.28.1-py3-none-any.whl',
+                wheel_file(root, 'httpx', '0.28.1', 'httpx-0.28.1-py3-none-any.whl')))
+        every = fetch_all_logged(
+            fetcher, DOWNLOAD_MODE_ALL,
+            skipped_wheel(wheel_file(root, 'httpx', '0.28.1', 'httpx-0.28.1-py3-none-any.whl'))
+            + download_wheel(
+                'http://mirror/packages/httpx-0.28.1-cp38-cp38-win_amd64.whl',
+                wheel_file(
+                    root, 'httpx', '0.28.1', 'httpx-0.28.1-cp38-cp38-win_amd64.whl')),
+            unordered=True)
         assert [wheel.file.name for wheel in pure] == ['httpx-0.28.1-py3-none-any.whl']
         assert [wheel.file.name for wheel in every] == [
             'httpx-0.28.1-cp38-cp38-win_amd64.whl',
@@ -737,21 +855,36 @@ class TestPageUrlShape:
         assert fetcher.index_file.name == 'index.html'
         assert not fetcher.page_url.endswith('index.html')
 
-    def test_one_request_to_the_directory(self, make_fetcher, mirror):
+    def test_one_request_to_the_directory(self, make_fetcher, mirror, root):
         """The page of a version costs one request, at the directory form."""
         mirror.register('httpx', '0.28.1')
-        fetch(make_fetcher('httpx', '0.28.1'))
+        fetch_logged(
+            make_fetcher('httpx', '0.28.1'),
+            download_page('http://mirror/httpx/') + download_wheel(
+                'http://mirror/packages/httpx-0.28.1-py3-none-any.whl',
+                wheel_file(root, 'httpx', '0.28.1', 'httpx-0.28.1-py3-none-any.whl')))
         page_requests = [url for url in mirror.requests if not url.endswith('.whl')]
         assert page_requests == ['http://mirror/httpx/']
 
-    def test_no_request_to_an_index_html(self, make_fetcher, mirror):
+    def test_no_request_to_an_index_html(self, make_fetcher, mirror, root):
         """Nothing of the flow asks a mirror for an index.html."""
         mirror.register('httpx', '0.28.1')
         mirror.register('httpx', '0.28.1', tags='cp38-cp38-win_amd64')
         fetcher = make_fetcher('httpx', '0.28.1')
         # both modes read the page and fetch the wheels, the page once
-        fetch_all(fetcher, DOWNLOAD_MODE_PY3_ANY)
-        fetch_all(fetcher, DOWNLOAD_MODE_ALL)
+        fetch_all_logged(
+            fetcher, DOWNLOAD_MODE_PY3_ANY,
+            download_page('http://mirror/httpx/') + download_wheel(
+                'http://mirror/packages/httpx-0.28.1-py3-none-any.whl',
+                wheel_file(root, 'httpx', '0.28.1', 'httpx-0.28.1-py3-none-any.whl')))
+        fetch_all_logged(
+            fetcher, DOWNLOAD_MODE_ALL,
+            skipped_wheel(wheel_file(root, 'httpx', '0.28.1', 'httpx-0.28.1-py3-none-any.whl'))
+            + download_wheel(
+                'http://mirror/packages/httpx-0.28.1-cp38-cp38-win_amd64.whl',
+                wheel_file(
+                    root, 'httpx', '0.28.1', 'httpx-0.28.1-cp38-cp38-win_amd64.whl')),
+            unordered=True)
         assert not [url for url in mirror.requests if 'index.html' in url]
 
     def test_page_url_of_a_mirror_group(self, root):
@@ -770,16 +903,26 @@ class TestIndexPage:
     def test_snapshot_written(self, make_fetcher, mirror, root):
         """The page is kept as the index served it, byte for byte."""
         mirror.register('httpx', '0.28.1')
-        fetch(make_fetcher('httpx', '0.28.1'))
+        fetch_logged(
+            make_fetcher('httpx', '0.28.1'),
+            download_page('http://mirror/httpx/') + download_wheel(
+                'http://mirror/packages/httpx-0.28.1-py3-none-any.whl',
+                wheel_file(root, 'httpx', '0.28.1', 'httpx-0.28.1-py3-none-any.whl')))
         assert index_file(root, 'httpx', '0.28.1').atomic_read_bytes() == mirror.page('httpx')
 
     def test_snapshot_used(self, fs, make_fetcher, mirror, root):
         """A run over the snapshot makes no request at all."""
         mirror.register('httpx', '0.28.1')
-        fetch(make_fetcher('httpx', '0.28.1'))
+        fetch_logged(
+            make_fetcher('httpx', '0.28.1'),
+            download_page('http://mirror/httpx/') + download_wheel(
+                'http://mirror/packages/httpx-0.28.1-py3-none-any.whl',
+                wheel_file(root, 'httpx', '0.28.1', 'httpx-0.28.1-py3-none-any.whl')))
         requests = list(mirror.requests)
 
-        file = fetch(make_fetcher('httpx', '0.28.1'))
+        file = fetch_logged(
+            make_fetcher('httpx', '0.28.1'),
+            skipped_wheel(wheel_file(root, 'httpx', '0.28.1', 'httpx-0.28.1-py3-none-any.whl')))
         assert file == wheel_file(root, 'httpx', '0.28.1', 'httpx-0.28.1-py3-none-any.whl')
         # neither the page nor the wheel: the snapshot and the local file are
         # the cache of the earlier run
@@ -788,11 +931,19 @@ class TestIndexPage:
     def test_snapshot_answers_a_missing_wheel_alone(self, fs, make_fetcher, mirror, root):
         """A wheel deleted from the cache is downloaded, the page is not requested."""
         mirror.register('httpx', '0.28.1')
-        fetch(make_fetcher('httpx', '0.28.1'))
+        fetch_logged(
+            make_fetcher('httpx', '0.28.1'),
+            download_page('http://mirror/httpx/') + download_wheel(
+                'http://mirror/packages/httpx-0.28.1-py3-none-any.whl',
+                wheel_file(root, 'httpx', '0.28.1', 'httpx-0.28.1-py3-none-any.whl')))
         wheel_file(root, 'httpx', '0.28.1', 'httpx-0.28.1-py3-none-any.whl').atomic_remove()
         requests = list(mirror.requests)
 
-        file = fetch(make_fetcher('httpx', '0.28.1'))
+        file = fetch_logged(
+            make_fetcher('httpx', '0.28.1'),
+            download_wheel(
+                'http://mirror/packages/httpx-0.28.1-py3-none-any.whl',
+                wheel_file(root, 'httpx', '0.28.1', 'httpx-0.28.1-py3-none-any.whl')))
 
         assert file.atomic_read_bytes() == b'httpx-0.28.1-py3-none-any.whl content'
         # the page of the distribution is the slowest request of the flow: the
@@ -804,14 +955,22 @@ class TestIndexPage:
         """The snapshot lives in the folder of the version, not of the distribution."""
         mirror.register('httpx', '0.27.8')
         mirror.register('httpx', '0.28.1')
-        fetch(make_fetcher('httpx', '0.28.1'))
+        fetch_logged(
+            make_fetcher('httpx', '0.28.1'),
+            download_page('http://mirror/httpx/') + download_wheel(
+                'http://mirror/packages/httpx-0.28.1-py3-none-any.whl',
+                wheel_file(root, 'httpx', '0.28.1', 'httpx-0.28.1-py3-none-any.whl')))
         assert index_file(root, 'httpx', '0.28.1').isfile()
         assert not index_file(root, 'httpx', '0.27.8').exists()
 
     def test_snapshot_is_the_source(self, fs, make_fetcher, mirror, root):
         """An edited snapshot is read as it is, the page is not requested again."""
         mirror.register('httpx', '0.28.1')
-        fetch(make_fetcher('httpx', '0.28.1'))
+        fetch_logged(
+            make_fetcher('httpx', '0.28.1'),
+            download_page('http://mirror/httpx/') + download_wheel(
+                'http://mirror/packages/httpx-0.28.1-py3-none-any.whl',
+                wheel_file(root, 'httpx', '0.28.1', 'httpx-0.28.1-py3-none-any.whl')))
         requests = list(mirror.requests)
         # the snapshot of the tests lists no file at all
         index_file(root, 'httpx', '0.28.1').atomic_write(b'<!DOCTYPE html><html></html>')
@@ -858,7 +1017,11 @@ INFO | Download wheel: "http://mirror/packages/httpx-0.28.1-py3-none-any.whl" ->
         # the page follows
         fs.create_file(index_file(root, 'httpx', '0.28.1'), contents=b'\n' + body)
 
-        file = fetch(make_fetcher('httpx', '0.28.1'))
+        file = fetch_logged(
+            make_fetcher('httpx', '0.28.1'),
+            download_wheel(
+                'http://mirror/packages/httpx-0.28.1-py3-none-any.whl',
+                wheel_file(root, 'httpx', '0.28.1', 'httpx-0.28.1-py3-none-any.whl')))
 
         assert file.atomic_read_bytes() == content
         # the snapshot is the page, only its wheel is transferred
@@ -873,13 +1036,19 @@ INFO | Download wheel: "http://mirror/packages/httpx-0.28.1-py3-none-any.whl" ->
         # content type of the response
         assert mirror.page('httpx').startswith(b'{')
 
-        file = fetch(make_fetcher('httpx', '0.28.1'))
+        file = fetch_logged(
+            make_fetcher('httpx', '0.28.1'),
+            download_page('http://mirror/httpx/') + download_wheel(
+                'http://mirror/packages/httpx-0.28.1-py3-none-any.whl',
+                wheel_file(root, 'httpx', '0.28.1', 'httpx-0.28.1-py3-none-any.whl')))
 
         assert file.atomic_read_bytes() == content
         assert index_file(root, 'httpx', '0.28.1').atomic_read_bytes() == mirror.page('httpx')
         # a second run is answered by the JSON snapshot and the wheel alone
         requests = list(mirror.requests)
-        fetch(make_fetcher('httpx', '0.28.1'))
+        fetch_logged(
+            make_fetcher('httpx', '0.28.1'),
+            skipped_wheel(wheel_file(root, 'httpx', '0.28.1', 'httpx-0.28.1-py3-none-any.whl')))
         assert mirror.requests == requests
 
     def test_page_that_does_not_parse(self, make_fetcher, mirror, root):
@@ -887,7 +1056,9 @@ INFO | Download wheel: "http://mirror/packages/httpx-0.28.1-py3-none-any.whl" ->
         mirror.register('httpx', '0.28.1')
         mirror.serve_page('httpx', b'{"files": [', JSON_PAGE)
         with pytest.raises(WheelNotFoundError) as e:
-            fetch(make_fetcher('httpx', '0.28.1'))
+            fetch_logged(
+                make_fetcher('httpx', '0.28.1'),
+                download_page('http://mirror/httpx/'))
         assert str(e.value).startswith('The index page of "http://mirror/httpx/" does not parse: ')
         assert not index_file(root, 'httpx', '0.28.1').exists()
 
@@ -899,14 +1070,22 @@ INFO | Download wheel: "http://mirror/packages/httpx-0.28.1-py3-none-any.whl" ->
         client = httpx2.AsyncClient(transport=transport)
         fetcher = WheelFetcher(folder, 'http://mirror', 'httpx', '0.28.1', client=client)
         with pytest.raises(httpx2.HTTPStatusError) as e:
-            fetch(fetcher)
+            fetch_logged(
+                fetcher,
+                download_page('http://mirror/httpx/')
+                + 'WARNING | Request to "http://mirror/httpx/" failed (attempt 1/3): '
+                  "HTTPStatusError: Server error '500 Internal Server Error' for url 'http://mirror/httpx/'\n")
         assert e.value.response.status_code == 500
 
     def test_page_downloaded_again_when_a_wheel_mismatches(self, fs, make_fetcher, mirror, root):
         """A file replaced under the same name is fetched from the page of the index."""
         filename = 'httpx-0.28.1-py3-none-any.whl'
         mirror.register('httpx', '0.28.1')
-        fetch(make_fetcher('httpx', '0.28.1'))
+        fetch_logged(
+            make_fetcher('httpx', '0.28.1'),
+            download_page('http://mirror/httpx/') + download_wheel(
+                'http://mirror/packages/httpx-0.28.1-py3-none-any.whl',
+                wheel_file(root, 'httpx', '0.28.1', filename)))
         # the index replaces the file under the same name, the local copy is
         # neither the old file nor the new one (a half written leftover)
         mirror.register('httpx', '0.28.1', content=b'replaced wheel')
@@ -1007,7 +1186,16 @@ INFO | Download index page: "{mirror.base}/httpx/"
         """The wheels checked against the old page are checked against the new one."""
         pure = mirror.register('httpx', '0.28.1', content=b'pure v1')
         mirror.register('httpx', '0.28.1', tags='py38-none-any', content=b'py38 v1')
-        fetch_all(make_fetcher('httpx', '0.28.1'), DOWNLOAD_MODE_ALL)
+        fetch_all_logged(
+            make_fetcher('httpx', '0.28.1'), DOWNLOAD_MODE_ALL,
+            download_page('http://mirror/httpx/')
+            + download_wheel(
+                'http://mirror/packages/httpx-0.28.1-py3-none-any.whl',
+                wheel_file(root, 'httpx', '0.28.1', 'httpx-0.28.1-py3-none-any.whl'))
+            + download_wheel(
+                'http://mirror/packages/httpx-0.28.1-py38-none-any.whl',
+                wheel_file(root, 'httpx', '0.28.1', 'httpx-0.28.1-py38-none-any.whl')),
+            unordered=True)
         # the index replaces both files, and the local copy of the second one
         # is broken: it forces the page to be downloaded again after the first
         # one was checked against the old page
@@ -1048,7 +1236,11 @@ INFO | Download wheel: "{py38_url}" -> "{py38_file}"
         """The page of a reload answers the next fetch of the same instance."""
         filename = 'httpx-0.28.1-py3-none-any.whl'
         mirror.register('httpx', '0.28.1')
-        fetch(make_fetcher('httpx', '0.28.1'))
+        fetch_logged(
+            make_fetcher('httpx', '0.28.1'),
+            download_page('http://mirror/httpx/') + download_wheel(
+                'http://mirror/packages/httpx-0.28.1-py3-none-any.whl',
+                wheel_file(root, 'httpx', '0.28.1', filename)))
         # the index replaces the file under the same name, the local copy is a
         # half written leftover: the fetch downloads the page again
         mirror.register('httpx', '0.28.1', content=b'replaced wheel')
@@ -1084,7 +1276,16 @@ INFO | Download wheel: "{url}" -> "{file}"
         pure = mirror.register('httpx', '0.28.1', content=b'pure v1')
         mirror.register('httpx', '0.28.1', tags='py38-none-any', content=b'py38 v1')
         # the page and the wheels of an earlier run
-        fetch_all(make_fetcher('httpx', '0.28.1'), DOWNLOAD_MODE_ALL)
+        fetch_all_logged(
+            make_fetcher('httpx', '0.28.1'), DOWNLOAD_MODE_ALL,
+            download_page('http://mirror/httpx/')
+            + download_wheel(
+                'http://mirror/packages/httpx-0.28.1-py3-none-any.whl',
+                wheel_file(root, 'httpx', '0.28.1', pure_name))
+            + download_wheel(
+                'http://mirror/packages/httpx-0.28.1-py38-none-any.whl',
+                wheel_file(root, 'httpx', '0.28.1', compiled_name)),
+            unordered=True)
         # the index replaces the compiled wheel only, the local copy of it is
         # broken after the snapshot was written: the page of the first round is
         # stale for it, and the pure wheel has to be downloaded again
@@ -1178,7 +1379,8 @@ class TestConcurrentFetch:
             return self.filename_of(url)
 
         monkeypatch.setattr(fetcher.pypi, 'get_wheel', get_wheel)
-        files = fetch_all(fetcher, DOWNLOAD_MODE_ALL)
+        files = fetch_all_logged(
+            fetcher, DOWNLOAD_MODE_ALL, download_page('http://mirror/httpx/'))
 
         assert files == names
         # every transfer of the burst runs, and the limiter is what bounds them:
@@ -1197,7 +1399,8 @@ class TestConcurrentFetch:
             return self.filename_of(url)
 
         monkeypatch.setattr(fetcher.pypi, 'get_wheel', get_wheel)
-        files = fetch_all(fetcher, DOWNLOAD_MODE_ALL)
+        files = fetch_all_logged(
+            fetcher, DOWNLOAD_MODE_ALL, download_page('http://mirror/httpx/'))
 
         assert files == names
 
@@ -1214,7 +1417,8 @@ class TestConcurrentFetch:
 
         monkeypatch.setattr(fetcher.pypi, 'get_wheel', get_wheel)
         with pytest.raises(RuntimeError) as e:
-            fetch_all(fetcher, DOWNLOAD_MODE_ALL)
+            fetch_all_logged(
+                fetcher, DOWNLOAD_MODE_ALL, download_page('http://mirror/httpx/'))
 
         assert str(e.value) == 'Empty answer of a wheel transfer of "httpx==0.28.1"'
 
@@ -1241,7 +1445,8 @@ class TestConcurrentFetch:
 
         monkeypatch.setattr(fetcher.pypi, 'get_wheel', get_wheel)
         with pytest.raises(httpx2.ReadError) as e:
-            fetch_all(fetcher, DOWNLOAD_MODE_ALL)
+            fetch_all_logged(
+                fetcher, DOWNLOAD_MODE_ALL, download_page('http://mirror/httpx/'))
 
         assert e.value is first
         # the transfers of the other wheels of the page are not cancelled: a
