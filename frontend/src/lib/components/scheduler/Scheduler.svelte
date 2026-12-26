@@ -310,8 +310,8 @@
   </div>
 
   <!-- Buttons: fixed h-7 row so the card height does not follow the button
-       sizes (the filled pill is h-6, the outlined pill and the icon buttons
-       are h-7) -->
+       sizes (the filled pill is h-6, the outlined pill h-6.5, the icon
+       buttons h-7) -->
   <div class="flex h-7 items-center gap-1">
     {#if displayState.value === "idle" || displayState.value === "error"}
       <!-- idle, show one start button-->

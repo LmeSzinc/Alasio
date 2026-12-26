@@ -26,7 +26,7 @@
   <button
     type="button"
     class={cn(
-      "h-7 w-full cursor-pointer rounded-full",
+      "h-6.5 w-full cursor-pointer rounded-full",
       "flex items-center justify-center",
       "border-2 border-primary/60 text-sm text-primary",
       disabled ? "cursor-not-allowed opacity-50" : "hover:border-primary",
