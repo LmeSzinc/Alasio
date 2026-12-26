@@ -1156,7 +1156,8 @@ class TestProvidedIndex:
                 'download', 'copy',
             ),
             provided_name='msgspec', manifest_files=13, manifest_private=36, kept=51)
-        assert capture.concat() == expected
+        # the mirror returns the wheel tags in unspecified order
+        assert sorted(capture.concat().splitlines()) == sorted(expected.splitlines())
 
         # the provided pin is in the cache and in the pip index, one file per
         # platform, the version folder of the index
