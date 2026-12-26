@@ -498,22 +498,28 @@ class TestGameStateWhenOnMethodRuntimeChange:
 
         handler = MyHandler()
 
-        # Default server is 'cn'
-        assert handler.handle_cn(1) == 'cn:1'
-        assert handler.handle_en(1) == 'en:1'  # fallback to last defined function
+        with logger.mock_capture_writer() as capture:
+            # Default server is 'cn'
+            assert handler.handle_cn(1) == 'cn:1'
+            assert handler.handle_en(1) == 'en:1'  # fallback to last defined function
 
-        # Change server to 'en' at runtime
-        GS.server = 'en'
+            # Change server to 'en' at runtime
+            GS.server = 'en'
 
-        # Now handle_en should match, handle_cn should not
-        assert handler.handle_en(2) == 'en:2'
-        assert handler.handle_cn(2) == 'cn:2'  # fallback to last defined function
+            # Now handle_en should match, handle_cn should not
+            assert handler.handle_en(2) == 'en:2'
+            assert handler.handle_cn(2) == 'cn:2'  # fallback to last defined function
 
-        # Change back to 'cn' by directly setting the class attribute
-        GS.server = 'cn'
+            # Change back to 'cn' by directly setting the class attribute
+            GS.server = 'cn'
 
-        assert handler.handle_cn(3) == 'cn:3'
-        assert handler.handle_en(3) == 'en:3'  # fallback to last defined function
+            assert handler.handle_cn(3) == 'cn:3'
+            assert handler.handle_en(3) == 'en:3'  # fallback to last defined function
+        assert capture.concat() == """\
+WARNING | GS.when() no condition matched for 'handle_en', using last defined function on GS
+WARNING | GS.when() no condition matched for 'handle_cn', using last defined function on GS
+WARNING | GS.when() no condition matched for 'handle_en', using last defined function on GS
+"""
 
     def test_runtime_change_with_fallback(self):
         """Changing server at runtime should switch between condition and fallback."""
