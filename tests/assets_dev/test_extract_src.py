@@ -292,7 +292,13 @@ INFO | Remove file: {stale}
         write_png(fs, project.joinpath('assets/share/a/X.png'))
         write_png(fs, project.joinpath('assets/share/b/Y.png'))
         extractor = AssetsExtractorSRC(project)
-        extractor.generate()
+        with logger.mock_capture_writer() as capture:
+            extractor.generate()
+        assert capture.concat() == f"""\
+INFO | Assets generate
+INFO | Write file {project.joinpath("tasks/a/assets/assets_a.py")}
+INFO | Write file {project.joinpath("tasks/b/assets/assets_b.py")}
+"""
         other = project.joinpath('tasks/b/assets/assets_b.py')
         other_content = other.atomic_read_text()
         current = project.joinpath('tasks/a/assets/assets_a.py')

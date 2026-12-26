@@ -231,7 +231,10 @@ class TestAssetDataLoad:
         project = project_root(fs)
         fs.create_file(project.joinpath('assets/share/a/X.png'), contents=b'broken')
         data = build_data(project, [('share', 'assets/share/a/X.png')])
-        data.load()
+        with logger.mock_capture_writer() as capture:
+            data.load()
+        assert capture.concat() == (
+            f'WARNING | {project.joinpath("assets/share/a/X.png")}: Empty image after cv2.imdecode\n')
         assert data.area == ()
         assert data.color == ()
         assert data.button == ()

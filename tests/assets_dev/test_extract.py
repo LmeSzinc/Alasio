@@ -1,3 +1,5 @@
+import os
+
 import pytest
 
 import alasio.assets_dev.extract as extract_module
@@ -207,7 +209,12 @@ X = ButtonWrapper(
         project = project_root(fs)
         write_png(fs, project.joinpath('assets/cn/a/X.png'))
         extractor = AssetsExtractor(project)
-        extractor.generate()
+        with logger.mock_capture_writer() as capture:
+            extractor.generate()
+        assert capture.concat() == f"""\
+INFO | Assets generate
+INFO | Write file {project.joinpath("tasks/a/assets/assets_a.py")}
+"""
 
         with logger.mock_capture_writer() as capture:
             extractor.generate()
@@ -256,7 +263,13 @@ INFO | Remove empty folder: {folder}
         write_png(fs, project.joinpath('assets/cn/a/X.png'))
         write_png(fs, project.joinpath('assets/cn/b/Y.png'))
         extractor = AssetsExtractor(project)
-        extractor.generate()
+        with logger.mock_capture_writer() as capture:
+            extractor.generate()
+        assert capture.concat() == f"""\
+INFO | Assets generate
+INFO | Write file {project.joinpath("tasks/a/assets/assets_a.py")}
+INFO | Write file {project.joinpath("tasks/b/assets/assets_b.py")}
+"""
         other = project.joinpath('tasks/b/assets/assets_b.py')
         other_content = other.atomic_read_text()
 
@@ -286,7 +299,13 @@ INFO | Write file {project.joinpath("tasks/a/assets/assets_a.py")}
                 self.added.append(PathStr.new(file))
 
         gitadd = FakeGitAdd()
-        AssetsExtractor(project).generate(gitadd=gitadd)
+        with logger.mock_capture_writer() as capture:
+            AssetsExtractor(project).generate(gitadd=gitadd)
+        assert capture.concat() == f"""\
+INFO | Assets generate
+INFO | Write file {project.joinpath("tasks/a/assets/assets_a.py")}
+INFO | Remove file: {stale}
+"""
         assert gitadd.added == [project.joinpath('tasks/a/assets/assets_a.py'), stale]
 
 
@@ -452,7 +471,13 @@ class TestWatchFiles:
         ]
         project, extractor, watcher = self.prepare(fs, monkeypatch, events, created)
 
-        extractor.watch_files(interval=0)
+        with logger.mock_capture_writer() as capture:
+            extractor.watch_files(interval=0)
+        assert capture.concat() == f"""\
+INFO | WatchEvent(event='A', path='{asset}', type='F', mtime_ns=0, size=0)
+INFO | Fixup image: {asset}
+INFO | WatchEvent(event='A', path='{notes}', type='F', mtime_ns=0, size=0)
+"""
 
         # only the asset is staged
         assert created['gitadd'].added == [asset]
@@ -552,7 +577,13 @@ class TestWatchFilesWithWatcher:
         # different (mtime, size, inode) signature
         fs.remove(asset)
         write_png(fs, asset, compress=0, rgb=(255, 0, 0))
-        extractor.watch_files(interval=0)
+        stat = os.stat(str(asset))
+        with logger.mock_capture_writer() as capture:
+            extractor.watch_files(interval=0)
+        assert capture.concat() == f"""\
+INFO | WatchEvent(event='M', path='{asset}', type='F', mtime_ns={int(stat.st_mtime * 1000000000)}, size={stat.st_size})
+INFO | Fixup image: {asset}
+"""
         assert calls == [{'a'}]
 
         # the png written back by the fixup is not reported again
