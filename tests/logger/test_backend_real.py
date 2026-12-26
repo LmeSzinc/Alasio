@@ -1,3 +1,9 @@
+"""
+Tests of the logging to the backend, on the real log file.
+
+The tests write and read the real log file, so the file is marked
+`writes_log_file` and the log file guard of tests/conftest.py stays off for it.
+"""
 import re
 import time
 from datetime import date
@@ -9,6 +15,10 @@ from alasio.ext import env
 from alasio.ext.cache import cached_property_threadsafe
 from alasio.ext.path import PathStr
 from alasio.logger.logger import LogWriter, logger
+
+pytestmark = [
+    pytest.mark.writes_log_file,
+]
 
 
 class MockBackendBridge:

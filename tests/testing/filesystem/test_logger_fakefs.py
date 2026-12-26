@@ -10,11 +10,18 @@ losing them. The fs fixture closes the cached fd around the fake
 filesystem, these tests verify the interaction and the combination
 with logger.mock_capture_writer().
 """
+import pytest
+
 from alasio.ext.cache import cached_property_threadsafe
 from alasio.logger import logger
 from alasio.logger.writer import LogWriter
 from alasio.testing.filesystem import FakeFilesystem, fs  # noqa: F401
 from alasio.testing.filesystem.file_object import FakeFileObject
+
+# the tests exercise the real LogWriter fd inside the fake filesystem
+pytestmark = [
+    pytest.mark.writes_log_file,
+]
 
 
 class TestLoggerFakeFs:

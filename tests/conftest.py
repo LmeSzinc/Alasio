@@ -50,7 +50,7 @@ def pytest_collection_modifyitems(items):
 
 
 @pytest.fixture(autouse=True)
-def reject_log_file_writes():
+def reject_log_file_writes(request):
     """
     Fail a test that logs to the log file instead of capturing its output.
 
@@ -59,8 +59,14 @@ def reject_log_file_writes():
     would abort a background thread (a sweep pass or the mod preload) and can
     leave the test waiting on an event the dead thread never sets.
 
+    A test writes the real log file on purpose when it is marked
+    `writes_log_file`: the guard stays off for it.
+
     Yields:
         None
     """
+    if request.node.get_closest_marker('writes_log_file') is not None:
+        yield
+        return
     with logger.reject_log_file_writes():
         yield

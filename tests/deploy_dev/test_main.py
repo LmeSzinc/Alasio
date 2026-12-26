@@ -483,6 +483,7 @@ class TestRun:
         assert GIT_FILE.upper() in log
         assert PACK_FILE.upper() not in log
 
+    @pytest.mark.writes_log_file
     def test_each_config_writes_its_own_log_file(self, fs, run_dir, monkeypatch):
         """Every config writes a log file of its own, named after the config.
 

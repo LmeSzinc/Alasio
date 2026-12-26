@@ -9,7 +9,7 @@ import sys
 
 from alasio.logger import logger
 from alasio.logger.logger import rich_formatter
-from tests.logger.test_logger import BaseLoggerTest
+from tests.logger.base import BaseLoggerTest
 
 VALUE = 'traceback_local_value_0123456789'
 

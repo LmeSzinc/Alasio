@@ -161,4 +161,5 @@ markers = [
     "slow: marks tests as slow (deselect with '-m \"not slow\"')",
     "network: marks tests that reach an external service, they run on CI only",
     "parallel: the file is safe to run in parallel with other marked files",
+    "writes_log_file: the test writes log files on purpose, the log file guard is off",
 ]

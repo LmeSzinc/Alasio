@@ -5,6 +5,9 @@ In electron mode the logger normally writes the log file only, while the webapp
 reads the stdout of the process chain for its startup log. A failure that must
 reach the webapp enters force_stdout() and gets both destinations, with plain
 text on stdout because the reader is not a terminal.
+
+The tests write and read the real log file, so the file is marked
+`writes_log_file` and the log file guard of tests/conftest.py stays off for it.
 """
 import io
 
@@ -13,7 +16,11 @@ import pytest
 from alasio.ext.cache import cached_property_threadsafe
 from alasio.logger import logger
 from alasio.logger.writer import LogWriter
-from tests.logger.test_logger import BaseLoggerTest
+from tests.logger.base import BaseLoggerTest
+
+pytestmark = [
+    pytest.mark.writes_log_file,
+]
 
 
 class TestForceStdout(BaseLoggerTest):
