@@ -5,7 +5,9 @@ import pytest
 import trio
 import trio.testing
 
+from alasio.base.pretty import pretty_size
 from alasio.deploy_dev.pack_server.model import ConfigError, WebDavRemote
+from alasio.deploy_dev.pack_server.progress import ACTION_COLUMN, INDEX_COLUMN, NUMBER_COLUMN, SIZE_COLUMN
 from alasio.deploy_dev.pack_server.publish.channel import STATUS_DRY_RUN, STATUS_OK
 from alasio.deploy_dev.pack_server.publish.common import MANIFEST_KEY, MAX_CONCURRENCY
 from alasio.deploy_dev.pack_server.publish.local import LocalGeneration
@@ -18,6 +20,257 @@ from tests.deploy_dev.pack_server.publish.conftest import (
 )
 from tests.deploy_dev.pack_server.publish.helpers import make_upload
 from tests.deploy_dev.store.pan123webdav.fake_pan123webdav import FakePan123WebDav
+
+# the files and sizes of the workspace fixture
+FULL_PACK = 'packrepo/aaaaaaaa/full.pack'
+UPDATE_PACK = 'packrepo/aaaaaaaa/update_00000001.pack'
+WHEEL_PACK = 'wheel/msgspec/0.22.0/msgspec-0.22.0-py3-none-any.whl'
+BARRIER_PACK = 'packrepo/latest.pack'
+MANIFEST_PACK = 'manifest.json'
+FULL_PACK_B = 'packrepo/bbbbbbbb/full.pack'
+CHANNEL_NAME = 'LmeSzinc_Repo_master'
+
+LISTINGS_FRESH = (
+    (1, 1, CHANNEL_NAME),
+)
+LISTINGS_SINGLE = (
+    (1, 1, CHANNEL_NAME),
+    (2, 3, 'packrepo'),
+    (3, 4, 'wheel'),
+    (4, 4, 'packrepo/aaaaaaaa'),
+    (5, 5, 'wheel/msgspec'),
+    (6, 6, 'wheel/msgspec/0.22.0'),
+)
+LISTINGS_DOUBLE = (
+    (1, 1, CHANNEL_NAME),
+    (2, 3, 'packrepo'),
+    (3, 5, 'wheel'),
+    (4, 5, 'packrepo/aaaaaaaa'),
+    (5, 6, 'packrepo/bbbbbbbb'),
+    (6, 6, 'wheel/msgspec'),
+    (7, 7, 'wheel/msgspec/0.22.0'),
+)
+FRESH_WARNING = (
+    f'WARNING | Request to "http://fake-pan123.local/webdav/{CHANNEL_NAME}/" failed '
+    "(attempt 1/3): HTTPStatusError: Client error '404 Not Found' for url "
+    f"'http://fake-pan123.local/webdav/{CHANNEL_NAME}/'"
+)
+
+
+def pan_line(action, relative, size=None, number=None, total=None, note=''):
+    """One progress line as the pan123 uploader logs it."""
+    action_column = f'{action:<{ACTION_COLUMN}}'
+    if number is None:
+        index_column = ' ' * INDEX_COLUMN
+    else:
+        index_column = f'{number:>{NUMBER_COLUMN}}/{total:<{NUMBER_COLUMN}}'
+    if size is None:
+        column = ' ' * SIZE_COLUMN
+    else:
+        column = pretty_size(size).rjust(SIZE_COLUMN)
+    suffix = f'  {note}' if note else ''
+    return f'INFO |   {action_column} {index_column} {column} {relative}{suffix}'
+
+
+def normalize_pan_log(text):
+    """Normalize progress numbers and ordering for a complete log comparison."""
+    pattern = (
+        r'(\b(?:WOULD PUT|WOULD DEL|WOULD RMDIR|LIST|PUT|SAME|DEL|VARI|RMDIR))'
+        r'\s+\d+/\d+'
+    )
+    return sorted(re.sub(pattern, r'\1 #/', line) for line in text.splitlines())
+
+
+def assert_pan_log(capture, expected):
+    """Assert the complete pan123 log, allowing concurrent order and numbering."""
+    assert normalize_pan_log(capture.concat()) == normalize_pan_log(expected)
+
+
+async def pan_run_logged(runner, expected, **kwargs):
+    """Run an uploader with its log captured, and assert the complete expected log."""
+    with logger.mock_capture_writer() as capture:
+        result = await runner.run(**kwargs)
+    assert_pan_log(capture, expected)
+    return result
+
+
+def pan_run_log(
+        listings, entries=(), version='aaaaaaaa', *, total=None,
+        fresh_warning=False, warmed=True, contract_read=False,
+        vari_leading=(), vari_candidates=(), vari_numbered=False,
+        readback=None, cleanup=(), extra=(), summary=True, remote='pan123',
+        listing_done=True, sync=True):
+    """Complete log of one pan123 upload run, including cleanup if any."""
+    lines = ['INFO | Update publish']
+    for number, list_total, relative in listings:
+        lines.append(pan_line('LIST', relative, number=number, total=list_total))
+    if fresh_warning:
+        lines.append(FRESH_WARNING)
+    if listing_done:
+        lines.append('INFO | Update listing done')
+    if contract_read:
+        lines.append(pan_line('GET', MANIFEST_PACK, note='the contract of the mirror'))
+    if warmed:
+        lines.append('INFO | Update warmup done')
+    for relative in vari_leading:
+        lines.append(pan_line('VARI', relative, note='the stored object'))
+    if sync:
+        lines.append('INFO | Update sync')
+    if total is None:
+        total = len(entries) + len(cleanup)
+    upload_count = 0
+    upload_size = 0
+    unchanged = 0
+    candidates = set(vari_candidates)
+    for index, entry in enumerate(entries, 1):
+        action, relative, size = entry[:3]
+        note = entry[3] if len(entry) > 3 else ''
+        if action in ('PUT', 'WOULD PUT'):
+            upload_count += 1
+            upload_size += size or 0
+        elif action == 'SAME':
+            unchanged += 1
+        if relative in candidates and (not vari_numbered or action == 'SAME'):
+            if vari_numbered:
+                lines.append(pan_line(
+                    'VARI', relative, number=index, total=total,
+                    note='the stored object'))
+        lines.append(pan_line(
+            action, relative, size, number=index, total=total, note=note))
+    if not vari_numbered:
+        for relative in vari_candidates:
+            lines.append(pan_line('VARI', relative, note='the stored object'))
+    if readback is not None:
+        lines.append(f'INFO | readback: {readback}')
+    if summary:
+        retired = [entry for entry in cleanup if entry[0] in ('DEL', 'WOULD DEL')]
+        retire_size = sum(entry[2] or 0 for entry in retired)
+        lines.append(
+            f'INFO | [{remote}] {CHANNEL_NAME}: version={version} '
+            f'{upload_count} to upload ({pretty_size(upload_size)}), '
+            f'{unchanged} unchanged, {len(retired)} to retire ({pretty_size(retire_size)})')
+    lines.extend(extra)
+    if cleanup:
+        lines.append(' CLEANUP LMESZINC_REPO_MASTER '.center(100, '-'))
+        lines.append('INFO | CLEANUP LMESZINC_REPO_MASTER')
+        for offset, entry in enumerate(cleanup, len(entries) + 1):
+            action, relative, size = entry[:3]
+            note = entry[3] if len(entry) > 3 else ''
+            lines.append(pan_line(
+                action, relative, size, number=offset, total=total, note=note))
+    return '\n'.join(lines) + '\n'
+
+
+def fresh_run_log(warmed=True, remote='pan123'):
+    """Complete log of the first upload of the fixture workspace."""
+    return pan_run_log(
+        LISTINGS_FRESH, fresh_warning=True, warmed=warmed, remote=remote,
+        entries=[
+            ('PUT', FULL_PACK, 21),
+            ('PUT', UPDATE_PACK, 11),
+            ('PUT', WHEEL_PACK, 11),
+            ('PUT', BARRIER_PACK, 28, 'barrier'),
+            ('PUT', MANIFEST_PACK, 353, 'manifest'),
+        ])
+
+
+def warm_same_log(remote='pan123', labels=None, readback='0 files, 0.0 MiB; digest: 3 files'):
+    """Complete log of a concurrent run over the published fixture workspace."""
+    labels = labels or {}
+    entries = [
+        ('SAME', FULL_PACK, 21, labels.get(FULL_PACK, 'via webdav')),
+        ('SAME', UPDATE_PACK, 11, labels.get(UPDATE_PACK, 'via webdav')),
+        ('SAME', WHEEL_PACK, 11, labels.get(WHEEL_PACK, 'via webdav')),
+        ('SAME', BARRIER_PACK, 28, 'barrier'),
+        ('SAME', MANIFEST_PACK, 353, 'manifest'),
+    ]
+    return pan_run_log(
+        LISTINGS_SINGLE, entries=entries, remote=remote,
+        vari_leading=('packrepo/latest.pack', MANIFEST_PACK),
+        vari_candidates=(FULL_PACK, UPDATE_PACK, WHEEL_PACK),
+        readback=readback)
+
+
+def serial_warm_same_log():
+    """Complete log of the serial run over the published fixture workspace."""
+    return pan_run_log(
+        LISTINGS_SINGLE,
+        entries=[
+            ('SAME', FULL_PACK, 21),
+            ('SAME', UPDATE_PACK, 11),
+            ('SAME', WHEEL_PACK, 11),
+            ('SAME', BARRIER_PACK, 28, 'barrier'),
+            ('SAME', MANIFEST_PACK, 353, 'manifest'),
+        ],
+        vari_leading=('packrepo/latest.pack', MANIFEST_PACK),
+        vari_candidates=(FULL_PACK, UPDATE_PACK, WHEEL_PACK),
+        vari_numbered=True)
+
+
+def changed_same_size_log():
+    """Complete log of a concurrent run that replaces the same-size wheel."""
+    return pan_run_log(
+        LISTINGS_SINGLE,
+        entries=[
+            ('SAME', UPDATE_PACK, 11, 'via webdav'),
+            ('PUT', WHEEL_PACK, 11, 'via webdav'),
+            ('SAME', FULL_PACK, 21, 'via webdav'),
+            ('SAME', BARRIER_PACK, 28, 'barrier'),
+            ('SAME', MANIFEST_PACK, 353, 'manifest'),
+        ],
+        vari_leading=('packrepo/latest.pack', MANIFEST_PACK),
+        vari_candidates=(FULL_PACK, UPDATE_PACK, WHEEL_PACK),
+        readback='0 files, 0.0 MiB; digest: 3 files')
+
+
+def switch_generation_log():
+    """Complete log of the switching run that publishes generation bbbbbbbb."""
+    return pan_run_log(
+        LISTINGS_SINGLE,
+        entries=[
+            ('SAME', WHEEL_PACK, 11, 'via webdav'),
+            ('PUT', FULL_PACK_B, 21),
+            ('PUT', BARRIER_PACK, 28, 'barrier'),
+            ('PUT', MANIFEST_PACK, 307, 'manifest'),
+        ],
+        version='bbbbbbbb', contract_read=True,
+        vari_leading=('packrepo/latest.pack',),
+        vari_candidates=(WHEEL_PACK,),
+        readback='0 files, 0.0 MiB; digest: 1 files')
+
+
+def cleanup_generation_log(cleanup, extra=(), entries=None, cleanup_extra=()):
+    """Complete log of a run over generation bbbbbbbb with folder cleanup."""
+    if entries is None:
+        entries = [
+            ('SAME', FULL_PACK_B, 21, 'via webdav'),
+            ('SAME', WHEEL_PACK, 11, 'via webdav'),
+            ('SAME', BARRIER_PACK, 28, 'barrier'),
+            ('SAME', MANIFEST_PACK, 307, 'manifest'),
+        ]
+    return pan_run_log(
+        LISTINGS_DOUBLE, entries, version='bbbbbbbb',
+        vari_leading=('packrepo/latest.pack', MANIFEST_PACK),
+        vari_candidates=(FULL_PACK_B, WHEEL_PACK),
+        readback='0 files, 0.0 MiB; digest: 2 files',
+        cleanup=cleanup, extra=extra)
+
+
+def pan_banner(remote='pan123'):
+    """Banner lines of the beginning of one remote publication."""
+    remote_name = remote.upper()
+    return (
+        f' PUBLISH LMESZINC_REPO_MASTER -> {remote_name} '.center(100, '-') + '\n'
+        f'INFO | PUBLISH LMESZINC_REPO_MASTER -> {remote_name}\n'
+    )
+
+
+def pan_upload_log(remote, *run_logs):
+    """Complete log of an UploadRun publishing one or more runs of one remote."""
+    return (
+        ' UPLOAD '.center(100, '=') + '\nINFO | UPLOAD\n'
+        + ''.join(pan_banner(remote) + run_log for run_log in run_logs))
+
 
 pytestmark = [
     pytest.mark.parallel,
@@ -98,8 +351,10 @@ class TestPan123ListProgress:
         local = LocalGeneration(workspace.workspace, workspace.latest, concurrency=1)
         try:
             await prewarm(local)
-            await make_upload(
-                workspace, store, remote_name='pan123', concurrency=1, local=local).run()
+            await pan_run_logged(
+                make_upload(
+                    workspace, store, remote_name='pan123', concurrency=1, local=local),
+                fresh_run_log(warmed=False))
             with logger.mock_capture_writer() as capture:
                 result = await make_upload(
                     workspace, store, remote_name='pan123', concurrency=1, local=local).run()
@@ -138,16 +393,20 @@ class TestConcurrentSync:
         """Concurrent mode groups all listing-only candidates into one batch."""
         store = fake_pan123.store(prefix=CHANNEL)
         try:
-            first = await make_upload(
-                workspace, store, remote_name='pan123', concurrency=MAX_CONCURRENCY).run()
+            first = await pan_run_logged(
+                make_upload(
+                    workspace, store, remote_name='pan123', concurrency=MAX_CONCURRENCY),
+                fresh_run_log())
             assert first.status == STATUS_OK
             assert first.uploaded == len(workspace.files) + 2
             assert pan123_direct_keys(fake_pan123) == []
 
             calls = spy_verify_many(store)
             before = len(fake_pan123.requests)
-            second = await make_upload(
-                workspace, store, remote_name='pan123', concurrency=MAX_CONCURRENCY).run()
+            second = await pan_run_logged(
+                make_upload(
+                    workspace, store, remote_name='pan123', concurrency=MAX_CONCURRENCY),
+                warm_same_log())
         finally:
             await store.aclose()
         assert second.status == STATUS_OK
@@ -171,8 +430,10 @@ class TestConcurrentSync:
         """A full publish proves its writes through the WebDAV 302 only."""
         store = fake_pan123.store(prefix=CHANNEL)
         try:
-            result = await make_upload(
-                workspace, store, remote_name='pan123', concurrency=MAX_CONCURRENCY).run()
+            result = await pan_run_logged(
+                make_upload(
+                    workspace, store, remote_name='pan123', concurrency=MAX_CONCURRENCY),
+                fresh_run_log())
         finally:
             await store.aclose()
         assert result.status == STATUS_OK
@@ -195,8 +456,21 @@ class TestConcurrentSync:
         store = fake_pan123.store(prefix=CHANNEL)
         calls = spy_verify_many(store)
         try:
-            result = await make_upload(
-                workspace, store, remote_name='pan123', concurrency=MAX_CONCURRENCY).run()
+            expected = pan_run_log(
+                LISTINGS_SINGLE,
+                entries=[
+                    ('PUT', FULL_PACK, 21),
+                    ('PUT', UPDATE_PACK, 11),
+                    ('SAME', WHEEL_PACK, 11, 'via webdav'),
+                    ('PUT', BARRIER_PACK, 28, 'barrier'),
+                    ('PUT', MANIFEST_PACK, 353, 'manifest'),
+                ],
+                vari_candidates=(WHEEL_PACK,),
+                readback='0 files, 0.0 MiB; digest: 1 files')
+            result = await pan_run_logged(
+                make_upload(
+                    workspace, store, remote_name='pan123', concurrency=MAX_CONCURRENCY),
+                expected)
         finally:
             await store.aclose()
         assert result.status == STATUS_OK
@@ -222,8 +496,10 @@ class TestConcurrentSync:
         store = fake_pan123.store(
             prefix=CHANNEL, concurrency={'get': 1, 'default': 8})
         try:
-            first = await make_upload(
-                workspace, store, remote_name='pan123', concurrency=MAX_CONCURRENCY).run()
+            first = await pan_run_logged(
+                make_upload(
+                    workspace, store, remote_name='pan123', concurrency=MAX_CONCURRENCY),
+                fresh_run_log())
             assert first.status == STATUS_OK
             assert first.uploaded == len(workspace.files) + 2
             full = 'packrepo/aaaaaaaa/full.pack'
@@ -249,6 +525,9 @@ class TestConcurrentSync:
                         assert [number for number, _key in early] == ['1', '2']
                         assert full not in [key for _number, key in early]
                         gate.set()
+            assert_pan_log(capture, warm_same_log(
+                labels={UPDATE_PACK: 'via cdn', WHEEL_PACK: 'via cdn'},
+                readback='2 files, 0.0 MiB; digest: 1 files'))
         finally:
             await store.aclose()
         assert runs[0].status == STATUS_OK
@@ -267,8 +546,10 @@ class TestConcurrentSync:
         store = fake_pan123.store(
             prefix=CHANNEL, readback_max_bytes=0, concurrency={'get': 1})
         try:
-            first = await make_upload(
-                workspace, store, remote_name='pan123', concurrency=MAX_CONCURRENCY).run()
+            first = await pan_run_logged(
+                make_upload(
+                    workspace, store, remote_name='pan123', concurrency=MAX_CONCURRENCY),
+                fresh_run_log())
             assert first.status == STATUS_OK
             full = 'packrepo/aaaaaaaa/full.pack'
             gate = trio.Event()
@@ -295,6 +576,7 @@ class TestConcurrentSync:
                         assert len(candidates) == 1, capture.concat()
                         assert full in candidates[0]
                         gate.set()
+            assert_pan_log(capture, warm_same_log())
         finally:
             await store.aclose()
         assert runs[0].status == STATUS_OK
@@ -343,6 +625,7 @@ class TestConcurrentSync:
                             if '|   PUT ' in line]
                         assert len(lines) == 1, capture.concat()
                         release.set()
+            assert_pan_log(capture, fresh_run_log())
         finally:
             await store.aclose()
         assert results[0].status == STATUS_OK
@@ -355,8 +638,10 @@ class TestConcurrentSync:
     async def test_local_warmup_runs_beside_network_work(self, workspace, fake_pan123):
         """A pending local read holds its content batch; the network work goes on."""
         store = fake_pan123.store(prefix=CHANNEL)
-        first = await make_upload(
-            workspace, store, remote_name='pan123', concurrency=MAX_CONCURRENCY).run()
+        first = await pan_run_logged(
+            make_upload(
+                workspace, store, remote_name='pan123', concurrency=MAX_CONCURRENCY),
+            fresh_run_log())
         assert first.status == STATUS_OK
         blocked = 'wheel/msgspec/0.22.0/msgspec-0.22.0-py3-none-any.whl'
         gate = trio.Event()
@@ -418,6 +703,7 @@ class TestConcurrentSync:
                 index for index, line in enumerate(lines) if 'readback:' in line]
             assert len(blocked_same) == 1 and len(summary) == 1, capture.concat()
             assert blocked_same[0] < summary[0]
+            assert_pan_log(capture, warm_same_log())
         finally:
             await store.aclose()
 
@@ -426,13 +712,15 @@ class TestConcurrentSync:
         """A concurrent dry run proves the existing mirror and writes nothing."""
         store = fake_pan123.store(prefix=CHANNEL)
         try:
-            await make_upload(
-                workspace, store, remote_name='pan123', concurrency=1).run()
+            await pan_run_logged(
+                make_upload(workspace, store, remote_name='pan123', concurrency=1),
+                fresh_run_log())
             before = len(fake_pan123.requests)
             with logger.mock_capture_writer() as capture:
                 result = await make_upload(
                     workspace, store, remote_name='pan123',
                     concurrency=MAX_CONCURRENCY).run(dry_run=True)
+            assert_pan_log(capture, warm_same_log())
         finally:
             await store.aclose()
         assert result.status == STATUS_DRY_RUN
@@ -452,8 +740,9 @@ class TestConcurrentSync:
         """A dry run that would write prints WOULD PUT for both paths."""
         store = fake_pan123.store(prefix=CHANNEL)
         try:
-            await make_upload(
-                workspace, store, remote_name='pan123', concurrency=1).run()
+            await pan_run_logged(
+                make_upload(workspace, store, remote_name='pan123', concurrency=1),
+                fresh_run_log())
             workspace.write('bbbbbbbb', {
                 'packrepo/bbbbbbbb/full.pack': b'full pack of bbbbbbbb',
                 'wheel/msgspec/0.22.0/msgspec-0.22.0-py3-none-any.whl': b'other wheel bytes',
@@ -463,6 +752,17 @@ class TestConcurrentSync:
                 workspace, store, remote_name='pan123', concurrency=MAX_CONCURRENCY)
             with logger.mock_capture_writer() as capture:
                 result = await upload.run(dry_run=True)
+            expected = pan_run_log(
+                LISTINGS_SINGLE,
+                entries=[
+                    ('WOULD PUT', 'packrepo/bbbbbbbb/full.pack', 21),
+                    ('WOULD PUT', WHEEL_PACK, 17),
+                    ('WOULD PUT', BARRIER_PACK, 28, 'barrier'),
+                    ('WOULD PUT', MANIFEST_PACK, 307, 'manifest'),
+                ],
+                version='bbbbbbbb', contract_read=True,
+                vari_leading=('packrepo/latest.pack',))
+            assert_pan_log(capture, expected)
         finally:
             await store.aclose()
         assert result.status == STATUS_DRY_RUN
@@ -486,8 +786,9 @@ class TestConcurrentSync:
         """Every content, barrier and contract entry is numbered once, 1..N."""
         store = fake_pan123.store(prefix=CHANNEL)
         try:
-            await make_upload(
-                workspace, store, remote_name='pan123', concurrency=1).run()
+            await pan_run_logged(
+                make_upload(workspace, store, remote_name='pan123', concurrency=1),
+                fresh_run_log())
             workspace.write('aaaaaaaa', {
                 **workspace.files,
                 'packrepo/aaaaaaaa/full.pack': b'changed full pack',
@@ -499,6 +800,21 @@ class TestConcurrentSync:
                 result = await make_upload(
                     workspace, store, remote_name='pan123',
                     concurrency=MAX_CONCURRENCY).run()
+            expected = pan_run_log(
+                LISTINGS_SINGLE,
+                entries=[
+                    ('PUT', 'packrepo/aaaaaaaa/extra.pack', 10),
+                    ('PUT', FULL_PACK, 17),
+                    ('SAME', UPDATE_PACK, 11, 'via webdav'),
+                    ('PUT', WHEEL_PACK, 11, 'via webdav'),
+                    ('SAME', BARRIER_PACK, 28, 'barrier'),
+                    ('PUT', MANIFEST_PACK, 389, 'manifest'),
+                ],
+                contract_read=True,
+                vari_leading=('packrepo/latest.pack',),
+                vari_candidates=(WHEEL_PACK, UPDATE_PACK),
+                readback='0 files, 0.0 MiB; digest: 2 files')
+            assert_pan_log(capture, expected)
         finally:
             await store.aclose()
         assert result.status == STATUS_OK
@@ -530,16 +846,18 @@ class TestConcurrentSync:
         """concurrency=1 compares through listing and verify(), never verify_many()."""
         store = fake_pan123.store(prefix=CHANNEL)
         try:
-            await make_upload(
-                workspace, store, remote_name='pan123', concurrency=1).run()
+            await pan_run_logged(
+                make_upload(workspace, store, remote_name='pan123', concurrency=1),
+                fresh_run_log())
 
             def forbidden(requests):
                 raise AssertionError('verify_many must not run with concurrency=1')
 
             store.verify_many = forbidden
             before = len(fake_pan123.requests)
-            result = await make_upload(
-                workspace, store, remote_name='pan123', concurrency=1).run()
+            result = await pan_run_logged(
+                make_upload(workspace, store, remote_name='pan123', concurrency=1),
+                serial_warm_same_log())
         finally:
             await store.aclose()
         assert result.status == STATUS_OK
@@ -557,15 +875,33 @@ class TestConcurrentSync:
         """A COS listing proves every key with the MD5 of its ETag, zero proofs."""
         first_store = make_store(make_remote(), CHANNEL, credentials_env)
         try:
-            await make_upload(workspace, first_store).run()
+            expected = pan_run_log(
+                LISTINGS_FRESH, warmed=True, remote='cos-main',
+                entries=[
+                    ('PUT', FULL_PACK, 21),
+                    ('PUT', UPDATE_PACK, 11),
+                    ('PUT', WHEEL_PACK, 11),
+                    ('PUT', BARRIER_PACK, 28, 'barrier'),
+                    ('PUT', MANIFEST_PACK, 353, 'manifest'),
+                ])
+            await pan_run_logged(make_upload(workspace, first_store), expected)
         finally:
             await first_store.aclose()
         store = make_store(make_remote(), CHANNEL, credentials_env)
         calls = spy_verify_many(store)
         before = len(credentials_env.requests)
         try:
-            result = await make_upload(
-                workspace, store, concurrency=MAX_CONCURRENCY).run()
+            expected = pan_run_log(
+                LISTINGS_FRESH, warmed=True, remote='cos-main',
+                entries=[
+                    ('SAME', FULL_PACK, 21),
+                    ('SAME', UPDATE_PACK, 11),
+                    ('SAME', WHEEL_PACK, 11),
+                    ('SAME', BARRIER_PACK, 28, 'barrier'),
+                    ('SAME', MANIFEST_PACK, 353, 'manifest'),
+                ])
+            result = await pan_run_logged(
+                make_upload(workspace, store, concurrency=MAX_CONCURRENCY), expected)
         finally:
             await store.aclose()
         assert result.status == STATUS_OK
@@ -660,7 +996,9 @@ class TestWebDavUpload:
         """The config names a webdav remote; UploadRun builds it and uploads all."""
         config = write_config(
             run_dir, make_model({'pan123': make_webdav_remote(fake_pan123)}))
-        [result] = await UploadRun(config, client=fake_pan123.client()).run()
+        [result] = await pan_run_logged(
+            UploadRun(config, client=fake_pan123.client()),
+            pan_upload_log('pan123', fresh_run_log()))
         assert result.status == STATUS_OK
         assert result.channel == CHANNEL
         assert result.remote == 'pan123'
@@ -684,11 +1022,15 @@ class TestWebDavUpload:
         config = write_config(
             run_dir, make_model({'pan123': make_webdav_remote(fake_pan123)}))
         client = fake_pan123.client()
-        [first] = await UploadRun(config, client=client).run()
+        [first] = await pan_run_logged(
+            UploadRun(config, client=client),
+            pan_upload_log('pan123', fresh_run_log()))
         assert first.status == STATUS_OK
         assert pan123_direct_keys(fake_pan123) == []
         before = len(fake_pan123.requests)
-        [second] = await UploadRun(config, client=client).run()
+        [second] = await pan_run_logged(
+            UploadRun(config, client=client),
+            pan_upload_log('pan123', warm_same_log()))
         assert second.status == STATUS_OK
         assert second.uploaded == 0
         assert second.skipped == len(workspace.files) + 2
@@ -707,14 +1049,18 @@ class TestWebDavUpload:
         config = write_config(
             run_dir, make_model({'pan123': make_webdav_remote(fake_pan123)}))
         client = fake_pan123.client()
-        [first] = await UploadRun(config, client=client).run()
+        [first] = await pan_run_logged(
+            UploadRun(config, client=client),
+            pan_upload_log('pan123', fresh_run_log()))
         assert first.status == STATUS_OK
         wheel = 'wheel/msgspec/0.22.0/msgspec-0.22.0-py3-none-any.whl'
         changed = b'other wheel'
         assert len(changed) == len(workspace.files[wheel])
         atomic_write(workspace.path(wheel), changed)
         before = len(fake_pan123.requests)
-        [result] = await UploadRun(config, client=client).run()
+        [result] = await pan_run_logged(
+            UploadRun(config, client=client),
+            pan_upload_log('pan123', changed_same_size_log()))
         assert result.status == STATUS_OK
         assert result.uploaded == 1
         assert result.skipped == len(workspace.files) + 1
@@ -739,10 +1085,14 @@ class TestWebDavUpload:
         remote = make_webdav_remote(fake_pan123, **kwargs)
         config = write_config(run_dir, make_model({'pan123': remote}))
         client = fake_pan123.client()
-        [first] = await UploadRun(config, client=client).run()
+        [first] = await pan_run_logged(
+            UploadRun(config, client=client),
+            pan_upload_log('pan123', fresh_run_log()))
         assert first.status == STATUS_OK
         before = len(fake_pan123.requests)
-        [second] = await UploadRun(config, client=client).run()
+        [second] = await pan_run_logged(
+            UploadRun(config, client=client),
+            pan_upload_log('pan123', warm_same_log()))
         assert second.status == STATUS_OK
         assert second.uploaded == 0
         assert second.skipped == len(workspace.files) + 2
@@ -759,11 +1109,15 @@ class TestWebDavUpload:
         assert remote.DirectBaseUrl == ''
         config = write_config(run_dir, make_model({'pan123': remote}))
         client = fake_pan123.client()
-        [first] = await UploadRun(config, client=client).run()
+        [first] = await pan_run_logged(
+            UploadRun(config, client=client),
+            pan_upload_log('pan123', fresh_run_log()))
         assert first.status == STATUS_OK
         assert first.uploaded == len(workspace.files) + 2
         before = len(fake_pan123.requests)
-        [second] = await UploadRun(config, client=client).run()
+        [second] = await pan_run_logged(
+            UploadRun(config, client=client),
+            pan_upload_log('pan123', warm_same_log()))
         assert second.status == STATUS_OK
         assert second.uploaded == 0
         assert second.skipped == len(workspace.files) + 2
@@ -780,12 +1134,15 @@ class TestWebDavUpload:
         remote = make_webdav_remote(fake_pan123, Concurrency=2)
         config = write_config(run_dir, make_model({'pan123': remote}))
         client = fake_pan123.client()
-        [first] = await UploadRun(config, client=client).run()
+        [first] = await pan_run_logged(
+            UploadRun(config, client=client),
+            pan_upload_log('pan123', fresh_run_log()))
         assert first.status == STATUS_OK
         fake_pan123.direct_unavailable = True
         before = len(fake_pan123.requests)
         with logger.mock_capture_writer() as capture:
             [second] = await UploadRun(config, client=client).run()
+        assert_pan_log(capture, pan_upload_log('pan123', warm_same_log()))
         assert second.status == STATUS_OK
         assert second.uploaded == 0
         assert second.skipped == len(workspace.files) + 2
@@ -804,11 +1161,15 @@ class TestWebDavUpload:
         config = write_config(
             run_dir, make_model({'pan123': make_webdav_remote(fake_pan123)}))
         client = fake_pan123.client()
-        [first] = await UploadRun(config, client=client, concurrency=1).run()
+        [first] = await pan_run_logged(
+            UploadRun(config, client=client, concurrency=1),
+            pan_upload_log('pan123', fresh_run_log()))
         assert first.status == STATUS_OK
         assert first.uploaded == len(workspace.files) + 2
         before = len(fake_pan123.requests)
-        [second] = await UploadRun(config, client=client, concurrency=1).run()
+        [second] = await pan_run_logged(
+            UploadRun(config, client=client, concurrency=1),
+            pan_upload_log('pan123', serial_warm_same_log()))
         assert second.status == STATUS_OK
         assert second.uploaded == 0
         assert second.skipped == len(workspace.files) + 2
@@ -828,7 +1189,18 @@ class TestWebDavUpload:
         config = write_config(
             run_dir, make_model({'pan123': make_webdav_remote(fake_pan123)}))
         client = fake_pan123.client()
-        [first] = await UploadRun(config, client=client).run()
+        first_log = pan_run_log(
+            LISTINGS_FRESH, fresh_warning=True, warmed=True,
+            entries=[
+                ('PUT', f'packrepo/aaaaaaaa/w{index:02d}.pack', 9)
+                for index in range(8)
+            ] + [
+                ('PUT', BARRIER_PACK, 28, 'barrier'),
+                ('PUT', MANIFEST_PACK, 484, 'manifest'),
+            ])
+        [first] = await pan_run_logged(
+            UploadRun(config, client=client),
+            pan_upload_log('pan123', first_log))
         assert first.status == STATUS_OK
         # two WebDAV slots and two CDN slots prove the eight unchanged files:
         # the direct link holds two reads and admits no third while they wait
@@ -845,7 +1217,7 @@ class TestWebDavUpload:
         async def run():
             results.extend(await UploadRun(config, client=client).run())
 
-        with logger.mock_capture_writer():
+        with logger.mock_capture_writer() as capture:
             async with trio.open_nursery() as nursery:
                 nursery.start_soon(run)
                 with trio.fail_after(5):
@@ -858,6 +1230,20 @@ class TestWebDavUpload:
                 assert len(pan123_direct_keys(fake_pan123)) - direct_before == 2
                 fake_pan123.get_gate.set()
                 fake_pan123.direct_gate.set()
+        assert_pan_log(capture, pan_upload_log('pan123', pan_run_log(
+            ((1, 1, CHANNEL_NAME), (2, 2, 'packrepo'), (3, 3, 'packrepo/aaaaaaaa')),
+            entries=[
+                ('SAME', f'packrepo/aaaaaaaa/w{index:02d}.pack', 9,
+                 'via webdav' if index >= 4 else 'via cdn')
+                for index in range(8)
+            ] + [
+                ('SAME', BARRIER_PACK, 28, 'barrier'),
+                ('SAME', MANIFEST_PACK, 484, 'manifest'),
+            ],
+            vari_leading=('packrepo/latest.pack', MANIFEST_PACK),
+            vari_candidates=tuple(
+                f'packrepo/aaaaaaaa/w{index:02d}.pack' for index in range(8)),
+            readback='4 files, 0.0 MiB; digest: 4 files')))
         assert [result.status for result in results] == [STATUS_OK]
 
     @pytest.mark.trio
@@ -867,19 +1253,28 @@ class TestWebDavUpload:
         config = write_config(
             run_dir, make_model({'pan123': make_webdav_remote(fake_pan123)}))
         client = fake_pan123.client()
-        [first] = await UploadRun(config, client=client).run()
+        [first] = await pan_run_logged(
+            UploadRun(config, client=client),
+            pan_upload_log('pan123', fresh_run_log()))
         assert first.status == STATUS_OK
         workspace.write('bbbbbbbb', {
             'packrepo/bbbbbbbb/full.pack': b'full pack of bbbbbbbb',
             'wheel/msgspec/0.22.0/msgspec-0.22.0-py3-none-any.whl': b'wheel bytes',
         })
-        [switched] = await UploadRun(config, client=client).run()
+        [switched] = await pan_run_logged(
+            UploadRun(config, client=client),
+            pan_upload_log('pan123', switch_generation_log()))
         assert switched.status == STATUS_OK
         assert switched.deleted == 0
         assert fake_pan123.file(f'{CHANNEL}/packrepo/aaaaaaaa/full.pack') is not None
         age_pan123(fake_pan123, 3600 + 1)
         with logger.mock_capture_writer() as capture:
             [result] = await UploadRun(config, client=client).run()
+        assert_pan_log(capture, pan_upload_log('pan123', cleanup_generation_log([
+            ('DEL', UPDATE_PACK, 11),
+            ('DEL', FULL_PACK, 21),
+            ('RMDIR', 'packrepo/aaaaaaaa', None),
+        ])))
         assert result.status == STATUS_OK
         assert result.deleted == 2
         assert fake_pan123.file(f'{CHANNEL}/packrepo/aaaaaaaa/full.pack') is None
@@ -904,19 +1299,40 @@ class TestWebDavUpload:
         config = write_config(
             run_dir, make_model({'pan123': make_webdav_remote(fake_pan123)}))
         client = fake_pan123.client()
-        [first] = await UploadRun(config, client=client).run()
+        [first] = await pan_run_logged(
+            UploadRun(config, client=client),
+            pan_upload_log('pan123', fresh_run_log()))
         assert first.status == STATUS_OK
         workspace.write('bbbbbbbb', {
             'packrepo/bbbbbbbb/full.pack': b'full pack of bbbbbbbb',
             'wheel/msgspec/0.22.0/msgspec-0.22.0-py3-none-any.whl': b'wheel bytes',
         })
-        [switched] = await UploadRun(config, client=client).run()
+        [switched] = await pan_run_logged(
+            UploadRun(config, client=client),
+            pan_upload_log('pan123', switch_generation_log()))
         assert switched.status == STATUS_OK
         age_pan123(fake_pan123, 3600 + 1)
         old_folder = f'{CHANNEL}/packrepo/aaaaaaaa'
         fake_pan123.fail_delete_keys.add(old_folder)
-        with logger.mock_capture_writer():
+        with logger.mock_capture_writer() as capture:
             [failed] = await UploadRun(config, client=client).run()
+        folder_url = (
+            f'http://fake-pan123.local/webdav/{CHANNEL_NAME}/packrepo/aaaaaaaa/')
+        warnings = [
+            f'WARNING | Request to "{folder_url}" failed (attempt {attempt}/3): '
+            f"RetryableStatusError: Server error '500 Internal Server Error' "
+            f"for url '{folder_url}'"
+            for attempt in (1, 2, 3)
+        ] + [
+            f'WARNING | Cannot remove WebDAV collection '
+            f'"{CHANNEL_NAME}/packrepo/aaaaaaaa": DELETE of '
+            f'"{CHANNEL_NAME}/packrepo/aaaaaaaa" failed: 500 Internal Server Error',
+        ]
+        assert_pan_log(capture, pan_upload_log('pan123', cleanup_generation_log([
+            ('DEL', FULL_PACK, 21),
+            ('DEL', UPDATE_PACK, 11),
+            ('RMDIR', 'packrepo/aaaaaaaa', None),
+        ], extra=warnings)))
         assert failed.status == STATUS_OK
         assert failed.deleted == 2
         assert old_folder in fake_pan123.dirs
@@ -924,6 +1340,9 @@ class TestWebDavUpload:
         fake_pan123.fail_delete_keys.clear()
         with logger.mock_capture_writer() as capture:
             [retried] = await UploadRun(config, client=client).run()
+        assert_pan_log(capture, pan_upload_log('pan123', cleanup_generation_log([
+            ('RMDIR', 'packrepo/aaaaaaaa', None),
+        ])))
         assert retried.status == STATUS_OK
         assert retried.deleted == 0
         assert old_folder not in fake_pan123.dirs
@@ -937,18 +1356,27 @@ class TestWebDavUpload:
         config = write_config(
             run_dir, make_model({'pan123': make_webdav_remote(fake_pan123)}))
         client = fake_pan123.client()
-        [first] = await UploadRun(config, client=client).run()
+        [first] = await pan_run_logged(
+            UploadRun(config, client=client),
+            pan_upload_log('pan123', fresh_run_log()))
         assert first.status == STATUS_OK
         workspace.write('bbbbbbbb', {
             'packrepo/bbbbbbbb/full.pack': b'full pack of bbbbbbbb',
             'wheel/msgspec/0.22.0/msgspec-0.22.0-py3-none-any.whl': b'wheel bytes',
         })
-        [switched] = await UploadRun(config, client=client).run()
+        [switched] = await pan_run_logged(
+            UploadRun(config, client=client),
+            pan_upload_log('pan123', switch_generation_log()))
         assert switched.status == STATUS_OK
         age_pan123(fake_pan123, 3600 + 1)
         before = len(fake_pan123.requests)
         with logger.mock_capture_writer() as capture:
             [result] = await UploadRun(config, client=client).run(dry_run=True)
+        assert_pan_log(capture, pan_upload_log('pan123', cleanup_generation_log([
+            ('WOULD DEL', FULL_PACK, 21),
+            ('WOULD DEL', UPDATE_PACK, 11),
+            ('WOULD RMDIR', 'packrepo/aaaaaaaa', None),
+        ])))
         assert result.status == STATUS_DRY_RUN
         assert result.deleted == 2
         text = capture.concat()
@@ -973,6 +1401,10 @@ class TestWebDavUpload:
         remote = make_webdav_remote(
             fake_pan123, DirectBaseUrl='ftp://vip.example/pack')
         config = write_config(run_dir, make_model({'pan123': remote}))
-        with pytest.raises(ConfigError, match='DirectBaseUrl'):
-            await UploadRun(config, client=fake_pan123.client()).run()
+        expected = (
+            ' UPLOAD '.center(100, '=') + '\nINFO | UPLOAD\n' + pan_banner('pan123'))
+        with logger.mock_capture_writer() as capture:
+            with pytest.raises(ConfigError, match='DirectBaseUrl'):
+                await UploadRun(config, client=fake_pan123.client()).run()
+        assert_pan_log(capture, expected)
         assert fake_pan123.requests == []
