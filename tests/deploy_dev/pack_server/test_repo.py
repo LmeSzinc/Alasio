@@ -28,7 +28,7 @@ from alasio.deploy_dev.pack_server.manifest import LocalManifest, Manifest, is_p
 from alasio.deploy_dev.pack_server.model import LookbackConfig, PackRepoModel, RepoConfig
 from alasio.deploy_dev.pack_server.repo import Repo
 from alasio.deploy_dev.pack_server.repo_base import DEFAULT_INDEX
-from alasio.deploy_dev.pack_server.repo_export import ReleaseExportError
+from alasio.deploy_dev.pack_server.repo_export import APP_ASAR, DEPLOY_CONFIG, ReleaseExportError
 from alasio.ext.path.atomic import file_read_bytes
 from alasio.ext.path.iter import iter_files
 from alasio.git.mock.mock_repo import MockGitRepo
@@ -430,6 +430,260 @@ def commit_header(run_dir):
     )
 
 
+# (name, target version, historical versions, touched release files)
+STANDARD_DEPS = (
+    ('httpx', '0.28.1', ('0.27.8', '0.27.7'), 9),
+    ('alasio', '2.0.3', (), 8),
+)
+
+WHEELS_HEADER = '---------------------------------------------- WHEELS ----------------------------------------------'
+DEPENDENCY_PACKS_HEADER = '----------------------------------------- DEPENDENCY PACKS -----------------------------------------'
+PACKS_HEADER = '---------------------------------------------- PACKS -----------------------------------------------'
+RELEASE_EXPORT_HEADER = '------------------------------------------ RELEASE EXPORT ------------------------------------------'
+PIP_INDEX_HEADER = '-------------------------------------------- PIP INDEX ---------------------------------------------'
+LATEST_PACK_HEADER = '------------------------------------------- LATEST PACK --------------------------------------------'
+MANIFEST_HEADER = '--------------------------------------------- MANIFEST ---------------------------------------------'
+STALE_FILES_HEADER = '------------------------------------------- STALE FILES --------------------------------------------'
+
+
+def pack_wheel_base(source):
+    """Base url of the wheel files of an index url."""
+    if source == 'http://mirror':
+        return 'http://mirror/packages'
+    root = source[:-len('/simple')] if source.endswith('/simple') else source
+    return f'{root}/packages'
+
+
+def provided_wheel_lines(run_dir, provided):
+    """
+    Lines of the provided pin in the wheels section.
+
+    Args:
+        run_dir (PathStr): Run directory
+        provided (tuple): (name, version, tags, fetch, publish)
+
+    Returns:
+        list[str]: Log lines
+    """
+    name, version, tags, fetch, publish = provided
+    workspace = join_path(run_dir, WORKSPACE)
+    base = pack_wheel_base(PROVIDED_URL)
+    lines = [
+        f'INFO | Provided 1 pin of "Author_Repo_master": {name}=={version}',
+        f'INFO | [1/1] Fetching wheels of "{name}=={version}", index="{PROVIDED_URL}"',
+    ]
+    files = [
+        (
+            join_path(workspace, '.wheel_cache', name, version, f'{name}-{version}-{tag}.whl'),
+            join_path(workspace, 'wheel', name, version, f'{name}-{version}-{tag}.whl'),
+        )
+        for tag in tags
+    ]
+    if fetch == 'skip':
+        for cache, _ in files:
+            lines.append(f'INFO | Wheel exists, skipped: "{cache}"')
+    else:
+        lines.append(f'INFO | Download index page: "{PROVIDED_URL}/{name}/"')
+        for cache, _ in files:
+            wheel = cache.rpartition('/')[2]
+            lines.append(f'INFO | Download wheel: "{base}/{wheel}" -> "{cache}"')
+    lines.append(f'INFO | [1/1] Publishing wheels of "{name}=={version}"')
+    if publish == 'skip':
+        for _, target in files:
+            lines.append(f'INFO | Wheel exists, skipped: "{target}"')
+    else:
+        for cache, target in files:
+            lines.append(f'INFO | Copy wheel: "{cache}" -> "{target}"')
+    return lines
+
+
+def repo_generation_log(
+        run_dir, version='c3', pack_deps='httpx, alasio', deps=STANDARD_DEPS,
+        skip=False, pack_old=None, pack_skip=None, source_overrides=None,
+        provided=None, repo_touched=6, deploy='copy', asar='copy'):
+    """Complete log of the generation steps of a repo flow."""
+    if pack_old is None:
+        pack_old = {
+            'c1': (), 'c3': ('c2', 'c1'), 'c4': ('c3', 'c2', 'c1'),
+        }[version]
+    if pack_skip is None:
+        pack_skip = skip
+    workspace = join_path(run_dir, WORKSPACE)
+    repo_root = join_path(workspace, '.repo')
+    dep_root = join_path(workspace, '.dep')
+    source_overrides = source_overrides or {}
+    lines = [
+        WHEELS_HEADER,
+        'INFO | WHEELS',
+        f'INFO | Using pack_deps of module/config/_index/mod_entry.yaml at {version}: {pack_deps}',
+    ]
+    if provided is not None:
+        lines.extend(provided_wheel_lines(run_dir, provided))
+    lines.extend([
+        DEPENDENCY_PACKS_HEADER,
+        'INFO | DEPENDENCY PACKS',
+    ])
+    wheel_count = sum(1 + len(old) for _, _, old, _ in deps)
+    index = 0
+    for name, target, old_versions, _ in deps:
+        for dep_version, role in ((target, 'target'), *((ver, 'historical') for ver in old_versions)):
+            index += 1
+            source = source_overrides.get((name, dep_version), 'http://mirror')
+            cache = cache_file(run_dir, dep_version, name)
+            lines.append(
+                f'INFO | [{index}/{wheel_count}] Fetching wheel of "{name}=={dep_version}", '
+                f'index="{source}", role={role}')
+            if skip:
+                lines.append(f'INFO | Wheel exists, skipped: "{cache}"')
+                continue
+            lines.append(f'INFO | Download index page: "{source}/{name}/"')
+            lines.append(
+                f'INFO | Download wheel: '
+                f'"{pack_wheel_base(source)}/{name}-{dep_version}-py3-none-any.whl" -> "{cache}"')
+    lines.append(
+        f'INFO | Generating the dependency packs of "Author_Repo_master": '
+        f'{len(deps)} dependencies, {wheel_count} versions')
+    for index, (name, target, old_versions, _) in enumerate(deps, 1):
+        count = 1 + len(old_versions)
+        lines.append(
+            f'INFO | [{index}/{len(deps)}] Building dependency packs of "{name}": '
+            f'{count} versions, target={target}')
+        folder = join_path(workspace, 'packdep', name, target)
+        full = join_path(folder, 'full.pack')
+        if skip:
+            lines.append(f'INFO | Full pack exists, skipped: "{full}"')
+            for old in old_versions:
+                lines.append(
+                    f'INFO | Update pack exists, skipped: "{join_path(folder, f"update_{old}.pack")}"')
+            continue
+        lines.append(f'INFO | Writing full pack: "{full}"')
+        for old in old_versions:
+            lines.append(
+                f'INFO | Writing update pack: {old} -> {target}, '
+                f'"{join_path(folder, f"update_{old}.pack")}"')
+    lines.append('INFO | Dependency packs of "Author_Repo_master" generated')
+
+    lines.extend([
+        PACKS_HEADER,
+        'INFO | PACKS',
+        f'INFO | Generating packs of "Author_Repo_master": {len(pack_old) + 1} versions, latest={version}',
+    ])
+    pack_folder = join_path(workspace, 'packrepo', version)
+    full = join_path(pack_folder, 'full.pack')
+    if pack_skip:
+        lines.append(f'INFO | Full pack exists, skipped: "{full}"')
+    else:
+        lines.append(f'INFO | Writing full pack: "{full}"')
+    for index, old in enumerate(pack_old, 1):
+        update = join_path(pack_folder, f'update_{old}.pack')
+        if pack_skip:
+            lines.append(
+                f'INFO | [{index}/{len(pack_old)}] Update pack exists, skipped: "{update}"')
+            continue
+        lines.append(f'INFO | [{index}/{len(pack_old)}] Packing update pack from {old}')
+        lines.append(f'INFO | Writing update pack: {old} -> {version}, "{update}"')
+    lines.append(f'INFO | Packs of "Author_Repo_master" generated, latest={version}')
+
+    lines.extend([
+        RELEASE_EXPORT_HEADER,
+        'INFO | RELEASE EXPORT',
+        f'INFO | Exporting the release trees of "Author_Repo_master": version={version}',
+        f'INFO | Unpacking the tree of {version} to "{repo_root}"',
+        f'INFO | Unpacking data to "{repo_root}"',
+        f'INFO | Replacing files to "{repo_root}"',
+        'INFO | Unpack done',
+        f'INFO | Touched {repo_touched} release files of "{repo_root}"',
+        f'INFO | Unpacking {len(deps)} dependencies of "Author_Repo_master" to "{dep_root}"',
+    ])
+    for index, (name, dep_version, _, touched) in enumerate(deps, 1):
+        lines.extend([
+            f'INFO | [{index}/{len(deps)}] Unpacking "{name}=={dep_version}" to "{dep_root}"',
+            f'INFO | Unpacking data to "{dep_root}", name="{name}"',
+            f'INFO | Replacing files to "{dep_root}", name="{name}"',
+            'INFO | Unpack done',
+            f'INFO | Touched {touched} release files of "{dep_root}"',
+        ])
+    if deploy == 'copy':
+        lines.append(
+            f'INFO | Copy deploy config: "{join_path(repo_root, DEPLOY_TEMPLATE)}" -> '
+            f'"{join_path(repo_root, DEPLOY_CONFIG)}"')
+    elif deploy == 'skip':
+        lines.append(f'INFO | Deploy config exists, skipped: "{join_path(repo_root, DEPLOY_CONFIG)}"')
+    if asar == 'copy':
+        lines.append(
+            f'INFO | Copy app asar: '
+            f'"{join_path(dep_root, "alasio", "deploy_data", "webapp", "app.asar")}" -> '
+            f'"{join_path(repo_root, APP_ASAR)}"')
+    elif asar == 'skip':
+        lines.append(f'INFO | App asar exists, skipped: "{join_path(repo_root, APP_ASAR)}"')
+    return '\n'.join(lines) + '\n'
+
+
+def repo_commit_log(
+        run_dir, version='c3', manifest_files=8, manifest_private=33,
+        kept=43, removed=0, manifest_skip=False, del_lines=(),
+        provided_name=None, pages='write'):
+    """Complete log of the publication and cleanup sections."""
+    workspace = join_path(run_dir, WORKSPACE)
+    lines = [
+        PIP_INDEX_HEADER,
+        'INFO | PIP INDEX',
+    ]
+    if provided_name:
+        lines.append(
+            f'INFO | Publishing the pip index pages of "Author_Repo_master": {provided_name}')
+        page_files = (
+            join_path(workspace, 'wheel', provided_name, 'index.html'),
+            join_path(workspace, 'wheel', 'index.html'),
+            join_path(workspace, 'wheel', 'flat.html'),
+        )
+        for page in page_files:
+            if pages == 'skip':
+                lines.append(f'INFO | Page exists, skipped: "{page}"')
+            else:
+                lines.append(f'INFO | Write page: "{page}"')
+    else:
+        lines.append(
+            'INFO | No provided dependency of "Author_Repo_master", no pip index page is written')
+    lines.extend([
+        LATEST_PACK_HEADER,
+        'INFO | LATEST PACK',
+        f'INFO | Writing latest info: version={version}, '
+        f'"{join_path(workspace, "packrepo", "latest.pack")}"',
+        MANIFEST_HEADER,
+        'INFO | MANIFEST',
+        f'INFO | Manifest of "Author_Repo_master": version={version}, '
+        f'{manifest_files} files, {manifest_private} private',
+    ])
+    if manifest_skip:
+        lines.append(f'INFO | Local manifest exists, skipped: "{join_path(workspace, ".manifest.json")}"')
+        lines.append(f'INFO | Manifest exists, skipped: "{join_path(workspace, "manifest.json")}"')
+    else:
+        lines.append(f'INFO | Write local manifest: "{join_path(workspace, ".manifest.json")}"')
+        lines.append(f'INFO | Write manifest: "{join_path(workspace, "manifest.json")}"')
+    lines.extend([
+        STALE_FILES_HEADER,
+        'INFO | STALE FILES',
+        *del_lines,
+        f'INFO | Cleaned up "Author_Repo_master": {kept} files kept, {removed} removed',
+        'INFO | Repo "Author_Repo_master" committed',
+    ])
+    return '\n'.join(lines) + '\n'
+
+
+def repo_flow_log(run_dir, version='c3', **kwargs):
+    """Complete log of one run of the repo flow, generation and commit."""
+    commit_keys = {
+        'manifest_files', 'manifest_private', 'kept', 'removed',
+        'manifest_skip', 'del_lines', 'provided_name', 'pages',
+    }
+    commit_kwargs = {key: kwargs.pop(key) for key in tuple(kwargs) if key in commit_keys}
+    return (
+        repo_generation_log(run_dir, version=version, **kwargs)
+        + repo_commit_log(run_dir, version=version, **commit_kwargs)
+    )
+
+
 def read_tree(root):
     """
     Read a folder of the test as {relative path: content}.
@@ -458,7 +712,10 @@ class TestDeps:
     def test_deps(self, fs, run_dir, mirror):
         """A declared name carries the pins of the window, the latest first."""
         gen = Repo(make_repo(), make_config())
-        deps = gen.base.deps
+        with logger.mock_capture_writer() as capture:
+            deps = gen.base.deps
+        assert capture.concat() == (
+            'INFO | Using pack_deps of module/config/_index/mod_entry.yaml at c3: httpx, alasio\n')
         # demo is pinned by the files but is neither declared nor provided: no
         # entry, nothing to build of it
         assert list(deps) == ['httpx', 'alasio']
@@ -481,7 +738,10 @@ class TestDeps:
     def test_undeclared_name(self, fs, run_dir, mirror):
         """A pinned name the mod entry does not declare is not in the mapping."""
         gen = Repo(make_repo(entry=entry_source('demo')), make_config())
-        deps = gen.base.deps
+        with logger.mock_capture_writer() as capture:
+            deps = gen.base.deps
+        assert capture.concat() == (
+            'INFO | Using pack_deps of module/config/_index/mod_entry.yaml at c3: demo\n')
         assert list(deps) == ['demo']
         assert deps['demo'].latest.version == '1.0'
         assert deps['demo'].lookbacks == {}
@@ -501,14 +761,21 @@ WARNING | Dependency "requests" is not pinned to a version in the lookback windo
         """The names of the entry and of the files are compared PEP 503 normalized."""
         requirements = {'c1': requirement('ruamel.yaml==0.18.6')}
         gen = Repo(make_repo(requirements, entry=entry_source('ruamel_yaml')), make_config())
-        deps = gen.base.deps
+        with logger.mock_capture_writer() as capture:
+            deps = gen.base.deps
+        assert capture.concat() == (
+            'INFO | Using pack_deps of module/config/_index/mod_entry.yaml at c1: ruamel_yaml\n')
         assert list(deps) == ['ruamel-yaml']
         assert deps['ruamel-yaml'].latest.version == '0.18.6'
 
     def test_entry_without_pack_deps(self, fs, run_dir, mirror):
         """An entry without pack_deps declares no dependency."""
         gen = Repo(make_repo(entry=entry_source()), make_config())
-        assert gen.base.deps == {}
+        with logger.mock_capture_writer() as capture:
+            assert gen.base.deps == {}
+        assert capture.concat() == (
+            'INFO | No pack_deps declared by module/config/_index/mod_entry.yaml at c3, '
+            'no dependency pack is built\n')
 
     def test_entry_missing(self, fs, run_dir, mirror):
         """A repo without an entry gets the defaults: the library updated by pack."""
@@ -550,7 +817,14 @@ class TestFetchIndex:
         mirror.alias(OTHER_URL)
         register_wheels(mirror)
         requirements = {'c1': requirement('httpx==0.28.1', f'{OTHER_URL}/') + LIBRARY_REQUIREMENT}
-        run_commit(make_repo(requirements), make_config(), mirror.client)
+        with logger.mock_capture_writer() as capture:
+            run_commit(make_repo(requirements), make_config(), mirror.client)
+        expected = repo_flow_log(
+            run_dir, version='c1',
+            deps=(('httpx', '0.28.1', (), 9), ('alasio', '2.0.3', (), 8)),
+            source_overrides={('httpx', '0.28.1'): OTHER_URL},
+            manifest_files=4, manifest_private=29, kept=35)
+        assert capture.concat() == expected
         assert mirror.requests == [
             f'{OTHER_URL}/httpx/',
             'https://other.example/packages/httpx-0.28.1-py3-none-any.whl',
@@ -564,7 +838,14 @@ class TestFetchIndex:
         mirror.alias(DEFAULT_INDEX)
         register_wheels(mirror)
         requirements = {'c1': 'httpx==0.28.1\n' + LIBRARY_REQUIREMENT}
-        run_commit(make_repo(requirements), make_config(), mirror.client)
+        with logger.mock_capture_writer() as capture:
+            run_commit(make_repo(requirements), make_config(), mirror.client)
+        expected = repo_flow_log(
+            run_dir, version='c1',
+            deps=(('httpx', '0.28.1', (), 9), ('alasio', '2.0.3', (), 8)),
+            source_overrides={('httpx', '0.28.1'): DEFAULT_INDEX},
+            manifest_files=4, manifest_private=29, kept=35)
+        assert capture.concat() == expected
         assert mirror.requests == [
             f'{DEFAULT_INDEX}/httpx/',
             'https://pypi.org/packages/httpx-0.28.1-py3-none-any.whl',
@@ -580,7 +861,14 @@ class TestFetchIndex:
             'c1': requirement('httpx==0.28.1', 'https://Other.Example/simple/')
             + LIBRARY_REQUIREMENT,
         }
-        run_commit(make_repo(requirements), make_config(), mirror.client)
+        with logger.mock_capture_writer() as capture:
+            run_commit(make_repo(requirements), make_config(), mirror.client)
+        expected = repo_flow_log(
+            run_dir, version='c1',
+            deps=(('httpx', '0.28.1', (), 9), ('alasio', '2.0.3', (), 8)),
+            source_overrides={('httpx', '0.28.1'): OTHER_URL},
+            manifest_files=4, manifest_private=29, kept=35)
+        assert capture.concat() == expected
         # the index is requested as the annotation normalized it
         assert mirror.requests[0] == f'{OTHER_URL}/httpx/'
 
@@ -619,7 +907,10 @@ class TestProvidedPins:
         }
         entry = entry_source('httpx', provide=(f'{PROVIDED_URL}/',))
         gen = Repo(make_repo(requirements, entry=entry), make_config())
-        deps = gen.base.deps
+        with logger.mock_capture_writer() as capture:
+            deps = gen.base.deps
+        assert capture.concat() == (
+            'INFO | Using pack_deps of module/config/_index/mod_entry.yaml at c3: httpx\n')
         assert list(deps) == ['httpx', 'demo']
         # httpx is declared by the entry, so it is a pack channel, and a pack
         # channel is not provided too: the pack already serves the version
@@ -638,7 +929,10 @@ class TestProvidedPins:
         requirements = {'c1': requirement('httpx==0.28.1', f'{OTHER_URL}/')}
         entry = entry_source('httpx', provide=(PROVIDED_URL,))
         gen = Repo(make_repo(requirements, entry=entry), make_config())
-        info = gen.base.deps['httpx']
+        with logger.mock_capture_writer() as capture:
+            info = gen.base.deps['httpx']
+        assert capture.concat() == (
+            'INFO | Using pack_deps of module/config/_index/mod_entry.yaml at c1: httpx\n')
         assert info.provide_wheel is False
         assert info.pack_dep is True
 
@@ -647,7 +941,11 @@ class TestProvidedPins:
         requirements = {'c1': requirement('httpx==0.28.1', f'{PROVIDED_URL}/')}
         entry = entry_source(provide=(PROVIDED_URL,))
         gen = Repo(make_repo(requirements, entry=entry), make_config())
-        info = gen.base.deps['httpx']
+        with logger.mock_capture_writer() as capture:
+            info = gen.base.deps['httpx']
+        assert capture.concat() == (
+            'INFO | No pack_deps declared by module/config/_index/mod_entry.yaml at c1, '
+            'no dependency pack is built\n')
         assert info.provide_wheel is True
         assert info.pack_dep is False
 
@@ -659,7 +957,9 @@ class TestRun:
         """The wheels, the packs of the dependency and the packs of the tree are generated."""
         register_wheels(mirror)
         gen = Repo(make_repo(), make_config(), client=mirror.client)
-        assert gen.run() is None
+        with logger.mock_capture_writer() as capture:
+            assert gen.run() is None
+        assert capture.concat() == repo_generation_log(run_dir)
 
         # 1. the wheel of every version is fetched to the private cache
         for version in ('0.27.7', '0.27.8', '0.28.1'):
@@ -693,7 +993,9 @@ class TestRun:
         # 4. latest.pack is not written by run(), it is the barrier
         assert not repo_file(run_dir, 'latest.pack').exists()
 
-        gen.commit()
+        with logger.mock_capture_writer() as capture:
+            gen.commit()
+        assert capture.concat() == repo_commit_log(run_dir)
         assert repo_file(run_dir, 'latest.pack').isfile()
         library = PackDecodeBase(file_read_bytes(join_path(
             run_dir, WORKSPACE, 'packdep', 'alasio', ALASIO_VERSION, 'full.pack')))
@@ -705,7 +1007,9 @@ class TestRun:
     def test_no_pip_index_without_provided_pins(self, fs, run_dir, mirror):
         """A repo that provides no index publishes no wheel."""
         register_wheels(mirror)
-        run_commit(make_repo(), make_config(), mirror.client)
+        with logger.mock_capture_writer() as capture:
+            run_commit(make_repo(), make_config(), mirror.client)
+        assert capture.concat() == repo_flow_log(run_dir)
         assert not join_path(run_dir, WORKSPACE, 'wheel').exists()
 
     def test_no_dependency(self, fs, run_dir, mirror):
@@ -714,9 +1018,36 @@ class TestRun:
         gen = Repo(
             make_repo(requirements, entry=entry_source()), make_config(),
             client=mirror.client)
-        assert gen.base.deps == {}
-        with pytest.raises(ReleaseExportError, match='carry no app.asar'):
-            gen.run()
+        with logger.mock_capture_writer() as capture:
+            assert gen.base.deps == {}
+            with pytest.raises(ReleaseExportError, match='carry no app.asar'):
+                gen.run()
+        workspace = join_path(run_dir, WORKSPACE)
+        repo_root = join_path(workspace, '.repo')
+        expected = f"""\
+INFO | No pack_deps declared by module/config/_index/mod_entry.yaml at c1, no dependency pack is built
+{WHEELS_HEADER}
+INFO | WHEELS
+{DEPENDENCY_PACKS_HEADER}
+INFO | DEPENDENCY PACKS
+INFO | No dependency to build of "Author_Repo_master", skipped
+{PACKS_HEADER}
+INFO | PACKS
+INFO | Generating packs of "Author_Repo_master": 1 versions, latest=c1
+INFO | Writing full pack: "{repo_file(run_dir, 'c1', 'full.pack')}"
+INFO | Packs of "Author_Repo_master" generated, latest=c1
+{RELEASE_EXPORT_HEADER}
+INFO | RELEASE EXPORT
+INFO | Exporting the release trees of "Author_Repo_master": version=c1
+INFO | Unpacking the tree of c1 to "{repo_root}"
+INFO | Unpacking data to "{repo_root}"
+INFO | Replacing files to "{repo_root}"
+INFO | Unpack done
+INFO | Touched 5 release files of "{repo_root}"
+INFO | No dependency to export for "Author_Repo_master", skipped
+INFO | Copy deploy config: "{join_path(repo_root, DEPLOY_TEMPLATE)}" -> "{join_path(repo_root, DEPLOY_CONFIG)}"
+"""
+        assert capture.concat() == expected
         # the packs of the tree are on the disk, the barrier of the version is
         # not: a run that cannot export a release publishes nothing
         assert repo_file(run_dir, 'c1', 'full.pack').isfile()
@@ -726,14 +1057,22 @@ class TestRun:
     def test_full_pack_is_the_install_tree(self, fs, run_dir, mirror):
         """The full pack of a version unpacks to the install tree of its wheel."""
         register_wheels(mirror)
-        Repo(make_repo(), make_config(), client=mirror.client).run()
+        with logger.mock_capture_writer() as capture:
+            Repo(make_repo(), make_config(), client=mirror.client).run()
+        assert capture.concat() == repo_generation_log(run_dir)
 
         site = site_packages(fs)
-        with logger.mock_capture_writer():
+        with logger.mock_capture_writer() as capture:
             assert trio.run(UnpackJob(
                 file_read_bytes(pack_file(run_dir, '0.28.1', 'full.pack')),
                 root=site, name='httpx'
             ).run)
+        assert capture.concat() == f"""\
+INFO | Unpacking data to "{site}", name="httpx"
+WARNING | Failed to read the old index pack: [Errno 2] No such file or directory: '{site}/.pack/httpx/index.pack'
+INFO | Replacing files to "{site}", name="httpx"
+INFO | Unpack done
+"""
         job = None
         new = pack_wheel.PackWheel(cache_file(run_dir, '0.28.1'))
         for path, file in new.tree.items():
@@ -745,8 +1084,18 @@ class TestRun:
         register_wheel(mirror, '0.27.8', CORE_V1)
         register_wheel(mirror, '0.27.7', CORE_V1)
         gen = Repo(make_repo(), make_config(), client=mirror.client)
-        with pytest.raises(WheelNotFoundError, match='No usable wheel of the target dependency'):
-            gen.run()
+        with logger.mock_capture_writer() as capture:
+            with pytest.raises(WheelNotFoundError, match='No usable wheel of the target dependency'):
+                gen.run()
+        assert capture.concat() == f"""\
+{WHEELS_HEADER}
+INFO | WHEELS
+INFO | Using pack_deps of module/config/_index/mod_entry.yaml at c3: httpx, alasio
+{DEPENDENCY_PACKS_HEADER}
+INFO | DEPENDENCY PACKS
+INFO | [1/4] Fetching wheel of "httpx==0.28.1", index="http://mirror", role=target
+INFO | Download index page: "http://mirror/httpx/"
+"""
         assert not repo_file(run_dir, 'latest.pack').exists()
 
     def test_missing_historical_wheel_fails(self, fs, run_dir, mirror):
@@ -754,8 +1103,21 @@ class TestRun:
         register_wheel(mirror, '0.28.1', CORE_V2)
         register_wheel(mirror, '0.27.7', CORE_V1)
         gen = Repo(make_repo(), make_config(), client=mirror.client)
-        with pytest.raises(WheelNotFoundError, match='No usable wheel of the historical dependency'):
-            gen.run()
+        with logger.mock_capture_writer() as capture:
+            with pytest.raises(WheelNotFoundError, match='No usable wheel of the historical dependency'):
+                gen.run()
+        assert capture.concat() == f"""\
+{WHEELS_HEADER}
+INFO | WHEELS
+INFO | Using pack_deps of module/config/_index/mod_entry.yaml at c3: httpx, alasio
+{DEPENDENCY_PACKS_HEADER}
+INFO | DEPENDENCY PACKS
+INFO | [1/4] Fetching wheel of "httpx==0.28.1", index="http://mirror", role=target
+INFO | Download index page: "http://mirror/httpx/"
+INFO | Download wheel: "http://mirror/packages/httpx-0.28.1-py3-none-any.whl" -> "{cache_file(run_dir, '0.28.1')}"
+INFO | [2/4] Fetching wheel of "httpx==0.27.8", index="http://mirror", role=historical
+INFO | Download index page: "http://mirror/httpx/"
+"""
         assert not repo_file(run_dir, 'latest.pack').exists()
 
     def test_commit_requires_run(self, fs, run_dir, mirror):
@@ -784,7 +1146,17 @@ class TestProvidedIndex:
             ),
         }
         entry = entry_source('httpx', 'alasio', provide=(PROVIDED_URL,))
-        run_commit(make_repo(requirements, entry=entry), make_config(), mirror.client)
+        with logger.mock_capture_writer() as capture:
+            run_commit(make_repo(requirements, entry=entry), make_config(), mirror.client)
+        expected = repo_flow_log(
+            run_dir,
+            provided=(
+                'msgspec', '0.22.0',
+                ('cp38-cp38-win_amd64', 'cp38-cp38-manylinux_2_17_x86_64'),
+                'download', 'copy',
+            ),
+            provided_name='msgspec', manifest_files=13, manifest_private=36, kept=51)
+        assert capture.concat() == expected
 
         # the provided pin is in the cache and in the pip index, one file per
         # platform, the version folder of the index
@@ -808,7 +1180,11 @@ class TestProvidedIndex:
             'c3': requirement('httpx==0.28.1', f'{PROVIDED_URL}/') + LIBRARY_REQUIREMENT,
         }
         entry = entry_source('httpx', 'alasio', provide=(PROVIDED_URL,))
-        run_commit(make_repo(requirements, entry=entry), make_config(), mirror.client)
+        with logger.mock_capture_writer() as capture:
+            run_commit(make_repo(requirements, entry=entry), make_config(), mirror.client)
+        expected = repo_flow_log(
+            run_dir, source_overrides={('httpx', '0.28.1'): PROVIDED_URL})
+        assert capture.concat() == expected
 
         assert f'{PROVIDED_URL}/httpx/' in mirror.requests
         assert 'http://mirror/httpx/' in mirror.requests
@@ -823,7 +1199,14 @@ class TestProvidedIndex:
         register_wheels(mirror)
         requirements = {'c1': requirement('httpx==0.28.1', f'{OTHER_URL}/') + LIBRARY_REQUIREMENT}
         entry = entry_source('httpx', 'alasio', provide=(PROVIDED_URL,))
-        run_commit(make_repo(requirements, entry=entry), make_config(), mirror.client)
+        with logger.mock_capture_writer() as capture:
+            run_commit(make_repo(requirements, entry=entry), make_config(), mirror.client)
+        expected = repo_flow_log(
+            run_dir, version='c1',
+            deps=(('httpx', '0.28.1', (), 9), ('alasio', '2.0.3', (), 8)),
+            source_overrides={('httpx', '0.28.1'): OTHER_URL},
+            manifest_files=4, manifest_private=29, kept=35)
+        assert capture.concat() == expected
 
         assert cache_file(run_dir, '0.28.1').isfile()
         assert not join_path(run_dir, WORKSPACE, 'wheel').exists()
@@ -836,7 +1219,9 @@ class TestExistingPacks:
         """A complete workspace is kept as it is: nothing is fetched or built again."""
         register_wheels(mirror)
         repo = make_repo()
-        Repo(repo, make_config(), client=mirror.client).run()
+        with logger.mock_capture_writer() as capture:
+            Repo(repo, make_config(), client=mirror.client).run()
+        assert capture.concat() == repo_generation_log(run_dir)
         tree = read_tree(join_path(run_dir, WORKSPACE))
         requests = list(mirror.requests)
 
@@ -853,7 +1238,11 @@ class TestExistingPacks:
         monkeypatch.setattr(repo_dep, 'PackWheelUpdate', NoBuild)
         monkeypatch.setattr(
             repo_dep, 'atomic_write_stream', lambda file, data: written.append(str(file)))
-        Repo(repo, make_config(), client=mirror.client).run()
+        with logger.mock_capture_writer() as capture:
+            Repo(repo, make_config(), client=mirror.client).run()
+        expected = repo_generation_log(
+            run_dir, skip=True, deploy='skip', asar='skip')
+        assert capture.concat() == expected
 
         assert written == []
         # the second run is answered by the local files alone: the snapshot of
@@ -947,7 +1336,15 @@ INFO | Repo "Author_Repo_master" committed
             'httpx-0.28.1-cp38-cp38-win_amd64.whl')
         fs.create_file(stale, contents=b'stale')
 
-        run_commit(make_repo(), make_config(), mirror.client)
+        with logger.mock_capture_writer() as capture:
+            run_commit(make_repo(), make_config(), mirror.client)
+        expected = repo_flow_log(
+            run_dir, removed=1,
+            del_lines=(
+                'INFO |   DEL     1/1              '
+                '.wheel_cache/httpx/0.28.1/httpx-0.28.1-cp38-cp38-win_amd64.whl',
+            ))
+        assert capture.concat() == expected
 
         assert not stale.exists()
         assert cache_file(run_dir, '0.28.1').isfile()
@@ -960,7 +1357,17 @@ INFO | Repo "Author_Repo_master" committed
         stale = join_path(run_dir, WORKSPACE, 'wheel', 'demo', '1.0', 'demo-1.0-py3-none-any.whl')
         fs.create_file(stale, contents=b'stale')
 
-        run_commit(make_repo(), make_config(), mirror.client)
+        with logger.mock_capture_writer() as capture:
+            run_commit(make_repo(), make_config(), mirror.client)
+        expected = repo_flow_log(
+            run_dir, removed=4,
+            del_lines=(
+                'INFO |   DEL     1/4              wheel/demo/1.0/demo-1.0-py3-none-any.whl',
+                'INFO |   DEL     2/4              wheel/demo/1.0  folder',
+                'INFO |   DEL     3/4              wheel/demo  folder',
+                'INFO |   DEL     4/4              wheel  folder',
+            ))
+        assert capture.concat() == expected
 
         assert not stale.exists()
         assert not join_path(run_dir, WORKSPACE, 'wheel', 'demo').exists()
@@ -1149,7 +1556,9 @@ INFO | Repo "Author_Repo_master" committed
         register_wheels(mirror)
         repo = make_repo()
         config = make_config()
-        run_commit(repo, config, mirror.client)
+        with logger.mock_capture_writer() as capture:
+            run_commit(repo, config, mirror.client)
+        assert capture.concat() == repo_flow_log(run_dir)
 
         with logger.mock_capture_writer() as capture:
             commit_log(capture, repo, config, mirror.client)
@@ -1180,7 +1589,9 @@ INFO | Repo "Author_Repo_master" committed
         """The cache of the window is kept across commits, the wheels are not fetched again."""
         register_wheels(mirror)
         repo = make_repo()
-        run_commit(repo, make_config(), mirror.client)
+        with logger.mock_capture_writer() as capture:
+            run_commit(repo, make_config(), mirror.client)
+        assert capture.concat() == repo_flow_log(run_dir)
         requests = list(mirror.requests)
 
         # a new commit of the repo without a dependency change, published over
@@ -1193,7 +1604,19 @@ INFO | Repo "Author_Repo_master" committed
         repo.register_branch('master', 'c4')
         repo.register_head('c4')
 
-        run_commit(repo, make_config(), mirror.client)
+        with logger.mock_capture_writer() as capture:
+            run_commit(repo, make_config(), mirror.client)
+        expected = repo_flow_log(
+            run_dir, version='c4', skip=True, pack_skip=False,
+            deploy='skip', asar='skip', manifest_files=9,
+            manifest_private=33, kept=44, removed=4,
+            del_lines=(
+                'INFO |   DEL     1/4              packrepo/c3/full.pack',
+                'INFO |   DEL     2/4              packrepo/c3/update_c1.pack',
+                'INFO |   DEL     3/4              packrepo/c3/update_c2.pack',
+                'INFO |   DEL     4/4              packrepo/c3  folder',
+            ))
+        assert capture.concat() == expected
 
         # nothing is downloaded again: every version of the window was in the
         # cache and the cleanup of the previous commit kept it
@@ -1211,7 +1634,9 @@ class TestWheelCache:
     def test_cache_layout(self, fs, run_dir, mirror):
         """The wheel of a version is fetched to the cache folder of the version."""
         register_wheels(mirror)
-        Repo(make_repo(), make_config(), client=mirror.client).run()
+        with logger.mock_capture_writer() as capture:
+            Repo(make_repo(), make_config(), client=mirror.client).run()
+        assert capture.concat() == repo_generation_log(run_dir)
         file = cache_file(run_dir, '0.28.1')
         assert file.isfile()
         assert not join_path(run_dir, WORKSPACE, 'wheel').exists()
@@ -1219,7 +1644,9 @@ class TestWheelCache:
     def test_cache_is_not_published(self, fs, run_dir, mirror):
         """The cache and the release trees are private: the name starts with '.'."""
         register_wheels(mirror)
-        Repo(make_repo(), make_config(), client=mirror.client).run()
+        with logger.mock_capture_writer() as capture:
+            Repo(make_repo(), make_config(), client=mirror.client).run()
+        assert capture.concat() == repo_generation_log(run_dir)
         folders = list(join_path(run_dir, WORKSPACE).iter_foldernames())
         assert sorted(folders) == ['.dep', '.repo', '.wheel_cache', 'packdep', 'packrepo']
 
@@ -1232,13 +1659,27 @@ class TestWheelCache:
         }
         entry = entry_source('alasio', provide=(PROVIDED_URL,))
         repo = make_repo(requirements, entry=entry)
-        run_commit(repo, make_config(), mirror.client)
+        with logger.mock_capture_writer() as capture:
+            run_commit(repo, make_config(), mirror.client)
+        expected = repo_flow_log(
+            run_dir, version='c1', pack_deps='alasio',
+            deps=(('alasio', '2.0.3', (), 8),),
+            provided=('httpx', '0.28.1', ('py3-none-any',), 'download', 'copy'),
+            provided_name='httpx', manifest_files=7, manifest_private=20, kept=29)
+        assert capture.concat() == expected
         file = wheel_file(run_dir, '0.28.1')
         stat = file.stat()
 
         with logger.mock_capture_writer() as capture:
             run_commit(repo, make_config(), mirror.client)
-        assert 'Wheel exists, skipped' in capture.concat()
+        expected = repo_flow_log(
+            run_dir, version='c1', pack_deps='alasio',
+            deps=(('alasio', '2.0.3', (), 8),), skip=True,
+            provided=('httpx', '0.28.1', ('py3-none-any',), 'skip', 'skip'),
+            deploy='skip', asar='skip', manifest_files=7,
+            manifest_private=20, kept=29, manifest_skip=True,
+            provided_name='httpx', pages='skip')
+        assert capture.concat() == expected
         assert file.stat().st_mtime_ns == stat.st_mtime_ns
 
     def test_published_wheel_verified(self, fs, run_dir, mirror):
@@ -1250,7 +1691,14 @@ class TestWheelCache:
         }
         entry = entry_source('alasio', provide=(PROVIDED_URL,))
         repo = make_repo(requirements, entry=entry)
-        run_commit(repo, make_config(), mirror.client)
+        with logger.mock_capture_writer() as capture:
+            run_commit(repo, make_config(), mirror.client)
+        expected = repo_flow_log(
+            run_dir, version='c1', pack_deps='alasio',
+            deps=(('alasio', '2.0.3', (), 8),),
+            provided=('httpx', '0.28.1', ('py3-none-any',), 'download', 'copy'),
+            provided_name='httpx', manifest_files=7, manifest_private=20, kept=29)
+        assert capture.concat() == expected
         file = wheel_file(run_dir, '0.28.1')
         content = file.atomic_read_bytes()
         # a published file of the right size whose bytes were replaced: the
@@ -1259,8 +1707,14 @@ class TestWheelCache:
 
         with logger.mock_capture_writer() as capture:
             run_commit(repo, make_config(), mirror.client)
-
-        assert f'Copy wheel: "{cache_file(run_dir, "0.28.1")}"' in capture.concat()
+        expected = repo_flow_log(
+            run_dir, version='c1', pack_deps='alasio',
+            deps=(('alasio', '2.0.3', (), 8),), skip=True,
+            provided=('httpx', '0.28.1', ('py3-none-any',), 'skip', 'copy'),
+            deploy='skip', asar='skip', manifest_files=7,
+            manifest_private=20, kept=29, manifest_skip=True,
+            provided_name='httpx', pages='skip')
+        assert capture.concat() == expected
         assert file.atomic_read_bytes() == content
 
 
@@ -1288,7 +1742,9 @@ class TestManifest:
     def test_manifest_records_the_generation(self, fs, run_dir, mirror):
         """The two files name the barrier, one list each."""
         register_wheels(mirror)
-        run_commit(make_repo(), make_config(), mirror.client)
+        with logger.mock_capture_writer() as capture:
+            run_commit(make_repo(), make_config(), mirror.client)
+        assert capture.concat() == repo_flow_log(run_dir)
 
         manifest = Manifest.from_file(self.manifest_file(run_dir))
         local = LocalManifest.from_file(self.local_manifest_file(run_dir))
@@ -1337,7 +1793,9 @@ class TestManifest:
     def test_run_without_commit_writes_no_manifest(self, fs, run_dir, mirror):
         """A run that was not committed publishes nothing, the record included."""
         register_wheels(mirror)
-        Repo(make_repo(), make_config(), client=mirror.client).run()
+        with logger.mock_capture_writer() as capture:
+            Repo(make_repo(), make_config(), client=mirror.client).run()
+        assert capture.concat() == repo_generation_log(run_dir)
         assert not self.manifest_file(run_dir).exists()
         assert not self.local_manifest_file(run_dir).exists()
 
@@ -1360,7 +1818,9 @@ INFO | Repo "Author_Repo_master" committed
         register_wheels(mirror)
         repo = make_repo()
         config = make_config()
-        run_commit(repo, config, mirror.client)
+        with logger.mock_capture_writer() as capture:
+            run_commit(repo, config, mirror.client)
+        assert capture.concat() == repo_flow_log(run_dir)
         files = [self.manifest_file(run_dir), self.local_manifest_file(run_dir)]
         first = [file.atomic_read_bytes() for file in files]
         generated_at = Manifest.from_file(files[0]).generated_at
@@ -1397,7 +1857,17 @@ INFO | Repo "Author_Repo_master" committed
             run_dir, WORKSPACE, '.wheel_cache', 'httpx', '0.26.0', 'index.html')
         fs.create_file(stale, contents=b'stale')
 
-        run_commit(make_repo(), make_config(), mirror.client)
+        with logger.mock_capture_writer() as capture:
+            run_commit(make_repo(), make_config(), mirror.client)
+        expected = repo_flow_log(
+            run_dir, removed=2,
+            del_lines=(
+                'INFO |   DEL     1/2              '
+                '.wheel_cache/httpx/0.26.0/index.html',
+                'INFO |   DEL     2/2              '
+                '.wheel_cache/httpx/0.26.0  folder',
+            ))
+        assert capture.concat() == expected
 
         local = LocalManifest.from_file(self.local_manifest_file(run_dir))
         assert not stale.exists()
@@ -1491,7 +1961,9 @@ INFO | Copy app asar: "{join_path(dep_root, 'alasio', 'deploy_data', 'webapp', '
         register_wheels(mirror)
         repo = make_repo()
         config = make_config()
-        run_commit(repo, config, mirror.client)
+        with logger.mock_capture_writer() as capture:
+            run_commit(repo, config, mirror.client)
+        assert capture.concat() == repo_flow_log(run_dir)
 
         with logger.mock_capture_writer() as capture:
             Repo(repo, config, client=mirror.client).run()
@@ -1609,7 +2081,9 @@ that named them would download them or guess
         register_wheels(mirror)
         repo = make_repo()
         config = make_config()
-        run_commit(repo, config, mirror.client)
+        with logger.mock_capture_writer() as capture:
+            run_commit(repo, config, mirror.client)
+        assert capture.concat() == repo_flow_log(run_dir)
 
         with logger.mock_capture_writer() as capture:
             plan = Repo(repo, config, client=mirror.client).plan()
