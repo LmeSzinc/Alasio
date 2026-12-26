@@ -36,6 +36,7 @@ from alasio.deploy_dev.pack_server.repo import Repo
 from alasio.ext.path import PathStr
 from alasio.ext.path.atomic import file_read_bytes
 from alasio.git.mock.mock_repo import MockGitRepo
+from alasio.logger import logger
 from alasio.testing.filesystem import fs  # noqa: F401
 from tests.deploy.simple_pip.conftest import build_wheel
 from tests.deploy_dev.pack.conftest import MemoryLock, MockServerFile
@@ -224,7 +225,68 @@ async def test_the_update_takes_the_delta_and_the_index_section(fs, run_dir, mon
 
     # the state the previous process left: the dependency is a pip
     # installation of the wheel of the provided index, with no ledger
-    await trio.to_thread.run_sync(generate, build_repo('t1'), mirror)
+    with logger.mock_capture_writer() as capture:
+        await trio.to_thread.run_sync(generate, build_repo('t1'), mirror)
+    assert capture.concat() == f"""\
+---------------------------------------------- WHEELS ----------------------------------------------
+INFO | WHEELS
+INFO | Using pack_deps of module/config/_index/mod_entry.yaml at t1: alasio, msgspecerror
+WARNING | Dependency "msgspecerror" is not pinned to a version in the lookback window, nothing is built of it; a dependency of the mod entry pack_deps must be pinned with "==" in the dependency file of the repo
+INFO | Provided 1 pin of "Author_Repo_master": demo==1.0
+INFO | [1/1] Fetching wheels of "demo==1.0", index="http://mirror"
+INFO | Download index page: "http://mirror/demo/"
+INFO | Download wheel: "http://mirror/packages/demo-1.0-py3-none-any.whl" -> "{run_dir}/pack/Author_Repo_master/.wheel_cache/demo/1.0/demo-1.0-py3-none-any.whl"
+INFO | [1/1] Publishing wheels of "demo==1.0"
+INFO | Copy wheel: "{run_dir}/pack/Author_Repo_master/.wheel_cache/demo/1.0/demo-1.0-py3-none-any.whl" -> "{run_dir}/pack/Author_Repo_master/wheel/demo/1.0/demo-1.0-py3-none-any.whl"
+----------------------------------------- DEPENDENCY PACKS -----------------------------------------
+INFO | DEPENDENCY PACKS
+INFO | [1/1] Fetching wheel of "alasio==2.0.3", index="http://mirror", role=target
+INFO | Download index page: "http://mirror/alasio/"
+INFO | Download wheel: "http://mirror/packages/alasio-2.0.3-py3-none-any.whl" -> "{run_dir}/pack/Author_Repo_master/.wheel_cache/alasio/2.0.3/alasio-2.0.3-py3-none-any.whl"
+INFO | Generating the dependency packs of "Author_Repo_master": 1 dependencies, 1 versions
+INFO | [1/1] Building dependency packs of "alasio": 1 versions, target=2.0.3
+INFO | Writing full pack: "{run_dir}/pack/Author_Repo_master/packdep/alasio/2.0.3/full.pack"
+INFO | Dependency packs of "Author_Repo_master" generated
+---------------------------------------------- PACKS -----------------------------------------------
+INFO | PACKS
+INFO | Generating packs of "Author_Repo_master": 1 versions, latest=t1
+INFO | Writing full pack: "{run_dir}/pack/Author_Repo_master/packrepo/t1/full.pack"
+INFO | Packs of "Author_Repo_master" generated, latest=t1
+------------------------------------------ RELEASE EXPORT ------------------------------------------
+INFO | RELEASE EXPORT
+INFO | Exporting the release trees of "Author_Repo_master": version=t1
+INFO | Unpacking the tree of t1 to "{run_dir}/pack/Author_Repo_master/.repo"
+INFO | Unpacking data to "{run_dir}/pack/Author_Repo_master/.repo"
+INFO | Replacing files to "{run_dir}/pack/Author_Repo_master/.repo"
+INFO | Unpack done
+INFO | Touched 7 release files of "{run_dir}/pack/Author_Repo_master/.repo"
+INFO | Unpacking 1 dependencies of "Author_Repo_master" to "{run_dir}/pack/Author_Repo_master/.dep"
+INFO | [1/1] Unpacking "alasio==2.0.3" to "{run_dir}/pack/Author_Repo_master/.dep"
+INFO | Unpacking data to "{run_dir}/pack/Author_Repo_master/.dep", name="alasio"
+INFO | Replacing files to "{run_dir}/pack/Author_Repo_master/.dep", name="alasio"
+INFO | Unpack done
+INFO | Touched 8 release files of "{run_dir}/pack/Author_Repo_master/.dep"
+INFO | Copy deploy config: "{run_dir}/pack/Author_Repo_master/.repo/config/deploy.template.yaml" -> "{run_dir}/pack/Author_Repo_master/.repo/config/deploy.yaml"
+INFO | Copy app asar: "{run_dir}/pack/Author_Repo_master/.dep/alasio/deploy_data/webapp/app.asar" -> "{run_dir}/pack/Author_Repo_master/.repo/resources/app.asar"
+-------------------------------------------- PIP INDEX ---------------------------------------------
+INFO | PIP INDEX
+INFO | Publishing the pip index pages of "Author_Repo_master": demo
+INFO | Write page: "{run_dir}/pack/Author_Repo_master/wheel/demo/index.html"
+INFO | Write page: "{run_dir}/pack/Author_Repo_master/wheel/index.html"
+INFO | Write page: "{run_dir}/pack/Author_Repo_master/wheel/flat.html"
+------------------------------------------- LATEST PACK --------------------------------------------
+INFO | LATEST PACK
+INFO | Writing latest info: version=t1, "{run_dir}/pack/Author_Repo_master/packrepo/latest.pack"
+--------------------------------------------- MANIFEST ---------------------------------------------
+INFO | MANIFEST
+INFO | Manifest of "Author_Repo_master": version=t1, 7 files, 21 private
+INFO | Write local manifest: "{run_dir}/pack/Author_Repo_master/.manifest.json"
+INFO | Write manifest: "{run_dir}/pack/Author_Repo_master/manifest.json"
+------------------------------------------- STALE FILES --------------------------------------------
+INFO | STALE FILES
+INFO | Cleaned up "Author_Repo_master": 30 files kept, 0 removed
+INFO | Repo "Author_Repo_master" committed
+"""
     root = project.joinpath(WORKSPACE)
     wheels = [
         str(path)
@@ -234,14 +296,94 @@ async def test_the_update_takes_the_delta_and_the_index_section(fs, run_dir, mon
     assert wheels, 'the run did not publish the wheel of the dependency'
     site = PathStr.new('/site')
     fs.create_dir(site)
-    SimplePip(
-        sys.executable, site,
-        cache_tag=sys.implementation.cache_tag).install(wheels[0])
+    with logger.mock_capture_writer() as capture:
+        SimplePip(
+            sys.executable, site,
+            cache_tag=sys.implementation.cache_tag).install(wheels[0])
+    assert capture.concat() == """\
+INFO | Installing demo to /site
+INFO | Compiling 2 py files
+INFO | Successfully installed demo
+"""
     assert not os.path.exists(PathStr.new(join_path(site, '.pack', DEP, 'index.pack')))
 
     # the next run of the pack server publishes the version that declares the
     # dependency a pack dep
-    await trio.to_thread.run_sync(generate, build_repo('t1', 't2'), mirror)
+    with logger.mock_capture_writer() as capture:
+        await trio.to_thread.run_sync(generate, build_repo('t1', 't2'), mirror)
+    assert capture.concat() == f"""\
+---------------------------------------------- WHEELS ----------------------------------------------
+INFO | WHEELS
+INFO | Using pack_deps of module/config/_index/mod_entry.yaml at t2: demo, alasio
+----------------------------------------- DEPENDENCY PACKS -----------------------------------------
+INFO | DEPENDENCY PACKS
+INFO | [1/3] Fetching wheel of "demo==2.0", index="http://mirror", role=target
+INFO | Download index page: "http://mirror/demo/"
+INFO | Download wheel: "http://mirror/packages/demo-2.0-py3-none-any.whl" -> "{run_dir}/pack/Author_Repo_master/.wheel_cache/demo/2.0/demo-2.0-py3-none-any.whl"
+INFO | [2/3] Fetching wheel of "demo==1.0", index="http://mirror", role=historical
+INFO | Wheel exists, skipped: "{run_dir}/pack/Author_Repo_master/.wheel_cache/demo/1.0/demo-1.0-py3-none-any.whl"
+INFO | [3/3] Fetching wheel of "alasio==2.0.3", index="http://mirror", role=target
+INFO | Wheel exists, skipped: "{run_dir}/pack/Author_Repo_master/.wheel_cache/alasio/2.0.3/alasio-2.0.3-py3-none-any.whl"
+INFO | Generating the dependency packs of "Author_Repo_master": 2 dependencies, 3 versions
+INFO | [1/2] Building dependency packs of "demo": 2 versions, target=2.0
+INFO | Writing full pack: "{run_dir}/pack/Author_Repo_master/packdep/demo/2.0/full.pack"
+INFO | Writing update pack: 1.0 -> 2.0, "{run_dir}/pack/Author_Repo_master/packdep/demo/2.0/update_1.0.pack"
+INFO | [2/2] Building dependency packs of "alasio": 1 versions, target=2.0.3
+INFO | Full pack exists, skipped: "{run_dir}/pack/Author_Repo_master/packdep/alasio/2.0.3/full.pack"
+INFO | Dependency packs of "Author_Repo_master" generated
+---------------------------------------------- PACKS -----------------------------------------------
+INFO | PACKS
+INFO | Generating packs of "Author_Repo_master": 2 versions, latest=t2
+INFO | Writing full pack: "{run_dir}/pack/Author_Repo_master/packrepo/t2/full.pack"
+INFO | [1/1] Packing update pack from t1
+INFO | Writing update pack: t1 -> t2, "{run_dir}/pack/Author_Repo_master/packrepo/t2/update_t1.pack"
+INFO | Packs of "Author_Repo_master" generated, latest=t2
+------------------------------------------ RELEASE EXPORT ------------------------------------------
+INFO | RELEASE EXPORT
+INFO | Exporting the release trees of "Author_Repo_master": version=t2
+INFO | Unpacking the tree of t2 to "{run_dir}/pack/Author_Repo_master/.repo"
+INFO | Unpacking data to "{run_dir}/pack/Author_Repo_master/.repo"
+INFO | Replacing files to "{run_dir}/pack/Author_Repo_master/.repo"
+INFO | Unpack done
+INFO | Touched 7 release files of "{run_dir}/pack/Author_Repo_master/.repo"
+INFO | Unpacking 2 dependencies of "Author_Repo_master" to "{run_dir}/pack/Author_Repo_master/.dep"
+INFO | [1/2] Unpacking "demo==2.0" to "{run_dir}/pack/Author_Repo_master/.dep"
+INFO | Unpacking data to "{run_dir}/pack/Author_Repo_master/.dep", name="demo"
+INFO | Replacing files to "{run_dir}/pack/Author_Repo_master/.dep", name="demo"
+INFO | Unpack done
+INFO | Touched 8 release files of "{run_dir}/pack/Author_Repo_master/.dep"
+INFO | [2/2] Unpacking "alasio==2.0.3" to "{run_dir}/pack/Author_Repo_master/.dep"
+INFO | Unpacking data to "{run_dir}/pack/Author_Repo_master/.dep", name="alasio"
+INFO | Replacing files to "{run_dir}/pack/Author_Repo_master/.dep", name="alasio"
+INFO | Unpack done
+INFO | Touched 8 release files of "{run_dir}/pack/Author_Repo_master/.dep"
+INFO | Deploy config exists, skipped: "{run_dir}/pack/Author_Repo_master/.repo/config/deploy.yaml"
+INFO | App asar exists, skipped: "{run_dir}/pack/Author_Repo_master/.repo/resources/app.asar"
+-------------------------------------------- PIP INDEX ---------------------------------------------
+INFO | PIP INDEX
+INFO | No provided dependency of "Author_Repo_master", no pip index page is written
+------------------------------------------- LATEST PACK --------------------------------------------
+INFO | LATEST PACK
+INFO | Writing latest info: version=t2, "{run_dir}/pack/Author_Repo_master/packrepo/latest.pack"
+--------------------------------------------- MANIFEST ---------------------------------------------
+INFO | MANIFEST
+INFO | Manifest of "Author_Repo_master": version=t2, 6 files, 31 private
+INFO | Write local manifest: "{run_dir}/pack/Author_Repo_master/.manifest.json"
+INFO | Write manifest: "{run_dir}/pack/Author_Repo_master/manifest.json"
+------------------------------------------- STALE FILES --------------------------------------------
+INFO | STALE FILES
+INFO |   DEL     1/9              packrepo/t1/full.pack
+INFO |   DEL     2/9              packrepo/t1  folder
+INFO |   DEL     3/9              wheel/demo/1.0/demo-1.0-py3-none-any.whl
+INFO |   DEL     4/9              wheel/demo/1.0  folder
+INFO |   DEL     5/9              wheel/demo/index.html
+INFO |   DEL     6/9              wheel/demo  folder
+INFO |   DEL     7/9              wheel/flat.html
+INFO |   DEL     8/9              wheel/index.html
+INFO |   DEL     9/9              wheel  folder
+INFO | Cleaned up "Author_Repo_master": 39 files kept, 9 removed
+INFO | Repo "Author_Repo_master" committed
+"""
     channel = channel_files(PathStr.new(join_path(root, 'packdep', DEP)))
     # the channel of a dependency carries the target version only, and the
     # client has the folder of t1 already
@@ -260,7 +402,22 @@ async def test_the_update_takes_the_delta_and_the_index_section(fs, run_dir, mon
     assert snapshot[DEP].version == '2.0'
 
     job = DeployJob(root=site, name=DEP, server=server, scene='pypi')
-    assert await job.update(version='2.0', latest_info=snapshot[DEP])
+    with logger.mock_capture_writer() as capture:
+        assert await job.update(version='2.0', latest_info=snapshot[DEP])
+    assert capture.concat() == """\
+INFO | [CurrentVersion] 1.0
+INFO | [LatestVersion] 2.0
+INFO | Update available: 1.0 -> 2.0
+INFO | Updating files to "/site", name="demo"
+INFO | Using the local files of the target as the old version: "/site", name="demo", 1.0
+INFO | The local side does not supply the old file "demo-1.0.dist-info/INSTALLER", the records that use it are downloaded unless they match
+INFO | The local side does not supply the old file "demo-1.0.dist-info/METADATA", the records that use it are downloaded unless they match
+INFO | The local side does not supply the old file "demo-1.0.dist-info/RECORD", the records that use it are downloaded unless they match
+INFO | The local side does not supply the old file "demo-1.0.dist-info/WHEEL", the records that use it are downloaded unless they match
+INFO | The local side does not supply the old file "demo-1.0.dist-info/top_level.txt", the records that use it are downloaded unless they match
+INFO | Replacing files to "/site", name="demo"
+INFO | Update done
+"""
 
     # two urls: the delta of the version pair, and two ranges of the index
     # section of the full pack (the header and the whole section). Nothing
