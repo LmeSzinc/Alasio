@@ -2,6 +2,7 @@
   import { embeddedUrl, isEmbeddedRoute } from "$shared/embeddedRoute";
   import { onMount } from "svelte";
   import { useSharedState } from "$lib/useSharedState.svelte";
+  import { cn } from "$lib/utils.js";
   import { applyDragRegion, resetDragRegion, windowFrame } from "$lib/windowFrame.svelte";
 
   const sharedState = useSharedState();
@@ -185,8 +186,7 @@
     bind:this={iframe}
     onload={handleLoad}
     src={iframeSrc}
-    class="w-full flex-1 border-0 opacity-0 transition-opacity duration-150"
-    class:opacity-100={iframeVisible}
+    class={cn("w-full flex-1 border-0 transition-opacity duration-150", iframeVisible ? "opacity-100" : "opacity-0")}
     title="Alasio App"
     sandbox="allow-scripts allow-same-origin allow-forms"
     allow="clipboard-read; clipboard-write"
