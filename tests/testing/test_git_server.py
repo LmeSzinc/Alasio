@@ -15,6 +15,7 @@ from alasio.ext.path import PathStr
 from alasio.git.fetch.argument import Arguments
 from alasio.git.fetch.transport_git import GitTransport
 from alasio.git.fetch.transport_http import HttpTransport
+from alasio.logger import logger
 from alasio.testing import git_server
 
 pytestmark = pytest.mark.parallel
@@ -109,7 +110,10 @@ class TestServeRepository:
         with git_server.serve_repository(repo.path) as server:
             transport = GitTransport(Arguments(repo_path=root, repo_url=server.url))
             with trio.fail_after(TIMEOUT):
-                refs = await transport.fetch_refs()
+                with logger.mock_capture_writer() as capture:
+                    refs = await transport.fetch_refs()
+                url = server.url[:-4] if server.url.endswith('.git') else server.url
+                assert capture.concat() == f'INFO | fetch_refs: {url}\n'
         assert refs == {sha.encode(): b'refs/tags/v0.5.1'}
 
     @pytest.mark.trio
@@ -185,7 +189,10 @@ class TestServeHttpRepository:
         with git_server.serve_http_repository(repo.path) as server:
             transport = HttpTransport(Arguments(repo_path=root, repo_url=server.url))
             with trio.fail_after(TIMEOUT):
-                refs = await transport.fetch_refs()
+                with logger.mock_capture_writer() as capture:
+                    refs = await transport.fetch_refs()
+                assert capture.concat() == (
+                    f'INFO | fetch_refs: {server.url}/info/refs?service=git-upload-pack\n')
         assert refs == {sha.encode(): b'refs/tags/v0.5.1'}
 
     def test_another_repository_is_not_served(self, root):

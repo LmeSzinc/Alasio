@@ -14,12 +14,26 @@ import pytest
 
 from alasio.config.base import AlasioConfigBase
 from alasio.ext import env
+from alasio.logger import logger
 from alasio.testing.screenshot import (
     ATTR_SCREENSHOT, CONFIG_NAME, ScreenshotNotFound, ScreenshotTestError, build_main, config_of, image,
     load_screenshot, module_parameters, screenshot_of
 )
 from alasio.testing.screenshot_device import ScreenshotDevice, ScreenshotNotProvided
 from ExampleMod.module.config.config import Config
+
+
+def make_device(screenshot=None, file='x.webp'):
+    """Build a ScreenshotDevice, asserting the complete device log."""
+    if screenshot is None:
+        screenshot = FakeImage()
+    with logger.mock_capture_writer() as capture:
+        device = ScreenshotDevice(screenshot, file=file)
+    assert capture.concat() == """\
+============================================== DEVICE ==============================================
+INFO | DEVICE
+"""
+    return device
 
 
 class TestImport:
@@ -191,27 +205,27 @@ class TestScreenshotDevice:
 
     def test_holds_the_screenshot(self):
         screenshot = FakeImage()
-        device = ScreenshotDevice(screenshot, file='x.webp')
+        device = make_device(screenshot)
 
         assert device.image is screenshot
         assert device.has_cached_screenshot() is True
 
     def test_screenshot_raises(self):
-        device = ScreenshotDevice(FakeImage(), file='map/fleet_bar/not_expanded.webp')
+        device = make_device(file='map/fleet_bar/not_expanded.webp')
 
         with pytest.raises(ScreenshotNotProvided) as e:
             device.screenshot()
         assert 'not_expanded.webp' in str(e.value)
 
     def test_click_is_recorded(self):
-        device = ScreenshotDevice(FakeImage(), file='x.webp')
+        device = make_device()
 
         device.click('BUTTON', record_check=True)
 
         assert device.clicks == ['BUTTON']
 
     def test_drag_is_recorded(self):
-        device = ScreenshotDevice(FakeImage(), file='x.webp')
+        device = make_device()
 
         device.drag((0, 0), (10, 10), name='SCROLL')
         device.swipe((1, 1), (2, 2))
@@ -219,7 +233,7 @@ class TestScreenshotDevice:
         assert device.drags == [((0, 0), (10, 10)), ((1, 1), (2, 2))]
 
     def test_sleep_is_recorded(self):
-        device = ScreenshotDevice(FakeImage(), file='x.webp')
+        device = make_device()
 
         device.sleep(0.5)
 
@@ -282,10 +296,13 @@ class TestConfigOf:
 
     def test_group_falls_back_to_its_default(self):
         """The groups of a template config read their defaults, no database."""
-        config = config_of(StubModule)
-
-        # Default of Campaign.Name in the example mod, see main_model.py
-        assert config.Campaign.Name == '12-4'
+        with logger.mock_capture_writer() as capture:
+            config = config_of(StubModule)
+            # Default of Campaign.Name in the example mod, see main_model.py
+            assert config.Campaign.Name == '12-4'
+        assert capture.concat() == (
+            'WARNING | DataInconsistent: failed to import "module.config.main.main_model": '
+            "No module named 'module'\n")
 
     def test_class_without_a_config_annotation(self):
         class NoConfig:
@@ -312,7 +329,7 @@ class TestConfigOf:
 
 class TestBuildMain:
     def test_builds_the_module_on_the_device(self):
-        device = ScreenshotDevice(FakeImage(), file='x.webp')
+        device = make_device()
 
         main = build_main(StubModule, device)
 
@@ -321,7 +338,7 @@ class TestBuildMain:
         assert main.config.config_name == CONFIG_NAME
 
     def test_passes_the_extra_arguments(self):
-        device = ScreenshotDevice(FakeImage(), file='x.webp')
+        device = make_device()
 
         main = build_main(StubModule, device, task='Main')
 
