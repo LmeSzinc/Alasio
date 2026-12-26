@@ -17,6 +17,7 @@ from alasio.deploy_dev.git_over_cdn.model import GitOverCdnModel
 from alasio.deploy_dev.git_over_cdn.repo_latest import LatestInfo, RepoLatest
 from alasio.deploy_dev.pack_server.model import LookbackConfig, RepoConfig
 from alasio.git.mock.mock_repo import MockGitRepo
+from alasio.logger import logger
 from alasio.testing.filesystem import fs  # noqa: F401
 
 pytestmark = [
@@ -118,6 +119,32 @@ def count_writes(monkeypatch):
     return calls
 
 
+def run_latest(out):
+    """Run RepoLatest.run() and assert the complete log of the write."""
+    with logger.mock_capture_writer() as capture:
+        info = out.run()
+    if capture.concat():
+        assert capture.concat() == f"""\
+INFO | Writing latest info: commit={out.info.commit}, "{out.file}"
+"""
+    else:
+        assert capture.concat() == ''
+    return info
+
+
+def write_info(out):
+    """Run RepoLatest.write_info() and assert the complete log of the write."""
+    with logger.mock_capture_writer() as capture:
+        file = out.write_info()
+    if capture.concat():
+        assert capture.concat() == f"""\
+INFO | Writing version info of "{out.base.workspace.name}": {len(out.base.lookback_commit)} update packs, "{file}"
+"""
+    else:
+        assert capture.concat() == ''
+    return file
+
+
 class TestContent:
     def test_the_barrier_names_the_latest_commit(self, base):
         """The content is the commit a client updates to, with the commit time."""
@@ -175,7 +202,7 @@ class TestRun:
         """The bytes read by the manifest are the bytes of latest.json."""
         out = RepoLatest(base)
 
-        info = out.run()
+        info = run_latest(out)
 
         assert info == LatestInfo(commit='c2', time=TIME)
         assert out.file.atomic_read_bytes() == out.data
@@ -184,30 +211,30 @@ class TestRun:
         """A written barrier is a file of the generation."""
         out = RepoLatest(base)
 
-        out.run()
+        run_latest(out)
 
         assert base.touched() == {'latest.json'}
 
     def test_the_second_run_does_not_rewrite(self, base, monkeypatch):
         """A no-change run keeps the mtime the remote grace is measured from."""
         out = RepoLatest(base)
-        out.run()
+        run_latest(out)
         stat = out.file.stat()
         calls = count_writes(monkeypatch)
 
-        out.run()
+        run_latest(out)
 
         assert calls == []
         assert out.file.stat().st_mtime == stat.st_mtime
 
     def test_the_second_run_still_touches(self, base):
         """A barrier that was already current is a file of this run too."""
-        RepoLatest(base).run()
+        run_latest(RepoLatest(base))
         # the next run starts with an empty record, and the barrier is there
         second = GitOverCdnBase(base.repo, base.config)
         again = RepoLatest(second)
 
-        again.run()
+        run_latest(again)
 
         assert again.info.commit == 'c2'
         assert second.touched() == {'latest.json'}
@@ -221,9 +248,12 @@ class TestRun:
 
         monkeypatch.setattr(module, 'atomic_write', fail)
 
-        with pytest.raises(OSError, match='disk full'):
-            out.run()
-
+        with logger.mock_capture_writer() as capture:
+            with pytest.raises(OSError, match='disk full'):
+                out.run()
+        assert capture.concat() == f"""\
+INFO | Writing latest info: commit={out.info.commit}, "{out.file}"
+"""
         assert base.touched() == set()
         assert not out.file.exists()
 
@@ -233,7 +263,7 @@ class TestRun:
             b'{"commit":"c0","time":"2020-09-13 12:26:20"}')
         out = RepoLatest(base)
 
-        out.run()
+        run_latest(out)
 
         assert out.file.atomic_read_bytes() == BARRIER
 
@@ -242,7 +272,7 @@ class TestRun:
         base.workspace.joinpath('latest.json').atomic_write(b'not json')
         out = RepoLatest(base)
 
-        out.run()
+        run_latest(out)
 
         assert out.file.atomic_read_bytes() == BARRIER
 
@@ -252,20 +282,20 @@ class TestRun:
         base.workspace.joinpath('latest.json').atomic_write(other)
         out = RepoLatest(base)
 
-        out.run()
+        run_latest(out)
 
         assert out.file.atomic_read_bytes() == out.data == BARRIER
 
     def test_a_new_commit_replaces_the_barrier(self, base):
         """The barrier names the latest commit of the run."""
-        RepoLatest(base).run()
+        run_latest(RepoLatest(base))
         # the next generation of the same workspace, one commit further
         next_base = GitOverCdnBase(
             make_repo(times=(COMMIT_TIME - 20, COMMIT_TIME - 10, COMMIT_TIME, COMMIT_TIME + 10)),
             make_config())
         out = RepoLatest(next_base)
 
-        out.run()
+        run_latest(out)
 
         assert out.info.commit == 'c3'
         assert out.file.atomic_read_bytes() == b'{"commit":"c3","time":"2020-09-13 12:26:50"}'
@@ -277,7 +307,7 @@ class TestWriteInfo:
         put_zips(base, {'c1': 10, 'c0': 21})
         out = RepoLatest(base)
 
-        file = out.write_info()
+        file = write_info(out)
 
         assert file == base.info_file('c2')
         assert file.atomic_read_bytes() == b"""\
@@ -302,7 +332,7 @@ class TestWriteInfo:
         base = GitOverCdnBase(make_repo(times=[COMMIT_TIME]), make_config())
         out = RepoLatest(base)
 
-        file = out.write_info()
+        file = write_info(out)
 
         assert file == base.info_file('c0')
         assert file.atomic_read_bytes() == b"""\
@@ -325,7 +355,7 @@ class TestWriteInfo:
         put_zips(base)
         out = RepoLatest(base)
 
-        out.write_info()
+        write_info(out)
 
         assert base.touched() == {'c2/info.json'}
 
@@ -339,9 +369,12 @@ class TestWriteInfo:
 
         monkeypatch.setattr(module, 'atomic_write', fail)
 
-        with pytest.raises(OSError, match='disk full'):
-            out.write_info()
-
+        with logger.mock_capture_writer() as capture:
+            with pytest.raises(OSError, match='disk full'):
+                out.write_info()
+        assert capture.concat() == f"""\
+INFO | Writing version info of "{out.base.workspace.name}": {len(out.base.lookback_commit)} update packs, "{out.base.info_file('c2')}"
+"""
         assert base.touched() == set()
         assert not base.info_file('c2').exists()
 
@@ -349,11 +382,11 @@ class TestWriteInfo:
         """A warm run writes the same bytes, and does not write them again."""
         put_zips(base)
         out = RepoLatest(base)
-        file = out.write_info()
+        file = write_info(out)
         stat = file.stat()
         calls = count_writes(monkeypatch)
 
-        again = out.write_info()
+        again = write_info(out)
 
         assert again == file
         assert calls == []
@@ -363,10 +396,10 @@ class TestWriteInfo:
         """The bytes do not depend on whether a zip was kept or built."""
         put_zips(base)
         out = RepoLatest(base)
-        out.write_info()
+        write_info(out)
         first = base.info_file('c2').atomic_read_bytes()
 
-        RepoLatest(base).write_info()
+        write_info(RepoLatest(base))
 
         assert base.info_file('c2').atomic_read_bytes() == first
 
@@ -378,8 +411,8 @@ class TestOrder:
         calls = count_writes(monkeypatch)
         out = RepoLatest(base)
 
-        out.write_info()
-        out.run()
+        write_info(out)
+        run_latest(out)
 
         assert [args[0] for args in calls] == [
             base.info_file('c2'),
@@ -403,7 +436,7 @@ class TestOrder:
         put_zips(base)
         out = RepoLatest(base)
 
-        out.write_info()
+        write_info(out)
 
         assert out.file.atomic_read_bytes() == old
         assert base.touched() == {'c2/info.json'}

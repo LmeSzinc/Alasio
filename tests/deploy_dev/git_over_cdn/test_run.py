@@ -130,7 +130,12 @@ def write_model_config(run_dir, model, name=FILE):
     """
     folder = f'{run_dir}/config'
     os.makedirs(folder, exist_ok=True)
-    YamlConfig(f'{folder}/{name}', model=GitOverCdnModel).write_data(model)
+    path = f'{folder}/{name}'
+    with logger.mock_capture_writer() as capture:
+        YamlConfig(path, model=GitOverCdnModel).write_data(model)
+    assert capture.concat() == f"""\
+INFO | Write config {path}
+"""
 
 
 def write_config(run_dir, content, name=FILE):
@@ -275,7 +280,13 @@ class TestRunConfig:
         calls = stub_generate(monkeypatch, [])
         config = read_config(run_dir)
 
-        assert run(GitOverCdnRun(config).run_config()) == INFO
+        with logger.mock_capture_writer() as capture:
+            assert run(GitOverCdnRun(config).run_config()) == INFO
+        assert capture.concat() == f"""\
+============================================= GENERATE =============================================
+INFO | GENERATE
+INFO | Config "{config.file}": the generation is done, version=c2
+"""
         assert calls == [('generate', config)]
         assert fake_run[0].remotes == {}
         assert fake_run[0].dry_runs == [False]
@@ -319,7 +330,13 @@ WARNING | Config "{config.file}": the workspace holds no barrier, the upload is 
         """
         write_config(run_dir, config_content(BROKEN_REMOTES))
         calls = stub_generate(monkeypatch, [])
-        config = read_config(run_dir)
+        path = f'{run_dir}/config/{FILE}'
+        with logger.mock_capture_writer() as capture:
+            config = read_config(run_dir)
+        assert capture.concat() == f"""\
+WARNING | Invalid git-over-cdn config value: ErrorInfoDetail(msg="Invalid value 'cosx' - at `$.Publish[...].Driver`", type=<ErrorType.INVALID_TAG_VALUE>, loc=('Publish', 'cos-main', 'Driver'), ctx=ErrorCtx(), error_value=UNSET, loc_resolved=True, error_value_resolved=False), file={path}
+INFO | Write config {path}
+"""
         assert config.data.Publish == {}
         with pytest.raises(ConfigError, match='Driver'):
             run(GitOverCdnRun(config).run_config(steps=steps))
@@ -595,6 +612,12 @@ INFO | Config "{config.file}": the generation is done, version=c1
 """
 
 
+def generated_workspace_log(config, workspace):
+    """The log of generate_workspace(), the Repo flow without the run wrapper."""
+    lines = generation_log(config, workspace).splitlines()
+    return "\n".join(lines[2:-1]) + "\n"
+
+
 def generation_plan_log(config, workspace):
     """
     The log of one plan of a generation, the whole plan of Repo.
@@ -719,7 +742,9 @@ class TestTheFiveRuns:
         """--action=upload publishes the workspace the disk holds, and generates nothing."""
         write_model_config(run_dir, model_of())
         config = read_config(run_dir)
-        await trio.to_thread.run_sync(generate_workspace, config)
+        with logger.mock_capture_writer() as capture:
+            await trio.to_thread.run_sync(generate_workspace, config)
+        assert capture.concat() == generated_workspace_log(config, workspace_of())
         real_generation(monkeypatch)
         with logger.mock_capture_writer() as capture:
             result = await GitOverCdnRun(config, client=credentials_env.client()).run_config(
@@ -748,7 +773,9 @@ class TestTheFiveRuns:
         """--dry-run=upload reports the publication, and sends nothing."""
         write_model_config(run_dir, model_of())
         config = read_config(run_dir)
-        await trio.to_thread.run_sync(generate_workspace, config)
+        with logger.mock_capture_writer() as capture:
+            await trio.to_thread.run_sync(generate_workspace, config)
+        assert capture.concat() == generated_workspace_log(config, workspace_of())
         real_generation(monkeypatch)
         with logger.mock_capture_writer() as capture:
             result = await GitOverCdnRun(config, client=credentials_env.client()).run_config(

@@ -170,10 +170,80 @@ def tool():
     return FixedTool(*make_pair())
 
 
+def build_pack(out, old):
+    """Run RepoPack.build() and assert the complete log of the build."""
+    file = out.base.zip_file(old)
+    expected = f"""\
+INFO | Writing update pack: {old} -> {out.base.latest_commit}, "{file}"
+"""
+    with logger.mock_capture_writer() as capture:
+        try:
+            out.build(old)
+        except Exception:
+            if capture.concat():
+                assert capture.concat() == expected
+            raise
+    assert capture.concat() == expected
+
+
+def run_cold_pack(out):
+    """Run RepoPack.run() on an empty workspace and assert the complete log."""
+    base = out.base
+    latest = base.latest_commit
+    lookback = list(base.lookback_commit)
+    total = len(lookback)
+    expected = f"""\
+INFO | Generating update packs of "{base.workspace.name}": {total} versions, latest={latest}
+"""
+    for index, old in enumerate(lookback, 1):
+        expected += f"""\
+INFO |   BUILD    {index}/{total}              {latest}/{old}.zip
+INFO | Writing update pack: {old} -> {latest}, "{base.zip_file(old)}"
+"""
+    expected += f"""\
+INFO | Update packs of "{base.workspace.name}" generated: {total} versions, 0 kept, {total} built, latest={latest}
+"""
+    with logger.mock_capture_writer() as capture:
+        result = out.run()
+    assert capture.concat() == expected
+    return result
+
+
+def run_warm_pack(out):
+    """Run RepoPack.run() on a built workspace and assert the complete log."""
+    base = out.base
+    latest = base.latest_commit
+    lookback = list(base.lookback_commit)
+    total = len(lookback)
+    expected = f"""\
+INFO | Generating update packs of "{base.workspace.name}": {total} versions, latest={latest}
+"""
+    for index, old in enumerate(lookback, 1):
+        size = pretty_size(os.stat(base.zip_file(old)).st_size).rjust(SIZE_COLUMN)
+        expected += f"""\
+INFO |   SAME    {index}/{total}    {size} {latest}/{old}.zip
+"""
+    expected += f"""\
+INFO | Update packs of "{base.workspace.name}" generated: {total} versions, {total} kept, 0 built, latest={latest}
+"""
+    with logger.mock_capture_writer() as capture:
+        result = out.run()
+    assert capture.concat() == expected
+    return result
+
+
+def kept_pack(out, old, expected):
+    """Run RepoPack.kept() and assert the complete log of the proof."""
+    with logger.mock_capture_writer() as capture:
+        result = out.kept(old)
+    assert capture.concat() == expected
+    return result
+
+
 class TestBuild:
     def test_the_zip_holds_the_pack_and_its_idx(self, base, tool):
         """The two members a client looks up by the latest version are there, and whole."""
-        RepoPack(base, tool).build('c1')
+        build_pack(RepoPack(base, tool), 'c1')
 
         file = base.zip_file('c1')
         with zipfile.ZipFile(file) as archive:
@@ -184,7 +254,7 @@ class TestBuild:
 
     def test_the_members_carry_the_commit_time(self, base, tool):
         """The zip is dated by the latest commit, never by the machine that builds it."""
-        RepoPack(base, tool).build('c1')
+        build_pack(RepoPack(base, tool), 'c1')
 
         with zipfile.ZipFile(base.zip_file('c1')) as archive:
             assert base.zip_time == ZIP_TIME
@@ -193,23 +263,23 @@ class TestBuild:
 
     def test_the_build_asks_git_for_the_pair(self, base, tool):
         """The pack is the range from the old version to the latest one."""
-        RepoPack(base, tool).build('c1')
+        build_pack(RepoPack(base, tool), 'c1')
 
         assert tool.calls == [('c2', 'c1')]
 
     def test_the_zip_is_touched(self, base, tool):
         """A built zip is part of the run, the cleanup of the base keeps it."""
-        RepoPack(base, tool).build('c1')
+        build_pack(RepoPack(base, tool), 'c1')
 
         assert base.touched() == {'c2/c1.zip'}
 
     def test_the_same_pair_writes_the_same_bytes(self, base, tool):
         """Fixed pack, idx and metadata produce one archive, however often it is built."""
         out = RepoPack(base, tool)
-        out.build('c1')
+        build_pack(out, 'c1')
         first = base.zip_file('c1').atomic_read_bytes()
 
-        out.build('c1')
+        build_pack(out, 'c1')
 
         assert base.zip_file('c1').atomic_read_bytes() == first
 
@@ -221,7 +291,7 @@ class TestBuild:
         monkeypatch.setattr(tool, 'pack', fail)
 
         with pytest.raises(GitPackError):
-            RepoPack(base, tool).build('c1')
+            build_pack(RepoPack(base, tool), 'c1')
 
         assert base.touched() == set()
         assert not base.zip_file('c1').exists()
@@ -236,7 +306,7 @@ class TestBuild:
         monkeypatch.setattr(module, 'atomic_write_stream', fail)
 
         with pytest.raises(OSError, match='disk full'):
-            RepoPack(base, tool).build('c1')
+            build_pack(RepoPack(base, tool), 'c1')
 
         assert base.touched() == set()
         assert not base.zip_file('c1').exists()
@@ -254,7 +324,7 @@ class TestRun:
         """The window is every lookback commit, newest first, the latest is not in it."""
         out = RepoPack(base, tool)
 
-        result = out.run()
+        result = run_cold_pack(out)
 
         assert result is None
         assert tool.calls == [('c2', 'c1'), ('c2', 'c0')]
@@ -266,7 +336,7 @@ class TestRun:
         """A repo of one commit has no old version, and a run of no pair writes nothing."""
         base = GitOverCdnBase(make_repo(times=[COMMIT_TIME]), make_config())
 
-        result = RepoPack(base, tool).run()
+        result = run_cold_pack(RepoPack(base, tool))
 
         assert result is None
         assert tool.calls == []
@@ -294,7 +364,7 @@ INFO | Plan of update packs for "LmeSzinc_AzurLaneAutoScript_master": 0 kept, 2 
         """A zip the run would keep is one SAME line, with the size a client downloads."""
         base, repo, (first, second, third) = repository
         tool = GitPackTool(repo.path)
-        RepoPack(base, tool).run()
+        run_cold_pack(RepoPack(base, tool))
         sizes = [pretty_size(os.stat(base.zip_file(old)).st_size).rjust(SIZE_COLUMN)
                  for old in (second, first)]
 
@@ -315,7 +385,7 @@ INFO | Plan of update packs for "LmeSzinc_AzurLaneAutoScript_master": 2 kept, 0 
         """The pairs are decided one by one, a kept one does not hide a missing one."""
         base, repo, (first, second, third) = repository
         tool = GitPackTool(repo.path)
-        RepoPack(base, tool).build(second)
+        build_pack(RepoPack(base, tool), second)
         size = pretty_size(os.stat(base.zip_file(second)).st_size).rjust(SIZE_COLUMN)
 
         with logger.mock_capture_writer() as capture:
@@ -333,7 +403,7 @@ INFO | Plan of update packs for "LmeSzinc_AzurLaneAutoScript_master": 1 kept, 1 
         """run() and plan() log the same line for the same pair, the format is one."""
         base, repo, (first, second, third) = repository
         tool = GitPackTool(repo.path)
-        RepoPack(base, tool).build(second)
+        build_pack(RepoPack(base, tool), second)
         size = pretty_size(os.stat(base.zip_file(second)).st_size).rjust(SIZE_COLUMN)
 
         with logger.mock_capture_writer() as capture:
@@ -412,7 +482,7 @@ class TestBuildWithGit:
         base, repo, (first, second, third) = repository
         out = RepoPack(base, GitPackTool(repo.path))
 
-        out.build(second)
+        build_pack(out, second)
 
         assert base.latest_commit == third
         with zipfile.ZipFile(base.zip_file(second)) as archive:
@@ -433,7 +503,7 @@ class TestBuildWithGit:
         missing = '0' * 40
 
         with pytest.raises(GitPackError):
-            out.build(missing)
+            build_pack(out, missing)
 
         assert not base.zip_file(missing).exists()
 
@@ -450,7 +520,7 @@ class TestKept:
         """The artifact a run just built passes its own check, and is touched."""
         base, repo, (first, second, third) = repository
         out = RepoPack(base, GitPackTool(repo.path))
-        out.build(second)
+        build_pack(out, second)
 
         assert out.kept(second)
         assert base.touched() == {f'{third}/{second}.zip'}
@@ -464,22 +534,28 @@ class TestKept:
         """
         base, repo, (first, second, third) = repository
         out = RepoPack(base, GitPackTool(repo.path))
-        out.build(first)
+        build_pack(out, first)
         base.zip_file(second).atomic_write(base.zip_file(first).atomic_read_bytes())
 
-        assert not out.kept(second)
+        expected = f"""\
+INFO | Update pack to rebuild: "{base.zip_file(second)}": the objects are not the range {third} ^{second}
+"""
+        assert not kept_pack(out, second, expected)
 
     def test_a_damaged_zip(self, repository):
         """A zip whose member no longer matches its own checksum is rebuilt."""
         base, repo, (first, second, third) = repository
         out = RepoPack(base, GitPackTool(repo.path))
-        out.build(second)
+        build_pack(out, second)
         touched = base.touched()
         data = bytearray(base.zip_file(second).atomic_read_bytes())
         data[len(data) // 2] ^= 0xFF
         base.zip_file(second).atomic_write(bytes(data))
 
-        assert not out.kept(second)
+        expected = f"""\
+INFO | Update pack to rebuild: "{base.zip_file(second)}": Not a readable zip: "{base.zip_file(second)}": Bad CRC-32 for file 'pack-{third}.idx'
+"""
+        assert not kept_pack(out, second, expected)
         # the build touched the zip, the failed check does not touch it again
         assert base.touched() == touched
 
@@ -487,11 +563,11 @@ class TestKept:
         """The run after a successful one keeps every zip and calls no git."""
         base, repo, (first, second, third) = repository
         tool = GitPackTool(repo.path)
-        RepoPack(base, tool).run()
+        run_cold_pack(RepoPack(base, tool))
         calls = []
         monkeypatch.setattr(tool, 'pack', lambda *args, **kwargs: calls.append(args))
 
-        RepoPack(base, tool).run()
+        run_warm_pack(RepoPack(base, tool))
 
         assert calls == []
         assert base.touched() == {f'{third}/{first}.zip', f'{third}/{second}.zip'}

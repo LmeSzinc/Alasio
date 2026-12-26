@@ -23,6 +23,7 @@ from alasio.deploy_dev.pack_server.manifest import LOCAL_MANIFEST_FILE, LocalMan
 from alasio.deploy_dev.pack_server.model import LookbackConfig, RepoConfig
 from alasio.ext.path.atomic import file_remove
 from alasio.git.mock.mock_repo import MockGitRepo
+from alasio.logger import logger
 from alasio.testing.filesystem import fs  # noqa: F401
 from tests.deploy_dev.git_over_cdn.conftest import verify_generation
 
@@ -119,7 +120,11 @@ def make_latest(base):
             manifest attests
     """
     latest = RepoLatest(base)
-    latest.write_info()
+    with logger.mock_capture_writer() as capture:
+        latest.write_info()
+    assert capture.concat() == f"""\
+INFO | Writing version info of "{latest.base.workspace.name}": {len(latest.base.lookback_commit)} update packs, "{latest.base.info_file(latest.base.latest_commit)}"
+"""
     return latest
 
 
@@ -147,10 +152,36 @@ def write_manifest(base, latest):
     Returns:
         Manifest: The contract written
     """
-    return ManifestWriter(
-        base,
-        latest=latest,
-    ).run()
+    local_existed = base.workspace.joinpath(LOCAL_MANIFEST_FILE).exists()
+    manifest_existed = base.manifest_file.exists()
+    with logger.mock_capture_writer() as capture:
+        manifest = ManifestWriter(
+            base,
+            latest=latest,
+        ).run()
+    if local_existed and manifest_existed:
+        assert capture.concat() == f"""\
+INFO | Manifest of "{base.workspace.name}": version={manifest.version}, {len(manifest.files)} files, 0 private
+INFO | Local manifest exists, skipped: "{base.workspace.joinpath(LOCAL_MANIFEST_FILE)}"
+INFO | Manifest exists, skipped: "{base.manifest_file}"
+"""
+    else:
+        assert capture.concat() == f"""\
+INFO | Manifest of "{base.workspace.name}": version={manifest.version}, {len(manifest.files)} files, 0 private
+INFO | Write local manifest: "{base.workspace.joinpath(LOCAL_MANIFEST_FILE)}"
+INFO | Write manifest: "{base.manifest_file}"
+"""
+    return manifest
+
+
+def run_latest(out):
+    """Run a RepoLatest and assert the complete log of the write."""
+    with logger.mock_capture_writer() as capture:
+        info = out.run()
+    assert capture.concat() == f"""\
+INFO | Writing latest info: commit={out.info.commit}, "{out.file}"
+"""
+    return info
 
 
 class TestRun:
@@ -201,7 +232,7 @@ class TestRun:
         latest = make_latest(base)
         manifest = write_manifest(base, latest)
 
-        latest.run()
+        run_latest(latest)
 
         assert hashlib.sha1(latest.file.atomic_read_bytes()).hexdigest() == manifest.checksum
 
@@ -213,7 +244,7 @@ class TestRun:
         # before the barrier is written, the contract is checked against the
         # bytes the barrier step holds
         assert verify_generation(manifest, base.workspace, barrier_data=latest.data) == 4
-        latest.run()
+        run_latest(latest)
 
         assert verify_generation(manifest, base.workspace) == 4
 
@@ -285,7 +316,7 @@ class TestVerifyGeneration:
         put_zips(base)
         latest = make_latest(base)
         manifest = write_manifest(base, latest)
-        latest.run()
+        run_latest(latest)
         file_remove(base.info_file('c2'))
 
         with pytest.raises(AssertionError, match='c2/info.json'):
