@@ -26,8 +26,8 @@ from alasio.config.table.key import AlasioKeyTable, ConfigVersion
 from alasio.db.table import AlasioTable
 from alasio.logger import logger
 from tests.config.migrate.helpers import (
-    DECODE_ERROR, MEMORY, MOD_NAME, TYPE_ERROR, forbid_index, migrate, migrate_ref, migrate_source, read_row,
-    read_version, row_value, step, use_chain, use_files, use_index, use_no_alasio_chain, write_mod, write_row,
+    DECODE_ERROR, MEMORY, MOD_NAME, TYPE_ERROR, forbid_index, migrate, migrate_logged, migrate_ref, migrate_source,
+    read_row, read_version, row_value, step, use_chain, use_files, use_index, use_no_alasio_chain, write_mod, write_row,
     write_version
 )
 
@@ -213,7 +213,10 @@ WARNING | [ConfigMigration] ":memory:" is left as it is: it belongs to mod "othe
             return original(self)
 
         monkeypatch.setattr(type(mod), 'migrate_index_data', spy)
-        migrate(mod)
+        migrate_logged(mod, """\
+INFO | [ConfigMigration] ":memory:" example_mod v1 migrate: set Main.Emotion.Mode='calculate_ignore'
+INFO | [ConfigMigration] ":memory:" example_mod v0 -> v3
+""")
 
         assert reads == [MOD_NAME]
 
@@ -440,7 +443,10 @@ INFO | [ConfigMigration] ":memory:" example_mod v0 -> v1
                     "OpsiGeneral_OpsiGeneral['AkashiShopFilter'] = ('ActionPoint100', 'RepairPack')"),
         })
 
-        migrate(mod)
+        migrate_logged(mod, """\
+INFO | [ConfigMigration] ":memory:" example_mod v1 migrate_filter: set OpsiGeneral.OpsiGeneral.AkashiShopFilter=('ActionPoint100', 'RepairPack')
+INFO | [ConfigMigration] ":memory:" example_mod v0 -> v1
+""")
 
         assert row_value('OpsiGeneral', 'OpsiGeneral') == {
             'AkashiShopFilter': ['ActionPoint100', 'RepairPack'],
@@ -454,7 +460,10 @@ INFO | [ConfigMigration] ":memory:" example_mod v0 -> v1
                     "Main_StopCondition.pop('RunCount', None)"),
         })
 
-        migrate(mod)
+        migrate_logged(mod, """\
+INFO | [ConfigMigration] ":memory:" example_mod v1 migrate_pop: del Main.StopCondition.RunCount
+INFO | [ConfigMigration] ":memory:" example_mod v0 -> v1
+""")
 
         assert row_value('Main', 'StopCondition') == {'OilLimit': 2000}
 
@@ -466,7 +475,10 @@ INFO | [ConfigMigration] ":memory:" example_mod v0 -> v1
                     "Main_Emotion['Mode'] = 'calculate'"),
         })
 
-        result = migrate(mod)
+        result = migrate_logged(mod, """\
+INFO | [ConfigMigration] ":memory:" example_mod v1 migrate_default: set Main.Emotion.Mode='calculate'
+INFO | [ConfigMigration] ":memory:" example_mod v0 -> v1
+""")
 
         # the model writes a field at its default by leaving it out, so a
         # setting the migration reset to the default is stored as the empty map
@@ -486,7 +498,11 @@ INFO | [ConfigMigration] ":memory:" example_mod v0 -> v1
                     "Main_Submarine['DistanceToBoss'] = '2_grid_to_boss'"),
         })
 
-        migrate(mod)
+        migrate_logged(mod, """\
+INFO | [ConfigMigration] ":memory:" example_mod v1 migrate_back: set Main.Submarine.DistanceToBoss='2_grid_to_boss'
+INFO | [ConfigMigration] ":memory:" example_mod v1 migrate_back: set Main.Submarine.Mode='do_not_use'
+INFO | [ConfigMigration] ":memory:" example_mod v0 -> v1
+""")
 
         # Fleet = 2 is the only field that differs from the default, and it is
         # the only field the stored row holds
@@ -538,7 +554,9 @@ INFO | [ConfigMigration] ":memory:" example_mod v0 -> v1
             1: step('migrate_nothing', {'Main_Emotion': ('Main', 'Emotion')}),
         })
 
-        result = migrate(mod)
+        result = migrate_logged(mod, """\
+INFO | [ConfigMigration] ":memory:" example_mod v0 -> v1
+""")
 
         after = read_row('Main', 'Emotion')
         assert after.value == raw
@@ -554,7 +572,9 @@ INFO | [ConfigMigration] ":memory:" example_mod v0 -> v1
             1: step('migrate_clear', {'Main_Emotion': ('Main', 'Emotion')}, 'Main_Emotion.clear()'),
         })
 
-        result = migrate(mod)
+        result = migrate_logged(mod, """\
+INFO | [ConfigMigration] ":memory:" example_mod v0 -> v1
+""")
 
         # the empty map and a deleted row read the same, so a migration that
         # empties an empty map leaves the row where it is
@@ -572,7 +592,10 @@ INFO | [ConfigMigration] ":memory:" example_mod v0 -> v1
                     "Main_HpControl['UseHpBalance'] = True"),
         })
 
-        migrate(mod)
+        migrate_logged(mod, """\
+INFO | [ConfigMigration] ":memory:" example_mod v1 migrate_create: add Main.HpControl.UseHpBalance=True
+INFO | [ConfigMigration] ":memory:" example_mod v0 -> v1
+""")
 
         assert row_value('Main', 'HpControl') == {'UseHpBalance': True}
 
@@ -587,7 +610,11 @@ INFO | [ConfigMigration] ":memory:" example_mod v0 -> v1
                     "if Main_Submarine.get('Mode') == 'hunt_only' else '2_grid_to_boss'"),
         })
 
-        migrate(mod)
+        migrate_logged(mod, """\
+INFO | [ConfigMigration] ":memory:" example_mod v1 migrate_mode: set Main.Submarine.Mode='hunt_only'
+INFO | [ConfigMigration] ":memory:" example_mod v2 migrate_distance: add Main.Submarine.DistanceToBoss='1_grid_to_boss'
+INFO | [ConfigMigration] ":memory:" example_mod v0 -> v2
+""")
 
         assert row_value('Main', 'Submarine') == {
             'Mode': 'hunt_only',
@@ -605,7 +632,12 @@ INFO | [ConfigMigration] ":memory:" example_mod v0 -> v1
                     "Main_Emotion['Mode'] = 'calculate_ignore'"),
         })
 
-        migrate(mod)
+        migrate_logged(mod, """\
+INFO | [ConfigMigration] ":memory:" example_mod v1 migrate_temp: add Main.Emotion.Temp='x'
+INFO | [ConfigMigration] ":memory:" example_mod v2 migrate_final: set Main.Emotion.Mode='calculate_ignore'
+INFO | [ConfigMigration] ":memory:" example_mod v2 migrate_final: del Main.Emotion.Temp
+INFO | [ConfigMigration] ":memory:" example_mod v0 -> v2
+""")
 
         # the model of the row drops an arg it does not declare, so an arg only
         # an intermediate version needed does not reach the config
@@ -671,7 +703,11 @@ INFO | [ConfigMigration] ":memory:" example_mod v0 -> v1
             ]),
         })
 
-        migrate(mod)
+        migrate_logged(mod, """\
+INFO | [ConfigMigration] ":memory:" example_mod v1 migrate_mode: set Main.Submarine.Mode='hunt_only'
+INFO | [ConfigMigration] ":memory:" example_mod v1 migrate_distance: add Main.Submarine.DistanceToBoss='1_grid_to_boss'
+INFO | [ConfigMigration] ":memory:" example_mod v0 -> v1
+""")
 
         # both functions of the version received the same dict, so the second
         # one reads what the first one wrote
@@ -1224,7 +1260,9 @@ INFO | [ConfigMigration] ":memory:" example_mod v0 -> v1
             1: step('migrate_nothing', {'Main_Emotion': ('Main', 'Emotion')}),
         })
 
-        result = migrate(mod)
+        result = migrate_logged(mod, """\
+INFO | [ConfigMigration] ":memory:" example_mod v0 -> v1
+""")
 
         # the row is encoded by the model, which leaves a field at its default
         # out, so the same setting is stored in its smaller form
@@ -1298,7 +1336,10 @@ class TestTransaction:
             AlasioTable, 'immediate_transaction',
             lambda self: pytest.fail('a migration must take the exclusive lock'))
 
-        migrate(mod)
+        migrate_logged(mod, """\
+INFO | [ConfigMigration] ":memory:" example_mod v1 migrate_mode: set Main.Emotion.Mode='calculate_ignore'
+INFO | [ConfigMigration] ":memory:" example_mod v0 -> v1
+""")
 
         assert calls == ['config']
 
@@ -1316,7 +1357,10 @@ class TestTransaction:
             return original(self)
 
         monkeypatch.setattr(AlasioTable, 'exclusive_transaction', spy)
-        migrate(mod)
+        migrate_logged(mod, """\
+INFO | [ConfigMigration] ":memory:" example_mod v1 migrate_mode: set Main.Emotion.Mode='calculate_ignore'
+INFO | [ConfigMigration] ":memory:" example_mod v0 -> v1
+""")
 
         assert events == ['v1.py', 'lock']
 
@@ -1398,7 +1442,9 @@ INFO | [ConfigMigration] ":memory:" example_mod v1 -> v2
 
         monkeypatch.setattr(AlasioKeyTable, 'config_version_get', spy)
 
-        result = migrate(mod)
+        result = migrate_logged(mod, """\
+INFO | [ConfigMigration] ":memory:" example_mod v1 -> v3
+""")
 
         assert events == ['v2', 'v3']
         assert result.version.from_version == 1
@@ -1424,7 +1470,11 @@ INFO | [ConfigMigration] ":memory:" example_mod v1 -> v2
             return original(self, events, _cursor_=_cursor_)
 
         monkeypatch.setattr(AlasioConfigTable, 'read_rows', spy)
-        migrate(mod)
+        migrate_logged(mod, """\
+INFO | [ConfigMigration] ":memory:" example_mod v1 migrate_both: set Main.Emotion.Mode='calculate_ignore'
+INFO | [ConfigMigration] ":memory:" example_mod v1 migrate_both: add Main.Submarine.Mode='hunt_only'
+INFO | [ConfigMigration] ":memory:" example_mod v0 -> v1
+""")
 
         assert calls == [2]
 
@@ -1447,7 +1497,13 @@ INFO | [ConfigMigration] ":memory:" example_mod v1 -> v2
             return original(self, sql, params, _cursor_=_cursor_)
 
         monkeypatch.setattr(AlasioConfigTable, 'select_by_sql', spy)
-        result = migrate(mod)
+        result = migrate_logged(mod, """\
+INFO | [ConfigMigration] ":memory:" example_mod v1 migrate_many: add Main.Group0.Mode='ignore'
+INFO | [ConfigMigration] ":memory:" example_mod v1 migrate_many: add Main.Group549.Mode='ignore'
+WARNING | Main.Group0 has no model, the row is stored the way the migration wrote it
+WARNING | Main.Group549 has no model, the row is stored the way the migration wrote it
+INFO | [ConfigMigration] ":memory:" example_mod v0 -> v1
+""")
 
         assert sizes == [100, 100, 100, 100, 100, 50]
         assert result.version.runs == (1,)
@@ -1468,7 +1524,10 @@ INFO | [ConfigMigration] ":memory:" example_mod v1 -> v2
             return original(self, lazy=lazy)
 
         monkeypatch.setattr(AlasioTable, 'cursor', spy)
-        migrate(mod)
+        migrate_logged(mod, """\
+INFO | [ConfigMigration] ":memory:" example_mod v3 migrate_main_submarine: set Main.Submarine.DistanceToBoss='1_grid_to_boss'
+INFO | [ConfigMigration] ":memory:" example_mod v2 -> v3
+""")
 
         # the version record and the mod key of the preflight share one cursor;
         # everything after the lock reuses the cursor of the transaction
@@ -1491,7 +1550,10 @@ INFO | [ConfigMigration] ":memory:" example_mod v1 -> v2
             return original(self, rows, *args, **kwargs)
 
         monkeypatch.setattr(AlasioTable, 'upsert_row', spy)
-        migrate(mod)
+        migrate_logged(mod, """\
+INFO | [ConfigMigration] ":memory:" example_mod v1 migrate_step: set Main.Emotion.Mode='calculate_ignore'
+INFO | [ConfigMigration] ":memory:" example_mod v0 -> v2
+""")
 
         assert events == ['step', 'step', 'write', 'write']
 
@@ -1673,7 +1735,10 @@ WARNING | [ConfigMigration] ":memory:" is left as it is: its version record belo
                     "Main_Emotion['Mode'] = 'calculate_ignore'"),
         })
 
-        migrate(mod)
+        migrate_logged(mod, """\
+INFO | [ConfigMigration] ":memory:" example_mod v1 migrate_mode: set Main.Emotion.Mode='calculate_ignore'
+INFO | [ConfigMigration] ":memory:" example_mod v0 -> v1
+""")
 
         assert read_version() == ConfigVersion(mod=MOD_NAME, version=1, alasio_version=0)
 
@@ -1686,7 +1751,10 @@ WARNING | [ConfigMigration] ":memory:" is left as it is: its version record belo
                     "Main_Emotion['Mode'] = 'calculate_ignore'"),
         })
 
-        migrate(mod)
+        migrate_logged(mod, """\
+INFO | [ConfigMigration] ":memory:" example_mod v1 migrate_mode: set Main.Emotion.Mode='calculate_ignore'
+INFO | [ConfigMigration] ":memory:" example_mod v0 -> v1
+""")
 
         assert read_version() == ConfigVersion(mod=MOD_NAME, version=1, alasio_version=0)
 
@@ -1716,7 +1784,10 @@ INFO | [ConfigMigration] ":memory:" example_mod v0 -> v3
     def test_a_config_with_nothing_recorded_is_taken_as_this_mod(self, mod):
         write_row('Main', 'Emotion', {'Mode': 'ignore'})
 
-        result = migrate(mod)
+        result = migrate_logged(mod, """\
+INFO | [ConfigMigration] ":memory:" example_mod v1 migrate: set Main.Emotion.Mode='calculate_ignore'
+INFO | [ConfigMigration] ":memory:" example_mod v0 -> v3
+""")
 
         assert result.status == 'migrated'
         assert read_version() == ConfigVersion(mod=MOD_NAME, version=3, alasio_version=0)
@@ -1770,7 +1841,12 @@ class TestMigrateConfig:
         write_mod()
         write_row('Main', 'Emotion', {'Mode': 'ignore'})
 
-        result = migrate_config(mod, MEMORY)
+        with logger.mock_capture_writer() as capture:
+            result = migrate_config(mod, MEMORY)
+        assert capture.concat() == """\
+INFO | [ConfigMigration] ":memory:" example_mod v1 migrate: set Main.Emotion.Mode='calculate_ignore'
+INFO | [ConfigMigration] ":memory:" example_mod v0 -> v3
+"""
 
         assert result.status == 'migrated'
         assert result.version.runs == (1, 2, 3)

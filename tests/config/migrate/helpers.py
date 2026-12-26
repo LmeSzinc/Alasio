@@ -22,6 +22,7 @@ from alasio.config.migrate.runner import ConfigMigrator
 from alasio.config.table.config import AlasioConfigTable, ConfigRow
 from alasio.config.table.key import AlasioKeyTable, ConfigVersion
 from alasio.ext import env
+from alasio.logger import logger
 
 # The config of a test is the memory database, one per process
 MEMORY = ':memory:'
@@ -360,3 +361,21 @@ def migrate(mod, alasio=None):
         # the executor caches the alasio it reads the chain from
         migrator.__dict__['alasio'] = alasio
     return migrator.ensure()
+
+
+def migrate_logged(mod, expected, alasio=None):
+    """
+    Run the migration capturing and asserting its complete log.
+
+    Args:
+        mod (Mod): The mod that owns the config
+        expected (str): The complete expected log
+        alasio: The chain of alasio to use instead of the installed one
+
+    Returns:
+        ConfigMigrationResult:
+    """
+    with logger.mock_capture_writer() as capture:
+        result = migrate(mod, alasio)
+    assert capture.concat() == expected
+    return result

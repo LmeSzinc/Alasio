@@ -19,8 +19,8 @@ from alasio.config.table.key import ConfigVersion
 from alasio.db.table import AlasioTable
 from alasio.logger import logger
 from tests.config.migrate.helpers import (
-    MOD_NAME, migrate, migrate_source, read_version, row_value, step, use_alasio_chain, use_chain, write_mod, write_row,
-    write_version
+    MOD_NAME, migrate, migrate_logged, migrate_source, read_version, row_value, step, use_alasio_chain, use_chain,
+    write_mod, write_row, write_version
 )
 
 pytestmark = [
@@ -56,7 +56,10 @@ class TestAlasioChain:
             return original(self)
 
         monkeypatch.setattr(AlasioTable, 'exclusive_transaction', spy)
-        result = migrate(mod, alasio)
+        result = migrate_logged(mod, """\
+INFO | [ConfigMigration] ":memory:" alasio v0 -> v1
+INFO | [ConfigMigration] ":memory:" example_mod v0 -> v1
+""", alasio)
 
         assert events == ['alasio', 'mod']
         # one transaction of the config covers both chains
@@ -123,7 +126,13 @@ INFO | [ConfigMigration] ":memory:" example_mod v0 -> v1
             return original(self, rows, *args, **kwargs)
 
         monkeypatch.setattr(AlasioTable, 'upsert_row', spy)
-        migrate(mod, alasio)
+        migrate_logged(mod, """\
+INFO | [ConfigMigration] ":memory:" alasio v1 migrate_shared: set Main.Emotion.Mode='calculate_ignore'
+INFO | [ConfigMigration] ":memory:" example_mod v1 migrate_mod: add Main.Emotion.EnabledInFleet=True
+WARNING | Config data inconsistent at ":memory:" Main.Emotion: Object contains unknown field `EnabledInFleet`
+INFO | [ConfigMigration] ":memory:" alasio v0 -> v1
+INFO | [ConfigMigration] ":memory:" example_mod v0 -> v1
+""", alasio)
 
         # the row both chains declared is read once and written once
         assert writes == [1]
@@ -198,7 +207,12 @@ INFO | [ConfigMigration] ":memory:" alasio v0 -> v1
                     "Main_Emotion['EnabledInFleet'] = True"),
         })
 
-        result = migrate(mod, alasio)
+        result = migrate_logged(mod, """\
+INFO | [ConfigMigration] ":memory:" alasio v1 migrate_one: set Main.Emotion.Mode='calculate_ignore'
+INFO | [ConfigMigration] ":memory:" alasio v2 migrate_two: add Main.Emotion.EnabledInFleet=True
+WARNING | Config data inconsistent at ":memory:" Main.Emotion: Object contains unknown field `EnabledInFleet`
+INFO | [ConfigMigration] ":memory:" alasio v0 -> v2
+""", alasio)
 
         assert result.version.from_version == 3
         assert result.version.to_version == 3
@@ -324,7 +338,12 @@ INFO | [ConfigMigration] ":memory:" example_mod v0 -> v1
                 [('migrate_two', {'Main_Emotion': ('Main', 'Emotion')})]),
         })
 
-        result = migrate(mod, alasio)
+        result = migrate_logged(mod, """\
+INFO | [ConfigMigration] ":memory:" alasio v1 migrate_one: set Main.Emotion.Mode='calculate_ignore'
+WARNING | _migrate/v2.py: migrate_two() raised: ValueError: boom
+WARNING | [ConfigMigration] ":memory:" alasio v2: failed
+INFO | [ConfigMigration] ":memory:" alasio v0 -> v2
+""", alasio)
 
         assert result.status == 'migrated'
         assert result.version.from_version == 3
@@ -377,6 +396,10 @@ class TestRecord:
                     "Main_Emotion['Mode'] = 'calculate_ignore'"),
         })
 
-        migrate(mod, alasio)
+        migrate_logged(mod, """\
+INFO | [ConfigMigration] ":memory:" alasio v1 migrate_alasio: set Main.Emotion.Mode='calculate_ignore'
+INFO | [ConfigMigration] ":memory:" alasio v0 -> v1
+INFO | [ConfigMigration] ":memory:" example_mod v0 -> v1
+""", alasio)
 
         assert read_version() == ConfigVersion(mod=MOD_NAME, version=1, alasio_version=1)
