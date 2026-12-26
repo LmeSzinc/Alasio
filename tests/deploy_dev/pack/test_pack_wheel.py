@@ -596,7 +596,13 @@ class TestPipConformance:
         wheel = build_demo(executable=(DEMO_EXECUTABLE,))
         pack = PackWheel(wheel)
         site = site_packages(fs)
-        SimplePip(site).install(wheel)
+        with logger.mock_capture_writer() as capture:
+            SimplePip(site).install(wheel)
+        assert capture.concat() == f"""\
+INFO | Installing demo to {site}
+INFO | Compiling 5 py files
+INFO | Successfully installed demo
+"""
 
         installed = self.read_tree(site)
         record = 'demo-1.0.dist-info/RECORD'
@@ -631,7 +637,13 @@ class TestPipConformance:
         wheel = build_demo(files=files)
         pack = PackWheel(wheel)
         site = site_packages(fs)
-        SimplePip(site).install(wheel)
+        with logger.mock_capture_writer() as capture:
+            SimplePip(site).install(wheel)
+        assert capture.concat() == f"""\
+INFO | Installing demo to {site}
+INFO | Compiling 0 py files
+INFO | Successfully installed demo
+"""
 
         installed = self.read_tree(site)
         assert set(installed) == set(pack.tree)
