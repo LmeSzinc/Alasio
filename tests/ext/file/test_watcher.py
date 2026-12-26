@@ -331,7 +331,11 @@ class TestDirectoryListing:
             raise PermissionError('denied')
 
         monkeypatch.setattr(os, 'scandir', fail_scandir)
-        scan = _list_dir('/watch/denied')
+        with logger.mock_capture_writer() as capture:
+            scan = _list_dir('/watch/denied')
+        assert capture.concat() == """\
+ERROR | PathWatcher: failed to scan directory /watch/denied: PermissionError: denied
+"""
         assert scan.status == _SCAN_INCOMPLETE
         assert isinstance(scan.error, PermissionError)
 
@@ -1208,12 +1212,21 @@ class TestFailureRecovery:
             return real_scandir(path)
 
         monkeypatch.setattr(os, 'scandir', selective_scandir)
-        assert event_shape(watcher.update()) == [
+        with logger.mock_capture_writer() as capture:
+            events = watcher.update()
+        assert event_shape(events) == [
             ('M', '/watch/sub/a.txt', 'F'),
         ]
+        assert capture.concat() == """\
+ERROR | PathWatcher: failed to scan directory /watch: PermissionError: denied
+"""
         # The ancestor still cannot be read, but the fresh child record
         # must not be rolled back and the event must not repeat.
-        assert watcher.update() == []
+        with logger.mock_capture_writer() as capture:
+            assert watcher.update() == []
+        assert capture.concat() == """\
+ERROR | PathWatcher: failed to scan directory /watch: PermissionError: denied
+"""
         records = {record.path: record for record in watcher.list()}
         assert records['/watch/sub/a.txt'].size == 2
 
@@ -1233,7 +1246,11 @@ class TestFailureRecovery:
             raise PermissionError('denied')
 
         monkeypatch.setattr(os, 'scandir', fail_scandir)
-        assert watcher.update() == []
+        with logger.mock_capture_writer() as capture:
+            assert watcher.update() == []
+        assert capture.concat() == """\
+ERROR | PathWatcher: failed to scan directory /watch: PermissionError: denied
+"""
 
         monkeypatch.setattr(os, 'scandir', real_scandir)
         assert event_shape(watcher.update()) == [
@@ -1255,7 +1272,11 @@ class TestFailureRecovery:
             return real_lstat(path)
 
         monkeypatch.setattr(os, 'lstat', fail_lstat)
-        assert watcher.update() == []
+        with logger.mock_capture_writer() as capture:
+            assert watcher.update() == []
+        assert capture.concat() == """\
+ERROR | PathWatcher: failed to stat path /watch/file.txt: PermissionError: denied
+"""
 
         monkeypatch.setattr(os, 'lstat', real_lstat)
         assert watcher.update() == []
@@ -1281,7 +1302,11 @@ class TestFailureRecovery:
             return real_scandir(path)
 
         monkeypatch.setattr(os, 'scandir', selective_scandir)
-        assert watcher.update() == []
+        with logger.mock_capture_writer() as capture:
+            assert watcher.update() == []
+        assert capture.concat() == """\
+ERROR | PathWatcher: failed to scan directory /watch/sub: PermissionError: denied
+"""
         # The recursive parent fails once; the non-recursive child sees
         # the preserved root in `new` and does not retry it.
         assert calls.count('/watch/sub') == 1
@@ -1304,10 +1329,15 @@ class TestFailureRecovery:
             return real_scandir(path)
 
         monkeypatch.setattr(os, 'scandir', fail_scandir)
-        assert event_shape(watcher.update()) == [
+        with logger.mock_capture_writer() as capture:
+            events = watcher.update()
+        assert event_shape(events) == [
             ('D', '/watch/root', 'F'),
             ('A', '/watch/root', 'D'),
         ]
+        assert capture.concat() == """\
+ERROR | PathWatcher: failed to scan directory /watch/root: PermissionError: denied
+"""
         assert record_shape(watcher.list()) == [
             ('/watch/root', 'D'),
         ]
@@ -1330,9 +1360,14 @@ class TestFailureRecovery:
         monkeypatch.setattr(os, 'scandir', selective_scandir)
         fs.create_file('/watch/sub/b.txt')
         fs.create_file('/watch/sibling.txt')
-        assert event_shape(watcher.update()) == [
+        with logger.mock_capture_writer() as capture:
+            events = watcher.update()
+        assert event_shape(events) == [
             ('A', '/watch/sibling.txt', 'F'),
         ]
+        assert capture.concat() == """\
+ERROR | PathWatcher: failed to scan directory /watch/sub: PermissionError: denied
+"""
         assert ('/watch/sub/a.txt', 'F') in record_shape(watcher.list())
         assert ('/watch/sub/b.txt', 'F') not in record_shape(watcher.list())
 
@@ -1358,9 +1393,14 @@ class TestFailureRecovery:
 
         monkeypatch.setattr(FakeDirEntry, 'stat', selective_stat)
         fs.create_file('/watch/c.txt', contents='c')
-        assert event_shape(watcher.update()) == [
+        with logger.mock_capture_writer() as capture:
+            events = watcher.update()
+        assert event_shape(events) == [
             ('A', '/watch/c.txt', 'F'),
         ]
+        assert capture.concat() == """\
+ERROR | PathWatcher: failed to stat file /watch/a.txt: PermissionError: denied
+"""
         records = {record.path: record for record in watcher.list()}
         assert records['/watch/a.txt'].size == 1
         assert '/watch/c.txt' in records
