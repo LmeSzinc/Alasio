@@ -46,17 +46,20 @@
                    its middle: viewBox "8 7 8 10" shows the two lines at
                    x=10/14, y=9..15 and cuts the icon's own ring away (it
                    spans radius 2..22), the button border is our ring. At
-                   1.4px per unit (an 11.2px box) strokeWidth 1 draws the
-                   same 1.4px lines the uncropped 28px icon did (28px / 24
-                   * 1.2 = 1.4px per unit): 9.8px tall, 5.6px apart. The
-                   5.6px spacing is 7 device px at 125% scaling, an integer,
-                   so both bars sit on the same subpixel phase and carry the
-                   same anti-aliasing, where an odd fractional spacing made
-                   one bar crisp on its outer edge and soft on the inner one
-                   while the other bar mirrored it. The glyph takes the pill
+                   1.4px per unit (an 11.2px box) strokeWidth 0.857 draws
+                   1.2px lines, a fifth over the 1px stroke of the h-3 play
+                   icon next to it: two short open bars read lighter than a
+                   closed triangle, so they take the extra weight to look
+                   the same size. 9.6px tall, 5.6px apart; the spacing is 7
+                   device px at 125% scaling, an integer, so both bars sit
+                   on the same subpixel phase and carry the same
+                   anti-aliasing instead of one bar crisp on its outer edge
+                   and soft on the inner one while the other mirrored it.
+                   1.2px is 1.5 device px there: a full pixel column and an
+                   even quarter on each side. The glyph takes the pill
                    label's color (text-primary; only the border is
                    primary/60, as on the pill). -->
-              <CirclePause viewBox="8 7 8 10" strokeWidth="1" class="h-3.5 w-[11.2px] shrink-0" />
+              <CirclePause viewBox="8 7 8 10" strokeWidth="0.857" class="h-3.5 w-[11.2px] shrink-0" />
             {/if}
           </button>
         {/snippet}
