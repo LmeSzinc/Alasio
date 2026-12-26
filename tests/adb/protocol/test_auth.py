@@ -22,6 +22,7 @@ from alasio.adb.protocol.auth import AdbAuthKey
 from alasio.adb.protocol.const import AdbAuthKeyInvalid, AdbAuthRejected, AdbConnectionTimeout, AdbMessageInvalid
 from alasio.adb.protocol.tcp import AdbTCP
 from alasio.adb.protocol.tcp_protocol import AdbProtocolTCP
+from alasio.logger import logger
 from alasio.testing.filesystem import fs  # noqa: F401
 from tests.adb.protocol.fake_adbd.model import ShellReply
 from tests.adb.protocol.fake_adbd.socket import AUTH_TOKEN, FakeAdbd
@@ -245,18 +246,28 @@ class TestHandshake:
         assert adbd.auth_public_keys == []
         assert adbd.violations == []
 
+    @pytest.mark.manual_connection_logs
     def test_a_new_key_is_offered_and_accepted(self, fs, monkeypatch):
         """A device that does not know the key asks its user about the public key"""
         install_key(fs, monkeypatch, pem('PRIVATE KEY', pkcs8_der()))
 
         with FakeAdbd() as adbd:
+            port = adbd.port
             adbd.auth_required = True
-            client = connect(adbd)
+            with logger.mock_capture_writer() as capture:
+                client = connect(adbd)
 
-            try:
-                assert client.is_connected
-            finally:
-                client.disconnect()
+                try:
+                    assert client.is_connected
+                finally:
+                    client.disconnect()
+            assert capture.concat() == f"""\
+INFO | Connecting to 127.0.0.1:{port}
+INFO | Device 127.0.0.1:{port} asks to allow the adb key of this user
+INFO | Connected to 127.0.0.1:{port}
+INFO | Disconnecting to 127.0.0.1:{port}
+INFO | Disconnected to 127.0.0.1:{port}
+"""
 
         # the signature of the unknown key is refused, the public key is offered
         assert adbd.auth_challenges == 2
@@ -265,50 +276,74 @@ class TestHandshake:
         assert adbd.auth_key == (N, E)
         assert adbd.violations == []
 
+    @pytest.mark.manual_connection_logs
     def test_the_user_may_take_longer_than_a_request(self, fs, monkeypatch):
         """The dialog of a device takes time, a request timeout must not close it"""
         install_key(fs, monkeypatch, pem('PRIVATE KEY', pkcs8_der()))
 
         with FakeAdbd() as adbd:
+            port = adbd.port
             adbd.auth_required = True
             adbd.auth_delay = 0.8
-            client = connect(adbd, timeout=0.2)
+            with logger.mock_capture_writer() as capture:
+                client = connect(adbd, timeout=0.2)
 
-            try:
-                assert client.is_connected
-                # the request timeout is back once the handshake is over
-                assert client._sock.gettimeout() == 0.2
-            finally:
-                client.disconnect()
+                try:
+                    assert client.is_connected
+                    # the request timeout is back once the handshake is over
+                    assert client._sock.gettimeout() == 0.2
+                finally:
+                    client.disconnect()
+            assert capture.concat() == f"""\
+INFO | Connecting to 127.0.0.1:{port}
+INFO | Device 127.0.0.1:{port} asks to allow the adb key of this user
+INFO | Connected to 127.0.0.1:{port}
+INFO | Disconnecting to 127.0.0.1:{port}
+INFO | Disconnected to 127.0.0.1:{port}
+"""
 
+    @pytest.mark.manual_connection_logs
     def test_a_dialog_that_never_ends_is_a_timeout(self, fs, monkeypatch):
         """A device that shows the dialog and never answers fails the connect"""
         install_key(fs, monkeypatch, pem('PRIVATE KEY', pkcs8_der()))
         monkeypatch.setattr(tcp_protocol, 'ADB_AUTH_CONFIRM_TIMEOUT', 0.2)
 
         with FakeAdbd() as adbd:
+            port = adbd.port
             adbd.auth_required = True
             adbd.auth_delay = 0.8
-            client = AdbProtocolTCP(port=adbd.port)
+            client = AdbProtocolTCP(port=port)
             client.timeout = 0.2
 
-            with pytest.raises(AdbConnectionTimeout):
-                client.connect()
+            with logger.mock_capture_writer() as capture:
+                with pytest.raises(AdbConnectionTimeout):
+                    client.connect()
+            assert capture.concat() == f"""\
+INFO | Connecting to 127.0.0.1:{port}
+INFO | Device 127.0.0.1:{port} asks to allow the adb key of this user
+"""
 
         assert client._sock is None
 
+    @pytest.mark.manual_connection_logs
     def test_a_key_the_device_refuses_is_an_error(self, fs, monkeypatch):
         """A user who denies the dialog must not look like a network error"""
         install_key(fs, monkeypatch, pem('PRIVATE KEY', pkcs8_der()))
 
         with FakeAdbd() as adbd:
+            port = adbd.port
             adbd.auth_required = True
             adbd.auth_allow_new_key = False
-            client = AdbProtocolTCP(port=adbd.port)
+            client = AdbProtocolTCP(port=port)
             client.timeout = 2
 
-            with pytest.raises(AdbAuthRejected) as e:
-                client.connect()
+            with logger.mock_capture_writer() as capture:
+                with pytest.raises(AdbAuthRejected) as e:
+                    client.connect()
+            assert capture.concat() == f"""\
+INFO | Connecting to 127.0.0.1:{port}
+INFO | Device 127.0.0.1:{port} asks to allow the adb key of this user
+"""
 
         # the signature, then the public key, then a third challenge
         assert adbd.auth_challenges == 3

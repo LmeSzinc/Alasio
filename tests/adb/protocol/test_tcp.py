@@ -336,7 +336,9 @@ class TestSdkVer:
         with FakeAdbdMemory(responder=lambda command, shell_v2: ShellReply(stdout=b'[ro.build.version.sdk]: [35]\n')) as adbd:
             client = connect(adbd)
             try:
-                sdk = client.sdk_ver
+                with logger.mock_capture_writer() as capture:
+                    sdk = client.sdk_ver
+                assert capture.concat() == 'INFO | [sdk_ver]: 35\n'
             finally:
                 client.disconnect()
 

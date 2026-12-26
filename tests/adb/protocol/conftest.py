@@ -1,4 +1,4 @@
-"""Fixtures of the tcp protocol tests: capture the complete log of connect and disconnect."""
+"""Fixtures of the adb protocol tests: capture the complete log of connect and disconnect."""
 import pytest
 
 from alasio.adb.protocol.tcp_protocol import AdbProtocolTCP

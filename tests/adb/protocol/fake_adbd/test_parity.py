@@ -12,6 +12,7 @@ import pytest
 
 from alasio.adb.protocol.const import AdbStreamClosed, ShellResult
 from alasio.adb.protocol.tcp import AdbTCP
+from alasio.logger import logger
 from tests.adb.protocol.fake_adbd.memory import FakeAdbdMemory
 from tests.adb.protocol.fake_adbd.model import LEGACY_BANNER, ShellReply
 from tests.adb.protocol.fake_adbd.socket import FakeAdbd
@@ -139,13 +140,37 @@ class TestShellParity:
         assert socket == memory
         assert memory_opens == socket_opens == ['shell:getprop']
 
+    @pytest.mark.manual_connection_logs
     def test_the_sdk_level(self):
         """The level read from the properties is the same on both transports"""
         kwargs = {'responder': lambda command, shell_v2: ShellReply(stdout=GETPROP)}
 
-        memory, _ = collect('memory', lambda client: client.sdk_ver, **kwargs)
-        socket, _ = collect('socket', lambda client: client.sdk_ver, **kwargs)
+        device, client = make('memory', **kwargs)
+        try:
+            client.connect()
+            with logger.mock_capture_writer() as capture:
+                memory = client.sdk_ver
+        finally:
+            client.disconnect()
+            device.close()
+        assert capture.concat() == 'INFO | [sdk_ver]: 32\n'
 
+        device, client = make('socket', **kwargs)
+        port = device.port
+        try:
+            with logger.mock_capture_writer() as capture:
+                client.connect()
+                socket = client.sdk_ver
+                client.disconnect()
+        finally:
+            device.close()
+        assert capture.concat() == f"""\
+INFO | Connecting to 127.0.0.1:{port}
+INFO | Connected to 127.0.0.1:{port}
+INFO | [sdk_ver]: 32
+INFO | Disconnecting to 127.0.0.1:{port}
+INFO | Disconnected to 127.0.0.1:{port}
+"""
         assert memory == 32
         assert socket == memory
 

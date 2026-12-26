@@ -367,9 +367,12 @@ class TestGenerateUserKey:
 
     def test_the_key_is_generated_only_once(self, fake_keygen):
         """A second call reads the file adb wrote"""
-        load_user_key()
-        load_user_key()
+        with logger.mock_capture_writer() as capture:
+            load_user_key()
+            load_user_key()
 
+        assert capture.concat() == (
+            f'WARNING | Generated a new adb key at {KEY_PATH}, allow it on the device when it asks\n')
         assert len(fake_keygen.calls) == 1
 
     def test_the_key_of_the_user_is_never_replaced(self, fs, fake_keygen):
@@ -461,8 +464,11 @@ class TestGenerateUserKey:
 
         monkeypatch.setattr(keygen, 'run_cmd', run)
 
-        key = load_user_key()
+        with logger.mock_capture_writer() as capture:
+            key = load_user_key()
 
+        assert capture.concat() == (
+            f'WARNING | Generated a new adb key at {KEY_PATH}, allow it on the device when it asks\n')
         assert key.n == N
         assert os.path.isfile(KEY_PATH)
         assert not os.path.exists(f'{KEY_PATH}.pub')
@@ -477,8 +483,11 @@ class TestGenerateUserKey:
 
         monkeypatch.setattr(keygen, 'atomic_replace_tmp', replace)
 
-        key = load_user_key()
+        with logger.mock_capture_writer() as capture:
+            key = load_user_key()
 
+        assert capture.concat() == (
+            f'WARNING | Generated a new adb key at {KEY_PATH}, allow it on the device when it asks\n')
         assert key.n == OTHER_N
 
     def test_two_workers_generate_at_the_same_time(self, fake_keygen, monkeypatch):
@@ -504,12 +513,15 @@ class TestGenerateUserKey:
             except BaseException as e:
                 errors.append(e)
 
-        threads = [threading.Thread(target=load) for _ in range(2)]
-        for thread in threads:
-            thread.start()
-        for thread in threads:
-            thread.join(timeout=20)
+        with logger.mock_capture_writer() as capture:
+            threads = [threading.Thread(target=load) for _ in range(2)]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join(timeout=20)
 
+        assert capture.concat() == (
+            f'WARNING | Generated a new adb key at {KEY_PATH}, allow it on the device when it asks\n' * 2)
         assert errors == []
         assert sorted(key.n for key in keys) == [N, N]
         assert len(fake_keygen.calls) == 2
@@ -518,6 +530,7 @@ class TestGenerateUserKey:
 
 
 class TestTheKeyInTheHandshake:
+    @pytest.mark.manual_connection_logs
     def test_a_machine_without_a_key_generates_one_and_asks_the_device(self, fs, monkeypatch):
         """The first contact of a fresh machine: keygen, signature, public key
 
@@ -529,16 +542,25 @@ class TestTheKeyInTheHandshake:
         fake = FakeKeygen().install(monkeypatch)
 
         with FakeAdbd() as adbd:
+            port = adbd.port
             adbd.auth_required = True
-            client = AdbProtocolTCP(port=adbd.port)
+            client = AdbProtocolTCP(port=port)
             client.timeout = 5
 
-            try:
-                client.connect()
-                assert client.is_connected
-            finally:
-                client.disconnect()
-
+            with logger.mock_capture_writer() as capture:
+                try:
+                    client.connect()
+                    assert client.is_connected
+                finally:
+                    client.disconnect()
+            assert capture.concat() == f"""\
+INFO | Connecting to 127.0.0.1:{port}
+WARNING | Generated a new adb key at {KEY_PATH}, allow it on the device when it asks
+INFO | Device 127.0.0.1:{port} asks to allow the adb key of this user
+INFO | Connected to 127.0.0.1:{port}
+INFO | Disconnecting to 127.0.0.1:{port}
+INFO | Disconnected to 127.0.0.1:{port}
+"""
         assert len(fake.calls) == 1
         # the signature of a key the device never saw, then the public key
         assert adbd.auth_challenges == 2
