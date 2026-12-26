@@ -292,6 +292,71 @@ def generate(repo, config=CONFIG, dep=None):
     return gen
 
 
+def pack_run_log(folder, latest, old_versions, full='write', updates=None):
+    """
+    Complete log of RepoPack.run().
+
+    Args:
+        folder (str): Folder of the packs
+        latest (str): Latest commit
+        old_versions (tuple[str]): Lookback commits, newest first
+        full (str | tuple): 'write', 'skip', or warning lines before the write
+        updates (dict | None): {old: 'write' | 'skip' | warning lines}
+
+    Returns:
+        str: Complete log
+    """
+    total = len(old_versions)
+    lines = [f'INFO | Generating packs of "Author_Repo_master": {total + 1} versions, latest={latest}']
+    full_path = f'{folder}/{latest}/full.pack'
+    if full == 'skip':
+        lines.append(f'INFO | Full pack exists, skipped: "{full_path}"')
+    else:
+        if isinstance(full, (tuple, list)):
+            lines.extend(line.format(path=full_path) for line in full)
+        lines.append(f'INFO | Writing full pack: "{full_path}"')
+    updates = updates or {}
+    for index, old in enumerate(old_versions, 1):
+        action = updates.get(old, 'write')
+        update_path = f'{folder}/{latest}/update_{old}.pack'
+        if action == 'skip':
+            lines.append(f'INFO | [{index}/{total}] Update pack exists, skipped: "{update_path}"')
+            continue
+        if isinstance(action, (tuple, list)):
+            lines.extend(line.format(path=update_path) for line in action)
+        lines.append(f'INFO | [{index}/{total}] Packing update pack from {old}')
+        lines.append(f'INFO | Writing update pack: {old} -> {latest}, "{update_path}"')
+    lines.append(f'INFO | Packs of "Author_Repo_master" generated, latest={latest}')
+    return '\n'.join(lines) + '\n'
+
+
+def commit_log(folder, latest, kept):
+    """Complete log of RepoLatest.run() and RepoCleanup.run() without removals."""
+    return (
+        f'INFO | Writing latest info: version={latest}, "{folder}/latest.pack"\n'
+        f'INFO | Cleaned up "Author_Repo_master": {kept} files kept, 0 removed\n'
+    )
+
+
+def unpack_log(client):
+    """Complete log of unpacking a full pack into an empty client."""
+    return (
+        f'INFO | Unpacking data to "{client}"\n'
+        f"WARNING | Failed to read the old index pack: [Errno 2] No such file or directory: '{client}/.pack/index.pack'\n"
+        f'INFO | Replacing files to "{client}"\n'
+        f'INFO | Unpack done\n'
+    )
+
+
+def update_log(client):
+    """Complete log of applying an update pack."""
+    return (
+        f'INFO | Updating files to "{client}"\n'
+        f'INFO | Replacing files to "{client}"\n'
+        f'INFO | Update done\n'
+    )
+
+
 class TestConfigAndFolders:
     """The run directory paths of the step.
 
@@ -334,7 +399,10 @@ class TestPackdep:
     def test_full_pack_carries_packdep(self, fs, run_dir):
         """The full pack records the snapshot of the dependency step."""
         repo = make_repo(VERSIONS)
-        PackFlow(repo, dep=FakeDepGen(PACKDEP_ENTRIES)).run()
+        with logger.mock_capture_writer() as capture:
+            PackFlow(repo, dep=FakeDepGen(PACKDEP_ENTRIES)).run()
+        assert capture.concat() == pack_run_log(
+            join_path(run_dir, PACK_ROOT), 'c3', ('c2', 'c1'))
 
         full = PackDecodeBase(file_read_bytes(
             join_path(run_dir, PACK_ROOT, 'c3', 'full.pack')))
@@ -349,7 +417,10 @@ class TestPackdep:
     def test_update_pack_carries_packdep(self, fs, run_dir):
         """The new side of an update pack carries the generated file."""
         repo = make_repo(VERSIONS)
-        PackFlow(repo, dep=FakeDepGen(PACKDEP_ENTRIES)).run()
+        with logger.mock_capture_writer() as capture:
+            PackFlow(repo, dep=FakeDepGen(PACKDEP_ENTRIES)).run()
+        assert capture.concat() == pack_run_log(
+            join_path(run_dir, PACK_ROOT), 'c3', ('c2', 'c1'))
 
         update = PackDecodeBase(file_read_bytes(
             join_path(run_dir, PACK_ROOT, 'c3', 'update_c1.pack')))
@@ -361,8 +432,20 @@ class TestPackdep:
     def test_packdep_is_rebuilt_when_changed(self, fs, run_dir):
         """A kept pack with another packdep snapshot is written again."""
         repo = make_repo(VERSIONS)
-        PackFlow(repo, dep=FakeDepGen(PACKDEP_ENTRIES)).run()
-        PackFlow(repo, dep=FakeDepGen(PACKDEP_ENTRIES_SECOND)).run()
+        folder = join_path(run_dir, PACK_ROOT)
+        with logger.mock_capture_writer() as capture:
+            PackFlow(repo, dep=FakeDepGen(PACKDEP_ENTRIES)).run()
+        assert capture.concat() == pack_run_log(folder, 'c3', ('c2', 'c1'))
+        warning = (
+            'WARNING | Existing pack carries another generated file, writing it again: '
+            '"{path}", path=\'.pack/packdep.pack\''
+        )
+        with logger.mock_capture_writer() as capture:
+            PackFlow(repo, dep=FakeDepGen(PACKDEP_ENTRIES_SECOND)).run()
+        expected = pack_run_log(
+            folder, 'c3', ('c2', 'c1'),
+            full=(warning,), updates={'c2': (warning,), 'c1': (warning,)})
+        assert capture.concat() == expected
 
         full = PackDecodeBase(file_read_bytes(
             join_path(run_dir, PACK_ROOT, 'c3', 'full.pack')))
@@ -374,8 +457,20 @@ class TestPackdep:
     def test_packdep_is_removed_when_not_given(self, fs, run_dir):
         """A run without a dependency step removes the file from the kept packs."""
         repo = make_repo(VERSIONS)
-        PackFlow(repo, dep=FakeDepGen(PACKDEP_ENTRIES)).run()
-        PackFlow(repo).run()
+        folder = join_path(run_dir, PACK_ROOT)
+        with logger.mock_capture_writer() as capture:
+            PackFlow(repo, dep=FakeDepGen(PACKDEP_ENTRIES)).run()
+        assert capture.concat() == pack_run_log(folder, 'c3', ('c2', 'c1'))
+        warning = (
+            'WARNING | Existing pack carries the obsolete generated file, writing it again: '
+            '"{path}", path=\'.pack/packdep.pack\''
+        )
+        with logger.mock_capture_writer() as capture:
+            PackFlow(repo).run()
+        expected = pack_run_log(
+            folder, 'c3', ('c2', 'c1'),
+            full=(warning,), updates={'c2': (warning,), 'c1': (warning,)})
+        assert capture.concat() == expected
 
         full = PackDecodeBase(file_read_bytes(
             join_path(run_dir, PACK_ROOT, 'c3', 'full.pack')))
@@ -388,17 +483,24 @@ class TestPackdep:
     async def test_full_pack_unpacks_packdep(self, fs, run_dir, monkeypatch):
         """A client that does not read packdep still unpacks it as a normal file."""
         repo = make_repo(VERSIONS)
-        PackFlow(repo, dep=FakeDepGen(PACKDEP_ENTRIES)).run()
+        with logger.mock_capture_writer() as capture:
+            PackFlow(repo, dep=FakeDepGen(PACKDEP_ENTRIES)).run()
+        assert capture.concat() == pack_run_log(
+            join_path(run_dir, PACK_ROOT), 'c3', ('c2', 'c1'))
         data = file_read_bytes(join_path(run_dir, PACK_ROOT, 'c3', 'full.pack'))
         client = make_client(monkeypatch, fs)
-        with logger.mock_capture_writer():
+        with logger.mock_capture_writer() as capture:
             assert await UnpackJob(data).run()
+        assert capture.concat() == unpack_log(client)
         assert file_read_bytes(client.joinpath(PACKDEP_PATH)) == PACKDEP_DATA
 
     def test_packdep_kept_when_unchanged(self, fs, run_dir, monkeypatch):
         """A complete output with the same snapshot is kept as it is."""
         repo = make_repo(VERSIONS)
-        PackFlow(repo, dep=FakeDepGen(PACKDEP_ENTRIES)).run()
+        folder = join_path(run_dir, PACK_ROOT)
+        with logger.mock_capture_writer() as capture:
+            PackFlow(repo, dep=FakeDepGen(PACKDEP_ENTRIES)).run()
+        assert capture.concat() == pack_run_log(folder, 'c3', ('c2', 'c1'))
         tree = read_tree(join_path(run_dir, PACK_ROOT))
 
         class NoPackUpdate:
@@ -409,7 +511,11 @@ class TestPackdep:
         monkeypatch.setattr(repo_pack, 'PackUpdate', NoPackUpdate)
         monkeypatch.setattr(
             repo_pack, 'atomic_write_stream', lambda file, data: written.append(str(file)))
-        PackFlow(repo, dep=FakeDepGen(PACKDEP_ENTRIES)).run()
+        with logger.mock_capture_writer() as capture:
+            PackFlow(repo, dep=FakeDepGen(PACKDEP_ENTRIES)).run()
+        expected = pack_run_log(
+            folder, 'c3', ('c2', 'c1'), full='skip', updates={'c2': 'skip', 'c1': 'skip'})
+        assert capture.concat() == expected
 
         assert written == []
         assert read_tree(join_path(run_dir, PACK_ROOT)) == tree
@@ -421,7 +527,10 @@ class TestRun:
     def test_full_pack(self, fs, run_dir):
         """The full pack of the latest commit is written and decodes to the version."""
         repo = make_repo(VERSIONS)
-        PackFlow(repo).run()
+        folder = join_path(run_dir, PACK_ROOT)
+        with logger.mock_capture_writer() as capture:
+            PackFlow(repo).run()
+        assert capture.concat() == pack_run_log(folder, 'c3', ('c2', 'c1'))
 
         file = join_path(run_dir, PACK_ROOT, 'c3', 'full.pack')
         assert file.isfile()
@@ -474,7 +583,10 @@ INFO | Packs of "Author_Repo_master" generated, latest=c3
     def test_update_pack_records(self, fs, run_dir):
         """The update pack records the changes from the old version to the latest one."""
         repo = make_repo(VERSIONS)
-        PackFlow(repo).run()
+        folder = join_path(run_dir, PACK_ROOT)
+        with logger.mock_capture_writer() as capture:
+            PackFlow(repo).run()
+        assert capture.concat() == pack_run_log(folder, 'c3', ('c2', 'c1'))
 
         decoder = PackDecodeBase(file_read_bytes(
             join_path(run_dir, PACK_ROOT, 'c3', 'update_c2.pack')))
@@ -496,11 +608,16 @@ INFO | Packs of "Author_Repo_master" generated, latest=c3
         """latest.pack is written by the publication, from the full pack of the run."""
         repo = make_repo(VERSIONS)
         gen = PackFlow(repo)
-        gen.run()
+        folder = join_path(run_dir, PACK_ROOT)
+        with logger.mock_capture_writer() as capture:
+            gen.run()
+        assert capture.concat() == pack_run_log(folder, 'c3', ('c2', 'c1'))
         latest = join_path(run_dir, PACK_ROOT, 'latest.pack')
         assert not latest.exists()
 
-        gen.commit()
+        with logger.mock_capture_writer() as capture:
+            gen.commit()
+        assert capture.concat() == commit_log(folder, 'c3', 4)
         data = file_read_bytes(latest)
         info = LatestInfo.parse(data)
         assert info.version == 'c3'
@@ -516,7 +633,10 @@ INFO | Packs of "Author_Repo_master" generated, latest=c3
     def test_latest_record_values(self, fs, run_dir):
         """The record names the version, its checksum and the bytes it writes."""
         gen = PackFlow(make_repo(VERSIONS))
-        gen.run()
+        folder = join_path(run_dir, PACK_ROOT)
+        with logger.mock_capture_writer() as capture:
+            gen.run()
+        assert capture.concat() == pack_run_log(folder, 'c3', ('c2', 'c1'))
 
         latest = gen.latest
         assert latest.version == 'c3'
@@ -526,7 +646,10 @@ INFO | Packs of "Author_Repo_master" generated, latest=c3
     def test_latest_record_matches_a_copy(self, fs, run_dir):
         """A copy of the barrier is compared by its values, not by its bytes."""
         gen = PackFlow(make_repo(VERSIONS))
-        gen.run()
+        folder = join_path(run_dir, PACK_ROOT)
+        with logger.mock_capture_writer() as capture:
+            gen.run()
+        assert capture.concat() == pack_run_log(folder, 'c3', ('c2', 'c1'))
         latest = gen.latest
 
         assert latest.barrier_matches(latest.data)
@@ -554,7 +677,11 @@ INFO | Packs of "Author_Repo_master" generated, latest=c3
     def test_single_commit(self, fs, run_dir):
         """A repo of a single commit has the full pack only, no update pack."""
         repo = make_repo({'c1': VERSIONS['c1']})
-        generate(repo)
+        folder = join_path(run_dir, PACK_ROOT)
+        with logger.mock_capture_writer() as capture:
+            generate(repo)
+        expected = pack_run_log(folder, 'c1', ()) + commit_log(folder, 'c1', 2)
+        assert capture.concat() == expected
 
         assert join_path(run_dir, PACK_ROOT, 'latest.pack').isfile()
         assert list(join_path(run_dir, PACK_ROOT, 'c1').iter_filenames()) == ['full.pack']
@@ -564,7 +691,10 @@ INFO | Packs of "Author_Repo_master" generated, latest=c3
         repo = make_repo(VERSIONS)
         config = PackRepoModel(
             Repo=CONFIG.Repo, Lookback=LookbackConfig(MaxCommitCount=2, MaxCommitDay=0))
-        PackFlow(repo, config).run()
+        folder = join_path(run_dir, PACK_ROOT)
+        with logger.mock_capture_writer() as capture:
+            PackFlow(repo, config).run()
+        assert capture.concat() == pack_run_log(folder, 'c3', ('c2',))
 
         # the latest commit counts into MaxCommitCount, so c2 is the only
         # lookback version and c1 has no update pack
@@ -575,8 +705,12 @@ INFO | Packs of "Author_Repo_master" generated, latest=c3
         """commit() removes the older folders, run() only writes the new packs."""
         repo = make_repo(VERSIONS)
         gen = PackFlow(repo)
-        gen.run()
-        gen.commit()
+        folder = join_path(run_dir, PACK_ROOT)
+        with logger.mock_capture_writer() as capture:
+            gen.run()
+            gen.commit()
+        expected = pack_run_log(folder, 'c3', ('c2', 'c1')) + commit_log(folder, 'c3', 4)
+        assert capture.concat() == expected
         assert join_path(run_dir, PACK_ROOT, 'c3').isdir()
         # a folder of an earlier run that no latest.pack links anymore
         fs.create_file(join_path(run_dir, PACK_ROOT, 'stale', 'full.pack'), contents=b'x')
@@ -584,12 +718,29 @@ INFO | Packs of "Author_Repo_master" generated, latest=c3
         # a new commit is pushed to the branch
         push_commit(repo, 'c4', VERSIONS['c3'], parents=['c3'], author_time=4)
         gen = PackFlow(repo)
-        gen.run()
+        with logger.mock_capture_writer() as capture:
+            gen.run()
+        expected = pack_run_log(
+            join_path(run_dir, PACK_ROOT), 'c4', ('c3', 'c2', 'c1'))
+        assert capture.concat() == expected
         assert join_path(run_dir, PACK_ROOT, 'c4', 'full.pack').isfile()
         assert join_path(run_dir, PACK_ROOT, 'c3').isdir()
         assert join_path(run_dir, PACK_ROOT, 'stale').isdir()
 
-        gen.commit()
+        folder = join_path(run_dir, PACK_ROOT)
+        with logger.mock_capture_writer() as capture:
+            gen.commit()
+        expected = (
+            f'INFO | Writing latest info: version=c4, "{folder}/latest.pack"\n'
+            'INFO |   DEL     1/6              packrepo/c3/full.pack\n'
+            'INFO |   DEL     2/6              packrepo/c3/update_c1.pack\n'
+            'INFO |   DEL     3/6              packrepo/c3/update_c2.pack\n'
+            'INFO |   DEL     4/6              packrepo/c3  folder\n'
+            'INFO |   DEL     5/6              packrepo/stale/full.pack\n'
+            'INFO |   DEL     6/6              packrepo/stale  folder\n'
+            'INFO | Cleaned up "Author_Repo_master": 5 files kept, 6 removed\n'
+        )
+        assert capture.concat() == expected
 
         # only the folder of the latest commit is kept
         assert list(join_path(run_dir, PACK_ROOT).iter_foldernames()) == ['c4']
@@ -604,7 +755,11 @@ INFO | Packs of "Author_Repo_master" generated, latest=c3
     def test_stale_folder_removal_is_best_effort(self, fs, run_dir, monkeypatch):
         """A stale folder that cannot be removed does not fail the generation."""
         repo = make_repo(VERSIONS)
-        generate(repo)
+        folder = join_path(run_dir, PACK_ROOT)
+        with logger.mock_capture_writer() as capture:
+            generate(repo)
+        expected = pack_run_log(folder, 'c3', ('c2', 'c1')) + commit_log(folder, 'c3', 4)
+        assert capture.concat() == expected
         push_commit(repo, 'c4', VERSIONS['c3'], parents=['c3'], author_time=4)
         stale = join_path(run_dir, PACK_ROOT, 'c3')
 
@@ -644,7 +799,11 @@ INFO | Cleaned up "Author_Repo_master": 5 files kept, 3 removed, 1 left to the n
     def test_failed_run_keeps_latest_pack(self, fs, run_dir, monkeypatch):
         """A failed generation does not publish the partial version."""
         repo = make_repo(VERSIONS)
-        generate(repo)
+        folder = join_path(run_dir, PACK_ROOT)
+        with logger.mock_capture_writer() as capture:
+            generate(repo)
+        expected = pack_run_log(folder, 'c3', ('c2', 'c1')) + commit_log(folder, 'c3', 4)
+        assert capture.concat() == expected
         before = file_read_bytes(join_path(run_dir, PACK_ROOT, 'latest.pack'))
 
         # a new commit arrives, but building its update packs fails
@@ -654,8 +813,13 @@ INFO | Cleaned up "Author_Repo_master": 5 files kept, 3 removed, 1 left to the n
             raise RuntimeError('pack build failed')
 
         monkeypatch.setattr(RepoPack, '_write_update_packs', fail)
-        with pytest.raises(RuntimeError):
-            PackFlow(repo).run()
+        with logger.mock_capture_writer() as capture:
+            with pytest.raises(RuntimeError):
+                PackFlow(repo).run()
+        assert capture.concat() == f"""\
+INFO | Generating packs of "Author_Repo_master": 4 versions, latest=c4
+INFO | Writing full pack: "{folder}/c4/full.pack"
+"""
 
         # latest.pack still points at the old version and its folder is kept,
         # the clients are not switched to the partial version
@@ -696,7 +860,10 @@ INFO | Plan of the packs of "Author_Repo_master": 0 kept, 3 to write
         """A pack of the run before is planned as kept, with the check a run makes."""
         base = RepoBase(make_repo(VERSIONS), CONFIG)
         out = RepoPack(base, FakeDepGen({}))
-        out.run()
+        with logger.mock_capture_writer() as capture:
+            out.run()
+        assert capture.concat() == pack_run_log(
+            join_path(run_dir, PACK_ROOT), 'c3', ('c2', 'c1'))
         files = [
             out.full_pack_file,
             out.version_folder.joinpath('update_c2.pack'),
@@ -725,7 +892,10 @@ INFO | Plan of the packs of "Author_Repo_master": 3 kept, 0 to write
         """
         base = RepoBase(make_repo(VERSIONS), CONFIG)
         out = RepoPack(base, FakeDepGen({}))
-        out.run()
+        with logger.mock_capture_writer() as capture:
+            out.run()
+        assert capture.concat() == pack_run_log(
+            join_path(run_dir, PACK_ROOT), 'c3', ('c2', 'c1'))
         files = [
             out.full_pack_file,
             out.version_folder.joinpath('update_c2.pack'),
@@ -755,7 +925,11 @@ class TestExistingPacks:
     def test_existing_packs_are_kept(self, fs, run_dir, monkeypatch):
         """A complete output folder is kept as it is: nothing is built again."""
         repo = make_repo(VERSIONS)
-        generate(repo)
+        folder = join_path(run_dir, PACK_ROOT)
+        with logger.mock_capture_writer() as capture:
+            generate(repo)
+        expected = pack_run_log(folder, 'c3', ('c2', 'c1')) + commit_log(folder, 'c3', 4)
+        assert capture.concat() == expected
         tree = read_tree(join_path(run_dir, PACK_ROOT))
 
         # no pack of the version may be built again: the encoder of the
@@ -769,7 +943,12 @@ class TestExistingPacks:
         monkeypatch.setattr(repo_pack, 'PackUpdate', NoPackUpdate)
         monkeypatch.setattr(
             repo_pack, 'atomic_write_stream', lambda file, data: written.append(str(file)))
-        generate(repo)
+        with logger.mock_capture_writer() as capture:
+            generate(repo)
+        expected = pack_run_log(
+            folder, 'c3', ('c2', 'c1'), full='skip', updates={'c2': 'skip', 'c1': 'skip'})
+        expected += commit_log(folder, 'c3', 4)
+        assert capture.concat() == expected
 
         assert written == []
         # latest.pack is written again, from the checksum of the kept full
@@ -779,19 +958,31 @@ class TestExistingPacks:
     def test_latest_pack_is_written_again(self, fs, run_dir):
         """latest.pack is written on every commit, from the checksum of the kept full pack."""
         repo = make_repo(VERSIONS)
-        generate(repo)
+        folder = join_path(run_dir, PACK_ROOT)
+        with logger.mock_capture_writer() as capture:
+            generate(repo)
+        expected = pack_run_log(folder, 'c3', ('c2', 'c1')) + commit_log(folder, 'c3', 4)
+        assert capture.concat() == expected
         latest = join_path(run_dir, PACK_ROOT, 'latest.pack')
         data = file_read_bytes(latest)
         os.remove(latest)
 
-        generate(repo)
+        with logger.mock_capture_writer() as capture:
+            generate(repo)
+        expected = pack_run_log(
+            folder, 'c3', ('c2', 'c1'), full='skip', updates={'c2': 'skip', 'c1': 'skip'})
+        expected += commit_log(folder, 'c3', 4)
+        assert capture.concat() == expected
 
         assert file_read_bytes(latest) == data
 
     def test_missing_pack_is_built_again(self, fs, run_dir, monkeypatch):
         """Only the pack that is missing is built again."""
         repo = make_repo(VERSIONS)
-        PackFlow(repo).run()
+        folder = join_path(run_dir, PACK_ROOT)
+        with logger.mock_capture_writer() as capture:
+            PackFlow(repo).run()
+        assert capture.concat() == pack_run_log(folder, 'c3', ('c2', 'c1'))
         target = join_path(run_dir, PACK_ROOT, 'c3', 'update_c1.pack')
         data = file_read_bytes(target)
         os.remove(target)
@@ -809,7 +1000,10 @@ class TestExistingPacks:
                 return self.update.iter_pack_data()
 
         monkeypatch.setattr(repo_pack, 'PackUpdate', CountingPackUpdate)
-        PackFlow(repo).run()
+        with logger.mock_capture_writer() as capture:
+            PackFlow(repo).run()
+        expected = pack_run_log(folder, 'c3', ('c2', 'c1'), full='skip', updates={'c2': 'skip'})
+        assert capture.concat() == expected
 
         assert built == ['c1']
         assert file_read_bytes(target) == data
@@ -817,7 +1011,11 @@ class TestExistingPacks:
     def test_pack_of_another_format_is_written_again(self, fs, run_dir):
         """A pack of another pack format is not kept: a version folder mixes no formats."""
         repo = make_repo(VERSIONS)
-        generate(repo)
+        packs = join_path(run_dir, PACK_ROOT)
+        with logger.mock_capture_writer() as capture:
+            generate(repo)
+        expected = pack_run_log(packs, 'c3', ('c2', 'c1')) + commit_log(packs, 'c3', 4)
+        assert capture.concat() == expected
 
         folder = join_path(run_dir, PACK_ROOT, 'c3')
         names = ('full.pack', 'update_c1.pack', 'update_c2.pack')
@@ -828,7 +1026,16 @@ class TestExistingPacks:
             data[4] = 1
             atomic_write(file, bytes(data))
 
-        generate(repo)
+        warning = (
+            'WARNING | Existing pack is not the pack of this version, writing it again: "{path}"'
+        )
+        with logger.mock_capture_writer() as capture:
+            generate(repo)
+        expected = pack_run_log(
+            packs, 'c3', ('c2', 'c1'),
+            full=(warning,), updates={'c2': (warning,), 'c1': (warning,)})
+        expected += commit_log(packs, 'c3', 4)
+        assert capture.concat() == expected
 
         for name in names:
             assert file_read_bytes(folder.joinpath(name))[4] == 0
@@ -840,7 +1047,10 @@ class TestExistingPacks:
     def test_pack_that_is_not_a_pack_is_written_again(self, fs, run_dir):
         """A kept file that cannot be read as a pack is overwritten, the run goes on."""
         repo = make_repo(VERSIONS)
-        PackFlow(repo).run()
+        with logger.mock_capture_writer() as capture:
+            PackFlow(repo).run()
+        assert capture.concat() == pack_run_log(
+            join_path(run_dir, PACK_ROOT), 'c3', ('c2', 'c1'))
         file = join_path(run_dir, PACK_ROOT, 'c3', 'update_c1.pack')
         atomic_write(file, b'NOPE' + b'\x00' * 60)
 
@@ -863,7 +1073,10 @@ INFO | Packs of "Author_Repo_master" generated, latest=c3
     def test_pack_of_another_version_is_written_again(self, fs, run_dir):
         """A pack of another version pair is not kept, a version folder mixes no versions."""
         repo = make_repo(VERSIONS)
-        PackFlow(repo).run()
+        with logger.mock_capture_writer() as capture:
+            PackFlow(repo).run()
+        assert capture.concat() == pack_run_log(
+            join_path(run_dir, PACK_ROOT), 'c3', ('c2', 'c1'))
         # the update pack of c2, put at the path of the update pack of c1
         source = join_path(run_dir, PACK_ROOT, 'c3', 'update_c2.pack')
         file = join_path(run_dir, PACK_ROOT, 'c3', 'update_c1.pack')
@@ -893,7 +1106,10 @@ class TestUpdateApplies:
     async def test_update_applies(self, fs, run_dir, monkeypatch):
         """The update pack upgrades the old tree to the tree of the full pack."""
         repo = make_repo(VERSIONS)
-        PackFlow(repo).run()
+        with logger.mock_capture_writer() as capture:
+            PackFlow(repo).run()
+        assert capture.concat() == pack_run_log(
+            join_path(run_dir, PACK_ROOT), 'c3', ('c2', 'c1'))
 
         # the tree of the generated full pack, the expected result of the update
         full = PackDecodeBase(file_read_bytes(
@@ -902,7 +1118,9 @@ class TestUpdateApplies:
 
         # the client that has been running the old version
         client = make_client(monkeypatch, fs)
-        await UnpackJob(b''.join(PackFull(repo, 'c2').iter_pack_data())).run()
+        with logger.mock_capture_writer() as capture:
+            await UnpackJob(b''.join(PackFull(repo, 'c2').iter_pack_data())).run()
+        assert capture.concat() == unpack_log(client)
         old_tree = read_tree(client)
         assert 'docs/notes.txt' in old_tree
         assert 'docs/guide.txt' not in old_tree
@@ -910,8 +1128,9 @@ class TestUpdateApplies:
         # apply the update pack generated by the server
         update = file_read_bytes(join_path(run_dir, PACK_ROOT, 'c3', 'update_c2.pack'))
         job = UpdateJob(update)
-        with logger.mock_capture_writer():
+        with logger.mock_capture_writer() as capture:
             assert await job.run()
+        assert capture.concat() == update_log(client)
         assert job.error == []
         assert read_tree(client) == expected
         assert not client.joinpath('.pack/workspace').exists()
@@ -920,17 +1139,23 @@ class TestUpdateApplies:
     async def test_update_from_every_lookback(self, fs, run_dir, monkeypatch):
         """Every lookback version can be updated to the latest one."""
         repo = make_repo(VERSIONS)
-        PackFlow(repo).run()
+        with logger.mock_capture_writer() as capture:
+            PackFlow(repo).run()
+        assert capture.concat() == pack_run_log(
+            join_path(run_dir, PACK_ROOT), 'c3', ('c2', 'c1'))
         full = PackDecodeBase(file_read_bytes(
             join_path(run_dir, PACK_ROOT, 'c3', 'full.pack')))
         expected = expected_tree(full)
 
         for index, old in enumerate(('c1', 'c2')):
             client = make_client(monkeypatch, fs, f'client_{index}')
-            await UnpackJob(b''.join(PackFull(repo, old).iter_pack_data())).run()
+            with logger.mock_capture_writer() as capture:
+                await UnpackJob(b''.join(PackFull(repo, old).iter_pack_data())).run()
+            assert capture.concat() == unpack_log(client)
             update = file_read_bytes(join_path(run_dir, PACK_ROOT, 'c3', f'update_{old}.pack'))
             job = UpdateJob(update)
-            with logger.mock_capture_writer():
+            with logger.mock_capture_writer() as capture:
                 assert await job.run()
+            assert capture.concat() == update_log(client)
             assert job.error == []
             assert read_tree(client) == expected
