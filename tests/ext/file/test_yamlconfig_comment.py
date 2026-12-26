@@ -9,6 +9,7 @@ path above its line. The model says what a node is, the text only says where
 its line is.
 """
 
+from os.path import abspath
 from typing import Dict, List, Optional, Tuple, Union
 
 import msgspec
@@ -19,6 +20,8 @@ from alasio.ext.file.yamlconfig import (
     ANY_KEY, YamlConfig, build_help_map, insert_comments, insert_comments_iter, iter_yaml_rows, resolve_help
 )
 from alasio.ext.file.yamlfile import yaml_dumps, yaml_loads
+from alasio.ext.path import PathStr
+from alasio.logger import logger
 from alasio.testing.filesystem import fs  # noqa: F401
 
 
@@ -1030,8 +1033,14 @@ class TestYamlConfigWrite:
             items: Annotated[List[Item], help_of('the items')] = msgspec.field(default_factory=list)
 
         config = YamlConfig('/config.yaml', Model)
-        config.data.items = [Item(Name='a')]
-        assert config.write() is True
+        with logger.mock_capture_writer() as capture:
+            config.data.items = [Item(Name='a')]
+            assert config.write() is True
+        assert capture.concat() == f"""\
+WARNING | Invalid deploy config value: [Errno 2] No such file or directory: '{PathStr.new(abspath('/config.yaml'))}'
+INFO | Write config /config.yaml
+INFO | Write config /config.yaml
+"""
         with open('/config.yaml', encoding='utf-8') as f:
             assert f.read() == """\
 # port help
@@ -1047,7 +1056,13 @@ items:
     def test_write_is_the_same_twice(self, fs):
         """The commented text is stable, the second write finds it up to date."""
         config = YamlConfig('/config.yaml', SequenceModel)
-        config.data.Items = [Item(Name='a')]
-        config.data.Publish = {'cos-main': Remote(Bucket='b')}
-        assert config.write() is True
-        assert config.write() is False
+        with logger.mock_capture_writer() as capture:
+            config.data.Items = [Item(Name='a')]
+            config.data.Publish = {'cos-main': Remote(Bucket='b')}
+            assert config.write() is True
+            assert config.write() is False
+        assert capture.concat() == f"""\
+WARNING | Invalid deploy config value: [Errno 2] No such file or directory: '{PathStr.new(abspath('/config.yaml'))}'
+INFO | Write config /config.yaml
+INFO | Write config /config.yaml
+"""
