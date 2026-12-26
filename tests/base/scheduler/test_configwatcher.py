@@ -85,7 +85,10 @@ class TestConfigWatcher:
             f.write(b'written')
         fs.utime(config_file, ns=(int(st.st_atime * 1000000000), int(st.st_mtime * 1000000000)))
 
-        assert watcher.is_modified() is True
+        with logger.mock_capture_writer() as capture:
+            assert watcher.is_modified() is True
+        modify = datetime.fromtimestamp(os.stat(config_file).st_mtime).replace(microsecond=0)
+        assert capture.concat() == f'INFO | Config "{CONFIG_NAME}" modified at {modify}\n'
 
     def test_disappeared(self, fs, config_file):
         """A config removed during the wait ends the wait"""
@@ -105,7 +108,10 @@ class TestConfigWatcher:
         fs.remove(config_file)
         fs.create_file(config_file, contents=b'')
 
-        assert watcher.is_modified() is True
+        with logger.mock_capture_writer() as capture:
+            assert watcher.is_modified() is True
+        modify = datetime.fromtimestamp(os.stat(config_file).st_mtime).replace(microsecond=0)
+        assert capture.concat() == f'INFO | Config "{CONFIG_NAME}" modified at {modify}\n'
 
     def test_unreadable_config(self, fs, config_file, monkeypatch):
         """A path that cannot be read is not a change, the watcher logs it"""
@@ -140,4 +146,6 @@ class TestConfigWithoutAFile:
         file = PathStr.new(os.getcwd()).joinpath(f'config/{CONFIG_NAME}.db')
         fs.create_file(file, contents=b'')
 
-        assert watcher.is_modified() is True
+        with logger.mock_capture_writer() as capture:
+            assert watcher.is_modified() is True
+        assert capture.concat() == f'INFO | Config "{CONFIG_NAME}" appeared\n'
