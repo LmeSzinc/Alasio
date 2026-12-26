@@ -21,8 +21,9 @@ from alasio.deploy_dev.pack_server.publish.lock import LOCK_FOLDER, ChannelBusy,
 from alasio.deploy_dev.pack_server.publish.upload import UploadRun
 from alasio.ext import env
 from alasio.ext.path import PathStr
+from alasio.logger import logger
 from alasio.testing.filesystem import fs  # noqa: F401
-from tests.deploy_dev.pack_server.publish.conftest import CHANNEL
+from tests.deploy_dev.pack_server.publish.conftest import CHANNEL, prewarm_upload_runs
 
 # the lock fixes the order of the runs of one channel, never the order of two
 # channels: the files of the tests are isolated in a folder of their own
@@ -246,13 +247,32 @@ class TestUploadRun:
 
     @pytest.mark.trio
     async def test_the_publisher_does_not_take_the_lock(self, workspace, credentials_env,
-                                                        config):
+                                                        config, monkeypatch):
         """A publisher inside a held channel lock never acquires it a second time.
 
         PackRun locks the channel once for the generation and the publication; a
         second acquire of the same thread is a reentrancy error, so the
         publication must leave the lock alone.
         """
+        prewarm_upload_runs(monkeypatch)
         async with ChannelLock(CHANNEL).alocked():
-            results = await UploadRun(config, client=credentials_env.client()).run()
+            with logger.mock_capture_writer() as capture:
+                results = await UploadRun(
+                    config, client=credentials_env.client(), concurrency=1).run()
+        assert capture.concat() == """\
+============================================== UPLOAD ==============================================
+INFO | UPLOAD
+----------------------------- PUBLISH LMESZINC_REPO_MASTER -> COS-MAIN -----------------------------
+INFO | PUBLISH LMESZINC_REPO_MASTER -> COS-MAIN
+INFO | Update publish
+INFO |   LIST    1/1              LmeSzinc_Repo_master
+INFO | Update listing done
+INFO | Update sync
+INFO |   PUT     1/5       21.00B packrepo/aaaaaaaa/full.pack
+INFO |   PUT     2/5       11.00B packrepo/aaaaaaaa/update_00000001.pack
+INFO |   PUT     3/5       11.00B wheel/msgspec/0.22.0/msgspec-0.22.0-py3-none-any.whl
+INFO | [cos-main] LmeSzinc_Repo_master: version=aaaaaaaa 5 to upload (424.00B), 0 unchanged, 0 to retire (0.00B)
+INFO |   PUT     4/5       28.00B packrepo/latest.pack  barrier
+INFO |   PUT     5/5      353.00B manifest.json  manifest
+"""
         assert [result.status for result in results] == ['ok']
