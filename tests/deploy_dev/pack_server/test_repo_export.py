@@ -147,6 +147,222 @@ def working_tree(decoder):
     }
 
 
+MSGDEP_WARNING = (
+    'WARNING | Dependency "msgspecerror" is not pinned to a version in the lookback window, '
+    'nothing is built of it; a dependency of the mod entry pack_deps must be pinned with "==" '
+    'in the dependency file of the repo'
+)
+
+# (name, target version, historical versions, touched release files)
+STANDARD_DEPS = (
+    ('httpx', '0.28.1', ('0.27.8', '0.27.7'), 9),
+    ('alasio', '2.0.3', (), 8),
+)
+
+WHEELS_HEADER = '---------------------------------------------- WHEELS ----------------------------------------------'
+DEPENDENCY_PACKS_HEADER = '----------------------------------------- DEPENDENCY PACKS -----------------------------------------'
+PACKS_HEADER = '---------------------------------------------- PACKS -----------------------------------------------'
+EXPORT_HEADER = '------------------------------------------ RELEASE EXPORT ------------------------------------------'
+PIP_INDEX_HEADER = '-------------------------------------------- PIP INDEX ---------------------------------------------'
+LATEST_PACK_HEADER = '------------------------------------------- LATEST PACK --------------------------------------------'
+MANIFEST_HEADER = '--------------------------------------------- MANIFEST ---------------------------------------------'
+STALE_FILES_HEADER = '------------------------------------------- STALE FILES --------------------------------------------'
+
+
+def wheels_log(run_dir, version, pack_deps, warning=None):
+    """Complete log of the wheel section and its pack_deps header."""
+    lines = [
+        WHEELS_HEADER,
+        'INFO | WHEELS',
+        f'INFO | Using pack_deps of module/config/_index/mod_entry.yaml at {version}: {pack_deps}',
+    ]
+    if warning:
+        lines.append(warning)
+    return '\n'.join(lines) + '\n'
+
+
+def dependency_packs_log(run_dir, deps, skip=False):
+    """Complete log of the wheel fetch and dependency pack sections."""
+    workspace = join_path(run_dir, WORKSPACE)
+    wheel_count = sum(1 + len(old) for _, _, old, _ in deps)
+    version_count = wheel_count
+    lines = [
+        DEPENDENCY_PACKS_HEADER,
+        'INFO | DEPENDENCY PACKS',
+    ]
+    index = 0
+    for name, target, old_versions, _ in deps:
+        for version, role in ((target, 'target'), *((ver, 'historical') for ver in old_versions)):
+            index += 1
+            cache = join_path(
+                workspace, '.wheel_cache', name, version,
+                f'{name}-{version}-py3-none-any.whl')
+            lines.append(
+                f'INFO | [{index}/{wheel_count}] Fetching wheel of "{name}=={version}", '
+                f'index="http://mirror", role={role}')
+            if skip:
+                lines.append(f'INFO | Wheel exists, skipped: "{cache}"')
+                continue
+            lines.append(f'INFO | Download index page: "http://mirror/{name}/"')
+            lines.append(
+                f'INFO | Download wheel: "http://mirror/packages/{name}-{version}-py3-none-any.whl" '
+                f'-> "{cache}"')
+    lines.append(
+        f'INFO | Generating the dependency packs of "Author_Repo_master": '
+        f'{len(deps)} dependencies, {version_count} versions')
+    for index, (name, target, old_versions, _) in enumerate(deps, 1):
+        count = 1 + len(old_versions)
+        lines.append(
+            f'INFO | [{index}/{len(deps)}] Building dependency packs of "{name}": '
+            f'{count} versions, target={target}')
+        folder = join_path(workspace, 'packdep', name, target)
+        full = join_path(folder, 'full.pack')
+        if skip:
+            lines.append(f'INFO | Full pack exists, skipped: "{full}"')
+            for old in old_versions:
+                update = join_path(folder, f'update_{old}.pack')
+                lines.append(f'INFO | Update pack exists, skipped: "{update}"')
+            continue
+        lines.append(f'INFO | Writing full pack: "{full}"')
+        for old in old_versions:
+            update = join_path(folder, f'update_{old}.pack')
+            lines.append(f'INFO | Writing update pack: {old} -> {target}, "{update}"')
+    lines.append('INFO | Dependency packs of "Author_Repo_master" generated')
+    return '\n'.join(lines) + '\n'
+
+
+def packs_log(run_dir, latest, old_versions, skip=False, warning=None):
+    """Complete log of the repo tree pack section."""
+    workspace = join_path(run_dir, WORKSPACE)
+    folder = join_path(workspace, 'packrepo', latest)
+    total = len(old_versions)
+    lines = [
+        PACKS_HEADER,
+        'INFO | PACKS',
+        f'INFO | Generating packs of "Author_Repo_master": {total + 1} versions, latest={latest}',
+    ]
+    full = join_path(folder, 'full.pack')
+    if skip:
+        lines.append(f'INFO | Full pack exists, skipped: "{full}"')
+    else:
+        if warning:
+            lines.append(warning.format(path=full))
+        lines.append(f'INFO | Writing full pack: "{full}"')
+    for index, old in enumerate(old_versions, 1):
+        update = join_path(folder, f'update_{old}.pack')
+        if skip:
+            lines.append(f'INFO | [{index}/{total}] Update pack exists, skipped: "{update}"')
+            continue
+        if warning:
+            lines.append(warning.format(path=update))
+        lines.append(f'INFO | [{index}/{total}] Packing update pack from {old}')
+        lines.append(f'INFO | Writing update pack: {old} -> {latest}, "{update}"')
+    lines.append(f'INFO | Packs of "Author_Repo_master" generated, latest={latest}')
+    return '\n'.join(lines) + '\n'
+
+
+def export_log(run_dir, version, deps, repo_touched, deploy='copy', asar='copy', stop=None):
+    """Complete log of the release export section."""
+    workspace = join_path(run_dir, WORKSPACE)
+    repo = join_path(workspace, '.repo')
+    dep = join_path(workspace, '.dep')
+    lines = [
+        EXPORT_HEADER,
+        'INFO | RELEASE EXPORT',
+        f'INFO | Exporting the release trees of "Author_Repo_master": version={version}',
+        f'INFO | Unpacking the tree of {version} to "{repo}"',
+    ]
+    if stop == 'after_tree_start':
+        return '\n'.join(lines) + '\n'
+    lines.extend([
+        f'INFO | Unpacking data to "{repo}"',
+        f'INFO | Replacing files to "{repo}"',
+        'INFO | Unpack done',
+        f'INFO | Touched {repo_touched} release files of "{repo}"',
+        f'INFO | Unpacking {len(deps)} dependencies of "Author_Repo_master" to "{dep}"',
+    ])
+    for index, (name, dep_version, _, touched) in enumerate(deps, 1):
+        lines.extend([
+            f'INFO | [{index}/{len(deps)}] Unpacking "{name}=={dep_version}" to "{dep}"',
+            f'INFO | Unpacking data to "{dep}", name="{name}"',
+            f'INFO | Replacing files to "{dep}", name="{name}"',
+            'INFO | Unpack done',
+            f'INFO | Touched {touched} release files of "{dep}"',
+        ])
+    if stop == 'after_deps':
+        return '\n'.join(lines) + '\n'
+    if deploy == 'copy':
+        lines.append(
+            f'INFO | Copy deploy config: "{join_path(repo, DEPLOY_TEMPLATE)}" -> '
+            f'"{join_path(repo, DEPLOY_CONFIG)}"')
+    elif deploy == 'skip':
+        lines.append(f'INFO | Deploy config exists, skipped: "{join_path(repo, DEPLOY_CONFIG)}"')
+    if stop == 'after_deploy':
+        return '\n'.join(lines) + '\n'
+    if asar == 'copy':
+        lines.append(
+            f'INFO | Copy app asar: "{join_path(dep, "alasio", "deploy_data", "webapp", "app.asar")}" '
+            f'-> "{join_path(repo, APP_ASAR)}"')
+    elif asar == 'skip':
+        lines.append(f'INFO | App asar exists, skipped: "{join_path(repo, APP_ASAR)}"')
+    return '\n'.join(lines) + '\n'
+
+
+def commit_log(
+        run_dir, version, manifest_files, manifest_private, kept,
+        removed=0, manifest_skip=False, del_lines=()):
+    """Complete log of the publication and cleanup sections."""
+    workspace = join_path(run_dir, WORKSPACE)
+    lines = [
+        PIP_INDEX_HEADER,
+        'INFO | PIP INDEX',
+        'INFO | No provided dependency of "Author_Repo_master", no pip index page is written',
+        LATEST_PACK_HEADER,
+        'INFO | LATEST PACK',
+        f'INFO | Writing latest info: version={version}, '
+        f'"{join_path(workspace, "packrepo", "latest.pack")}"',
+        MANIFEST_HEADER,
+        'INFO | MANIFEST',
+        f'INFO | Manifest of "Author_Repo_master": version={version}, '
+        f'{manifest_files} files, {manifest_private} private',
+    ]
+    if manifest_skip:
+        lines.append(f'INFO | Local manifest exists, skipped: "{join_path(workspace, ".manifest.json")}"')
+        lines.append(f'INFO | Manifest exists, skipped: "{join_path(workspace, "manifest.json")}"')
+    else:
+        lines.append(f'INFO | Write local manifest: "{join_path(workspace, ".manifest.json")}"')
+        lines.append(f'INFO | Write manifest: "{join_path(workspace, "manifest.json")}"')
+    lines.extend([
+        STALE_FILES_HEADER,
+        'INFO | STALE FILES',
+        *del_lines,
+        f'INFO | Cleaned up "Author_Repo_master": {kept} files kept, {removed} removed',
+        'INFO | Repo "Author_Repo_master" committed',
+    ])
+    return '\n'.join(lines) + '\n'
+
+
+def repo_log(
+        run_dir, version='c3', pack_deps='httpx, alasio', wheel_warning=None,
+        deps=STANDARD_DEPS, skip=False, pack_old=None, pack_warning=None,
+        repo_touched=6, deploy='copy', asar='copy', export_stop=None,
+        include_commit=True, manifest_files=8, manifest_private=33, kept=43,
+        removed=0, manifest_skip=False, del_lines=()):
+    """Complete log of one run of the repo flow, from wheels to commit."""
+    if pack_old is None:
+        pack_old = ('c2', 'c1') if version == 'c3' else ()
+    log = wheels_log(run_dir, version, pack_deps, wheel_warning)
+    log += dependency_packs_log(run_dir, deps, skip=skip)
+    log += packs_log(run_dir, version, pack_old, skip=skip, warning=pack_warning)
+    log += export_log(
+        run_dir, version, deps, repo_touched, deploy=deploy, asar=asar, stop=export_stop)
+    if include_commit:
+        log += commit_log(
+            run_dir, version, manifest_files, manifest_private, kept,
+            removed=removed, manifest_skip=manifest_skip, del_lines=del_lines)
+    return log
+
+
 class TestWrite:
     """The job of the export: the pack is not copied to the job file."""
 
@@ -159,7 +375,9 @@ class TestWrite:
     def test_no_job_file_in_the_workspace(self, fs, run_dir, mirror):
         """A full run of the flow leaves no job.pack in either exported tree."""
         register_wheels(mirror)
-        run_commit(make_repo(), make_config(), mirror.client)
+        with logger.mock_capture_writer() as capture:
+            run_commit(make_repo(), make_config(), mirror.client)
+        assert capture.concat() == repo_log(run_dir)
         for folder in (repo_root(run_dir), dep_root(run_dir)):
             assert not [
                 path for path in folder.iter_files(recursive=True)
@@ -169,7 +387,9 @@ class TestWrite:
     def test_workspace_is_cleaned(self, fs, run_dir, mirror):
         """The tmp folder of the unpack job is removed when the tree landed."""
         register_wheels(mirror)
-        run_commit(make_repo(), make_config(), mirror.client)
+        with logger.mock_capture_writer() as capture:
+            run_commit(make_repo(), make_config(), mirror.client)
+        assert capture.concat() == repo_log(run_dir)
         assert not repo_root(run_dir).joinpath('.pack/workspace').exists()
         assert not dep_root(run_dir).joinpath(f'.pack/{DIST}/workspace').exists()
 
@@ -180,7 +400,9 @@ class TestTree:
     def test_files_are_the_records(self, fs, run_dir, mirror):
         """Every record of the version is a file of the tree, byte for byte."""
         register_wheels(mirror)
-        run_commit(make_repo(), make_config(), mirror.client)
+        with logger.mock_capture_writer() as capture:
+            run_commit(make_repo(), make_config(), mirror.client)
+        assert capture.concat() == repo_log(run_dir)
         expected = working_tree(tree_pack(run_dir))
         tree = read_tree(repo_root(run_dir))
         # the files the export writes besides the records
@@ -192,7 +414,9 @@ class TestTree:
     def test_index_pack_is_the_version(self, fs, run_dir, mirror):
         """The ledger of the tree is the index pack of the version latest.pack names."""
         register_wheels(mirror)
-        register = run_commit(make_repo(), make_config(), mirror.client)
+        with logger.mock_capture_writer() as capture:
+            register = run_commit(make_repo(), make_config(), mirror.client)
+        assert capture.concat() == repo_log(run_dir)
         full = tree_pack(run_dir)
         ledger = repo_root(run_dir).joinpath('.pack/index.pack')
         assert file_read_bytes(ledger) == bytes(full.extract_index_pack())
@@ -205,7 +429,9 @@ class TestTree:
     def test_generated_files(self, fs, run_dir, mirror):
         """The history and the dependency snapshot are the generated files of the pack."""
         register_wheels(mirror)
-        run_commit(make_repo(), make_config(), mirror.client)
+        with logger.mock_capture_writer() as capture:
+            run_commit(make_repo(), make_config(), mirror.client)
+        assert capture.concat() == repo_log(run_dir)
         full = tree_pack(run_dir)
         tree = repo_root(run_dir)
         for path in ('.pack/history.pack', PACKDEP_PATH):
@@ -217,7 +443,9 @@ class TestTree:
     def test_deploy_config(self, fs, run_dir, mirror):
         """The deploy config of the tree is a copy of the template of the version."""
         register_wheels(mirror)
-        run_commit(make_repo(), make_config(), mirror.client)
+        with logger.mock_capture_writer() as capture:
+            run_commit(make_repo(), make_config(), mirror.client)
+        assert capture.concat() == repo_log(run_dir)
         tree = repo_root(run_dir)
         template = file_read_bytes(tree.joinpath(DEPLOY_TEMPLATE))
         assert file_read_bytes(tree.joinpath(DEPLOY_CONFIG)) == template
@@ -229,12 +457,15 @@ class TestTree:
         register_wheels(mirror)
         repo = make_repo()
         config = make_config()
-        run_commit(repo, config, mirror.client)
+        with logger.mock_capture_writer() as capture:
+            run_commit(repo, config, mirror.client)
+        assert capture.concat() == repo_log(run_dir)
         file = repo_root(run_dir).joinpath(DEPLOY_CONFIG)
         stat = file.stat()
         with logger.mock_capture_writer() as capture:
             run_commit(repo, config, mirror.client)
-        assert f'Deploy config exists, skipped: "{file}"' in capture.concat()
+        assert capture.concat() == repo_log(
+            run_dir, skip=True, deploy='skip', asar='skip', manifest_skip=True)
         assert file.stat().st_mtime_ns == stat.st_mtime_ns
 
     def test_deploy_template_is_required(self, fs, run_dir, mirror):
@@ -250,8 +481,15 @@ class TestTree:
         repo.register_branch('master', 'c4')
         repo.register_head('c4')
         gen = Repo(repo, config, client=mirror.client)
-        with pytest.raises(ReleaseExportError, match='has no config/deploy.template.yaml'):
-            gen.run()
+        with logger.mock_capture_writer() as capture:
+            with pytest.raises(ReleaseExportError, match='has no config/deploy.template.yaml'):
+                gen.run()
+        expected = repo_log(
+            run_dir, version='c4', pack_deps='alasio, msgspecerror',
+            wheel_warning=MSGDEP_WARNING, deps=(('alasio', '2.0.3', (), 8),),
+            pack_old=('c3', 'c2', 'c1'), repo_touched=4,
+            export_stop='after_deps', include_commit=False)
+        assert capture.concat() == expected
         assert not repo_file(run_dir, 'latest.pack').exists()
 
     def test_deploy_config_of_an_older_export_removed(self, fs, run_dir, mirror):
@@ -259,10 +497,15 @@ class TestTree:
         register_wheels(mirror)
         repo = make_repo()
         config = make_config()
-        run_commit(repo, config, mirror.client)
+        with logger.mock_capture_writer() as capture:
+            run_commit(repo, config, mirror.client)
+        assert capture.concat() == repo_log(run_dir)
         file = repo_root(run_dir).joinpath(DEPLOY_CONFIG)
         file_write(file, b'Python:\n  PythonExecutable: ./elsewhere.exe\n')
-        run_commit(repo, config, mirror.client)
+        with logger.mock_capture_writer() as capture:
+            run_commit(repo, config, mirror.client)
+        assert capture.concat() == repo_log(
+            run_dir, skip=True, deploy='copy', asar='skip', manifest_skip=True)
         assert file_read_bytes(file) == DEPLOY_TEMPLATE_TEXT.encode('utf-8')
 
     def test_file_of_an_older_version_removed(self, fs, run_dir, mirror):
@@ -270,7 +513,9 @@ class TestTree:
         register_wheels(mirror)
         repo = make_repo()
         config = make_config()
-        run_commit(repo, config, mirror.client)
+        with logger.mock_capture_writer() as capture:
+            run_commit(repo, config, mirror.client)
+        assert capture.concat() == repo_log(run_dir)
         tree = repo_root(run_dir)
         stale_indexed = tree.joinpath('module/config/_index/mod_entry.yaml')
         stale_unindexed = tree.joinpath('module/removed.py')
@@ -278,7 +523,12 @@ class TestTree:
         # a file of the version, changed on the disk
         file_write(stale_indexed, b'Mod:\n  name: changed\n')
 
-        run_commit(repo, config, mirror.client)
+        with logger.mock_capture_writer() as capture:
+            run_commit(repo, config, mirror.client)
+        assert capture.concat() == repo_log(
+            run_dir, skip=True, deploy='skip', asar='skip', manifest_skip=True,
+            removed=1, kept=43,
+            del_lines=('INFO |   DEL     1/1              .repo/module/removed.py',))
         assert not stale_unindexed.exists()
         # the record of the version is restored, not kept as it was found
         full = tree_pack(run_dir)
@@ -292,7 +542,14 @@ class TestCopiedRecord:
     def test_copied_record_is_unpacked(self, fs, run_dir, mirror):
         """A C (copied) record of the encoder is written to its own path."""
         register_wheels(mirror)
-        run_commit(make_duplicate_repo(), make_config(), mirror.client)
+        with logger.mock_capture_writer() as capture:
+            run_commit(make_duplicate_repo(), make_config(), mirror.client)
+        expected = repo_log(
+            run_dir, version='c1', pack_deps='alasio, msgspecerror',
+            wheel_warning=MSGDEP_WARNING, deps=(('alasio', '2.0.3', (), 8),),
+            pack_old=(), repo_touched=7, manifest_files=3,
+            manifest_private=19, kept=24)
+        assert capture.concat() == expected
         root = repo_root(run_dir)
         assert file_read_bytes(root.joinpath('module/dup_a.py')) == DUPLICATE_CONTENT
         assert file_read_bytes(root.joinpath('module/dup_b.py')) == DUPLICATE_CONTENT
@@ -345,7 +602,13 @@ class TestAppAsar:
     def test_shipped(self, fs, run_dir, mirror):
         """The archive of the library channel is a file of the tree, at the release path."""
         pin = self._library_wheel(mirror)
-        gen = run_commit(self._repo(pin), make_config(), mirror.client)
+        with logger.mock_capture_writer() as capture:
+            gen = run_commit(self._repo(pin), make_config(), mirror.client)
+        expected = repo_log(
+            run_dir, version='c1', pack_deps='alasio',
+            deps=(('alasio', '2.0.3', (), 8),), pack_old=(),
+            manifest_files=3, manifest_private=18, kept=23)
+        assert capture.concat() == expected
         file = repo_root(run_dir).joinpath(APP_ASAR)
         assert file_read_bytes(file) == BUNDLED_APP_ASAR_CONTENT
         # a private file of the run: the record names it, a mirror never gets it
@@ -359,8 +622,14 @@ class TestAppAsar:
         repo = make_repo(
             {'c1': requirement('httpx==0.28.1')}, entry=entry_source('httpx'))
         gen = Repo(repo, make_config(), client=mirror.client)
-        with pytest.raises(ReleaseExportError, match='carry no app.asar'):
-            gen.run()
+        with logger.mock_capture_writer() as capture:
+            with pytest.raises(ReleaseExportError, match='carry no app.asar'):
+                gen.run()
+        expected = repo_log(
+            run_dir, version='c1', pack_deps='httpx',
+            deps=(('httpx', '0.28.1', (), 9),), pack_old=(),
+            export_stop='after_deploy', include_commit=False)
+        assert capture.concat() == expected
         assert not repo_root(run_dir).joinpath(APP_ASAR).exists()
         assert not repo_file(run_dir, 'latest.pack').exists()
 
@@ -375,8 +644,14 @@ class TestAppAsar:
         mirror.register(LIBRARY, ALASIO_VERSION, content=file_read_bytes(path))
 
         gen = Repo(self._repo(pin), make_config(), client=mirror.client)
-        with pytest.raises(ReleaseExportError, match='carry no app.asar'):
-            gen.run()
+        with logger.mock_capture_writer() as capture:
+            with pytest.raises(ReleaseExportError, match='carry no app.asar'):
+                gen.run()
+        expected = repo_log(
+            run_dir, version='c1', pack_deps='alasio',
+            deps=(('alasio', '2.0.3', (), 7),), pack_old=(),
+            export_stop='after_deploy', include_commit=False)
+        assert capture.concat() == expected
         assert not repo_root(run_dir).joinpath(APP_ASAR).exists()
         assert not repo_file(run_dir, 'latest.pack').exists()
 
@@ -385,12 +660,23 @@ class TestAppAsar:
         pin = self._library_wheel(mirror)
         repo = self._repo(pin)
         config = make_config()
-        run_commit(repo, config, mirror.client)
+        with logger.mock_capture_writer() as capture:
+            run_commit(repo, config, mirror.client)
+        expected = repo_log(
+            run_dir, version='c1', pack_deps='alasio',
+            deps=(('alasio', '2.0.3', (), 8),), pack_old=(),
+            manifest_files=3, manifest_private=18, kept=23)
+        assert capture.concat() == expected
         file = repo_root(run_dir).joinpath(APP_ASAR)
         stat = file.stat()
         with logger.mock_capture_writer() as capture:
             run_commit(repo, config, mirror.client)
-        assert f'App asar exists, skipped: "{file}"' in capture.concat()
+        expected = repo_log(
+            run_dir, version='c1', pack_deps='alasio',
+            deps=(('alasio', '2.0.3', (), 8),), pack_old=(), skip=True,
+            deploy='skip', asar='skip', manifest_files=3,
+            manifest_private=18, kept=23, manifest_skip=True)
+        assert capture.concat() == expected
         assert file.stat().st_mtime_ns == stat.st_mtime_ns
 
     def test_updated_when_the_library_changes(self, fs, run_dir, mirror):
@@ -398,7 +684,13 @@ class TestAppAsar:
         pin = self._library_wheel(mirror)
         repo = self._repo(pin)
         config = make_config()
-        run_commit(repo, config, mirror.client)
+        with logger.mock_capture_writer() as capture:
+            run_commit(repo, config, mirror.client)
+        expected = repo_log(
+            run_dir, version='c1', pack_deps='alasio',
+            deps=(('alasio', '2.0.3', (), 8),), pack_old=(),
+            manifest_files=3, manifest_private=18, kept=23)
+        assert capture.concat() == expected
         file = repo_root(run_dir).joinpath(APP_ASAR)
         assert file_read_bytes(file) == BUNDLED_APP_ASAR_CONTENT
 
@@ -411,7 +703,25 @@ class TestAppAsar:
             COMMIT_DUPLICATE, parents=['c1'], author_name='Author', message='')
         repo.register_branch('master', COMMIT_DUPLICATE)
         repo.register_head(COMMIT_DUPLICATE)
-        run_commit(repo, config, mirror.client)
+        warning = (
+            'WARNING | Existing pack carries another generated file, writing it again: '
+            '"{path}", path=\'.pack/packdep.pack\''
+        )
+        with logger.mock_capture_writer() as capture:
+            run_commit(repo, config, mirror.client)
+        expected = repo_log(
+            run_dir, version='c1', pack_deps='alasio',
+            deps=(('alasio', '2.0.4', (), 8),), pack_old=(),
+            pack_warning=warning, deploy='skip', asar='copy',
+            manifest_files=3, manifest_private=18, kept=23, removed=5,
+            del_lines=(
+                'INFO |   DEL     1/5              .wheel_cache/alasio/2.0.3/alasio-2.0.3-py3-none-any.whl',
+                'INFO |   DEL     2/5              .wheel_cache/alasio/2.0.3/index.html',
+                'INFO |   DEL     3/5              .wheel_cache/alasio/2.0.3  folder',
+                'INFO |   DEL     4/5              packdep/alasio/2.0.3/full.pack',
+                'INFO |   DEL     5/5              packdep/alasio/2.0.3  folder',
+            ))
+        assert capture.concat() == expected
         assert file_read_bytes(file) == b'NEW-ASAR-CONTENT'
 
 
@@ -421,7 +731,9 @@ class TestDep:
     def test_files_are_the_records(self, fs, run_dir, mirror):
         """Every record of the dependency is a file of the tree, byte for byte."""
         register_wheels(mirror)
-        run_commit(make_repo(), make_config(), mirror.client)
+        with logger.mock_capture_writer() as capture:
+            run_commit(make_repo(), make_config(), mirror.client)
+        assert capture.concat() == repo_log(run_dir)
         expected = working_tree(dep_pack(run_dir))
         tree = read_tree(dep_root(run_dir))
         # the tree carries every dependency channel, the library among them
@@ -435,7 +747,9 @@ class TestDep:
     def test_ledger_is_the_channel(self, fs, run_dir, mirror):
         """The ledger of a distribution is the index pack its channel published."""
         register_wheels(mirror)
-        gen = run_commit(make_repo(), make_config(), mirror.client)
+        with logger.mock_capture_writer() as capture:
+            gen = run_commit(make_repo(), make_config(), mirror.client)
+        assert capture.concat() == repo_log(run_dir)
         version, checksum = gen.dep.published[DIST]
         assert version == DIST_VERSION
         ledger = dep_root(run_dir).joinpath(f'.pack/{DIST}/index.pack')
@@ -445,7 +759,9 @@ class TestDep:
     def test_ledger_path_is_the_client_path(self, fs, run_dir, mirror):
         """The ledger is at the path the client reads of a distribution target."""
         register_wheels(mirror)
-        run_commit(make_repo(), make_config(), mirror.client)
+        with logger.mock_capture_writer() as capture:
+            run_commit(make_repo(), make_config(), mirror.client)
+        assert capture.concat() == repo_log(run_dir)
         root = dep_root(run_dir)
         # DeployTarget is the path layer of the client's own job
         client = DeployTarget(root=root, name=DIST)
@@ -457,7 +773,9 @@ class TestDep:
     def test_dist_info(self, fs, run_dir, mirror):
         """The metadata of the distribution is unpacked, no bytecode."""
         register_wheels(mirror)
-        run_commit(make_repo(), make_config(), mirror.client)
+        with logger.mock_capture_writer() as capture:
+            run_commit(make_repo(), make_config(), mirror.client)
+        assert capture.concat() == repo_log(run_dir)
         root = dep_root(run_dir)
         assert root.joinpath(f'{DIST}-{DIST_VERSION}.dist-info/METADATA').isfile()
         assert root.joinpath(f'{DIST}-{DIST_VERSION}.dist-info/RECORD').isfile()
@@ -472,7 +790,9 @@ class TestIdempotent:
         register_wheels(mirror)
         repo = make_repo()
         config = make_config()
-        run_commit(repo, config, mirror.client)
+        with logger.mock_capture_writer() as capture:
+            run_commit(repo, config, mirror.client)
+        assert capture.concat() == repo_log(run_dir)
         writes = []
         replace_data = JobBase.replace_data
 
@@ -481,7 +801,11 @@ class TestIdempotent:
             return replace_data(job)
 
         monkeypatch.setattr(JobBase, 'replace_data', spy)
-        run_commit(repo, config, mirror.client)
+        with logger.mock_capture_writer() as capture:
+            run_commit(repo, config, mirror.client)
+        expected = repo_log(
+            run_dir, skip=True, deploy='skip', asar='skip', manifest_skip=True)
+        assert capture.concat() == expected
         # the job of the tree and the two jobs of the dependencies, neither of
         # them has a change to apply (the ledger is committed by
         # replace_index, not by the data pass)
@@ -492,10 +816,16 @@ class TestIdempotent:
         register_wheels(mirror)
         repo = make_repo()
         config = make_config()
-        run_commit(repo, config, mirror.client)
+        with logger.mock_capture_writer() as capture:
+            run_commit(repo, config, mirror.client)
+        assert capture.concat() == repo_log(run_dir)
         tree = read_tree(repo_root(run_dir))
         dependencies = read_tree(dep_root(run_dir))
-        run_commit(repo, config, mirror.client)
+        with logger.mock_capture_writer() as capture:
+            run_commit(repo, config, mirror.client)
+        expected = repo_log(
+            run_dir, skip=True, deploy='skip', asar='skip', manifest_skip=True)
+        assert capture.concat() == expected
         assert read_tree(repo_root(run_dir)) == tree
         assert read_tree(dep_root(run_dir)) == dependencies
 
@@ -520,7 +850,9 @@ class TestReuse:
 
         monkeypatch.setattr(repo_export, 'atomic_read_bytes', spy_read)
         monkeypatch.setattr(repo_export, 'atomic_open', spy_open)
-        Repo(make_repo(), make_config(), client=mirror.client).run()
+        with logger.mock_capture_writer() as capture:
+            Repo(make_repo(), make_config(), client=mirror.client).run()
+        assert capture.concat() == repo_log(run_dir, include_commit=False)
         # the pack of the tree is in the memory of the encoder, so its file is
         # never opened: neither by the decoder nor by the digest of the files
         # the export copies
@@ -545,7 +877,9 @@ class TestReuse:
         register_wheels(mirror)
         repo = make_repo()
         config = make_config()
-        run_commit(repo, config, mirror.client)
+        with logger.mock_capture_writer() as capture:
+            run_commit(repo, config, mirror.client)
+        assert capture.concat() == repo_log(run_dir)
         reads = []
         atomic_read_bytes = repo_export.atomic_read_bytes
 
@@ -554,7 +888,11 @@ class TestReuse:
             return atomic_read_bytes(path)
 
         monkeypatch.setattr(repo_export, 'atomic_read_bytes', spy)
-        run_commit(repo, config, mirror.client)
+        with logger.mock_capture_writer() as capture:
+            run_commit(repo, config, mirror.client)
+        expected = repo_log(
+            run_dir, skip=True, deploy='skip', asar='skip', manifest_skip=True)
+        assert capture.concat() == expected
         assert str(repo_file(run_dir, 'c3', 'full.pack')) in reads
 
 
@@ -566,7 +904,9 @@ class TestCleanup:
         register_wheels(mirror)
         repo = make_repo()
         config = make_config()
-        run_commit(repo, config, mirror.client)
+        with logger.mock_capture_writer() as capture:
+            run_commit(repo, config, mirror.client)
+        assert capture.concat() == repo_log(run_dir)
         root = repo_root(run_dir)
         stale = [
             root.joinpath('module/removed.py'),
@@ -577,7 +917,17 @@ class TestCleanup:
         stale_dep = dep_root(run_dir).joinpath(f'{DIST}/removed.py')
         file_write(stale_dep, b'VALUE = 1\n')
 
-        run_commit(repo, config, mirror.client)
+        with logger.mock_capture_writer() as capture:
+            run_commit(repo, config, mirror.client)
+        expected = repo_log(
+            run_dir, skip=True, deploy='skip', asar='skip', manifest_skip=True,
+            removed=3, kept=43,
+            del_lines=(
+                'INFO |   DEL     1/3              .dep/httpx/removed.py',
+                'INFO |   DEL     2/3              .repo/module/removed.py',
+                'INFO |   DEL     3/3              .repo/notes.txt',
+            ))
+        assert capture.concat() == expected
         assert [file for file in stale if file.exists()] == []
         assert not stale_dep.exists()
         # the files of the version stay
@@ -588,7 +938,9 @@ class TestCleanup:
         """The trees are private entries of the record, never published files."""
         register_wheels(mirror)
         gen = Repo(make_repo(), make_config(), client=mirror.client)
-        gen.run()
+        with logger.mock_capture_writer() as capture:
+            gen.run()
+        assert capture.concat() == repo_log(run_dir, include_commit=False)
         files, private = gen.base.repo_manifest()
         assert [path for path in files if path.startswith((REPO_DIR, DEP_DIR))] == []
         touched = {
@@ -614,8 +966,11 @@ class TestFailure:
 
         monkeypatch.setattr(ReleaseExportJob, 'run', fail)
         gen = Repo(make_repo(), make_config(), client=mirror.client)
-        with pytest.raises(ReleaseExportError, match='Failed to export the tree'):
-            gen.run()
+        with logger.mock_capture_writer() as capture:
+            with pytest.raises(ReleaseExportError, match='Failed to export the tree'):
+                gen.run()
+        assert capture.concat() == repo_log(
+            run_dir, export_stop='after_tree_start', include_commit=False)
         assert not repo_file(run_dir, 'latest.pack').exists()
         with pytest.raises(RuntimeError, match=r'run\(\) must be called'):
             gen.commit()
@@ -623,7 +978,9 @@ class TestFailure:
     def test_broken_ledger_is_reported(self, fs, run_dir, mirror):
         """A ledger of another checksum is reported, not copied into a release."""
         register_wheels(mirror)
-        gen = run_commit(make_repo(), make_config(), mirror.client)
+        with logger.mock_capture_writer() as capture:
+            gen = run_commit(make_repo(), make_config(), mirror.client)
+        assert capture.concat() == repo_log(run_dir)
         with pytest.raises(ReleaseExportError, match='not the one of the version'):
             gen.export._check_ledger(gen.export.repo_root, '', 'c3', b'\x00' * 20)
         with pytest.raises(ReleaseExportError, match='not the one of the version'):
