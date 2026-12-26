@@ -23,6 +23,17 @@ TEST_CONFIG_NAME = ':memory:'
 NOTICE = 'Using template config, which is read only'
 
 
+def new_config(config_cls, name=TEST_CONFIG_NAME, task='Main'):
+    """Create a config and assert the complete log of the construction."""
+    with logger.mock_capture_writer() as capture:
+        config = config_cls(name, task=task)
+    assert capture.concat() == f"""\
+INFO | Init config="{name}" as mod="example_mod"
+INFO | [ConfigMigration] "{name}" example_mod v0 -> v3
+"""
+    return config
+
+
 @pytest.fixture
 def backend_inited():
     """
@@ -43,7 +54,7 @@ class TestInitTaskBindsTask:
 
     def test_binds_the_task_of_a_config_without_a_task(self, config_cls):
         """A config created without a task is bound to a task by init_task(task)."""
-        config = config_cls(TEST_CONFIG_NAME, task='')
+        config = new_config(config_cls, name=TEST_CONFIG_NAME, task='')
         assert config.task == ''
 
         config.init_task('Main')
@@ -54,7 +65,7 @@ class TestInitTaskBindsTask:
 
     def test_keeps_the_task_without_an_argument(self, config_cls):
         """init_task() without an argument keeps the task of the config."""
-        config = config_cls(TEST_CONFIG_NAME, task='Dashboard')
+        config = new_config(config_cls, name=TEST_CONFIG_NAME, task='Dashboard')
         config.init_task('Main')
 
         config.init_task()
@@ -64,7 +75,7 @@ class TestInitTaskBindsTask:
 
     def test_rebinds_another_task(self, config_cls):
         """The groups of the previous task are released on a rebind."""
-        config = config_cls(TEST_CONFIG_NAME, task='Main')
+        config = new_config(config_cls, name=TEST_CONFIG_NAME)
         assert type(config.Campaign) is GroupProxy
 
         config.init_task('Dashboard')
@@ -76,7 +87,7 @@ class TestInitTaskBindsTask:
 
     def test_binds_the_same_task_again(self, config_cls):
         """Binding the task the config already has reloads the groups."""
-        config = config_cls(TEST_CONFIG_NAME, task='Main')
+        config = new_config(config_cls, name=TEST_CONFIG_NAME)
 
         config.init_task('Main')
 
@@ -85,8 +96,12 @@ class TestInitTaskBindsTask:
 
     def test_loads_the_values_of_the_task_it_binds(self, config_cls):
         """The values saved for a task are loaded when it is bound again."""
-        config = config_cls(TEST_CONFIG_NAME, task='Main')
-        config.Campaign.Name = '7-2'
+        config = new_config(config_cls, name=TEST_CONFIG_NAME)
+        with logger.mock_capture_writer() as capture:
+            config.Campaign.Name = '7-2'
+        assert capture.concat() == """\
+INFO | config_set ":memory:": Main.Campaign.Name='7-2'
+"""
 
         config.init_task('Dashboard')
         config.init_task('Main')
@@ -97,8 +112,14 @@ class TestInitTaskBindsTask:
 
     def test_binds_group_pre_cached_by_cross_get(self, config_cls):
         """A group pre-cached in _dict_group by cross_get() is still bound as GroupProxy by init_task()."""
-        setup = config_cls(TEST_CONFIG_NAME, task='Main')
-        setup.Campaign.Name = '7-2'
+        with logger.mock_capture_writer() as capture:
+            setup = config_cls(TEST_CONFIG_NAME, task='Main')
+            setup.Campaign.Name = '7-2'
+        assert capture.concat() == """\
+INFO | Init config=":memory:" as mod="example_mod"
+INFO | [ConfigMigration] ":memory:" example_mod v0 -> v3
+INFO | config_set ":memory:": Main.Campaign.Name='7-2'
+"""
 
         config = config_cls(TEST_CONFIG_NAME, task='')
         assert config.cross_get('Main', 'Campaign', 'Name') == '7-2'
@@ -111,7 +132,11 @@ class TestInitTaskBindsTask:
         assert type(config.Campaign) is GroupProxy
         assert config.Campaign.Name == '7-2'
         # Writes through the bound GroupProxy must persist to DB
-        config.Campaign.Name = '8-4'
+        with logger.mock_capture_writer() as capture:
+            config.Campaign.Name = '8-4'
+        assert capture.concat() == """\
+INFO | config_set ":memory:": Main.Campaign.Name='8-4'
+"""
         assert config_cls(TEST_CONFIG_NAME, task='Main').Campaign.Name == '8-4'
 
     def test_binds_scheduler_pre_cached_by_get_task_schedule(self, config_cls):
@@ -120,9 +145,16 @@ class TestInitTaskBindsTask:
         self.Scheduler. Subsequent init_task() must still bind self.Scheduler as a GroupProxy
         wrapping the task's actual Scheduler model rather than falling back to default Scheduler.
         """
-        setup = config_cls(TEST_CONFIG_NAME, task='Main')
-        setup.Scheduler.Enable = True
-        setup.Scheduler.ServerUpdate = '04:00'
+        with logger.mock_capture_writer() as capture:
+            setup = config_cls(TEST_CONFIG_NAME, task='Main')
+            setup.Scheduler.Enable = True
+            setup.Scheduler.ServerUpdate = '04:00'
+        assert capture.concat() == """\
+INFO | Init config=":memory:" as mod="example_mod"
+INFO | [ConfigMigration] ":memory:" example_mod v0 -> v3
+INFO | config_set ":memory:": Main.Scheduler.Enable=True
+INFO | config_set ":memory:": Main.Scheduler.ServerUpdate='04:00'
+"""
 
         config = config_cls(TEST_CONFIG_NAME, task='')
         config.release()
@@ -137,13 +169,23 @@ class TestInitTaskBindsTask:
         assert config.Scheduler.Enable is True
         assert config.Scheduler.ServerUpdate == '04:00'
         # Writes to config.Scheduler must persist to DB
-        config.Scheduler.Enable = False
+        with logger.mock_capture_writer() as capture:
+            config.Scheduler.Enable = False
+        assert capture.concat() == """\
+INFO | config_set ":memory:": Main.Scheduler.Enable=False
+"""
         assert config_cls(TEST_CONFIG_NAME, task='Main').Scheduler.Enable is False
 
     def test_replaces_default_group_bound_by_getattr(self, config_cls):
         """A default group bound by unbound access is replaced by the proxied group on init_task()."""
-        setup = config_cls(TEST_CONFIG_NAME, task='Main')
-        setup.Campaign.Name = '7-2'
+        with logger.mock_capture_writer() as capture:
+            setup = config_cls(TEST_CONFIG_NAME, task='Main')
+            setup.Campaign.Name = '7-2'
+        assert capture.concat() == """\
+INFO | Init config=":memory:" as mod="example_mod"
+INFO | [ConfigMigration] ":memory:" example_mod v0 -> v3
+INFO | config_set ":memory:": Main.Campaign.Name='7-2'
+"""
 
         config = config_cls(TEST_CONFIG_NAME, task='')
         # Accessing an unbound group binds a plain default struct
@@ -157,12 +199,16 @@ class TestInitTaskBindsTask:
         assert type(config.Campaign) is GroupProxy
         assert config.Campaign is not default
         assert config.Campaign.Name == '7-2'
-        config.Campaign.Name = '8-4'
+        with logger.mock_capture_writer() as capture:
+            config.Campaign.Name = '8-4'
+        assert capture.concat() == """\
+INFO | config_set ":memory:": Main.Campaign.Name='8-4'
+"""
         assert config_cls(TEST_CONFIG_NAME, task='Main').Campaign.Name == '8-4'
 
     def test_rebinds_proxy_bound_to_another_task(self, config_cls):
         """A cached GroupProxy for the same object but another task is replaced by init_task()."""
-        config = config_cls(TEST_CONFIG_NAME, task='Main')
+        config = new_config(config_cls, name=TEST_CONFIG_NAME)
 
         # Simulate a proxy that points at the right object but carries stale task metadata
         config.__dict__['Campaign'] = GroupProxy(

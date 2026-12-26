@@ -15,6 +15,17 @@ pytestmark = [
 ]
 
 
+def new_config(config_cls, name=':memory:', task='Main'):
+    """Create a config and assert the complete log of the construction."""
+    with logger.mock_capture_writer() as capture:
+        config = config_cls(name, task=task)
+    assert capture.concat() == f"""\
+INFO | Init config="{name}" as mod="example_mod"
+INFO | [ConfigMigration] "{name}" example_mod v0 -> v3
+"""
+    return config
+
+
 class TestConfigOverride:
     """Test suite for config override functionality"""
 
@@ -28,7 +39,7 @@ class TestConfigOverride:
             entry = example_mod.entry
             Scheduler: "scheduler.Scheduler"
 
-        return MyConfig(self.TEST_CONFIG_NAME, task='Main')
+        return new_config(MyConfig, name=self.TEST_CONFIG_NAME)
 
     def test_override_config_value(self, config):
         """Test override changes config value in memory"""
@@ -160,7 +171,7 @@ class TestConfigOverrideClear:
             entry = example_mod.entry
             Scheduler: "scheduler.Scheduler"
 
-        return MyConfig(self.TEST_CONFIG_NAME, task='Main')
+        return new_config(MyConfig, name=self.TEST_CONFIG_NAME)
 
     def test_override_clear_basic(self, config):
         """Test override_clear restores original DB values"""
@@ -199,8 +210,13 @@ class TestConfigOverrideClear:
     def test_override_clear_after_init_task(self, config):
         """Test override_clear after init_task resets to DB values"""
         # Persist a value to DB first
-        config.Scheduler.Enable = True
-        config.Scheduler.ServerUpdate = '08:00'
+        with logger.mock_capture_writer() as capture:
+            config.Scheduler.Enable = True
+            config.Scheduler.ServerUpdate = '08:00'
+        assert capture.concat() == """\
+INFO | config_set ":memory:": Main.Scheduler.Enable=True
+INFO | config_set ":memory:": Main.Scheduler.ServerUpdate='08:00'
+"""
 
         # Override with different values
         config.override(
@@ -220,7 +236,11 @@ class TestConfigOverrideClear:
     def test_override_clear_after_init_task_reload(self, config):
         """Test that after override_clear, init_task loads DB values correctly"""
         # Persist a value to DB
-        config.Scheduler.Enable = True
+        with logger.mock_capture_writer() as capture:
+            config.Scheduler.Enable = True
+        assert capture.concat() == """\
+INFO | config_set ":memory:": Main.Scheduler.Enable=True
+"""
 
         # Override
         config.override(Scheduler_Enable=False)
@@ -290,7 +310,11 @@ class TestConfigOverrideClear:
 
     def test_override_clear_does_not_save_to_db(self, config):
         """Test override_clear does not affect DB values"""
-        config.Scheduler.Enable = True
+        with logger.mock_capture_writer() as capture:
+            config.Scheduler.Enable = True
+        assert capture.concat() == """\
+INFO | config_set ":memory:": Main.Scheduler.Enable=True
+"""
 
         config.release()
         config.init_task()
@@ -384,7 +408,7 @@ class TestConfigTemporary:
             entry = example_mod.entry
             Scheduler: "scheduler.Scheduler"
 
-        return MyConfig(self.TEST_CONFIG_NAME, task='Main')
+        return new_config(MyConfig, name=self.TEST_CONFIG_NAME)
 
     def test_temporary_override(self, config):
         """Test temporary override changes and restores value"""
@@ -508,7 +532,7 @@ class TestConfigConstOverride:
             # Add a const value
             TEST_CONST = 100
 
-        return MyConfig(self.TEST_CONFIG_NAME, task='Main')
+        return new_config(MyConfig, name=self.TEST_CONFIG_NAME)
 
     def test_override_const_value(self, config_with_const):
         """Test overriding const value"""

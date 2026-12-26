@@ -23,6 +23,17 @@ pytestmark = [
 ]
 
 
+def new_config(config_cls, name=':memory:', task='Main'):
+    """Create a config and assert the complete log of the construction."""
+    with logger.mock_capture_writer() as capture:
+        config = config_cls(name, task=task)
+    assert capture.concat() == f"""\
+INFO | Init config="{name}" as mod="example_mod"
+INFO | [ConfigMigration] "{name}" example_mod v0 -> v3
+"""
+    return config
+
+
 class TestAlasioConfigBase:
     """Test suite for AlasioConfigBase lifecycle management"""
 
@@ -31,7 +42,7 @@ class TestAlasioConfigBase:
 
     def test_config_initialization(self, config_cls):
         """Test basic config initialization"""
-        config = config_cls(self.TEST_CONFIG_NAME, task='Main')
+        config = new_config(config_cls, name=self.TEST_CONFIG_NAME)
 
         assert config.config_name == self.TEST_CONFIG_NAME
         assert config.task == 'Main'
@@ -59,7 +70,7 @@ class TestAlasioConfigBase:
 
     def test_bound_group_access(self, config_cls):
         """Test accessing bound group returns GroupProxy"""
-        config = config_cls(self.TEST_CONFIG_NAME, task='Main')
+        config = new_config(config_cls, name=self.TEST_CONFIG_NAME)
 
         # Scheduler is bound to Main task
         campaign = config.Campaign
@@ -71,7 +82,7 @@ class TestAlasioConfigBase:
         """
         Test accessing a group that does not define in mod, but define in alasio, should return GroupProxy
         """
-        config = config_cls(self.TEST_CONFIG_NAME, task='Main')
+        config = new_config(config_cls, name=self.TEST_CONFIG_NAME)
 
         # Scheduler is bound to Main task
         scheduler = config.Scheduler
@@ -81,7 +92,7 @@ class TestAlasioConfigBase:
 
     def test_bound_group_default_values(self, config_cls):
         """Test bound group has correct default values"""
-        config = config_cls(self.TEST_CONFIG_NAME, task='Main')
+        config = new_config(config_cls, name=self.TEST_CONFIG_NAME)
 
         assert config.Scheduler.Enable is False
         assert config.Scheduler.NextRun == d.datetime(2020, 1, 1, 0, 0, tzinfo=d.timezone.utc)
@@ -95,7 +106,7 @@ class TestAlasioConfigBase:
             # UnboundGroup is not in Main task
             UnboundGroup: "main.Campaign"
 
-        config = ConfigWithUnbound(self.TEST_CONFIG_NAME, task='Main')
+        config = new_config(ConfigWithUnbound)
 
         # Access should trigger fallback, not bound to task
         group = config.UnboundGroup
@@ -106,14 +117,14 @@ class TestAlasioConfigBase:
 
     def test_invalid_group_access_raises_error(self, config_cls):
         """Test accessing non-existent group raises AttributeError"""
-        config = config_cls(self.TEST_CONFIG_NAME, task='Main')
+        config = new_config(config_cls, name=self.TEST_CONFIG_NAME)
 
         with pytest.raises(AttributeError):
             _ = config.NonExistentGroup
 
     def test_init_task_clears_cache(self, config_cls):
         """Test that init_task clears cache and reloads from DB"""
-        config = config_cls(self.TEST_CONFIG_NAME, task='Main')
+        config = new_config(config_cls, name=self.TEST_CONFIG_NAME)
         config.auto_save = False
 
         # Set a value without saving
@@ -122,14 +133,18 @@ class TestAlasioConfigBase:
         assert len(config._modified) == 1
 
         # Re-init should clear modifications and reload from DB (which has default False)
-        config.release()
+        with logger.mock_capture_writer() as capture:
+            config.release()
+        assert capture.concat() == """\
+ERROR | Trying to release config cache but having unsaved config modifications, this could lead to data inconsistency
+"""
         config.init_task()
         assert config.Scheduler.Enable is False
         assert len(config._modified) == 0
 
     def test_init_task_with_no_task(self, config_cls):
         """Test init_task with empty task does nothing"""
-        config = config_cls(self.TEST_CONFIG_NAME, task='')
+        config = new_config(config_cls, name=self.TEST_CONFIG_NAME, task='')
 
         # Should not raise error
         with logger.mock_capture_writer() as capture:
@@ -142,8 +157,13 @@ class TestAlasioConfigBase:
     def test_init_task_with_invalid_task(self, config_cls):
         """Test initialization with invalid task raises KeyError"""
         # KeyError happens during __init__ when task is invalid
-        with pytest.raises(KeyError):
-            config_cls(self.TEST_CONFIG_NAME, task='InvalidTask')
+        with logger.mock_capture_writer() as capture:
+            with pytest.raises(KeyError):
+                config_cls(self.TEST_CONFIG_NAME, task='InvalidTask')
+        assert capture.concat() == """\
+INFO | Init config=":memory:" as mod="example_mod"
+INFO | [ConfigMigration] ":memory:" example_mod v0 -> v3
+"""
 
 
 class TestConfigModification:
@@ -159,12 +179,16 @@ class TestConfigModification:
             entry = example_mod.entry
             Scheduler: "scheduler.Scheduler"
 
-        return MyConfig(self.TEST_CONFIG_NAME, task='Main')
+        return new_config(MyConfig, name=self.TEST_CONFIG_NAME)
 
     def test_single_modification_auto_save(self, config):
         """Test single modification triggers auto save"""
         # Set value
-        config.Scheduler.Enable = True
+        with logger.mock_capture_writer() as capture:
+            config.Scheduler.Enable = True
+        assert capture.concat() == """\
+INFO | config_set ":memory:": Main.Scheduler.Enable=True
+"""
 
         # Check modified dict is cleared after auto save
         assert len(config._modified) == 0
@@ -179,8 +203,13 @@ class TestConfigModification:
 
     def test_multiple_modifications_auto_save(self, config):
         """Test multiple modifications each trigger auto save"""
-        config.Scheduler.Enable = True
-        config.Scheduler.ServerUpdate = '12:00'
+        with logger.mock_capture_writer() as capture:
+            config.Scheduler.Enable = True
+            config.Scheduler.ServerUpdate = '12:00'
+        assert capture.concat() == """\
+INFO | config_set ":memory:": Main.Scheduler.Enable=True
+INFO | config_set ":memory:": Main.Scheduler.ServerUpdate='12:00'
+"""
 
         # Re-init and verify
         config.init_task()
@@ -197,27 +226,35 @@ class TestConfigModification:
         """Test modification without auto save"""
         config.auto_save = False
 
-        config.Scheduler.Enable = True
+        with logger.mock_capture_writer() as capture:
+            config.Scheduler.Enable = True
 
-        # Modified dict should contain the change
-        assert len(config._modified) == 1
-        key = ('Main', 'Scheduler', 'Enable')
-        assert key in config._modified
+            # Modified dict should contain the change
+            assert len(config._modified) == 1
+            key = ('Main', 'Scheduler', 'Enable')
+            assert key in config._modified
 
-        # Manual save
-        config.save()
-        assert len(config._modified) == 0
+            # Manual save
+            config.save()
+            assert len(config._modified) == 0
+        assert capture.concat() == """\
+INFO | config_set ":memory:": Main.Scheduler.Enable=True
+"""
 
     def test_batch_set_context_manager(self, config):
         """Test batch_set context manager"""
-        with config.batch_set():
-            config.Scheduler.Enable = True
-            config.Scheduler.ServerUpdate = '15:00'
-            # Should not save yet
-            assert len(config._modified) == 2
+        with logger.mock_capture_writer() as capture:
+            with config.batch_set():
+                config.Scheduler.Enable = True
+                config.Scheduler.ServerUpdate = '15:00'
+                # Should not save yet
+                assert len(config._modified) == 2
 
-        # Should save after context exit
-        assert len(config._modified) == 0
+            # Should save after context exit
+            assert len(config._modified) == 0
+        assert capture.concat() == """\
+INFO | config_set ":memory:": Main.Scheduler.Enable=True, Main.Scheduler.ServerUpdate='15:00'
+"""
 
         # Re-init and verify
         config.init_task()
@@ -232,23 +269,27 @@ class TestConfigModification:
 
     def test_nested_batch_set(self, config):
         """Test nested batch_set context managers"""
-        with config.batch_set() as bs:
-            config.Scheduler.Enable = True
-            assert bs.depth == 1
+        with logger.mock_capture_writer() as capture:
+            with config.batch_set() as bs:
+                config.Scheduler.Enable = True
+                assert bs.depth == 1
 
-            with config.batch_set() as bs2:
-                config.Scheduler.ServerUpdate = '18:00'
-                assert bs2.depth == 2
-                # Should not save yet
+                with config.batch_set() as bs2:
+                    config.Scheduler.ServerUpdate = '18:00'
+                    assert bs2.depth == 2
+                    # Should not save yet
+                    assert len(config._modified) == 2
+
+                # Should not save at inner exit
+                assert bs.depth == 1
                 assert len(config._modified) == 2
 
-            # Should not save at inner exit
-            assert bs.depth == 1
-            assert len(config._modified) == 2
-
-        # Should save after outermost exit
-        assert config.batch_set().depth == 0
-        assert len(config._modified) == 0
+            # Should save after outermost exit
+            assert config.batch_set().depth == 0
+            assert len(config._modified) == 0
+        assert capture.concat() == """\
+INFO | config_set ":memory:": Main.Scheduler.Enable=True, Main.Scheduler.ServerUpdate='18:00'
+"""
 
     def test_batch_set_without_auto_save(self, config):
         """Test batch_set when auto_save is disabled"""
@@ -302,7 +343,7 @@ class TestConfigEdgeCases:
             entry = example_mod.entry
             Scheduler: "scheduler.Scheduler"
 
-        return MyConfig(self.TEST_CONFIG_NAME, task='Main')
+        return new_config(MyConfig, name=self.TEST_CONFIG_NAME)
 
     def test_group_construct_invalid_annotation(self, config):
         """Test _group_construct with invalid annotation format"""
@@ -373,8 +414,14 @@ WARNING | cross_get failed, no such group: "Main.NonExistentGroup"
 
     def test_cross_get_global_bind_group(self, config_cls):
         """cross_get resolves a global_bind group to the row of its owner task"""
-        setup = config_cls(self.TEST_CONFIG_NAME, task='Device')
-        setup.Emulator.Serial = '127.0.0.1:5555'
+        with logger.mock_capture_writer() as capture:
+            setup = config_cls(self.TEST_CONFIG_NAME, task='Device')
+            setup.Emulator.Serial = '127.0.0.1:5555'
+        assert capture.concat() == """\
+INFO | Init config=":memory:" as mod="example_mod"
+INFO | [ConfigMigration] ":memory:" example_mod v0 -> v3
+INFO | config_set ":memory:": Device.Emulator.Serial='127.0.0.1:5555'
+"""
 
         config = config_cls(self.TEST_CONFIG_NAME, task='Main')
         # Drop the bound cache so cross_get() must resolve the global_bind ref
@@ -428,8 +475,14 @@ WARNING | cross_get failed, no such group: "Main.NonExistentGroup"
 
     def test_cross_get_cross_task_group_warns_on_stale_row(self, config_cls):
         """A conflicting non-owner row is ignored with a warning in favor of the owner row"""
-        owner = config_cls(self.TEST_CONFIG_NAME, task='OpsiGeneral')
-        owner.OpsiGeneral.OilLimit = 1234
+        with logger.mock_capture_writer() as capture:
+            owner = config_cls(self.TEST_CONFIG_NAME, task='OpsiGeneral')
+            owner.OpsiGeneral.OilLimit = 1234
+        assert capture.concat() == """\
+INFO | Init config=":memory:" as mod="example_mod"
+INFO | [ConfigMigration] ":memory:" example_mod v0 -> v3
+INFO | config_set ":memory:": OpsiGeneral.OpsiGeneral.OilLimit=1234
+"""
 
         # Simulate a row left under the referencing task by the old cross_set bug
         AlasioConfigTable(self.TEST_CONFIG_NAME).upsert_row(
@@ -447,8 +500,14 @@ WARNING | DataInconsistent: group "OpsiExplore.OpsiGeneral" refers to "OpsiGener
 
     def test_cross_get_cross_task_group_ignores_identical_stale_row(self, config_cls):
         """An identical non-owner row is harmless and does not log a warning"""
-        owner = config_cls(self.TEST_CONFIG_NAME, task='OpsiGeneral')
-        owner.OpsiGeneral.OilLimit = 1234
+        with logger.mock_capture_writer() as capture:
+            owner = config_cls(self.TEST_CONFIG_NAME, task='OpsiGeneral')
+            owner.OpsiGeneral.OilLimit = 1234
+        assert capture.concat() == """\
+INFO | Init config=":memory:" as mod="example_mod"
+INFO | [ConfigMigration] ":memory:" example_mod v0 -> v3
+INFO | config_set ":memory:": OpsiGeneral.OpsiGeneral.OilLimit=1234
+"""
         AlasioConfigTable(self.TEST_CONFIG_NAME).upsert_row(
             [ConfigRow(task='OpsiExplore', group='OpsiGeneral', value=msgpack_encode({'OilLimit': 1234}))],
             conflicts=('task', 'group'), updates='value')
@@ -462,28 +521,36 @@ WARNING | DataInconsistent: group "OpsiExplore.OpsiGeneral" refers to "OpsiGener
 
     def test_cross_set_cross_task_group_saves_owner_row(self, config_cls):
         """cross_set of a cross-task group records and saves the owner task row"""
-        config = config_cls(self.TEST_CONFIG_NAME, task='OpsiExplore')
+        config = new_config(config_cls, name=self.TEST_CONFIG_NAME, task='OpsiExplore')
         config.auto_save = False
-        config.cross_set('OpsiExplore', 'OpsiGeneral', 'OilLimit', 2000)
+        with logger.mock_capture_writer() as capture:
+            config.cross_set('OpsiExplore', 'OpsiGeneral', 'OilLimit', 2000)
 
-        assert list(config._modified) == [('OpsiGeneral', 'OpsiGeneral', 'OilLimit')]
-        assert config._modified[('OpsiGeneral', 'OpsiGeneral', 'OilLimit')].value == 2000
+            assert list(config._modified) == [('OpsiGeneral', 'OpsiGeneral', 'OilLimit')]
+            assert config._modified[('OpsiGeneral', 'OpsiGeneral', 'OilLimit')].value == 2000
 
-        config.save()
+            config.save()
+        assert capture.concat() == """\
+INFO | config_set ":memory:": OpsiGeneral.OpsiGeneral.OilLimit=2000
+"""
         fresh = config_cls(self.TEST_CONFIG_NAME, task='OpsiGeneral')
         assert fresh.OpsiGeneral.OilLimit == 2000
         assert ('OpsiExplore', 'OpsiGeneral') not in fresh._dict_row
 
     def test_cross_set_global_bind_group_saves_owner_row(self, config_cls):
         """cross_set of a global_bind group records and saves the owner task row"""
-        config = config_cls(self.TEST_CONFIG_NAME, task='Main')
+        config = new_config(config_cls, name=self.TEST_CONFIG_NAME)
         config.auto_save = False
-        config.cross_set('Main', 'Emulator', 'Serial', '127.0.0.1:5555')
+        with logger.mock_capture_writer() as capture:
+            config.cross_set('Main', 'Emulator', 'Serial', '127.0.0.1:5555')
 
-        assert list(config._modified) == [('Device', 'Emulator', 'Serial')]
-        assert config._modified[('Device', 'Emulator', 'Serial')].value == '127.0.0.1:5555'
+            assert list(config._modified) == [('Device', 'Emulator', 'Serial')]
+            assert config._modified[('Device', 'Emulator', 'Serial')].value == '127.0.0.1:5555'
 
-        config.save()
+            config.save()
+        assert capture.concat() == """\
+INFO | config_set ":memory:": Device.Emulator.Serial='127.0.0.1:5555'
+"""
         fresh = config_cls(self.TEST_CONFIG_NAME, task='Device')
         assert fresh.Emulator.Serial == '127.0.0.1:5555'
         assert ('Main', 'Emulator') not in fresh._dict_row
@@ -518,7 +585,11 @@ WARNING | cross_set failed, no such group: "NonExistentTask.Scheduler"
 
     def test_cross_set_and_get_roundtrip(self, config):
         """Test cross_set then cross_get roundtrip"""
-        config.cross_set('Main', 'Scheduler', 'Enable', True)
+        with logger.mock_capture_writer() as capture:
+            config.cross_set('Main', 'Scheduler', 'Enable', True)
+        assert capture.concat() == """\
+INFO | config_set ":memory:": Main.Scheduler.Enable=True
+"""
         result = config.cross_get('Main', 'Scheduler', 'Enable')
         assert result is True
 
@@ -606,12 +677,16 @@ ERROR | Trying to release config cache but having unsaved config modifications, 
 
     def test_register_modify_with_batch_set(self, config):
         """Test register_modify inside batch_set context"""
-        with config.batch_set():
-            config.register_modify('Main', 'Scheduler', 'Enable', True)
-            assert len(config._modified) == 1
+        with logger.mock_capture_writer() as capture:
+            with config.batch_set():
+                config.register_modify('Main', 'Scheduler', 'Enable', True)
+                assert len(config._modified) == 1
 
-        # Should save after context exit
-        assert len(config._modified) == 0
+            # Should save after context exit
+            assert len(config._modified) == 0
+        assert capture.concat() == """\
+INFO | config_set ":memory:": Main.Scheduler.Enable=True
+"""
 
     def test_temporary_override_with_existing_modified(self, config):
         """Test temporary override when there are pending modifications"""
@@ -626,26 +701,34 @@ ERROR | Trying to release config cache but having unsaved config modifications, 
 
     def test_multiple_batch_set_depth_tracking(self, config):
         """Test depth tracking in deeply nested batch_set"""
-        with config.batch_set() as bs1:
-            assert bs1.depth == 1
-            with config.batch_set() as bs2:
-                assert bs2.depth == 2
-                with config.batch_set() as bs3:
-                    assert bs3.depth == 3
-                    config.Scheduler.Enable = True
-                assert bs3.depth == 2  # after __exit__, depth decremented to 2
-            assert bs2.depth == 1
-        assert bs1.depth == 0
+        with logger.mock_capture_writer() as capture:
+            with config.batch_set() as bs1:
+                assert bs1.depth == 1
+                with config.batch_set() as bs2:
+                    assert bs2.depth == 2
+                    with config.batch_set() as bs3:
+                        assert bs3.depth == 3
+                        config.Scheduler.Enable = True
+                    assert bs3.depth == 2  # after __exit__, depth decremented to 2
+                assert bs2.depth == 1
+            assert bs1.depth == 0
+        assert capture.concat() == """\
+INFO | config_set ":memory:": Main.Scheduler.Enable=True
+"""
 
     def test_save_with_modified_contains_auto_save_disabled(self, config):
         """Test that save() correctly handles modified when auto_save is disabled"""
         config.auto_save = False
-        config.Scheduler.Enable = True
-        config.Scheduler.ServerUpdate = '10:00'
+        with logger.mock_capture_writer() as capture:
+            config.Scheduler.Enable = True
+            config.Scheduler.ServerUpdate = '10:00'
 
-        # Save should persist both changes
-        config.save()
-        assert len(config._modified) == 0
+            # Save should persist both changes
+            config.save()
+            assert len(config._modified) == 0
+        assert capture.concat() == """\
+INFO | config_set ":memory:": Main.Scheduler.Enable=True, Main.Scheduler.ServerUpdate='10:00'
+"""
 
     def test_scheduler_group_with_no_scheduler(self, config):
         """Test that accessing Scheduler group works"""
@@ -656,7 +739,7 @@ ERROR | Trying to release config cache but having unsaved config modifications, 
 
     def test_config_repr(self, config_cls):
         """Test config repr does not crash"""
-        config = config_cls(self.TEST_CONFIG_NAME, task='Main')
+        config = new_config(config_cls, name=self.TEST_CONFIG_NAME)
         # Just ensure no exception
         repr(config)
 
@@ -664,11 +747,23 @@ ERROR | Trying to release config cache but having unsaved config modifications, 
         """
         Test that repeated init_task/release cycles don't leak memory
         """
-        for _ in range(10):
-            config.init_task()
-            config.Scheduler.Enable = True
-            config.release()
-
+        with logger.mock_capture_writer() as capture:
+            for _ in range(10):
+                config.init_task()
+                config.Scheduler.Enable = True
+                config.release()
+        assert capture.concat() == """\
+INFO | config_set ":memory:": Main.Scheduler.Enable=True
+INFO | config_set ":memory:": Main.Scheduler.Enable=True
+INFO | config_set ":memory:": Main.Scheduler.Enable=True
+INFO | config_set ":memory:": Main.Scheduler.Enable=True
+INFO | config_set ":memory:": Main.Scheduler.Enable=True
+INFO | config_set ":memory:": Main.Scheduler.Enable=True
+INFO | config_set ":memory:": Main.Scheduler.Enable=True
+INFO | config_set ":memory:": Main.Scheduler.Enable=True
+INFO | config_set ":memory:": Main.Scheduler.Enable=True
+INFO | config_set ":memory:": Main.Scheduler.Enable=True
+"""
         # After all cycles, should still work
         config.init_task()
         assert config.Scheduler.Enable is True
@@ -728,12 +823,16 @@ class TestSaveBroadcast:
             Campaign: "main.Campaign"
             HpControl: "main.HpControl"
 
-        return MyConfig(self.TEST_CONFIG_NAME, task='Main')
+        return new_config(MyConfig, name=self.TEST_CONFIG_NAME)
 
     def test_success_broadcasts_validated_value(self, config, bridge):
         """A save broadcasts the validated value, not the value that was written"""
         # int is accepted for a float arg and stored as float
-        config.HpControl.HpBalanceThreshold = 1
+        with logger.mock_capture_writer() as capture:
+            config.HpControl.HpBalanceThreshold = 1
+        assert capture.concat() == """\
+INFO | config_set ":memory:": Main.HpControl.HpBalanceThreshold=1
+"""
 
         assert [e.t for e in bridge.sent] == ['ConfigArg']
         assert broadcast_payload(bridge) == [
@@ -744,11 +843,14 @@ class TestSaveBroadcast:
 
     def test_success_batch_broadcasts_every_written_arg(self, config, bridge):
         """A batch save broadcasts one event per written arg"""
-        with config.batch_set():
-            config.Campaign.Name = '13-4'
-            config.Campaign.Mode = 'hard'
-            config.HpControl.HpBalanceThreshold = 1
-
+        with logger.mock_capture_writer() as capture:
+            with config.batch_set():
+                config.Campaign.Name = '13-4'
+                config.Campaign.Mode = 'hard'
+                config.HpControl.HpBalanceThreshold = 1
+        assert capture.concat() == """\
+INFO | config_set ":memory:": Main.Campaign.Name='13-4', Main.Campaign.Mode='hard', Main.HpControl.HpBalanceThreshold=1
+"""
         assert broadcast_payload(bridge) == [
             ('Main', 'Campaign', 'Name', '13-4', None),
             ('Main', 'Campaign', 'Mode', 'hard', None),
@@ -778,7 +880,11 @@ class TestSaveBroadcast:
 
     def test_rejected_write_broadcasts_nothing(self, config, bridge):
         """A rejected write has written nothing, so the rejected value is not broadcast"""
-        config.Campaign.Name = '13-4'
+        with logger.mock_capture_writer() as capture:
+            config.Campaign.Name = '13-4'
+        assert capture.concat() == """\
+INFO | config_set ":memory:": Main.Campaign.Name='13-4'
+"""
         bridge.sent.clear()
 
         with logger.mock_capture_writer() as capture:
@@ -796,7 +902,11 @@ INFO | Failed to save config ":memory:", key=Main.Campaign.Name, error=ErrorInfo
 
     def test_rejected_batch_broadcasts_nothing(self, config, bridge):
         """A batch is atomic: a failed batch broadcasts nothing at all"""
-        config.Campaign.Mode = 'hard'
+        with logger.mock_capture_writer() as capture:
+            config.Campaign.Mode = 'hard'
+        assert capture.concat() == """\
+INFO | config_set ":memory:": Main.Campaign.Mode='hard'
+"""
         bridge.sent.clear()
 
         with logger.mock_capture_writer() as capture:
@@ -856,7 +966,7 @@ class TestSweepAtTaskStart:
             entry = example_mod.entry
             Scheduler: "scheduler.Scheduler"
 
-        return MyConfig(self.TEST_CONFIG_NAME, task='')
+        return new_config(MyConfig, name=self.TEST_CONFIG_NAME, task='')
 
     def table(self):
         return AlasioConfigTable(self.TEST_CONFIG_NAME)
@@ -1266,7 +1376,7 @@ WARNING | Config data validated at ":memory:" Main.Scheduler: MessagePack data i
             entry = example_mod.entry
             Scheduler: "scheduler.Scheduler"
 
-        config = MyConfig(self.TEST_CONFIG_NAME, task='')
+        config = new_config(MyConfig, name=self.TEST_CONFIG_NAME, task='')
         self.put('Main', 'Scheduler', b'not_msgpack_data')
 
         assert config._sweep is None
@@ -1281,7 +1391,7 @@ WARNING | Config data validated at ":memory:" Main.Scheduler: MessagePack data i
 
         self.put('Main', 'Scheduler', b'not_msgpack_data')
 
-        config = MyConfig(self.TEST_CONFIG_NAME, task='Main')
+        config = new_config(MyConfig, name=self.TEST_CONFIG_NAME)
 
         assert config.task == 'Main'
         assert config._sweep is None

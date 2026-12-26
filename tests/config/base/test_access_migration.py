@@ -91,7 +91,11 @@ INFO | [ConfigMigration] ":memory:" example_mod v0 -> v3
             write_row('Main', 'Emotion', {'Mode': 'calculate_ignore'})
 
         monkeypatch.setattr(config_access, 'migrate_config', migrate_config)
-        config = config_cls(':memory:', task='Main')
+        with logger.mock_capture_writer() as capture:
+            config = config_cls(':memory:', task='Main')
+        assert capture.concat() == """\
+INFO | Init config=":memory:" as mod="example_mod"
+"""
 
         assert seen == [(':memory:', 1)]
         assert config.Emotion.Mode == 'calculate_ignore'
@@ -100,7 +104,11 @@ INFO | [ConfigMigration] ":memory:" example_mod v0 -> v3
         """The pass belongs to the load: a warm cache is just returned"""
         calls = []
         monkeypatch.setattr(config_access, 'migrate_config', lambda mod, name: calls.append(name))
-        config = config_cls(':memory:', task='Main')
+        with logger.mock_capture_writer() as capture:
+            config = config_cls(':memory:', task='Main')
+        assert capture.concat() == """\
+INFO | Init config=":memory:" as mod="example_mod"
+"""
         config.config_cache()
         assert calls == [':memory:']
 
@@ -108,7 +116,11 @@ INFO | [ConfigMigration] ":memory:" example_mod v0 -> v3
         """A reload is a load: the snapshot is read again, so the data is brought again"""
         calls = []
         monkeypatch.setattr(config_access, 'migrate_config', lambda mod, name: calls.append(name))
-        config = config_cls(':memory:', task='Main')
+        with logger.mock_capture_writer() as capture:
+            config = config_cls(':memory:', task='Main')
+        assert capture.concat() == """\
+INFO | Init config=":memory:" as mod="example_mod"
+"""
         config.release()
         config.init_task()
         assert calls == [':memory:', ':memory:']
