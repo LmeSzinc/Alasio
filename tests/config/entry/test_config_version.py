@@ -14,6 +14,7 @@ from alasio.config.entry.mod_base import ModBase
 from alasio.config.entry.mod_entry import ALASIO_CONFIG, ModEntry, ModEntryError, ModEntryModel
 from alasio.config_dev.migrate.discover import MIGRATE_FOLDER, discover_versions
 from alasio.ext import env
+from alasio.logger import logger
 from alasio.testing.filesystem import fs  # noqa: F401
 
 pytestmark = [
@@ -89,7 +90,12 @@ class TestDeclarationModel:
             fs.root_dir.path,
             data=ModEntryModel.build(name='test_mod', version=2, alasio_version=1),
         )
-        entry.write()
+        with logger.mock_capture_writer() as capture:
+            entry.write()
+        assert capture.concat() == f"""\
+INFO | Write config {entry.file}
+INFO | Write file {entry.file}
+"""
 
         assert ModEntry(fs.root_dir.path).data.Config.version == 2
         assert ModEntry(fs.root_dir.path).data.Config.alasio_version == 1

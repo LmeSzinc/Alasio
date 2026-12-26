@@ -107,7 +107,12 @@ class TestWorkerRole:
             entry = ModEntry(env.ALASIO_ROOT.joinpath('ExampleMod'))
             Campaign: "main.Campaign"
 
-        cfg = Config(':memory:', task='Main')
+        with logger.mock_capture_writer() as capture:
+            cfg = Config(':memory:', task='Main')
+        assert capture.concat() == """\
+INFO | Init config=":memory:" as mod="example_mod"
+INFO | [ConfigMigration] ":memory:" example_mod v0 -> v3
+"""
         group = cfg.Campaign
         # a bound group is a proxy, so the set still goes through it
         assert type(group) is GroupProxy

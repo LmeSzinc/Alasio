@@ -534,7 +534,12 @@ class TestWrite:
         """A mod without a declaration gets one, with every key of the model."""
         entry = ModEntry('/mod', data=ModEntryModel.build(name='test'))
 
-        assert entry.write() is True
+        with logger.mock_capture_writer() as capture:
+            assert entry.write() is True
+        assert capture.concat() == f"""\
+INFO | Write config {entry.file}
+INFO | Write file {entry.file}
+"""
 
         text = open(entry.file, encoding='utf-8').read()
         keys = [line.partition(':')[0] for line in text.splitlines()
@@ -545,7 +550,12 @@ class TestWrite:
         """The help annotation of the model is the comment of the key."""
         entry = ModEntry('/mod', data=ModEntryModel.build(name='test'))
 
-        entry.write()
+        with logger.mock_capture_writer() as capture:
+            entry.write()
+        assert capture.concat() == f"""\
+INFO | Write config {entry.file}
+INFO | Write file {entry.file}
+"""
 
         text = open(entry.file, encoding='utf-8').read()
         assert '# Name of the mod, the key the framework identifies it by' in text
@@ -555,22 +565,37 @@ class TestWrite:
         """The written declaration reads back to the value it was written from."""
         entry = ModEntry('/mod', data=ModEntry.from_source(FULL_ENTRY).data)
 
-        entry.write()
+        with logger.mock_capture_writer() as capture:
+            entry.write()
+        assert capture.concat() == f"""\
+INFO | Write config {entry.file}
+INFO | Write file {entry.file}
+"""
 
         assert ModEntry('/mod').data == entry.data
 
     def test_second_write_touches_nothing(self, fs):
         """The write is skipped when the file already holds the content."""
         entry = ModEntry('/mod', data=ModEntryModel.build(name='test'))
-        assert entry.write() is True
-
-        assert entry.write() is False
+        with logger.mock_capture_writer() as capture:
+            assert entry.write() is True
+            assert entry.write() is False
+        assert capture.concat() == f"""\
+INFO | Write config {entry.file}
+INFO | Write file {entry.file}
+"""
 
     def test_missing_key_is_added_with_the_default(self, fs):
         """A declaration of some keys only is completed with the model defaults."""
         write_entry(fs, '/mod', 'Mod:\n  name: test\n')
 
-        ModEntry('/mod').write()
+        entry = ModEntry('/mod')
+        with logger.mock_capture_writer() as capture:
+            entry.write()
+        assert capture.concat() == f"""\
+INFO | Write config {entry.file}
+INFO | Write file {entry.file}
+"""
 
         entry = ModEntry('/mod')
         assert entry.name == 'test'
@@ -581,7 +606,13 @@ class TestWrite:
         """A value the file declares survives the generation."""
         write_entry(fs, '/mod', 'Mod:\n  name: test\n  path_assets: res\n')
 
-        ModEntry('/mod').write()
+        entry = ModEntry('/mod')
+        with logger.mock_capture_writer() as capture:
+            entry.write()
+        assert capture.concat() == f"""\
+INFO | Write config {entry.file}
+INFO | Write file {entry.file}
+"""
 
         assert ModEntry('/mod').path_assets == 'res'
 
@@ -589,7 +620,13 @@ class TestWrite:
         """A key the model does not know is not written back."""
         write_entry(fs, '/mod', 'Mod:\n  name: test\nfuture_key: 1\n')
 
-        ModEntry('/mod').write()
+        entry = ModEntry('/mod')
+        with logger.mock_capture_writer() as capture:
+            entry.write()
+        assert capture.concat() == f"""\
+INFO | Write config {entry.file}
+INFO | Write file {entry.file}
+"""
 
         assert 'future_key' not in open(ModEntry('/mod').file, encoding='utf-8').read()
 
@@ -597,11 +634,15 @@ class TestWrite:
         """A changed file is staged, an unchanged one is not."""
         entry = ModEntry('/mod', data=ModEntryModel.build(name='test'))
         staged = []
+        gitadd = type('G', (), {'stage_add': lambda self, f: staged.append(f)})()
 
-        entry.write(gitadd=type('G', (), {'stage_add': lambda self, f: staged.append(f)})())
-        assert len(staged) == 1
-
-        entry.write(gitadd=type('G', (), {'stage_add': lambda self, f: staged.append(f)})())
+        with logger.mock_capture_writer() as capture:
+            entry.write(gitadd=gitadd)
+            entry.write(gitadd=gitadd)
+        assert capture.concat() == f"""\
+INFO | Write config {entry.file}
+INFO | Write file {entry.file}
+"""
         assert len(staged) == 1
 
 

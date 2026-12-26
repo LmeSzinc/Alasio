@@ -9,6 +9,7 @@ The downloaded files live on the in-memory filesystem. Every test is async
 """
 import os
 from hashlib import sha1
+from http import HTTPStatus
 
 import httpx2
 import pytest
@@ -139,9 +140,9 @@ class TestAttachmentDownloader:
         assert len(requests) == 1
         assert requests[0].method == 'GET'
         assert str(requests[0].url) == URL
-        assert capture.concat() == (
-            f'INFO | Downloaded attachment "{URL}" ({len(ZIP)} bytes) to "{expected}"\n'
-        )
+        assert capture.concat() == f"""\
+INFO | Downloaded attachment "{URL}" ({len(ZIP)} bytes) to "{expected}"
+"""
 
     @pytest.mark.trio
     async def test_same_url_replaces_the_file(self, fs, work_dir):
@@ -152,8 +153,9 @@ class TestAttachmentDownloader:
             return httpx2.Response(200, content=next(contents))
 
         downloader = make_downloader(work_dir, handler)
-        first = await downloader.download(URL)
-        second = await downloader.download(URL)
+        with logger.mock_capture_writer() as capture:
+            first = await downloader.download(URL)
+            second = await downloader.download(URL)
 
         expected = file_for_url(downloader.work_dir, URL)
         assert first.file == second.file == str(expected)
@@ -161,6 +163,10 @@ class TestAttachmentDownloader:
         assert second.sha1 == sha1(ZIP_OTHER).hexdigest()
         assert os.listdir(downloader.work_dir) == [expected.name]
         assert atomic_read_bytes(second.file) == ZIP_OTHER
+        assert capture.concat() == f"""\
+INFO | Downloaded attachment "{URL}" ({len(ZIP)} bytes) to "{expected}"
+INFO | Downloaded attachment "{URL}" ({len(ZIP_OTHER)} bytes) to "{expected}"
+"""
 
     @pytest.mark.trio
     async def test_token_sent_to_github_only(self, fs, work_dir):
@@ -174,7 +180,8 @@ class TestAttachmentDownloader:
             return httpx2.Response(200, content=ZIP)
 
         downloader = make_downloader(work_dir, handler, token='ghs_secret')
-        result = await downloader.download(URL)
+        with logger.mock_capture_writer() as capture:
+            result = await downloader.download(URL)
 
         assert atomic_read_bytes(result.file) == ZIP
         assert len(requests) == 2
@@ -182,6 +189,11 @@ class TestAttachmentDownloader:
         assert 'authorization' not in requests[1].headers
         assert 'cookie' not in requests[1].headers
         assert 'proxy-authorization' not in requests[1].headers
+        assert capture.concat() == f"""\
+WARNING | Request to "{URL}" failed (attempt 1/3): HTTPStatusError: Redirect response '302 Found' for url '{URL}'
+Redirect location: '{S3_URL}'
+INFO | Downloaded attachment "{URL}" ({len(ZIP)} bytes) to "{file_for_url(downloader.work_dir, URL)}"
+"""
 
     @pytest.mark.trio
     async def test_user_images_downloads_without_token(self, fs, work_dir):
@@ -193,8 +205,12 @@ class TestAttachmentDownloader:
             return httpx2.Response(200, content=ZIP)
 
         downloader = make_downloader(work_dir, handler, token='ghs_secret')
-        await downloader.download(URL_IMAGE)
+        with logger.mock_capture_writer() as capture:
+            await downloader.download(URL_IMAGE)
         assert 'authorization' not in requests[0].headers
+        assert capture.concat() == f"""\
+INFO | Downloaded attachment "{URL_IMAGE}" ({len(ZIP)} bytes) to "{file_for_url(downloader.work_dir, URL_IMAGE)}"
+"""
 
     @pytest.mark.trio
     async def test_anonymous_download_sends_no_authorization(self, fs, work_dir):
@@ -206,8 +222,12 @@ class TestAttachmentDownloader:
             return httpx2.Response(200, content=ZIP)
 
         downloader = make_downloader(work_dir, handler)
-        await downloader.download(URL)
+        with logger.mock_capture_writer() as capture:
+            await downloader.download(URL)
         assert 'authorization' not in requests[0].headers
+        assert capture.concat() == f"""\
+INFO | Downloaded attachment "{URL}" ({len(ZIP)} bytes) to "{file_for_url(downloader.work_dir, URL)}"
+"""
 
     @pytest.mark.trio
     async def test_follows_five_redirects(self, fs, work_dir):
@@ -221,9 +241,23 @@ class TestAttachmentDownloader:
             return httpx2.Response(200, content=ZIP)
 
         downloader = make_downloader(work_dir, handler)
-        result = await downloader.download(URL)
+        with logger.mock_capture_writer() as capture:
+            result = await downloader.download(URL)
         assert atomic_read_bytes(result.file) == ZIP
         assert len(requests) == MAX_REDIRECTS + 1
+        expected = ''
+        previous = URL
+        for hop in range(1, MAX_REDIRECTS + 1):
+            location = f'https://cdn{hop}.example.com/file'
+            expected += f"""\
+WARNING | Request to "{previous}" failed (attempt 1/3): HTTPStatusError: Redirect response '302 Found' for url '{previous}'
+Redirect location: '{location}'
+"""
+            previous = location
+        expected += f"""\
+INFO | Downloaded attachment "{URL}" ({len(ZIP)} bytes) to "{file_for_url(downloader.work_dir, URL)}"
+"""
+        assert capture.concat() == expected
 
     @pytest.mark.trio
     async def test_refuses_more_than_five_redirects(self, fs, work_dir):
@@ -235,9 +269,20 @@ class TestAttachmentDownloader:
             return httpx2.Response(302, headers={'Location': f'https://cdn{len(requests)}.example.com/file'})
 
         downloader = make_downloader(work_dir, handler)
-        with pytest.raises(AttachmentError, match='redirects'):
-            await downloader.download(URL)
+        with logger.mock_capture_writer() as capture:
+            with pytest.raises(AttachmentError, match='redirects'):
+                await downloader.download(URL)
         assert len(requests) == MAX_REDIRECTS + 1
+        expected = ''
+        previous = URL
+        for hop in range(1, MAX_REDIRECTS + 2):
+            location = f'https://cdn{hop}.example.com/file'
+            expected += f"""\
+WARNING | Request to "{previous}" failed (attempt 1/3): HTTPStatusError: Redirect response '302 Found' for url '{previous}'
+Redirect location: '{location}'
+"""
+            previous = location
+        assert capture.concat() == expected
         assert not downloader.work_dir.exists()
 
     @pytest.mark.trio
@@ -250,9 +295,13 @@ class TestAttachmentDownloader:
             return httpx2.Response(302)
 
         downloader = make_downloader(work_dir, handler)
-        with pytest.raises(AttachmentError, match='location'):
-            await downloader.download(URL)
+        with logger.mock_capture_writer() as capture:
+            with pytest.raises(AttachmentError, match='location'):
+                await downloader.download(URL)
         assert len(requests) == 1
+        assert capture.concat() == f"""\
+WARNING | Request to "{URL}" failed (attempt 1/3): HTTPStatusError: Redirect response '302 Found' for url '{URL}'
+"""
 
     @pytest.mark.parametrize('location', [
         'file:///etc/passwd',
@@ -278,10 +327,20 @@ class TestAttachmentDownloader:
             return httpx2.Response(302, headers={'Location': location})
 
         downloader = make_downloader(work_dir, handler)
-        with pytest.raises(AttachmentError):
-            await downloader.download(URL)
+        with logger.mock_capture_writer() as capture:
+            with pytest.raises(AttachmentError):
+                await downloader.download(URL)
         assert len(requests) == 1
         assert not downloader.work_dir.exists()
+        if location.startswith('javascript:'):
+            assert capture.concat() == f"""\
+WARNING | Request to "{URL}" failed (attempt 1/3): InvalidURL: For absolute URLs, path must be empty or begin with '/'
+"""
+        else:
+            assert capture.concat() == f"""\
+WARNING | Request to "{URL}" failed (attempt 1/3): HTTPStatusError: Redirect response '302 Found' for url '{URL}'
+Redirect location: '{location}'
+"""
 
     @pytest.mark.trio
     async def test_malformed_redirect_port_is_retried_by_the_client(self, fs, work_dir, autojump_clock):
@@ -293,9 +352,15 @@ class TestAttachmentDownloader:
             return httpx2.Response(302, headers={'Location': 'http://cdn.example.com:bad/file'})
 
         downloader = make_downloader(work_dir, handler)
-        with pytest.raises(AttachmentError, match='invalid location'):
-            await downloader.download(URL)
+        with logger.mock_capture_writer() as capture:
+            with pytest.raises(AttachmentError, match='invalid location'):
+                await downloader.download(URL)
         assert len(requests) == 3
+        assert capture.concat() == f"""\
+WARNING | Request to "{URL}" failed (attempt 1/3): RemoteProtocolError: Invalid URL in location header: Invalid port: 'bad'.
+WARNING | Request to "{URL}" failed (attempt 2/3): RemoteProtocolError: Invalid URL in location header: Invalid port: 'bad'.
+WARNING | Request to "{URL}" failed (attempt 3/3): RemoteProtocolError: Invalid URL in location header: Invalid port: 'bad'.
+"""
 
     @pytest.mark.trio
     async def test_relative_redirect_is_resolved(self, fs, work_dir):
@@ -309,9 +374,15 @@ class TestAttachmentDownloader:
             return httpx2.Response(200, content=ZIP)
 
         downloader = make_downloader(work_dir, handler)
-        result = await downloader.download(URL)
+        with logger.mock_capture_writer() as capture:
+            result = await downloader.download(URL)
         assert atomic_read_bytes(result.file) == ZIP
         assert str(requests[1].url) == 'https://github.com/user-attachments/assets/next'
+        assert capture.concat() == f"""\
+WARNING | Request to "{URL}" failed (attempt 1/3): HTTPStatusError: Redirect response '302 Found' for url '{URL}'
+Redirect location: '/user-attachments/assets/next'
+INFO | Downloaded attachment "{URL}" ({len(ZIP)} bytes) to "{file_for_url(downloader.work_dir, URL)}"
+"""
 
     @pytest.mark.parametrize('url', [
         'http://github.com/user-attachments/assets/x',
@@ -351,10 +422,14 @@ class TestAttachmentDownloader:
             return httpx2.Response(404)
 
         downloader = make_downloader(work_dir, handler)
-        with pytest.raises(AttachmentNotFound):
-            await downloader.download(URL)
+        with logger.mock_capture_writer() as capture:
+            with pytest.raises(AttachmentNotFound):
+                await downloader.download(URL)
         assert len(requests) == 1
         assert not downloader.work_dir.exists()
+        assert capture.concat() == f"""\
+WARNING | Request to "{URL}" failed (attempt 1/3): HTTPStatusError: Client error '404 Not Found' for url '{URL}'
+"""
 
     @pytest.mark.parametrize('status', [400, 401, 403, 410, 429, 451, 500, 503])
     @pytest.mark.trio
@@ -367,10 +442,16 @@ class TestAttachmentDownloader:
             return httpx2.Response(status)
 
         downloader = make_downloader(work_dir, handler)
-        with pytest.raises(AttachmentError, match=f'http {status}'):
-            await downloader.download(URL)
+        with logger.mock_capture_writer() as capture:
+            with pytest.raises(AttachmentError, match=f'http {status}'):
+                await downloader.download(URL)
         assert len(requests) == 1
         assert not downloader.work_dir.exists()
+        kind = 'Client error' if status < 500 else 'Server error'
+        phrase = HTTPStatus(status).phrase
+        assert capture.concat() == f"""\
+WARNING | Request to "{URL}" failed (attempt 1/3): HTTPStatusError: {kind} '{status} {phrase}' for url '{URL}'
+"""
 
     @pytest.mark.trio
     async def test_transport_error_retried_by_the_client(self, fs, work_dir, autojump_clock):
@@ -388,10 +469,10 @@ class TestAttachmentDownloader:
             result = await downloader.download(URL)
         assert atomic_read_bytes(result.file) == ZIP
         assert len(requests) == 2
-        assert capture.concat() == (
-            f'WARNING | Request to "{URL}" failed (attempt 1/3): ReadTimeout: timed out\n'
-            f'INFO | Downloaded attachment "{URL}" ({len(ZIP)} bytes) to "{result.file}"\n'
-        )
+        assert capture.concat() == f"""\
+WARNING | Request to "{URL}" failed (attempt 1/3): ReadTimeout: timed out
+INFO | Downloaded attachment "{URL}" ({len(ZIP)} bytes) to "{result.file}"
+"""
 
     @pytest.mark.trio
     async def test_transport_error_exhausts_client_attempts(self, fs, work_dir, autojump_clock):
@@ -408,11 +489,11 @@ class TestAttachmentDownloader:
                 await downloader.download(URL)
         assert len(requests) == 3
         assert not downloader.work_dir.exists()
-        assert capture.concat() == (
-            f'WARNING | Request to "{URL}" failed (attempt 1/3): ConnectError: connection refused\n'
-            f'WARNING | Request to "{URL}" failed (attempt 2/3): ConnectError: connection refused\n'
-            f'WARNING | Request to "{URL}" failed (attempt 3/3): ConnectError: connection refused\n'
-        )
+        assert capture.concat() == f"""\
+WARNING | Request to "{URL}" failed (attempt 1/3): ConnectError: connection refused
+WARNING | Request to "{URL}" failed (attempt 2/3): ConnectError: connection refused
+WARNING | Request to "{URL}" failed (attempt 3/3): ConnectError: connection refused
+"""
 
     @pytest.mark.trio
     async def test_mid_stream_error_discards_the_tmp_file_and_retries(self, fs, work_dir, autojump_clock):
@@ -433,10 +514,10 @@ class TestAttachmentDownloader:
         assert result.size == len(ZIP)
         assert len(requests) == 2
         assert os.listdir(downloader.work_dir) == [file_for_url(downloader.work_dir, URL).name]
-        assert capture.concat() == (
-            f'WARNING | Request to "{URL}" failed (attempt 1/3): ReadTimeout: timed out\n'
-            f'INFO | Downloaded attachment "{URL}" ({len(ZIP)} bytes) to "{result.file}"\n'
-        )
+        assert capture.concat() == f"""\
+WARNING | Request to "{URL}" failed (attempt 1/3): ReadTimeout: timed out
+INFO | Downloaded attachment "{URL}" ({len(ZIP)} bytes) to "{result.file}"
+"""
 
     @pytest.mark.trio
     async def test_content_length_over_limit_raises(self, fs, work_dir):
@@ -445,9 +526,13 @@ class TestAttachmentDownloader:
             return httpx2.Response(200, content=b'x' * 20)
 
         downloader = make_downloader(work_dir, handler, max_bytes=10)
-        with pytest.raises(AttachmentTooLarge, match='content-length 20'):
-            await downloader.download(URL)
+        with logger.mock_capture_writer() as capture:
+            with pytest.raises(AttachmentTooLarge, match='content-length 20'):
+                await downloader.download(URL)
         assert not downloader.work_dir.exists()
+        assert capture.concat() == f"""\
+WARNING | Request to "{URL}" failed (attempt 1/3): AttachmentTooLarge: Attachment is larger than the limit of 10 bytes (content-length 20): "{URL}"
+"""
 
     @pytest.mark.trio
     async def test_body_without_length_over_limit_raises(self, fs, work_dir):
@@ -456,9 +541,13 @@ class TestAttachmentDownloader:
             return httpx2.Response(200, stream=ChunkStream(b'x' * 20))
 
         downloader = make_downloader(work_dir, handler, max_bytes=10)
-        with pytest.raises(AttachmentTooLarge, match='limit of 10 bytes'):
-            await downloader.download(URL)
+        with logger.mock_capture_writer() as capture:
+            with pytest.raises(AttachmentTooLarge, match='limit of 10 bytes'):
+                await downloader.download(URL)
         assert not downloader.work_dir.exists()
+        assert capture.concat() == f"""\
+WARNING | Request to "{URL}" failed (attempt 1/3): AttachmentTooLarge: Attachment is larger than the limit of 10 bytes: "{URL}"
+"""
 
     @pytest.mark.trio
     async def test_body_at_limit_is_accepted(self, fs, work_dir):
@@ -467,9 +556,13 @@ class TestAttachmentDownloader:
             return httpx2.Response(200, content=b'x' * 10)
 
         downloader = make_downloader(work_dir, handler, max_bytes=10)
-        result = await downloader.download(URL)
+        with logger.mock_capture_writer() as capture:
+            result = await downloader.download(URL)
         assert result.size == 10
         assert atomic_read_bytes(result.file) == b'x' * 10
+        assert capture.concat() == f"""\
+INFO | Downloaded attachment "{URL}" (10 bytes) to "{file_for_url(downloader.work_dir, URL)}"
+"""
 
     @pytest.mark.trio
     async def test_injected_client_is_left_open(self, fs, work_dir):
@@ -477,8 +570,12 @@ class TestAttachmentDownloader:
         client = make_client(lambda request: httpx2.Response(200, content=ZIP))
         async with AttachmentDownloader(work_dir, client=client) as downloader:
             assert downloader.client is client
-            await downloader.download(URL)
+            with logger.mock_capture_writer() as capture:
+                await downloader.download(URL)
         assert not client.client.is_closed
+        assert capture.concat() == f"""\
+INFO | Downloaded attachment "{URL}" ({len(ZIP)} bytes) to "{file_for_url(downloader.work_dir, URL)}"
+"""
 
     @pytest.mark.trio
     async def test_created_client_is_closed_on_exit(self, fs, work_dir, monkeypatch):
@@ -514,8 +611,12 @@ class TestAttachmentDownloader:
 
         downloader = make_downloader(work_dir, handler, concurrency=1)
         assert downloader.concurrency == 1
-        await downloader.download(URL)
+        with logger.mock_capture_writer() as capture:
+            await downloader.download(URL)
         assert peak == 1
+        assert capture.concat() == f"""\
+INFO | Downloaded attachment "{URL}" ({len(ZIP)} bytes) to "{file_for_url(downloader.work_dir, URL)}"
+"""
 
     @pytest.mark.trio
     async def test_download_without_body_raises(self, fs, work_dir):

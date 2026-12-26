@@ -141,11 +141,11 @@ class TestCommentDownloader:
         assert sorted(os.listdir(base)) == sorted(
             PathStr.new(item.file).name for item in result
         )
-        assert capture.concat() == (
-            f'INFO | Downloaded attachment "{URL_ZIP}" ({len(ZIP_FIRST)} bytes) to "{result[0].file}"\n'
-            f'INFO | Downloaded attachment "{URL_IMAGE}" ({len(PNG)} bytes) to "{result[1].file}"\n'
-            f'INFO | Downloaded attachment "{URL_SECOND}" ({len(ZIP_SECOND)} bytes) to "{result[2].file}"\n'
-        )
+        assert capture.concat() == f"""\
+INFO | Downloaded attachment "{URL_ZIP}" ({len(ZIP_FIRST)} bytes) to "{result[0].file}"
+INFO | Downloaded attachment "{URL_IMAGE}" ({len(PNG)} bytes) to "{result[1].file}"
+INFO | Downloaded attachment "{URL_SECOND}" ({len(ZIP_SECOND)} bytes) to "{result[2].file}"
+"""
 
     @pytest.mark.trio
     async def test_links_of_any_section_are_downloaded(self, fs, work_dir):
@@ -163,10 +163,16 @@ class TestCommentDownloader:
         downloader = CommentDownloader(
             work_dir, client=make_client(make_handler(responses, requests)), concurrency=1
         )
-        result = await downloader.download(texts)
+        with logger.mock_capture_writer() as capture:
+            result = await downloader.download(texts)
 
         assert [item.url for item in result] == [URL_ZIP, URL_SECOND, URL_THIRD]
         assert requests == [URL_ZIP, URL_SECOND, URL_THIRD]
+        assert capture.concat() == f"""\
+INFO | Downloaded attachment "{URL_ZIP}" ({len(ZIP_FIRST)} bytes) to "{result[0].file}"
+INFO | Downloaded attachment "{URL_SECOND}" ({len(ZIP_SECOND)} bytes) to "{result[1].file}"
+INFO | Downloaded attachment "{URL_THIRD}" ({len(ZIP_THIRD)} bytes) to "{result[2].file}"
+"""
 
     @pytest.mark.trio
     async def test_failed_link_is_logged_and_skipped(self, fs, work_dir):
@@ -188,12 +194,11 @@ class TestCommentDownloader:
                 sha1=sha1(ZIP_FIRST).hexdigest(), size=len(ZIP_FIRST),
             ),
         ]
-        assert capture.concat() == (
-            f'INFO | Downloaded attachment "{URL_ZIP}" ({len(ZIP_FIRST)} bytes) to "{result[0].file}"\n'
-            f'WARNING | Request to "{URL_DEAD}" failed (attempt 1/3): '
-            f"HTTPStatusError: Client error '404 Not Found' for url '{URL_DEAD}'\n"
-            f'WARNING | Ignored attachment "{URL_DEAD}": Attachment not found (http 404): "{URL_DEAD}"\n'
-        )
+        assert capture.concat() == f"""\
+INFO | Downloaded attachment "{URL_ZIP}" ({len(ZIP_FIRST)} bytes) to "{result[0].file}"
+WARNING | Request to "{URL_DEAD}" failed (attempt 1/3): HTTPStatusError: Client error '404 Not Found' for url '{URL_DEAD}'
+WARNING | Ignored attachment "{URL_DEAD}": Attachment not found (http 404): "{URL_DEAD}"
+"""
 
     @pytest.mark.trio
     async def test_no_link_logs_and_returns_empty(self, fs, work_dir):
@@ -202,7 +207,9 @@ class TestCommentDownloader:
             result = await CommentDownloader(work_dir).download(['plain text', None])
 
         assert result == []
-        assert capture.concat() == 'INFO | No attachment link found in the texts\n'
+        assert capture.concat() == """\
+INFO | No attachment link found in the texts
+"""
 
     @pytest.mark.trio
     async def test_token_is_passed_to_the_download(self, fs, work_dir):
@@ -216,14 +223,19 @@ class TestCommentDownloader:
             return httpx2.Response(200, content=ZIP_SECOND)
 
         texts = [f'[a.zip]({URL_ZIP})\n[b.zip]({URL_SECOND})']
-        result = await CommentDownloader(
-            work_dir, client=make_client(handler), token='ghs_secret'
-        ).download(texts)
+        with logger.mock_capture_writer() as capture:
+            result = await CommentDownloader(
+                work_dir, client=make_client(handler), token='ghs_secret', concurrency=1
+            ).download(texts)
 
         assert [item.url for item in result] == [URL_ZIP, URL_SECOND]
         by_host = {request.url.host: request for request in requests}
         assert by_host['github.com'].headers['authorization'] == 'Bearer ghs_secret'
         assert 'authorization' not in by_host['user-images.githubusercontent.com'].headers
+        assert capture.concat() == f"""\
+INFO | Downloaded attachment "{URL_ZIP}" ({len(ZIP_FIRST)} bytes) to "{result[0].file}"
+INFO | Downloaded attachment "{URL_SECOND}" ({len(ZIP_SECOND)} bytes) to "{result[1].file}"
+"""
 
     @pytest.mark.trio
     async def test_injected_client_is_shared_and_left_open(self, fs, work_dir):
@@ -234,14 +246,19 @@ class TestCommentDownloader:
             URL_SECOND: httpx2.Response(200, content=ZIP_SECOND),
         }
         client = make_client(make_handler(responses, requests))
-        async with CommentDownloader(work_dir, client=client) as downloader:
+        async with CommentDownloader(work_dir, client=client, concurrency=1) as downloader:
             assert downloader.attachments.client is client
-            result = await downloader.download([f'[a.zip]({URL_ZIP})\n[b.zip]({URL_SECOND})'])
+            with logger.mock_capture_writer() as capture:
+                result = await downloader.download([f'[a.zip]({URL_ZIP})\n[b.zip]({URL_SECOND})'])
 
         assert [item.url for item in result] == [URL_ZIP, URL_SECOND]
         assert sorted(requests) == sorted([URL_ZIP, URL_SECOND])
         assert not client.client.is_closed
         assert repr(downloader).startswith('CommentDownloader(work_dir="')
+        assert capture.concat() == f"""\
+INFO | Downloaded attachment "{URL_ZIP}" ({len(ZIP_FIRST)} bytes) to "{result[0].file}"
+INFO | Downloaded attachment "{URL_SECOND}" ({len(ZIP_SECOND)} bytes) to "{result[1].file}"
+"""
 
     @pytest.mark.trio
     async def test_max_bytes_is_passed_to_the_download(self, fs, work_dir):
@@ -266,15 +283,12 @@ class TestCommentDownloader:
                 sha1=sha1(ZIP_SECOND).hexdigest(), size=len(ZIP_SECOND),
             ),
         ]
-        message = (
-            f'Attachment is larger than the limit of 20 bytes '
-            f'(content-length {len(oversized)}): "{URL_ZIP}"'
-        )
-        assert capture.concat() == (
-            f'WARNING | Request to "{URL_ZIP}" failed (attempt 1/3): AttachmentTooLarge: {message}\n'
-            f'WARNING | Ignored attachment "{URL_ZIP}": {message}\n'
-            f'INFO | Downloaded attachment "{URL_SECOND}" ({len(ZIP_SECOND)} bytes) to "{result[0].file}"\n'
-        )
+        message = f'Attachment is larger than the limit of 20 bytes (content-length {len(oversized)}): "{URL_ZIP}"'
+        assert capture.concat() == f"""\
+WARNING | Request to "{URL_ZIP}" failed (attempt 1/3): AttachmentTooLarge: {message}
+WARNING | Ignored attachment "{URL_ZIP}": {message}
+INFO | Downloaded attachment "{URL_SECOND}" ({len(ZIP_SECOND)} bytes) to "{result[0].file}"
+"""
 
     @pytest.mark.trio
     async def test_concurrency_one_downloads_serially(self, fs, work_dir, autojump_clock):
@@ -298,13 +312,19 @@ class TestCommentDownloader:
             return httpx2.Response(200, content=contents[str(request.url)])
 
         texts = ['\n'.join(f'[a.zip]({url})' for url in urls)]
-        result = await CommentDownloader(
-            work_dir, client=make_client(handler), concurrency=1
-        ).download(texts)
+        with logger.mock_capture_writer() as capture:
+            result = await CommentDownloader(
+                work_dir, client=make_client(handler), concurrency=1
+            ).download(texts)
 
         assert peak == 1
         assert order == urls
         assert [item.url for item in result] == urls
+        assert capture.concat() == f"""\
+INFO | Downloaded attachment "{urls[0]}" ({len(contents[urls[0]])} bytes) to "{result[0].file}"
+INFO | Downloaded attachment "{urls[1]}" ({len(contents[urls[1]])} bytes) to "{result[1].file}"
+INFO | Downloaded attachment "{urls[2]}" ({len(contents[urls[2]])} bytes) to "{result[2].file}"
+"""
 
     @pytest.mark.trio
     async def test_downloads_concurrently_at_most_max_concurrent(self, fs, work_dir, autojump_clock):
@@ -326,13 +346,20 @@ class TestCommentDownloader:
             return httpx2.Response(200, content=contents[str(request.url)])
 
         texts = ['\n'.join(f'[a.zip]({url})' for url in urls)]
-        result = await CommentDownloader(work_dir, client=make_client(handler)).download(texts)
+        with logger.mock_capture_writer() as capture:
+            result = await CommentDownloader(work_dir, client=make_client(handler)).download(texts)
 
         assert peak == MAX_CONCURRENT
         assert [item.url for item in result] == urls
         for item in result:
             assert atomic_read_bytes(item.file) == contents[item.url]
             assert item.sha1 == sha1(contents[item.url]).hexdigest()
+        expected = ''
+        for item in result:
+            expected += f"""\
+INFO | Downloaded attachment "{item.url}" ({len(contents[item.url])} bytes) to "{item.file}"
+"""
+        assert sorted(capture.concat().splitlines(keepends=True)) == sorted(expected.splitlines(keepends=True))
 
     @pytest.mark.trio
     async def test_retry_wait_does_not_hold_a_request_place(self, fs, work_dir, autojump_clock):
@@ -359,12 +386,21 @@ class TestCommentDownloader:
             return httpx2.Response(200, content=contents[url])
 
         texts = ['\n'.join(f'[a.zip]({url})' for url in urls)]
-        result = await CommentDownloader(work_dir, client=make_client(handler)).download(texts)
+        with logger.mock_capture_writer() as capture:
+            result = await CommentDownloader(work_dir, client=make_client(handler)).download(texts)
 
         assert [item.url for item in result] == urls
         assert len(retry_times) == 1
         assert len(other_times) == MAX_CONCURRENT
         assert max(other_times) < retry_times[0]
+        expected = f"""\
+WARNING | Request to "{urls[0]}" failed (attempt 1/3): ReadTimeout: timed out
+"""
+        for item in result:
+            expected += f"""\
+INFO | Downloaded attachment "{item.url}" ({len(contents[item.url])} bytes) to "{item.file}"
+"""
+        assert sorted(capture.concat().splitlines(keepends=True)) == sorted(expected.splitlines(keepends=True))
 
     @pytest.mark.trio
     async def test_non_string_text_raises(self, fs, work_dir):

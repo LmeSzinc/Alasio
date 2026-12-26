@@ -10,11 +10,15 @@ from the test thread or from a thread the code under test started.
 import contextlib
 import threading
 
-CAPTURE_HINT = (
-    'test wrote to the log file instead of capturing its logs: wrap the code in '
-    '`with logger.mock_capture_writer() as capture:` and assert the complete log '
-    'with `capture.concat() == ...`'
-)
+CAPTURE_HINT = '''test wrote to the log file instead of capturing its logs: wrap the code in
+`with logger.mock_capture_writer() as capture:` and assert the complete log
+with a multi-line string, for example:
+
+    assert capture.concat() == """\\
+INFO | message1
+INFO | message2
+INFO | message3
+"""'''
 
 # Mark of a cached fd that was not present before a rejection block
 _MISSING = object()
@@ -126,26 +130,50 @@ def reject_log_file_writes(writer=None):
     Raises:
         LogFileWriteError: At the exit of the block, when it wrote any log
     """
-    from alasio.logger.writer import LogWriter
+    from alasio.logger.writer import LogWriter, PseudoStream
 
     writer = writer if writer is not None else LogWriter()
     writes = LogFileWrites()
     stream = RejectWriteStream(writes)
 
     old_fd = writer.__dict__.get('fd', _MISSING)
+    if old_fd is not _MISSING and isinstance(old_fd, PseudoStream):
+        # the file target was muted before the block: nothing is written there
+        yield
+        return
     old_close_fd = writer.__dict__.get('_close_fd', _MISSING)
+    old_mute_clear = writer.__dict__.get('mute_clear', _MISSING)
     original_close_fd = writer._close_fd
+    original_mute_clear = writer.mute_clear
 
     def close_fd_keeping_guard():
-        """Close the cached fd like LogWriter._close_fd, then keep the guard."""
+        """
+        Close the cached fd like LogWriter._close_fd, then keep the guard.
+
+        A file target muted inside the block stays muted: a close_fd() from a
+        fixture (the fake filesystem resets the logger this way) must not
+        unmute it nor reopen a real log file.
+        """
+        current = writer.__dict__.get('fd', _MISSING)
+        muted = isinstance(current, PseudoStream)
         original_close_fd()
+        writer.__dict__['fd'] = PseudoStream() if muted else stream
+
+    def mute_clear_keeping_guard():
+        """mute_clear() clears the mute, so the guard is in force again."""
+        original_mute_clear()
         writer.__dict__['fd'] = stream
 
     writer.__dict__['fd'] = stream
     writer.__dict__['_close_fd'] = close_fd_keeping_guard
+    writer.__dict__['mute_clear'] = mute_clear_keeping_guard
     try:
         yield
     finally:
+        if old_mute_clear is _MISSING:
+            writer.__dict__.pop('mute_clear', None)
+        else:
+            writer.__dict__['mute_clear'] = old_mute_clear
         if old_close_fd is _MISSING:
             writer.__dict__.pop('_close_fd', None)
         else:

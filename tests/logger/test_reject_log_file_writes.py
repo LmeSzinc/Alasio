@@ -28,9 +28,9 @@ class TestRejectWriteStream:
         assert stream.flush() is None
         assert stream.close() is None
         assert bool(writes) is True
-        assert writes.message() == (
-            f'{CAPTURE_HINT}\n[MainThread] abc'
-        )
+        assert writes.message() == f"""\
+{CAPTURE_HINT}
+[MainThread] abc"""
 
 
 class TestRejectLogFileWrites:

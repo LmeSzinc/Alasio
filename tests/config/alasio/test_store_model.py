@@ -672,9 +672,13 @@ class TestDashboardTotal:
             Value: e.Annotated[int, m.Meta(ge=0, le=100)] = 0
 
         obj = _TestTotal(Value=0)
-        result = obj.set(200, error="cap")
+        with logger.mock_capture_writer() as capture:
+            result = obj.set(200, error="cap")
         assert result is False
         assert obj.Value == 100
+        assert capture.concat() == """\
+WARNING | _TestTotal.set(200) is out of range 0~100, cap value to 100
+"""
 
     def test_set_drop(self):
         """DashboardTotal with error='drop' does nothing and logs warning"""

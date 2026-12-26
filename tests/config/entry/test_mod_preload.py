@@ -14,11 +14,14 @@ Two warmups run at backend startup, one thread each:
 ModPreload is the gate between the warmup and the requests: a request that
 arrives before its mod is warm waits on the event of that mod.
 """
+import os
 import threading
+from types import SimpleNamespace
 
 import pytest
 import trio
 
+from alasio.config.entry import preload as preload_module
 from alasio.config.entry.loader import MOD_LOADER
 from alasio.config.entry.mod_base import ModBase
 from alasio.config.entry.mod_entry import ModEntry, ModEntryModel
@@ -26,6 +29,7 @@ from alasio.config.entry.model import JSON_PACK_CACHE, MOD_JSON_CACHE
 from alasio.config.entry.preload import ModPreload
 from alasio.ext.file.loadpy import LOADPY_CACHE
 from alasio.ext.path import PathStr
+from alasio.logger import logger
 from alasio.testing.filesystem import fs  # noqa: F401
 
 ROOT = '/mods/test_mod'
@@ -169,12 +173,22 @@ class TestModelIndex:
 
     def test_missing_index(self):
         """A mod without an index has no dependency, nothing to inject."""
-        assert make_mod().model_index_data() == {}
+        path = f'{CONFIG}/_index/model.index.json'
+        with logger.mock_capture_writer() as capture:
+            assert make_mod().model_index_data() == {}
+        assert capture.concat() == f"""\
+ERROR | Failed to read model json: "{path}": no such file
+"""
 
     def test_broken_index(self):
         """A json of the wrong shape is a data error, not a crash."""
-        write(f'{CONFIG}/_index/model.index.json', '{"order": ["main/main_model.py"]}')
-        assert make_mod().model_index_data() == {}
+        path = f'{CONFIG}/_index/model.index.json'
+        write(path, '{"order": ["main/main_model.py"]}')
+        with logger.mock_capture_writer() as capture:
+            assert make_mod().model_index_data() == {}
+        assert capture.concat() == f"""\
+ERROR | Failed to read model json: "{path}": Expected `object`, got `array` - at `$[...]`
+"""
 
 
 class TestLoadModel:
@@ -195,11 +209,17 @@ class TestLoadModel:
         write(f'{CONFIG}/main/main_model.py', MAIN_MODEL)
         write(f'{CONFIG}/gems/gems_model.py', GEMS_MODEL)
 
+        path = f'{CONFIG}/_index/model.index.json'
         mod = make_mod()
-        with patched_open_code():
-            mod.load_model('main/main_model.py')
-            with pytest.raises(ImportError):
-                mod.load_model('gems/gems_model.py')
+        with logger.mock_capture_writer() as capture:
+            with patched_open_code():
+                mod.load_model('main/main_model.py')
+                with pytest.raises(ImportError):
+                    mod.load_model('gems/gems_model.py')
+        assert capture.concat() == f"""\
+ERROR | Failed to read model json: "{path}": no such file
+ERROR | Failed to read model json: "{path}": no such file
+"""
 
     def test_cycle_in_the_index_is_rejected(self):
         """A cyclic index would recurse forever, it is reported instead."""
@@ -263,8 +283,14 @@ class TestPreloadModels:
         write(f'{CONFIG}/bad/bad_model.py', 'class Bad(:\n')
 
         mod = make_mod()
-        with patched_open_code():
-            assert mod.preload_models() == 3
+        with logger.mock_capture_writer() as capture:
+            with patched_open_code():
+                assert mod.preload_models() == 3
+        assert capture.concat() == f"""\
+WARNING | DataInconsistent: failed to preload model.py "bad/bad_model.py": \
+Could not load file "{CONFIG}/bad/bad_model.py", \
+invalid syntax ({CONFIG}/bad/bad_model.py, line 1)
+"""
         assert LOADPY_CACHE.get(f'{CONFIG}/gems/gems_model.py').GemsCampaign
 
 
@@ -312,7 +338,14 @@ class TestPreloadJson:
 
     def test_missing_files_are_skipped(self):
         """A mod may ship without an index, the warmup is silent about it."""
-        assert make_mod().preload_json() == 0
+        path = f'{CONFIG}/_index/config.index.json'
+        with logger.mock_capture_writer() as capture:
+            assert make_mod().preload_json() == 0
+        missing = os.path.abspath(path).replace(os.sep, '/')
+        assert capture.concat() == f"""\
+ERROR | Failed to read model json: "{path}": \
+[Errno 2] No such file or directory: '{missing}'
+"""
 
 
 class FakeMod:
@@ -347,21 +380,27 @@ class BrokenMod:
 
 @pytest.mark.trio
 class TestModPreload:
-    async def test_wait_blocks_until_both_phases_end(self, load_mods):
+    async def test_wait_blocks_until_both_phases_end(self, load_mods, monkeypatch):
         """The gate opens when the models and the json are both loaded."""
+        ticks = iter([0.0, 0.0525])
+        monkeypatch.setattr(preload_module, 'time', SimpleNamespace(perf_counter=ticks.__next__))
         preload = ModPreload()
         mod = FakeMod()
         load_mods([mod])
-        async with trio.open_nursery() as nursery:
-            nursery.start_soon(preload.run)
-            await trio.to_thread.run_sync(mod.started.wait)
-            with trio.move_on_after(0.05) as scope:
+        with logger.mock_capture_writer() as capture:
+            async with trio.open_nursery() as nursery:
+                nursery.start_soon(preload.run)
+                await trio.to_thread.run_sync(mod.started.wait)
+                with trio.move_on_after(0.05) as scope:
+                    await preload.wait(mod.name)
+                assert scope.cancelled_caught, 'the model phase is still blocked'
+                mod.gate.set()
+                # now the phase ends and the gate opens
                 await preload.wait(mod.name)
-            assert scope.cancelled_caught, 'the model phase is still blocked'
-            mod.gate.set()
-            # now the phase ends and the gate opens
-            await preload.wait(mod.name)
-            nursery.cancel_scope.cancel()
+                nursery.cancel_scope.cancel()
+        assert capture.concat() == """\
+INFO | Mod "fake" warmed up: 1 model files, 2 json files, 52.5 ms
+"""
 
     async def test_jobs_come_from_the_loader(self, load_mods):
         """The warmup and the gate share one job per mod, built once."""
@@ -379,14 +418,25 @@ class TestModPreload:
         await preload.wait('')
         await preload.wait('unknown')
 
-    async def test_failure_opens_the_gate(self, load_mods):
+    async def test_failure_opens_the_gate(self, load_mods, monkeypatch):
         """A broken mod must not lock its requests out."""
+        ticks = iter([0.0, 0.01])
+        monkeypatch.setattr(preload_module, 'time', SimpleNamespace(perf_counter=ticks.__next__))
         preload = ModPreload()
         load_mods([BrokenMod()])
-        await preload.run()
-        await preload.wait('broken')
+        with logger.mock_capture_writer() as capture:
+            await preload.run()
+            await preload.wait('broken')
+        message = capture.concat()
+        assert message.startswith("""\
+ERROR | Preload models of mod "broken" failed: boom
+ERROR | ValueError: boom
+""")
+        assert message.endswith("""\
+INFO | Mod "broken" warmed up: 0 model files, 0 json files, 10.0 ms
+""")
 
-    async def test_wait_all_waits_for_every_mod(self, load_mods):
+    async def test_wait_all_waits_for_every_mod(self, load_mods, monkeypatch):
         """A caller that serves every mod waits until the last one is warm."""
         class First(FakeMod):
             name = 'first'
@@ -394,21 +444,28 @@ class TestModPreload:
         class Second(FakeMod):
             name = 'second'
 
+        ticks = iter([0.0, 0.01, 0.0, 0.02])
+        monkeypatch.setattr(preload_module, 'time', SimpleNamespace(perf_counter=ticks.__next__))
         preload = ModPreload()
         first, second = First(), Second()
         load_mods([first, second])
-        async with trio.open_nursery() as nursery:
-            nursery.start_soon(preload.run)
-            await trio.to_thread.run_sync(first.started.wait)
-            first.gate.set()
-            await trio.to_thread.run_sync(second.started.wait)
-            # the first mod is warm, the second one is still in its models
-            with trio.move_on_after(0.05) as scope:
+        with logger.mock_capture_writer() as capture:
+            async with trio.open_nursery() as nursery:
+                nursery.start_soon(preload.run)
+                await trio.to_thread.run_sync(first.started.wait)
+                first.gate.set()
+                await trio.to_thread.run_sync(second.started.wait)
+                # the first mod is warm, the second one is still in its models
+                with trio.move_on_after(0.05) as scope:
+                    await preload.wait_all()
+                assert scope.cancelled_caught, 'the second mod is still warming'
+                second.gate.set()
                 await preload.wait_all()
-            assert scope.cancelled_caught, 'the second mod is still warming'
-            second.gate.set()
-            await preload.wait_all()
-            nursery.cancel_scope.cancel()
+                nursery.cancel_scope.cancel()
+        assert capture.concat() == """\
+INFO | Mod "first" warmed up: 1 model files, 2 json files, 10.0 ms
+INFO | Mod "second" warmed up: 1 model files, 2 json files, 20.0 ms
+"""
 
     async def test_wait_all_without_a_mod(self, load_mods):
         """No mod to warm up: nothing to wait for."""
