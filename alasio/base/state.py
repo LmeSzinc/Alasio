@@ -1,6 +1,8 @@
 import copy
 import functools
 import types
+import weakref
+from threading import Lock
 from typing import TYPE_CHECKING, Any
 
 import msgspec
@@ -30,11 +32,75 @@ class _StateBatchContext:
             self.cls.update(**self._buffer)
 
 
+class StateCache:
+    """
+    The values cached on a state class, following the life cycle of the class
+
+    Every state class owns one cache, created by `_StateMeta`. It holds only a
+    weak reference of the instance and the attribute name of each value cached
+    on it, so the cache keeps neither the instance nor the value alive, and an
+    instance that has been released is skipped by `release()`.
+
+    Attributes:
+        _lock (Lock): Protects the registry, held while registering and releasing
+        _registry (dict[int, tuple[weakref.ref, set[str]]]):
+            {id(instance): (weak reference of the instance, cached attribute names)}
+    """
+
+    def __init__(self):
+        self._lock = Lock()
+        self._registry = {}
+
+    def register(self, instance, attrname):
+        """
+        Register a value cached on `instance`, the caller must hold `self._lock`
+
+        Args:
+            instance: The object having the cached property
+            attrname (str): Name of the cached property
+
+        Raises:
+            TypeError: If the instance does not support weak references
+        """
+        key = id(instance)
+        entry = self._registry.get(key)
+        # An instance that compares equal to another one (Asset and Template
+        # compare by value) cannot be a weak reference dictionary key, so the
+        # registry is keyed by id and the weak reference only tells if it lives
+        if entry is not None and entry[0]() is instance:
+            entry[1].add(attrname)
+            return
+        try:
+            ref = weakref.ref(instance)
+        except TypeError:
+            raise TypeError(
+                f'{type(instance).__name__} does not support weak references, '
+                f'cannot cache a value on the game state'
+            ) from None
+        self._registry[key] = (ref, {attrname})
+
+    def release(self):
+        """
+        Drop every value cached on this state class
+        """
+        with self._lock:
+            for ref, attrs in list(self._registry.values()):
+                instance = ref()
+                if instance is None:
+                    # The instance is gone, its values are gone with it
+                    continue
+                cache = instance.__dict__
+                for attrname in attrs:
+                    cache.pop(attrname, None)
+            self._registry.clear()
+
+
 class _StateMeta(type):
     if TYPE_CHECKING:
         __struct_model__: "type[msgspec.Struct]"
         __dict_defaults__: "dict[str, Any]"
         __batch_buffers__: "list[dict[str, Any]]"
+        __cache__: "StateCache"
 
     def __init__(cls, name, bases, dct):
         super().__init__(name, bases, dct)
@@ -79,6 +145,8 @@ class _StateMeta(type):
         super().__setattr__('__dict_defaults__', dict_defaults)
         # batch buffer stack, lazily populated by batch_set()
         super().__setattr__('__batch_buffers__', [])
+        # Values cached on this state class, follow the life cycle of the class
+        super().__setattr__('__cache__', StateCache())
 
     def __call__(cls, *args, **kwargs):
         raise TypeError(
@@ -96,13 +164,19 @@ class _StateMeta(type):
         """
         # may raise ValidationError
         obj = msgspec.convert(kwargs, cls.__struct_model__)
+        changed = False
         for name in kwargs:
             if name not in cls.__dict_defaults__:
                 continue
             # if validate success, set to class attribute
             # value type may change after validation
             value = getattr(obj, name)
+            if getattr(cls, name) != value:
+                changed = True
             super().__setattr__(name, value)
+        if changed:
+            # Drop the values cached on this state class
+            cls.__cache__.release()
 
     def batch_set(cls):
         """
@@ -186,6 +260,8 @@ class _StateMeta(type):
         if isinstance(default, (list, dict, set)):
             default = copy.deepcopy(default)
         super().__setattr__(name, default)
+        # A reset drops the values cached on this state class
+        cls.__cache__.release()
 
     def reset_all_fields(cls):
         """
@@ -195,6 +271,7 @@ class _StateMeta(type):
             if isinstance(value, (list, dict, set)):
                 value = copy.deepcopy(value)
             super().__setattr__(name, value)
+        cls.__cache__.release()
 
     def _iter_all_subclasses(cls):
         """
@@ -304,6 +381,40 @@ class _StateMeta(type):
 
         return decorator
 
+    def cache(cls, *others):
+        """
+        Return a decorator of a cached property dropped when this state class changes
+
+        The decorated function is computed on the first access like a cached_property,
+        and the value is dropped when this state class changes or is reset, so it is
+        meant for a value derived from the fields of the state class. The value is
+        registered on the cache of this state class and of every other state class
+        given, so it is dropped when any of them changes.
+
+        Examples:
+            class Asset:
+                @GameState.cache()
+                def templates(self):
+                    # Derive the value from the fields of GameState
+                    ...
+
+            # A value depending on two state classes, dropped when either changes
+            @GameState.cache(CampaignState)
+            def something(self):
+                ...
+
+        Args:
+            *others: Other state classes the value depends on, this class is
+                always included
+
+        Returns:
+            callable: The decorator, see alasio.base.cache.cached_on_game_state
+        """
+        # local import, only needed when a state cache decorator is created
+        from alasio.base.cache import cached_on_game_state
+
+        return cached_on_game_state(cls, *others)
+
 
 class GlobalState(metaclass=_StateMeta):
     """
@@ -411,11 +522,18 @@ class _StatePatchContext:
         restore = {name: value for name, (is_own, value) in self.snapshot.items() if is_own}
         if restore:
             self.cls.update(**restore)
+        dropped = False
         for name, (is_own, value) in self.snapshot.items():
             if not is_own:
                 # the field is inherited, drop the patched attribute
                 # so that the value of the parent class takes effect again
                 delattr(self.cls, name)
+                dropped = True
+        if dropped:
+            # update() only drops the caches when a value changed, dropping an
+            # inherited field back to the value of the parent class is a change
+            # of the state as well
+            self.cls.__cache__.release()
 
 
 class GameStateBase(GlobalState):

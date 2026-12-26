@@ -224,4 +224,120 @@ class cached_on_hierarchy(_CachedOnEvent):
     registry_attr = '_hierarchy_caches'
 
 
-__all__ = ('cached_on_screenshot', 'cached_on_hierarchy')
+class cached_on_game_state(Generic[T], InstanceCacheOperation):
+    """
+    A cached property dropped when the state classes it depends on change
+
+    The value is computed on the first access and stored as a plain attribute
+    in the instance `__dict__`, exactly like cached_property, and `(weak
+    reference of the instance, attribute name)` is registered on the StateCache
+    of every state class it depends on: when any of those state classes changes
+    or is reset, the value is dropped. It is meant for a value derived from the
+    fields of the state classes, e.g. a per server asset.
+
+    Create it with `GameState.cache()`, which includes the state class it is
+    called on, see `_StateMeta.cache()`.
+
+    Examples:
+        class Asset:
+            @GameState.cache()
+            def templates(self):
+                # filter the templates by the fields of GameState
+                ...
+
+            # A value depending on two state classes, dropped when either changes
+            @GameState.cache(CampaignState)
+            def something(self):
+                ...
+    """
+
+    def __init__(self, *states):
+        """
+        Args:
+            *states (type): State classes the cached value depends on
+
+        Raises:
+            TypeError: If no state class is given, or one of them is not a
+                state class
+        """
+        if not states:
+            raise TypeError('cached_on_game_state requires at least one state class')
+        for state in states:
+            if not hasattr(state, '__cache__'):
+                raise TypeError(
+                    f'cached_on_game_state expects state classes, got {state!r}')
+        self.states = states
+        self.func = None
+
+    def __call__(self, func):
+        """
+        Args:
+            func (callable): Function computing the cached value
+
+        Returns:
+            cached_on_game_state: self
+        """
+        self.func = func
+        wraps(func)(self)
+        return self
+
+    def __get__(self, instance, cls) -> T:
+        """
+        Compute the value on a cache miss
+
+        This is a non-data descriptor: without a `__set__` method, Python
+        returns the instance `__dict__` entry on a cache hit, so this function
+        is only called when there is no cached value.
+
+        Args:
+            instance:
+            cls:
+
+        Returns:
+            T: The cached value
+        """
+        if instance is None:
+            return self
+
+        attrname = self.func.__name__
+        try:
+            cache = instance.__dict__
+        except AttributeError:
+            raise TypeError(
+                f"No '__dict__' attribute on {type(instance).__name__!r} "
+                f"instance to cache {attrname!r} property."
+            ) from None
+
+        value = self.func(instance)
+        # Register first, a registration failure (no weak reference support)
+        # means the value is not cached
+        for state in self.states:
+            item = state.__cache__
+            with item._lock:
+                item.register(instance, attrname)
+        cache[attrname] = value
+        return value
+
+    @classmethod
+    def set(cls, instance, attrname, value):
+        """
+        Write a value to the cache, managed like a computed value
+
+        A plain `instance.attrname = value` also works, but it is not registered,
+        so the state class would never drop it. Use this instead.
+
+        Args:
+            instance: The object having the cached property
+            attrname (str): Name of the cached property
+            value: Value to cache
+        """
+        descriptor = getattr(type(instance), attrname, None)
+        if isinstance(descriptor, cls):
+            for state in descriptor.states:
+                item = state.__cache__
+                with item._lock:
+                    item.register(instance, attrname)
+        instance.__dict__[attrname] = value
+
+
+__all__ = ('cached_on_screenshot', 'cached_on_hierarchy', 'cached_on_game_state')
