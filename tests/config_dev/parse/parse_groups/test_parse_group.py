@@ -13,6 +13,7 @@ from alasio.config_dev.parse.base import DefinitionError, ParseBase, args_yaml_p
 from alasio.config_dev.parse.parse_groups import GroupData, ParseGroups
 from alasio.ext.path import PathStr
 from alasio.ext.path.calc import joinpath
+from alasio.logger import logger
 from alasio.testing.filesystem import fs  # noqa: F401
 from tests.config_dev.parse.parse_groups.helpers import make_parser
 
@@ -397,14 +398,16 @@ Group:
         monkeypatch.setattr(ParseBase, 'dict_args_yaml_postprocess', {})
         monkeypatch.setattr(ParseBase, 'alasio_nav', {'alasio', 'device'})
 
-        @args_yaml_postprocess('alasio')
-        def add_group(data):
-            data['Injected'] = {'args': {'A': 1}}
-            return data
+        with logger.mock_capture_writer() as capture:
+            @args_yaml_postprocess('alasio')
+            def add_group(data):
+                data['Injected'] = {'args': {'A': 1}}
+                return data
 
-        parser = make_parser(fs, 'alasio', args_yaml="""\
+            parser = make_parser(fs, 'alasio', args_yaml="""\
 Group:
   args:
     A: 1
 """)
-        assert list(parser.groups_data) == ['Group']
+            assert list(parser.groups_data) == ['Group']
+        assert capture.concat() == 'WARNING | alasio is a protected nav name, postprocess ignored\n'

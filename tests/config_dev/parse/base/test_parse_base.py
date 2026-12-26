@@ -18,6 +18,7 @@ from alasio.config_dev.parse.postprocess import PostprocessInfo
 from alasio.ext import env
 from alasio.ext.path import PathStr
 from alasio.ext.path.calc import joinpath
+from alasio.logger import logger
 from alasio.testing.filesystem import fs  # noqa: F401
 
 
@@ -230,17 +231,19 @@ Group:
         monkeypatch.setattr(ParseBase, 'alasio_nav', {'alasio', 'device'})
         calls = []
 
-        @args_yaml_postprocess('alasio')
-        def process(data):
-            calls.append('process')
-            return {'injected': True}
+        with logger.mock_capture_writer() as capture:
+            @args_yaml_postprocess('alasio')
+            def process(data):
+                calls.append('process')
+                return {'injected': True}
 
-        parser = make_base(fs, 'alasio', args_yaml="""\
+            parser = make_base(fs, 'alasio', args_yaml="""\
 Group:
   args:
     A: 1
 """)
-        assert parser.read_args_yaml() == {'Group': {'args': {'A': 1}}}
+            assert parser.read_args_yaml() == {'Group': {'args': {'A': 1}}}
+        assert capture.concat() == 'WARNING | alasio is a protected nav name, postprocess ignored\n'
         assert calls == []
 
     def test_no_postprocess_keeps_data(self, fs, monkeypatch):
@@ -412,13 +415,15 @@ class TestReadI18nJson:
         monkeypatch.setattr(ParseBase, 'alasio_nav', {'alasio', 'device'})
         calls = []
 
-        @i18n_json_postprocess('alasio')
-        def process(data):
-            calls.append('process')
-            return {'injected': True}
+        with logger.mock_capture_writer() as capture:
+            @i18n_json_postprocess('alasio')
+            def process(data):
+                calls.append('process')
+                return {'injected': True}
 
-        parser = make_base(fs, 'alasio', i18n_json='{"Group": {}}')
-        assert parser.read_i18n_json() == {'Group': {}}
+            parser = make_base(fs, 'alasio', i18n_json='{"Group": {}}')
+            assert parser.read_i18n_json() == {'Group': {}}
+        assert capture.concat() == 'WARNING | alasio is a protected nav name, postprocess ignored\n'
         assert calls == []
 
     def test_no_postprocess_keeps_data(self, fs, monkeypatch):
