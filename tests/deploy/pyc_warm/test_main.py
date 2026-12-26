@@ -82,7 +82,12 @@ class TestMain:
         """The root of the command line is the project root of the run."""
         monkeypatch.setattr('alasio.deploy.pyc_warm.runner.warm', fake_report(0, 0))
         fs.create_dir('/mod')
-        assert main(['--root', '/mod', '--dry-run']) == 0
+        with logger.mock_capture_writer() as capture:
+            assert main(['--root', '/mod', '--dry-run']) == 0
+        assert capture.concat() == """\
+INFO | mod/mod: 0 sources, 0 stale, 0 compiled, 0 failed, 0.00s
+INFO | total   : 1.25s
+"""
         # The scope reads the mods of the project root, so the root has to
         # be in force before the scope is built
         assert env.PROJECT_ROOT == '/mod'
