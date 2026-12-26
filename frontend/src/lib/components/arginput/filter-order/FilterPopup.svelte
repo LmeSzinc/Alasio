@@ -147,9 +147,10 @@
                narrow screen would get in the way of the grid). -->
           <DialogFooter class="grid grid-cols-2 gap-2 sm:flex sm:flex-row">
             <div
-              class="col-span-2 grid gap-2 {textPage
-                ? 'grid-cols-2'
-                : ''} sm:col-auto sm:mr-auto sm:flex sm:flex-wrap sm:items-center"
+              class={cn(
+                "col-span-2 grid gap-2 sm:col-auto sm:mr-auto sm:flex sm:flex-wrap sm:items-center",
+                textPage && "grid-cols-2",
+              )}
             >
               {#if textPage}
                 <!-- Both clipboard actions and the back button of the text page

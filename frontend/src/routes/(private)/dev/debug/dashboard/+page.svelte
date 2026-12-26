@@ -3,6 +3,7 @@
   import type { ArgData } from "$lib/components/arg/utils.svelte";
   import DashboardCard from "$lib/components/dashboard/DashboardCard.svelte";
   import { ScrollAreaOnBackground } from "$lib/components/ui/scroll-area";
+  import { cn } from "$lib/utils";
 
   // Mock data based on ExampleMod/module/config/dashboard/dashboard_config.json
   // Format: groupName -> argName -> ArgData
@@ -595,7 +596,7 @@
     {#each widthLadder as widthClass (widthClass)}
       <div class="space-y-1">
         <p class="font-mono text-xs text-muted-foreground">{widthClass}</p>
-        <DashboardCard items={valueFormItems} class="h-40 rounded-lg bg-card {widthClass}" />
+        <DashboardCard items={valueFormItems} class={cn("h-40 rounded-lg bg-card", widthClass)} />
       </div>
     {/each}
   </section>

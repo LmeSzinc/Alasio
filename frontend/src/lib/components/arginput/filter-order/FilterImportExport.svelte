@@ -367,7 +367,7 @@
               data-slot="filter-import-export-summary-invalid"
               data-kind="invalid"
             >
-              <TriangleAlert class="size-3 shrink-0 {MARK_TONE.invalid}" />
+              <TriangleAlert class={cn("size-3 shrink-0", MARK_TONE.invalid)} />
               <span class="whitespace-nowrap">{invalidText}</span>
             </span>
           </Tooltip.Trigger>
@@ -390,7 +390,7 @@
               data-slot="filter-import-export-summary-duplicate"
               data-kind="duplicate"
             >
-              <Copy class="size-3 shrink-0 translate-y-px {MARK_TONE.duplicate}" />
+              <Copy class={cn("size-3 shrink-0 translate-y-px", MARK_TONE.duplicate)} />
               <span class="whitespace-nowrap">{duplicateText}</span>
             </span>
           </Tooltip.Trigger>
@@ -413,7 +413,7 @@
               data-slot="filter-import-export-summary-misfit"
               data-kind="misfit"
             >
-              <CircleQuestionMark class="size-3 shrink-0 translate-y-px {MARK_TONE.misfit}" />
+              <CircleQuestionMark class={cn("size-3 shrink-0 translate-y-px", MARK_TONE.misfit)} />
               <span class="whitespace-nowrap">{misfitText}</span>
             </span>
           </Tooltip.Trigger>

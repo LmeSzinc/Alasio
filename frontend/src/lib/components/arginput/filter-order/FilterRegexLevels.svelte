@@ -61,7 +61,7 @@
         <!-- Only a mark: the trigger is one click target, a tooltip of its own
              would fight the click that opens the menu -->
         <CircleQuestionMark
-          class="size-3 shrink-0 {MARK_TONE.misfit}"
+          class={cn("size-3 shrink-0", MARK_TONE.misfit)}
           aria-hidden="true"
           data-slot="filter-regex-out-of-table"
         />

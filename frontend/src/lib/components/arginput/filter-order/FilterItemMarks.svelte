@@ -36,6 +36,7 @@
   import TriangleAlert from "@lucide/svelte/icons/triangle-alert";
   import * as Tooltip from "$lib/components/ui/tooltip";
   import { t } from "$lib/i18n";
+  import { cn } from "$lib/utils";
 
   /**
    * The marks of a row: a repeated item, an item that is not legal anymore, and
@@ -84,7 +85,7 @@
           data-slot="filter-mark"
           data-kind="duplicate"
         >
-          <Copy class="size-3 shrink-0 {MARK_TONE.duplicate}" />
+          <Copy class={cn("size-3 shrink-0", MARK_TONE.duplicate)} />
         </span>
       </Tooltip.Trigger>
       <Tooltip.Content>
@@ -105,7 +106,7 @@
           data-slot="filter-mark"
           data-kind="invalid"
         >
-          <TriangleAlert class="size-3 shrink-0 {MARK_TONE.invalid}" />
+          <TriangleAlert class={cn("size-3 shrink-0", MARK_TONE.invalid)} />
         </span>
       </Tooltip.Trigger>
       <Tooltip.Content>
@@ -133,7 +134,7 @@
               data-kind="misfit"
               tabindex={-1}
             >
-              <CircleQuestionMark class="size-3 shrink-0 {MARK_TONE.misfit}" />
+              <CircleQuestionMark class={cn("size-3 shrink-0", MARK_TONE.misfit)} />
             </span>
           {/snippet}
         </Tooltip.Trigger>
@@ -153,7 +154,7 @@
             data-slot="filter-mark"
             data-kind="misfit"
           >
-            <CircleQuestionMark class="size-3 shrink-0 {MARK_TONE.misfit}" />
+            <CircleQuestionMark class={cn("size-3 shrink-0", MARK_TONE.misfit)} />
           </span>
         </Tooltip.Trigger>
         <Tooltip.Content>

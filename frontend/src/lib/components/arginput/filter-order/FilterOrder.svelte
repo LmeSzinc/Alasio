@@ -219,21 +219,21 @@
           class="inline-flex shrink-0"
           aria-label={regex ? t.Input.FilterRegexUndecodable() : t.Input.FilterOrderInvalid()}
         >
-          <TriangleAlert class="size-3 shrink-0 {MARK_TONE.invalid}" />
+          <TriangleAlert class={cn("size-3 shrink-0", MARK_TONE.invalid)} />
         </span>
       {/if}
       {#if isMisfit(item)}
         <!-- A value outside the candidate tables never matches, it is not an
              error: the question mark carries the reason in the editor -->
         <span role="img" class="inline-flex shrink-0" aria-label={t.Input.FilterRegexOutOfTable()}>
-          <CircleQuestionMark class="size-3 shrink-0 {MARK_TONE.misfit}" />
+          <CircleQuestionMark class={cn("size-3 shrink-0", MARK_TONE.misfit)} />
         </span>
       {/if}
       {#if duplicated.has(index)}
         <!-- A different shape from the invalid mark: the item itself is legal,
              it is its position that can not be read -->
         <span role="img" class="inline-flex shrink-0" aria-label={t.Input.FilterOrderDuplicate()}>
-          <Copy class="size-3 shrink-0 {MARK_TONE.duplicate}" />
+          <Copy class={cn("size-3 shrink-0", MARK_TONE.duplicate)} />
         </span>
       {/if}
       <!-- A long item truncates inside the pill instead of widening it past
