@@ -395,7 +395,13 @@ class TestManifestWriter:
         """The pack layout: two root files and the packrepo barrier."""
         base = _FakeBase('/run/pack/Author_Repo_master')
 
-        manifest = write_pack_record(base, '3f2b9c1d', bytes(range(20)).hex())
+        with logger.mock_capture_writer() as capture:
+            manifest = write_pack_record(base, '3f2b9c1d', bytes(range(20)).hex())
+        assert capture.concat() == f"""\
+INFO | Manifest of "Author_Repo_master": version=3f2b9c1d, 1 files, 1 private
+INFO | Write local manifest: "{base.workspace.joinpath(LOCAL_MANIFEST_FILE)}"
+INFO | Write manifest: "{base.workspace.joinpath(MANIFEST_FILE)}"
+"""
 
         assert manifest.channel == 'Author_Repo_master'
         assert manifest.version == '3f2b9c1d'
@@ -418,7 +424,13 @@ class TestManifestWriter:
         """A second run over the same generation writes no file."""
         base = _FakeBase('/run/pack/Author_Repo_master')
         checksum = bytes(range(20)).hex()
-        first = write_pack_record(base, '3f2b9c1d', checksum)
+        with logger.mock_capture_writer() as capture:
+            first = write_pack_record(base, '3f2b9c1d', checksum)
+        assert capture.concat() == f"""\
+INFO | Manifest of "Author_Repo_master": version=3f2b9c1d, 1 files, 1 private
+INFO | Write local manifest: "{base.workspace.joinpath(LOCAL_MANIFEST_FILE)}"
+INFO | Write manifest: "{base.workspace.joinpath(MANIFEST_FILE)}"
+"""
 
         with logger.mock_capture_writer() as capture:
             second = write_pack_record(base, '3f2b9c1d', checksum)
@@ -457,10 +469,16 @@ INFO | Manifest exists, skipped: "{base.workspace.joinpath('manifest.json')}"
         base = _FakeBase('/run/pack/Author_Repo_master')
         barrier = base.workspace.joinpath('latest.json')
 
-        manifest = ManifestWriter(
-            base,
-            latest=_FakeLatest('v1', 'c1', barrier),
-        ).run()
+        with logger.mock_capture_writer() as capture:
+            manifest = ManifestWriter(
+                base,
+                latest=_FakeLatest('v1', 'c1', barrier),
+            ).run()
+        assert capture.concat() == f"""\
+INFO | Manifest of "Author_Repo_master": version=v1, 2 files, 1 private
+INFO | Write local manifest: "{base.workspace.joinpath(LOCAL_MANIFEST_FILE)}"
+INFO | Write manifest: "{base.workspace.joinpath(MANIFEST_FILE)}"
+"""
 
         assert manifest.files == ['latest.json', 'packrepo/latest.pack']
         assert base.touched == [
