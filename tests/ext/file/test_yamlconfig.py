@@ -12,6 +12,115 @@ from alasio.ext.path import PathStr
 from alasio.logger import logger
 from alasio.testing.filesystem import fs  # noqa: F401
 
+# Complete logs of the operations that write to the log file.
+WRITE = "INFO | Write config /config.yaml\n"
+MISSING_WARNING = (
+    "WARNING | Invalid deploy config value: [Errno 2] No such file or directory: "
+    f"'{PathStr.new(abspath('/config.yaml'))}'\n"
+)
+MISSING_WRITE = MISSING_WARNING + WRITE
+MISSING_WRITE2 = MISSING_WARNING + WRITE * 2
+INVALID_YAML_WARNING = """\
+WARNING | Invalid deploy config value: while parsing a flow sequence
+  in "<byte string>", line 1, column 7
+did not find expected ',' or ']'
+  in "<byte string>", line 2, column 1
+"""
+INVALID_YAML_WRITE = INVALID_YAML_WARNING + WRITE
+NON_UTF8_WARNING = """\
+WARNING | Invalid deploy config value: unacceptable character #x00ff: invalid leading UTF-8 octet
+  in "<byte string>", position 6
+"""
+NON_UTF8_WRITE = NON_UTF8_WARNING + WRITE
+PORT_WARNING = (
+    "WARNING | Invalid deploy config value: ErrorInfoDetail(msg='Expected `int`, got `str` "
+    "- at `$.port`', type=<ErrorType.TYPE_MISMATCH>, loc=('port',), "
+    "ctx=ErrorCtx(expected='int', got='str'), error_value=UNSET, loc_resolved=True, "
+    "error_value_resolved=False)\n"
+)
+PORT_WRITE = PORT_WARNING + WRITE
+NESTED_PORT_WARNING = (
+    "WARNING | Invalid deploy config value: ErrorInfoDetail(msg='Expected `int`, got `str` "
+    "- at `$.inner.port`', type=<ErrorType.TYPE_MISMATCH>, loc=('inner', 'port'), "
+    "ctx=ErrorCtx(expected='int', got='str'), error_value=UNSET, loc_resolved=True, "
+    "error_value_resolved=False)\n"
+)
+NESTED_PORT_WRITE = NESTED_PORT_WARNING + WRITE
+ITEMS_1_WARNING = (
+    "WARNING | Invalid deploy config value: ErrorInfoDetail(msg='Expected `str`, got `int` "
+    "- at `$.items[1]`', type=<ErrorType.TYPE_MISMATCH>, loc=('items', 1), "
+    "ctx=ErrorCtx(expected='str', got='int'), error_value=UNSET, loc_resolved=True, "
+    "error_value_resolved=False)\n"
+)
+ITEMS_2_WARNING = (
+    "WARNING | Invalid deploy config value: ErrorInfoDetail(msg='Expected `str`, got `int` "
+    "- at `$.items[2]`', type=<ErrorType.TYPE_MISMATCH>, loc=('items', 3), "
+    "ctx=ErrorCtx(expected='str', got='int'), error_value=UNSET, loc_resolved=True, "
+    "error_value_resolved=False)\n"
+)
+DICT_VALUE_WARNING = (
+    "WARNING | Invalid deploy config value: ErrorInfoDetail(msg='Expected `int`, got `str` "
+    "- at `$.mapping[...]`', type=<ErrorType.TYPE_MISMATCH>, loc=('mapping', 'bad'), "
+    "ctx=ErrorCtx(expected='int', got='str'), error_value=UNSET, loc_resolved=True, "
+    "error_value_resolved=False)\n"
+)
+DICT_KEY_WARNING = (
+    "WARNING | Invalid deploy config value: ErrorInfoDetail(msg='Expected `str`, got `bool` "
+    "- at `key` in `$.mapping`', type=<ErrorType.TYPE_MISMATCH>, loc=('mapping', True), "
+    "ctx=ErrorCtx(expected='str', got='bool'), error_value=UNSET, loc_resolved=True, "
+    "error_value_resolved=False)\n"
+)
+SET_PORT_WARNING = (
+    "WARNING | Invalid deploy config value: Expected `int`, got `str` - at `$.port`\n"
+)
+KEY_NOPE_WARNING = (
+    "WARNING | Invalid deploy config value: \"Key path ('nope',) does not exist in data\"\n"
+)
+KEY_INNER_NOPE_WARNING = (
+    "WARNING | Invalid deploy config value: "
+    "\"Key path ('inner', 'nope') does not exist in data\"\n"
+)
+KEY_NAME_X_WARNING = (
+    "WARNING | Invalid deploy config value: "
+    "\"Key path ('name', 'x') does not exist in data\"\n"
+)
+EMPTY_KEY_WARNING = (
+    "WARNING | Invalid deploy config value: Key path must not be empty, got ()\n"
+)
+WRITTEN = "INFO | Write config /written.yaml\n"
+
+
+def read_config(config, expected):
+    """Read the data of a config and assert the complete log of the read."""
+    with logger.mock_capture_writer() as capture:
+        data = config.data
+    assert capture.concat() == expected
+    return data
+
+
+def write_config(config, expected, **kwargs):
+    """Write a config and assert the complete log of the write."""
+    with logger.mock_capture_writer() as capture:
+        result = config.write(**kwargs)
+    assert capture.concat() == expected
+    return result
+
+
+def validate_config(config, expected):
+    """Validate a config and assert the complete log of the validation."""
+    with logger.mock_capture_writer() as capture:
+        result = config.validate()
+    assert capture.concat() == expected
+    return result
+
+
+def set_config(config, key, value, expected):
+    """Set a key of a config and assert the complete log of the set."""
+    with logger.mock_capture_writer() as capture:
+        result = config.set(key, value)
+    assert capture.concat() == expected
+    return result
+
 
 class Config(Struct):
     """Flat model used in tests."""
@@ -23,7 +132,6 @@ class Config(Struct):
 
 class CommentedConfig(Struct):
     """Model with help comments used in tests."""
-
     port: Annotated[int, Meta(extra={"help": "line 1\nline 2"})] = 8080
     name: Annotated[str, Meta(extra={"help": "server name"})] = "server"
 
@@ -163,7 +271,7 @@ class TestBuildHelpMap:
 class TestYamlConfigRead:
     def test_missing_file_returns_defaults(self, fs):
         config = YamlConfig('/config.yaml', Config)
-        assert config.data == Config()
+        assert read_config(config, MISSING_WRITE) == Config()
         # FileNotFoundError is recorded as an error
         assert len(config.errors) == 1
         assert isinstance(config.errors[0], FileNotFoundError)
@@ -192,8 +300,9 @@ port: not-a-number
 name: custom
 """)
         config = YamlConfig('/config.yaml', Config)
-        assert config.data.port == 8080
-        assert config.data.name == "custom"
+        data = read_config(config, PORT_WRITE)
+        assert data.port == 8080
+        assert data.name == "custom"
         assert config.errors
 
     def test_read_unknown_key_ignored(self, fs):
@@ -209,7 +318,7 @@ port: 9090
 port: [unclosed
 """)
         config = YamlConfig('/config.yaml', Config)
-        assert config.data == Config()
+        assert read_config(config, INVALID_YAML_WRITE) == Config()
         # yaml.YAMLError is recorded as an error
         assert len(config.errors) == 1
         assert isinstance(config.errors[0], yaml.YAMLError)
@@ -218,7 +327,7 @@ port: [unclosed
         # Invalid utf-8 bytes can't be expressed with multiline string
         fs.create_file('/config.yaml', contents=b"port: \xff\xfe\n")
         config = YamlConfig('/config.yaml', Config)
-        assert config.data == Config()
+        assert read_config(config, NON_UTF8_WRITE) == Config()
         # yaml.YAMLError (ReaderError) is recorded as an error
         assert len(config.errors) == 1
         assert isinstance(config.errors[0], yaml.YAMLError)
@@ -274,7 +383,7 @@ class TestYamlConfigLazy:
         assert not fs.exists('/config.yaml')
         assert config.errors == []
         # The first access reads the file, the missing file is created
-        assert config.data == Config()
+        assert read_config(config, MISSING_WRITE) == Config()
         assert fs.exists('/config.yaml')
 
     def test_init_does_not_fix(self, fs):
@@ -303,7 +412,7 @@ name: custom
 """)
         config = YamlConfig('/config.yaml', Config)
         # Invalid field falls back to default, valid fields are preserved
-        assert config.data == Config(port=8080, name="custom")
+        assert read_config(config, PORT_WRITE) == Config(port=8080, name="custom")
         assert config.errors
         # File is rewritten with the fixed values
         text = open('/config.yaml', encoding="utf-8").read()
@@ -321,7 +430,8 @@ name: custom
 """)
         first = YamlConfig('/config.yaml', OuterConfig)
         # The first access reads and fixes the file
-        assert first.data == OuterConfig(inner=InnerConfig(port=8080), name="custom")
+        assert read_config(first, NESTED_PORT_WRITE) == OuterConfig(
+            inner=InnerConfig(port=8080), name="custom")
         assert first.errors
         # Second read has no errors, the file is now valid
         config2 = YamlConfig('/config.yaml', OuterConfig)
@@ -333,7 +443,7 @@ name: custom
 port: not-a-number
 """)
         first = YamlConfig('/config.yaml', Config)
-        _ = first.data
+        _ = read_config(first, PORT_WRITE)
         config2 = YamlConfig('/config.yaml', Config)
         assert config2.data == Config()
         assert config2.errors == []
@@ -344,7 +454,7 @@ port: not-a-number
 port: not-a-number
 """)
         config = YamlConfig('/config.yaml', Config)
-        _ = config.data
+        _ = read_config(config, PORT_WRITE)
         assert config.errors
 
     def test_no_write_on_valid(self, fs):
@@ -363,7 +473,7 @@ name: custom
 port: [unclosed
 """)
         config = YamlConfig('/config.yaml', Config)
-        _ = config.data
+        _ = read_config(config, INVALID_YAML_WRITE)
         # Invalid yaml is replaced with default values
         text = open('/config.yaml', encoding="utf-8").read()
         assert text == """\
@@ -374,7 +484,7 @@ debug: false
 
     def test_auto_fix_missing_file(self, fs):
         config = YamlConfig('/config.yaml', Config)
-        _ = config.data
+        _ = read_config(config, MISSING_WRITE)
         # Missing file is created with default values
         assert fs.exists('/config.yaml')
         text = open('/config.yaml', encoding="utf-8").read()
@@ -387,7 +497,7 @@ debug: false
     def test_auto_fix_non_utf8(self, fs):
         fs.create_file('/config.yaml', contents=b"port: \xff\xfe\n")
         config = YamlConfig('/config.yaml', Config)
-        _ = config.data
+        _ = read_config(config, NON_UTF8_WRITE)
         # Non-utf8 file is replaced with default values
         text = open('/config.yaml', 'rb').read()
         assert text == "port: 8080\nname: server\ndebug: false\n".encode('utf-8')
@@ -403,6 +513,7 @@ port: not-a-number
         config = YamlConfig('/config.yaml', Config)
         with logger.mock_capture_writer() as capture:
             _ = config.data
+        assert capture.concat() == PORT_WRITE
         assert capture.fd.any_contains("Invalid deploy config value")
         assert capture.backend.any_contains("Invalid deploy config value")
         assert capture.count_warning() >= 1
@@ -414,7 +525,7 @@ port: 9090
         config = YamlConfig('/config.yaml', Config)
         with logger.mock_capture_writer() as capture:
             _ = config.data
-        assert not capture.backend.any_contains("Invalid deploy config value")
+        assert capture.concat() == ''
 
     def test_validate_invalid_logs_warning(self, fs):
         fs.create_file('/config.yaml', contents="""\
@@ -424,6 +535,7 @@ port: 9090
         config.data.port = "not-a-number"
         with logger.mock_capture_writer() as capture:
             assert config.validate() is False
+        assert capture.concat() == PORT_WARNING
         assert capture.fd.any_contains("Invalid deploy config value")
         assert capture.count_warning() >= 1
 
@@ -434,23 +546,25 @@ port: 9090
         config = YamlConfig('/config.yaml', Config)
         with logger.mock_capture_writer() as capture:
             assert config.validate() is True
-        assert not capture.backend.any_contains("Invalid deploy config value")
+        assert capture.concat() == ''
 
     def test_write_logs_info(self, fs):
         config = YamlConfig('/config.yaml', Config)
-        config.data.port = 9090
+        data = read_config(config, MISSING_WRITE)
+        data.port = 9090
         with logger.mock_capture_writer() as capture:
             assert config.write() is True
+        assert capture.concat() == WRITE
         assert capture.fd.any_contains("Write config")
         assert capture.backend.any_contains("Write config")
         assert capture.count_info() >= 1
 
     def test_write_skip_same_no_info(self, fs):
         config = YamlConfig('/config.yaml', Config)
-        assert config.write(skip_same=False) is True
+        assert write_config(config, MISSING_WRITE2, skip_same=False) is True
         with logger.mock_capture_writer() as capture:
             assert config.write(skip_same=True) is False
-        assert not capture.backend.any_contains("Write config")
+        assert capture.concat() == ''
 
     def test_auto_fix_logs_warning_then_info(self, fs):
         fs.create_file('/config.yaml', contents="""\
@@ -510,12 +624,13 @@ class TestYamlConfigWrite:
         of the list is commented, and the file reads back into the same data.
         """
         config = YamlConfig('/config.yaml', SequenceConfig)
-        config.data.Items = [
+        data = read_config(config, MISSING_WRITE)
+        data.Items = [
             ItemConfig(Name='a', Desc='line1\nline2'),
             ItemConfig(Name='b'),
         ]
-        config.data.Names = ['master', 'dev']
-        config.write()
+        data.Names = ['master', 'dev']
+        assert write_config(config, WRITE) is True
         text = open('/config.yaml', encoding="utf-8").read()
         assert text == """\
 # the items
@@ -542,7 +657,7 @@ Names:
 
     def test_write_comments(self, fs):
         config = YamlConfig('/config.yaml', CommentedConfig)
-        config.write()
+        write_config(config, MISSING_WRITE)
         text = open('/config.yaml', encoding="utf-8").read()
         assert text == """\
 # line 1
@@ -554,7 +669,7 @@ name: server
 
     def test_write_creates_file(self, fs):
         config = YamlConfig('/config.yaml', Config)
-        assert config.write(skip_same=False) is True
+        assert write_config(config, MISSING_WRITE2, skip_same=False) is True
         assert fs.exists('/config.yaml')
 
     def test_write_template(self, fs):
@@ -564,7 +679,7 @@ port: 9090
 name: custom
 """)
         config = YamlConfig('/config.yaml', CommentedConfig)
-        assert config.write(template=True) is True
+        assert write_config(config, WRITE, template=True) is True
         text = open('/config.yaml', encoding="utf-8").read()
         assert text == """\
 # line 1
@@ -582,7 +697,7 @@ port: [unclosed
         config = YamlConfig('/config.yaml', Config)
         with logger.mock_capture_writer() as capture:
             assert config.write(template=True) is True
-        assert not capture.backend.any_contains("Invalid deploy config value")
+        assert capture.concat() == WRITE
         text = open('/config.yaml', encoding="utf-8").read()
         assert text == """\
 port: 8080
@@ -593,15 +708,16 @@ debug: false
     def test_write_template_skip_same(self, fs):
         """A template that is already on the disk is not written again."""
         config = YamlConfig('/config.yaml', Config)
-        assert config.write(template=True) is True
-        assert config.write(template=True) is False
+        assert write_config(config, WRITE, template=True) is True
+        assert write_config(config, '', template=True) is False
 
     def test_write_template_uses_model(self, fs):
         """template=True writes the model defaults, not the current data."""
         config = YamlConfig('/config.yaml', Config)
-        config.data.port = 9090
-        assert config.write() is True
-        assert config.write(template=True) is True
+        data = read_config(config, MISSING_WRITE)
+        data.port = 9090
+        assert write_config(config, WRITE) is True
+        assert write_config(config, WRITE, template=True) is True
         text = open('/config.yaml', encoding="utf-8").read()
         assert text == """\
 port: 8080
@@ -611,10 +727,11 @@ debug: false
 
     def test_write_round_trip(self, fs):
         config = YamlConfig('/config.yaml', Config)
-        config.data.port = 9090
-        config.data.name = "custom"
-        config.data.debug = True
-        config.write()
+        data = read_config(config, MISSING_WRITE)
+        data.port = 9090
+        data.name = "custom"
+        data.debug = True
+        assert write_config(config, WRITE) is True
 
         config2 = YamlConfig('/config.yaml', Config)
         assert config2.data == Config(port=9090, name="custom", debug=True)
@@ -624,15 +741,16 @@ debug: false
             port: str = "8080"
 
         config = YamlConfig('/config.yaml', StringConfig)
-        config.write()
+        write_config(config, MISSING_WRITE)
 
         config2 = YamlConfig('/config.yaml', StringConfig)
         assert config2.data == StringConfig(port="8080")
 
     def test_write_nested_round_trip(self, fs):
         config = YamlConfig('/config.yaml', OuterConfig)
-        config.data.inner.port = 9090
-        config.write()
+        data = read_config(config, MISSING_WRITE)
+        data.inner.port = 9090
+        assert write_config(config, WRITE) is True
 
         text = open('/config.yaml', encoding="utf-8").read()
         assert text == """\
@@ -647,8 +765,9 @@ name: server
 
     def test_write_multiline_round_trip(self, fs):
         config = YamlConfig('/config.yaml', MultiLineConfig)
-        config.data.desc = "hello\nworld"
-        config.write()
+        data = read_config(config, MISSING_WRITE)
+        data.desc = "hello\nworld"
+        assert write_config(config, WRITE) is True
 
         config2 = YamlConfig('/config.yaml', MultiLineConfig)
         assert config2.data == MultiLineConfig(desc="hello\nworld")
@@ -662,7 +781,7 @@ name: server
             inner: Inner = msgspec.field(default_factory=Inner)
 
         config = YamlConfig('/config.yaml', Outer)
-        config.write()
+        write_config(config, MISSING_WRITE)
 
         text = open('/config.yaml', encoding="utf-8").read()
         assert text == """\
@@ -678,20 +797,20 @@ inner:
 
     def test_write_skip_same(self, fs):
         config = YamlConfig('/config.yaml', Config)
-        assert config.write(skip_same=False) is True
-        assert config.write(skip_same=True) is False
+        assert write_config(config, MISSING_WRITE2, skip_same=False) is True
+        assert write_config(config, '', skip_same=True) is False
 
     def test_write_skip_same_after_change(self, fs):
         config = YamlConfig('/config.yaml', Config)
-        config.write()
+        write_config(config, MISSING_WRITE)
         config.data.port = 9090
-        assert config.write(skip_same=True) is True
+        assert write_config(config, WRITE, skip_same=True) is True
 
     def test_write_comments_preserved_after_rewrite(self, fs):
         config = YamlConfig('/config.yaml', CommentedConfig)
-        config.write()
+        write_config(config, MISSING_WRITE)
         config.data.port = 9090
-        config.write()
+        write_config(config, WRITE)
         text = open('/config.yaml', encoding="utf-8").read()
         assert text == """\
 # line 1
@@ -714,17 +833,17 @@ class TestYamlConfigNeedWrite:
     def test_formatted_file_needs_no_write(self, fs):
         """A file already holding the formatted text needs no write."""
         config = YamlConfig('/config.yaml', Config)
-        config.write()
+        write_config(config, MISSING_WRITE)
         assert config.need_write() is False
         assert config.write() is False
 
     def test_changed_data_needs_write(self, fs):
         """A value changed after the write needs a write."""
         config = YamlConfig('/config.yaml', Config)
-        config.write()
+        write_config(config, MISSING_WRITE)
         config.data.port = 9090
         assert config.need_write() is True
-        assert config.write() is True
+        assert write_config(config, WRITE) is True
         assert config.need_write() is False
 
     def test_unformatted_file_needs_write(self, fs):
@@ -738,7 +857,7 @@ class TestYamlConfigNeedWrite:
     def test_comments_file_needs_no_write(self, fs):
         """The help comments of the model match and need no write."""
         config = YamlConfig('/config.yaml', CommentedConfig)
-        config.write()
+        write_config(config, MISSING_WRITE)
         assert config.need_write() is False
 
     def test_non_utf8_file_needs_write(self, fs):
@@ -754,7 +873,7 @@ class TestYamlConfigNeedWrite:
         # load the data so the current data stays in memory after the template write
         assert config.data == Config(port=9090, name='custom')
         assert config.need_write(template=True) is True
-        config.write(template=True)
+        write_config(config, WRITE, template=True)
         assert config.need_write(template=True) is False
         assert config.need_write() is True
 
@@ -802,7 +921,7 @@ port: 9090
         config = YamlConfig('/config.yaml', Config)
         # set an invalid value on data
         config.data.port = "not-a-number"
-        assert config.validate() is False
+        assert validate_config(config, PORT_WARNING) is False
         assert config.errors
         assert config.data.port == 8080
 
@@ -811,7 +930,7 @@ port: 9090
 port: not-a-number
 """)
         config = YamlConfig('/config.yaml', Config)
-        _ = config.data
+        _ = read_config(config, PORT_WRITE)
         assert config.errors
         config.data.port = 9090
         assert config.validate() is True
@@ -825,7 +944,7 @@ name: custom
 """)
         config = YamlConfig('/config.yaml', OuterConfig)
         config.data.inner.port = "bad"
-        assert config.validate() is False
+        assert validate_config(config, NESTED_PORT_WARNING) is False
         assert config.data.inner.port == 8080
 
 
@@ -858,7 +977,7 @@ name: custom
 port: 9090
 """)
         config = YamlConfig('/config.yaml', Config)
-        assert config.set(('port',), 'not-a-number') is False
+        assert set_config(config, ('port',), 'not-a-number', SET_PORT_WARNING) is False
         # Data is unchanged on validation failure
         assert config.data.port == 9090
         assert len(config.errors) == 1
@@ -870,19 +989,20 @@ port: 9090
 port: 9090
 """)
         config = YamlConfig('/config.yaml', Config)
-        assert config.set(('port',), '7070') is False
+        assert set_config(config, ('port',), '7070', SET_PORT_WARNING) is False
         assert config.data.port == 9090
 
     def test_set_unknown_key(self, fs):
         config = YamlConfig('/config.yaml', Config)
-        assert config.set(('nope',), 1) is False
+        assert set_config(config, ('nope',), 1, MISSING_WRITE + KEY_NOPE_WARNING) is False
         assert config.data == Config()
         assert len(config.errors) == 1
         assert isinstance(config.errors[0], KeyError)
 
     def test_set_nested_unknown_key(self, fs):
         config = YamlConfig('/config.yaml', OuterConfig)
-        assert config.set(('inner', 'nope'), 1) is False
+        assert set_config(
+            config, ('inner', 'nope'), 1, MISSING_WRITE + KEY_INNER_NOPE_WARNING) is False
         assert config.data == OuterConfig()
         assert len(config.errors) == 1
         assert isinstance(config.errors[0], KeyError)
@@ -890,13 +1010,14 @@ port: 9090
     def test_set_leaf_not_mapping(self, fs):
         # Middle path goes through a non-mapping field
         config = YamlConfig('/config.yaml', Config)
-        assert config.set(('name', 'x'), 1) is False
+        assert set_config(
+            config, ('name', 'x'), 1, MISSING_WRITE + KEY_NAME_X_WARNING) is False
         assert config.data == Config()
 
     def test_set_empty_key(self, fs):
         config = YamlConfig('/config.yaml', Config)
-        _ = config.data
-        assert config.set((), 1) is False
+        _ = read_config(config, MISSING_WRITE)
+        assert set_config(config, (), 1, EMPTY_KEY_WARNING) is False
         assert config.data == Config()
         assert len(config.errors) == 1
         assert isinstance(config.errors[0], ValueError)
@@ -906,7 +1027,7 @@ port: 9090
 port: not-a-number
 """)
         config = YamlConfig('/config.yaml', Config)
-        _ = config.data
+        _ = read_config(config, PORT_WRITE)
         assert config.errors
         assert config.set(('port',), 9090) is True
         assert config.errors == []
@@ -914,24 +1035,25 @@ port: not-a-number
 
     def test_set_valid_no_warning(self, fs):
         config = YamlConfig('/config.yaml', Config)
-        _ = config.data
+        _ = read_config(config, MISSING_WRITE)
         with logger.mock_capture_writer() as capture:
             assert config.set(('port',), 9090) is True
-        assert not capture.backend.any_contains("Invalid deploy config value")
+        assert capture.concat() == ''
 
     def test_set_invalid_logs_warning(self, fs):
         config = YamlConfig('/config.yaml', Config)
-        _ = config.data
+        _ = read_config(config, MISSING_WRITE)
         with logger.mock_capture_writer() as capture:
             assert config.set(('port',), 'bad') is False
+        assert capture.concat() == SET_PORT_WARNING
         assert capture.fd.any_contains("Invalid deploy config value")
         assert capture.backend.any_contains("Invalid deploy config value")
         assert capture.count_warning() >= 1
 
     def test_set_then_write_round_trip(self, fs):
         config = YamlConfig('/config.yaml', OuterConfig)
-        assert config.set(('inner', 'port'), 9090) is True
-        assert config.write(skip_same=False) is True
+        assert set_config(config, ('inner', 'port'), 9090, MISSING_WRITE) is True
+        assert write_config(config, WRITE, skip_same=False) is True
 
         config2 = YamlConfig('/config.yaml', OuterConfig)
         assert config2.data == OuterConfig(inner=InnerConfig(port=9090))
@@ -1136,8 +1258,9 @@ items:
     def test_write_block_list(self, fs):
         """A list is written as "- item", with the help comment of the key."""
         config = YamlConfig('/config.yaml', ListConfig)
-        config.data.items = ['a', 'b']
-        config.write()
+        data = read_config(config, MISSING_WRITE)
+        data.items = ['a', 'b']
+        assert write_config(config, WRITE) is True
         text = open('/config.yaml', encoding="utf-8").read()
         assert text == """\
 # list items
@@ -1149,8 +1272,9 @@ items:
     def test_write_list_round_trip(self, fs):
         """A written list is read back into the same list."""
         config = YamlConfig('/config.yaml', ListConfig)
-        config.data.items = ['a', 'b']
-        config.write()
+        data = read_config(config, MISSING_WRITE)
+        data.items = ['a', 'b']
+        assert write_config(config, WRITE) is True
         config2 = YamlConfig('/config.yaml', ListConfig)
         assert config2.data.items == ['a', 'b']
         assert config2.errors == []
@@ -1158,10 +1282,10 @@ items:
     def test_set_list(self, fs):
         """set() accepts a list value, the written list keeps the "- item" style."""
         config = YamlConfig('/config.yaml', ListConfig)
-        assert config.set(('items',), ['a', 'b']) is True
+        assert set_config(config, ('items',), ['a', 'b'], MISSING_WRITE) is True
         assert config.errors == []
         assert config.data.items == ['a', 'b']
-        config.write()
+        assert write_config(config, WRITE) is True
         text = open('/config.yaml', encoding="utf-8").read()
         assert text == """\
 # list items
@@ -1173,7 +1297,7 @@ items:
     def test_write_empty_list(self, fs):
         """An empty list is written as "[]"."""
         config = YamlConfig('/config.yaml', ListConfig)
-        config.write()
+        write_config(config, MISSING_WRITE)
         text = open('/config.yaml', encoding="utf-8").read()
         assert text == """\
 # list items
@@ -1191,8 +1315,9 @@ items: []
             structs: List[Item] = msgspec.field(default_factory=list)
 
         config = YamlConfig('/config.yaml', StructListConfig)
-        config.data.structs = [Item(Port=1, Name='a'), Item(Port=2)]
-        config.write()
+        data = read_config(config, MISSING_WRITE)
+        data.structs = [Item(Port=1, Name='a'), Item(Port=2)]
+        assert write_config(config, WRITE) is True
         text = open('/config.yaml', encoding="utf-8").read()
         assert text == """\
 structs:
@@ -1209,8 +1334,9 @@ structs:
             matrix: List[List[str]] = msgspec.field(default_factory=list)
 
         config = YamlConfig('/config.yaml', MatrixConfig)
-        config.data.matrix = [['a', 'b'], ['c']]
-        config.write()
+        data = read_config(config, MISSING_WRITE)
+        data.matrix = [['a', 'b'], ['c']]
+        assert write_config(config, WRITE) is True
         text = open('/config.yaml', encoding="utf-8").read()
         assert text == """\
 matrix:
@@ -1222,8 +1348,9 @@ matrix:
     def test_write_items_needing_quotes(self, fs):
         """Items that would change meaning as plain scalars are quoted, still one per line."""
         config = YamlConfig('/config.yaml', ListConfig)
-        config.data.items = ['a: b', '123', 'yes', '- x']
-        config.write()
+        data = read_config(config, MISSING_WRITE)
+        data.items = ['a: b', '123', 'yes', '- x']
+        assert write_config(config, WRITE) is True
         text = open('/config.yaml', encoding="utf-8").read()
         assert text == """\
 # list items
@@ -1240,8 +1367,9 @@ items:
     def test_write_unicode_item(self, fs):
         """A non-ascii item is written literally, not escaped."""
         config = YamlConfig('/config.yaml', ListConfig)
-        config.data.items = ['碧蓝航线']
-        config.write()
+        data = read_config(config, MISSING_WRITE)
+        data.items = ['碧蓝航线']
+        assert write_config(config, WRITE) is True
         text = open('/config.yaml', encoding="utf-8").read()
         assert text == """\
 # list items
@@ -1264,8 +1392,9 @@ items:
 - b
 """)
         config = YamlConfig('/config.yaml', MixedListConfig)
-        assert config.data.port == 9090
-        assert config.data.items == ['a', 'b']
+        data = read_config(config, ITEMS_1_WARNING + WRITE)
+        assert data.port == 9090
+        assert data.items == ['a', 'b']
         assert config.errors
         text = open('/config.yaml', encoding="utf-8").read()
         assert text == """\
@@ -1285,7 +1414,8 @@ items:
 - 6
 """)
         config = YamlConfig('/config.yaml', ListConfig)
-        assert config.data.items == ['a', 'b']
+        data = read_config(config, ITEMS_1_WARNING + ITEMS_2_WARNING + WRITE)
+        assert data.items == ['a', 'b']
         assert config.errors
         text = open('/config.yaml', encoding="utf-8").read()
         assert text == """\
@@ -1318,7 +1448,7 @@ mapping:
         config = YamlConfig('/config.yaml', DictConfig)
         assert config.data.mapping == {'b': 2, 'a': 1}
         assert config.errors == []
-        config.write()
+        assert write_config(config, WRITE) is True
         text = open('/config.yaml', encoding="utf-8").read()
         assert text == """\
 # mapping
@@ -1330,8 +1460,9 @@ mapping:
     def test_write_block_dict(self, fs):
         """A dict is written as "key: value" lines, one pair per line, with the help comment of the key."""
         config = YamlConfig('/config.yaml', DictConfig)
-        config.data.mapping = {'b': 2, 'a': 1}
-        config.write()
+        data = read_config(config, MISSING_WRITE)
+        data.mapping = {'b': 2, 'a': 1}
+        assert write_config(config, WRITE) is True
         text = open('/config.yaml', encoding="utf-8").read()
         assert text == """\
 # mapping
@@ -1343,7 +1474,7 @@ mapping:
     def test_write_empty_dict(self, fs):
         """An empty dict is written as "{}"."""
         config = YamlConfig('/config.yaml', DictConfig)
-        config.write()
+        write_config(config, MISSING_WRITE)
         text = open('/config.yaml', encoding="utf-8").read()
         assert text == """\
 # mapping
@@ -1353,8 +1484,9 @@ mapping: {}
     def test_write_quoted_keys(self, fs):
         """Keys that would change meaning as plain scalars are quoted, still one pair per line."""
         config = YamlConfig('/config.yaml', DictConfig)
-        config.data.mapping = {'on': 1, 'key: x': 2}
-        config.write()
+        data = read_config(config, MISSING_WRITE)
+        data.mapping = {'on': 1, 'key: x': 2}
+        assert write_config(config, WRITE) is True
         text = open('/config.yaml', encoding="utf-8").read()
         assert text == """\
 # mapping
@@ -1369,8 +1501,9 @@ mapping:
     def test_write_dict_round_trip(self, fs):
         """A written dict is read back into the same dict, the second write is skipped."""
         config = YamlConfig('/config.yaml', DictConfig)
-        config.data.mapping = {'b': 2, 'a': 1}
-        config.write()
+        data = read_config(config, MISSING_WRITE)
+        data.mapping = {'b': 2, 'a': 1}
+        assert write_config(config, WRITE) is True
         config2 = YamlConfig('/config.yaml', DictConfig)
         assert config2.data.mapping == {'b': 2, 'a': 1}
         assert config2.errors == []
@@ -1383,8 +1516,9 @@ mapping:
             mapping: Dict[str, List[str]] = msgspec.field(default_factory=dict)
 
         config = YamlConfig('/config.yaml', DictListConfig)
-        config.data.mapping = {'b': ['x', 'y'], 'a': ['z']}
-        config.write()
+        data = read_config(config, MISSING_WRITE)
+        data.mapping = {'b': ['x', 'y'], 'a': ['z']}
+        assert write_config(config, WRITE) is True
         text = open('/config.yaml', encoding="utf-8").read()
         assert text == """\
 mapping:
@@ -1413,8 +1547,9 @@ mapping:
   keep2: 2
 """)
         config = YamlConfig('/config.yaml', MixedDictConfig)
-        assert config.data.port == 9090
-        assert config.data.mapping == {'keep': 1, 'keep2': 2}
+        data = read_config(config, DICT_VALUE_WARNING + WRITE)
+        assert data.port == 9090
+        assert data.mapping == {'keep': 1, 'keep2': 2}
         assert config.errors
         text = open('/config.yaml', encoding="utf-8").read()
         assert text == """\
@@ -1432,7 +1567,8 @@ mapping:
   yes: 2
 """)
         config = YamlConfig('/config.yaml', DictConfig)
-        assert config.data.mapping == {'keep': 1}
+        data = read_config(config, DICT_KEY_WARNING + WRITE)
+        assert data.mapping == {'keep': 1}
         assert config.errors
         text = open('/config.yaml', encoding="utf-8").read()
         assert text == """\
@@ -1466,7 +1602,9 @@ port: 9090
 name: custom
 """
         writer = YamlConfig('/written.yaml', CommentedConfig)
-        writer.write_data(config.data)
+        with logger.mock_capture_writer() as capture:
+            writer.write_data(config.data)
+        assert capture.concat() == WRITTEN
         assert open('/written.yaml', encoding='utf-8').read() == config.formatted_text()
 
     def test_file_config_has_no_source(self, fs):
@@ -1475,13 +1613,18 @@ name: custom
         assert YamlConfig('/config.yaml', Config).source is None
 
     def test_invalid_value_falls_back_to_default(self, fs):
-        config = YamlConfig.from_source(b'port: not-a-number\nname: custom\n', Config, '/config.yaml')
+        with logger.mock_capture_writer() as capture:
+            config = YamlConfig.from_source(
+                b'port: not-a-number\nname: custom\n', Config, '/config.yaml')
+        assert capture.concat() == PORT_WARNING
         assert config.data == Config(port=8080, name='custom')
         assert config.errors
         assert not fs.exists('/config.yaml')
 
     def test_invalid_yaml_falls_back_to_default(self, fs):
-        config = YamlConfig.from_source(b'port: [unclosed\n', Config, '/config.yaml')
+        with logger.mock_capture_writer() as capture:
+            config = YamlConfig.from_source(b'port: [unclosed\n', Config, '/config.yaml')
+        assert capture.concat() == INVALID_YAML_WARNING
         assert config.data == Config()
         assert config.errors
         assert not fs.exists('/config.yaml')
