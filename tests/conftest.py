@@ -19,6 +19,7 @@ import pytest
 
 from alasio.backport.rich import patch_rich_traceback_extract
 from alasio.ext import env
+from alasio.logger import logger
 
 # Shown in the skip line of the report, so it has to say why nothing ran
 NETWORK_SKIP_REASON = 'network test, runs on CI only'
@@ -46,3 +47,20 @@ def pytest_collection_modifyitems(items):
     for item in items:
         if item.get_closest_marker('network') is not None:
             item.add_marker(skip_network)
+
+
+@pytest.fixture(autouse=True)
+def reject_log_file_writes():
+    """
+    Fail a test that logs to the log file instead of capturing its output.
+
+    The writes are recorded for the whole test, fixtures and teardown included,
+    and the test fails once it has finished: raising from the logging call
+    would abort a background thread (a sweep pass or the mod preload) and can
+    leave the test waiting on an event the dead thread never sets.
+
+    Yields:
+        None
+    """
+    with logger.reject_log_file_writes():
+        yield

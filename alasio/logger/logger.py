@@ -211,6 +211,23 @@ INFO | Hello Info
         '''
         return CaptureWriterContext(self)
 
+    def reject_log_file_writes(self):
+        """
+        Record the log file writes of a block and fail when it wrote any.
+
+        A test that logs to the log file instead of asserting the captured log
+        pollutes the real log: the writes are recorded for the whole block and
+        the failure is raised at its exit with the hint of
+        ``logger.mock_capture_writer()`` and ``capture.concat()``. The writes
+        of a worker thread are reported the same way, without an exception
+        raised inside the thread.
+
+        Returns:
+            ContextManager: The block that rejects the log file writes
+        """
+        from alasio.logger.testing import reject_log_file_writes
+        return reject_log_file_writes()
+
     def mute(self, stdout=False, fd=False, backend=False, all=False):
         """
         Mute logging outputs.
