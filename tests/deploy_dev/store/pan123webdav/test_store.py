@@ -600,10 +600,14 @@ class TestVerification:
         data = b'x' * 100
         fs.create_file('/short.bin', contents=data)
         calls = []
-        with pytest.raises(Pan123WebDavError, match='declared 10 bytes'):
-            await store.put(
-                'v1/short.bin', '/short.bin', 10, hashlib.md5(data).hexdigest(),
-                on_progress=lambda: calls.append(True))
+        with logger.mock_capture_writer() as capture:
+            with pytest.raises(Pan123WebDavError, match='declared 10 bytes'):
+                await store.put(
+                    'v1/short.bin', '/short.bin', 10, hashlib.md5(data).hexdigest(),
+                    on_progress=lambda: calls.append(True))
+        assert capture.concat() == """\
+WARNING | Request to "http://fake-pan123.local/webdav/Author_Repo_master/v1/short.bin" failed (attempt 1/3): Pan123WebDavError: Size of "Author_Repo_master/v1/short.bin" is declared 10 bytes, the file has 100
+"""
         # the callback runs before the local file is opened and checked
         assert calls == [True]
         assert [request for request in fake_webdav.requests if request[0] == 'PUT'] == []
@@ -615,9 +619,13 @@ class TestVerification:
         fake_webdav.wrong_digest_checks = 1
         data = b'the bytes that were sent'
         calls = []
-        info = await uploader.put(
-            fs, store, 'v1/data.bin', data,
-            on_progress=lambda: calls.append(len(fake_webdav.requests)))
+        with logger.mock_capture_writer() as capture:
+            info = await uploader.put(
+                fs, store, 'v1/data.bin', data,
+                on_progress=lambda: calls.append(len(fake_webdav.requests)))
+        assert capture.concat() == """\
+WARNING | Digest of "Author_Repo_master/v1/data.bin" after PUT is 00000000000000000000000000000000, expected 81b5fc56178055c822b6837a2560df22 (24 bytes were sent): the stored bytes differ from the local file; uploading "Author_Repo_master/v1/data.bin" again (attempt 1/3)
+"""
         assert info.md5 == hashlib.md5(data).hexdigest()
         puts = [request for request in fake_webdav.requests if request[0] == 'PUT']
         assert len(puts) == 2
@@ -630,7 +638,11 @@ class TestVerification:
         """Upload -> digest mismatch -> upload again; the second proof succeeds."""
         fake_webdav.wrong_digest_checks = 1
         data = b'the bytes that were sent'
-        info = await uploader.put(fs, store, 'v1/data.bin', data)
+        with logger.mock_capture_writer() as capture:
+            info = await uploader.put(fs, store, 'v1/data.bin', data)
+        assert capture.concat() == """\
+WARNING | Digest of "Author_Repo_master/v1/data.bin" after PUT is 00000000000000000000000000000000, expected 81b5fc56178055c822b6837a2560df22 (24 bytes were sent): the stored bytes differ from the local file; uploading "Author_Repo_master/v1/data.bin" again (attempt 1/3)
+"""
         assert info.md5 == hashlib.md5(data).hexdigest()
         assert fake_webdav.file(full('v1/data.bin')).data == data
         puts = [request for request in fake_webdav.requests if request[0] == 'PUT']
@@ -644,8 +656,13 @@ class TestVerification:
         """A digest that never matches repeats the upload and fails, keeping the object."""
         data = b'the bytes that were sent'
         fake_webdav.digest_override[full('v1/data.bin')] = '0' * 32
-        with pytest.raises(Pan123WebDavError) as caught:
-            await uploader.put(fs, store, 'v1/data.bin', data)
+        with logger.mock_capture_writer() as capture:
+            with pytest.raises(Pan123WebDavError) as caught:
+                await uploader.put(fs, store, 'v1/data.bin', data)
+        assert capture.concat() == """\
+WARNING | Digest of "Author_Repo_master/v1/data.bin" after PUT is 00000000000000000000000000000000, expected 81b5fc56178055c822b6837a2560df22 (24 bytes were sent): the stored bytes differ from the local file; uploading "Author_Repo_master/v1/data.bin" again (attempt 1/3)
+WARNING | Digest of "Author_Repo_master/v1/data.bin" after PUT is 00000000000000000000000000000000, expected 81b5fc56178055c822b6837a2560df22 (24 bytes were sent): the stored bytes differ from the local file; uploading "Author_Repo_master/v1/data.bin" again (attempt 2/3)
+"""
         assert hashlib.md5(data).hexdigest() in str(caught.value)
         assert '0' * 32 in str(caught.value)
         assert 'stored bytes differ' in str(caught.value)
@@ -660,8 +677,13 @@ class TestVerification:
             self, fs, store, uploader, fake_webdav):
         """The server ignores Content-MD5; the post-write digest catches it."""
         data = b'payload that is uploaded with a wrong digest'
-        with pytest.raises(Pan123WebDavError) as caught:
-            await uploader.put(fs, store, 'v1/bad.bin', data, md5='0' * 32)
+        with logger.mock_capture_writer() as capture:
+            with pytest.raises(Pan123WebDavError) as caught:
+                await uploader.put(fs, store, 'v1/bad.bin', data, md5='0' * 32)
+        assert capture.concat() == """\
+WARNING | Digest of "Author_Repo_master/v1/bad.bin" after PUT is 9d9decdf55e9c0b4beb0ca18181982a7, expected 00000000000000000000000000000000 (44 bytes were sent): the stored bytes differ from the local file; uploading "Author_Repo_master/v1/bad.bin" again (attempt 1/3)
+WARNING | Digest of "Author_Repo_master/v1/bad.bin" after PUT is 9d9decdf55e9c0b4beb0ca18181982a7, expected 00000000000000000000000000000000 (44 bytes were sent): the stored bytes differ from the local file; uploading "Author_Repo_master/v1/bad.bin" again (attempt 2/3)
+"""
         assert 'stored bytes differ' in str(caught.value)
         assert hashlib.md5(data).hexdigest() in str(caught.value)
         # the bytes did land: the server did not refuse the wrong Content-MD5
@@ -873,10 +895,14 @@ class TestList:
         """A missing workspace reports the root request; the base check adds nothing."""
         store = make_store(fake_webdav, 'never-published')
         events = []
-        try:
-            listing = await store.list(on_progress=events.append)
-        finally:
-            await store.aclose()
+        with logger.mock_capture_writer() as capture:
+            try:
+                listing = await store.list(on_progress=events.append)
+            finally:
+                await store.aclose()
+        assert capture.concat() == """\
+WARNING | Request to "http://fake-pan123.local/webdav/never-published/" failed (attempt 1/3): HTTPStatusError: Client error '404 Not Found' for url 'http://fake-pan123.local/webdav/never-published/'
+"""
         assert listing.objects == {}
         assert listing.folders == []
         assert events == [ListProgress(key='', index=1, total=1)]
@@ -954,10 +980,14 @@ class TestList:
         """First publication: the workspace collection does not exist yet."""
         fake_webdav.now = lambda: 1700000000.0
         store = make_store(fake_webdav, 'never-published')
-        try:
-            listing = await store.list()
-        finally:
-            await store.aclose()
+        with logger.mock_capture_writer() as capture:
+            try:
+                listing = await store.list()
+            finally:
+                await store.aclose()
+        assert capture.concat() == """\
+WARNING | Request to "http://fake-pan123.local/webdav/never-published/" failed (attempt 1/3): HTTPStatusError: Client error '404 Not Found' for url 'http://fake-pan123.local/webdav/never-published/'
+"""
         assert listing.objects == {}
         assert listing.server_date == 1700000000.0
         # the workspace 404 is confirmed against the base collection, which
@@ -972,11 +1002,16 @@ class TestList:
     async def test_missing_base_collection_is_bucket_not_found(self, fake_webdav):
         """A BaseUrl the server cannot find is a bucket error, not an empty workspace."""
         store = make_store(fake_webdav, 'ws', base_url='http://fake-pan123.local/missing')
-        try:
-            with pytest.raises(BucketNotFound) as caught:
-                await store.list()
-        finally:
-            await store.aclose()
+        with logger.mock_capture_writer() as capture:
+            try:
+                with pytest.raises(BucketNotFound) as caught:
+                    await store.list()
+            finally:
+                await store.aclose()
+        assert capture.concat() == """\
+WARNING | Request to "http://fake-pan123.local/missing/ws/" failed (attempt 1/3): HTTPStatusError: Client error '404 Not Found' for url 'http://fake-pan123.local/missing/ws/'
+WARNING | Request to "http://fake-pan123.local/missing/" failed (attempt 1/3): HTTPStatusError: Client error '404 Not Found' for url 'http://fake-pan123.local/missing/'
+"""
         assert 'BaseUrl' in str(caught.value)
         assert not isinstance(caught.value, ObjectNotFound)
         assert [request[0] for request in fake_webdav.requests] == ['PROPFIND', 'PROPFIND']
@@ -1084,19 +1119,27 @@ class TestVerify:
     @pytest.mark.trio
     async def test_verify_missing(self, store):
         """A missing object raises ObjectNotFound."""
-        with pytest.raises(ObjectNotFound):
-            await store.verify(
-                'v1/missing.bin', hashlib.md5(b'').hexdigest(),
-                ObjectInfo(size=0, last_modified=0.0))
+        with logger.mock_capture_writer() as capture:
+            with pytest.raises(ObjectNotFound):
+                await store.verify(
+                    'v1/missing.bin', hashlib.md5(b'').hexdigest(),
+                    ObjectInfo(size=0, last_modified=0.0))
+        assert capture.concat() == """\
+WARNING | Request to "http://fake-pan123.local/webdav/Author_Repo_master/v1/missing.bin" failed (attempt 1/3): HTTPStatusError: Client error '404 Not Found' for url 'http://fake-pan123.local/webdav/Author_Repo_master/v1/missing.bin'
+"""
 
     @pytest.mark.trio
     async def test_verify_of_a_collection_is_an_error(self, fake_webdav, store):
         """A collection is not an object: the GET used for the digest answers 405."""
         fake_webdav.ensure_dirs(full('v1'))
-        with pytest.raises(Pan123WebDavError) as caught:
-            await store.verify(
-                'v1', hashlib.md5(b'').hexdigest(),
-                ObjectInfo(size=0, last_modified=0.0))
+        with logger.mock_capture_writer() as capture:
+            with pytest.raises(Pan123WebDavError) as caught:
+                await store.verify(
+                    'v1', hashlib.md5(b'').hexdigest(),
+                    ObjectInfo(size=0, last_modified=0.0))
+        assert capture.concat() == """\
+WARNING | Request to "http://fake-pan123.local/webdav/Author_Repo_master/v1" failed (attempt 1/3): HTTPStatusError: Client error '405 Method Not Allowed' for url 'http://fake-pan123.local/webdav/Author_Repo_master/v1'
+"""
         assert caught.value.status == 405
 
 
@@ -1121,8 +1164,12 @@ class TestGet:
     @pytest.mark.trio
     async def test_get_missing(self, store):
         """A missing object raises ObjectNotFound."""
-        with pytest.raises(ObjectNotFound):
-            await store.get('v1/missing.bin')
+        with logger.mock_capture_writer() as capture:
+            with pytest.raises(ObjectNotFound):
+                await store.get('v1/missing.bin')
+        assert capture.concat() == """\
+WARNING | Request to "http://fake-pan123.local/webdav/Author_Repo_master/v1/missing.bin" failed (attempt 1/3): HTTPStatusError: Client error '404 Not Found' for url 'http://fake-pan123.local/webdav/Author_Repo_master/v1/missing.bin'
+"""
 
     @pytest.mark.trio
     async def test_get_empty_object(self, fs, store, uploader):
@@ -1134,8 +1181,12 @@ class TestGet:
     async def test_get_collection_is_an_error(self, fake_webdav, store):
         """GET of a collection answers 405 and is a store error."""
         fake_webdav.ensure_dirs(full('v1'))
-        with pytest.raises(Pan123WebDavError) as caught:
-            await store.get('v1')
+        with logger.mock_capture_writer() as capture:
+            with pytest.raises(Pan123WebDavError) as caught:
+                await store.get('v1')
+        assert capture.concat() == """\
+WARNING | Request to "http://fake-pan123.local/webdav/Author_Repo_master/v1" failed (attempt 1/3): HTTPStatusError: Client error '405 Method Not Allowed' for url 'http://fake-pan123.local/webdav/Author_Repo_master/v1'
+"""
         assert caught.value.status == 405
 
     @pytest.mark.trio
@@ -1172,12 +1223,20 @@ class TestDelete:
         """A second delete of the same key is a success."""
         await uploader.put(fs, store, 'v1/data.bin', b'data')
         await store.delete('v1/data.bin')
-        await store.delete('v1/data.bin')
+        with logger.mock_capture_writer() as capture:
+            await store.delete('v1/data.bin')
+        assert capture.concat() == """\
+WARNING | Request to "http://fake-pan123.local/webdav/Author_Repo_master/v1/data.bin" failed (attempt 1/3): HTTPStatusError: Client error '404 Not Found' for url 'http://fake-pan123.local/webdav/Author_Repo_master/v1/data.bin'
+"""
 
     @pytest.mark.trio
     async def test_delete_of_a_missing_key(self, store):
         """A key that never existed is a success as well."""
-        await store.delete('v1/never.bin')
+        with logger.mock_capture_writer() as capture:
+            await store.delete('v1/never.bin')
+        assert capture.concat() == """\
+WARNING | Request to "http://fake-pan123.local/webdav/Author_Repo_master/v1/never.bin" failed (attempt 1/3): HTTPStatusError: Client error '404 Not Found' for url 'http://fake-pan123.local/webdav/Author_Repo_master/v1/never.bin'
+"""
 
     @pytest.mark.trio
     async def test_delete_does_not_touch_the_others(self, fs, store, uploader):
@@ -1191,11 +1250,15 @@ class TestDelete:
     async def test_delete_auth_error_is_not_swallowed(self, fake_webdav):
         """Only a 404 is idempotent; a refused credential is an error."""
         store = make_store(fake_webdav, password='wrong-password')
-        try:
-            with pytest.raises(Pan123WebDavError) as caught:
-                await store.delete('v1/data.bin')
-        finally:
-            await store.aclose()
+        with logger.mock_capture_writer() as capture:
+            try:
+                with pytest.raises(Pan123WebDavError) as caught:
+                    await store.delete('v1/data.bin')
+            finally:
+                await store.aclose()
+        assert capture.concat() == """\
+WARNING | Request to "http://fake-pan123.local/webdav/Author_Repo_master/v1/data.bin" failed (attempt 1/3): HTTPStatusError: Client error '401 Unauthorized' for url 'http://fake-pan123.local/webdav/Author_Repo_master/v1/data.bin'
+"""
         assert caught.value.status == 401
         assert 'wrong-password' not in str(caught.value)
 
@@ -1289,7 +1352,11 @@ class TestRemoveDirs:
     @pytest.mark.trio
     async def test_a_missing_collection_is_ignored(self, store):
         """Removing a collection that is already gone is a success."""
-        await store.remove_dirs(['v1/never'])
+        with logger.mock_capture_writer() as capture:
+            await store.remove_dirs(['v1/never'])
+        assert capture.concat() == """\
+WARNING | Request to "http://fake-pan123.local/webdav/Author_Repo_master/v1/never/" failed (attempt 1/3): HTTPStatusError: Client error '404 Not Found' for url 'http://fake-pan123.local/webdav/Author_Repo_master/v1/never/'
+"""
 
     @pytest.mark.trio
     async def test_progress_reports_each_candidate_before_its_check(
@@ -1407,11 +1474,15 @@ class TestErrors:
     async def test_a_wrong_password_is_a_store_error_without_the_secret(self, fake_webdav):
         """A wrong credential answers 401 and the message never names it."""
         store = make_store(fake_webdav, password='the-wrong-password')
-        try:
-            with pytest.raises(Pan123WebDavError) as caught:
-                await store.list()
-        finally:
-            await store.aclose()
+        with logger.mock_capture_writer() as capture:
+            try:
+                with pytest.raises(Pan123WebDavError) as caught:
+                    await store.list()
+            finally:
+                await store.aclose()
+        assert capture.concat() == """\
+WARNING | Request to "http://fake-pan123.local/webdav/Author_Repo_master/" failed (attempt 1/3): HTTPStatusError: Client error '401 Unauthorized' for url 'http://fake-pan123.local/webdav/Author_Repo_master/'
+"""
         assert caught.value.status == 401
         assert 'the-wrong-password' not in str(caught.value)
         assert len(fake_webdav.requests) == 1
@@ -1420,11 +1491,15 @@ class TestErrors:
     async def test_a_wrong_username_is_a_store_error_without_the_secret(self, fake_webdav):
         """A wrong username is refused the same way."""
         store = make_store(fake_webdav, username='the-wrong-user')
-        try:
-            with pytest.raises(Pan123WebDavError) as caught:
-                await store.list()
-        finally:
-            await store.aclose()
+        with logger.mock_capture_writer() as capture:
+            try:
+                with pytest.raises(Pan123WebDavError) as caught:
+                    await store.list()
+            finally:
+                await store.aclose()
+        assert capture.concat() == """\
+WARNING | Request to "http://fake-pan123.local/webdav/Author_Repo_master/" failed (attempt 1/3): HTTPStatusError: Client error '401 Unauthorized' for url 'http://fake-pan123.local/webdav/Author_Repo_master/'
+"""
         assert caught.value.status == 401
         assert 'the-wrong-user' not in str(caught.value)
 
@@ -1433,11 +1508,15 @@ class TestErrors:
         """MKCOL of the first collection below a missing BaseUrl is BucketNotFound."""
         store = make_store(fake_webdav, 'ws', base_url='http://fake-pan123.local/missing')
         fs.create_file('/data.bin', contents=b'data')
-        try:
-            with pytest.raises(BucketNotFound) as caught:
-                await store.put('v1/data.bin', '/data.bin', 4, hashlib.md5(b'data').hexdigest())
-        finally:
-            await store.aclose()
+        with logger.mock_capture_writer() as capture:
+            try:
+                with pytest.raises(BucketNotFound) as caught:
+                    await store.put('v1/data.bin', '/data.bin', 4, hashlib.md5(b'data').hexdigest())
+            finally:
+                await store.aclose()
+        assert capture.concat() == """\
+WARNING | Request to "http://fake-pan123.local/missing/ws/" failed (attempt 1/3): HTTPStatusError: Client error '404 Not Found' for url 'http://fake-pan123.local/missing/ws/'
+"""
         assert 'BaseUrl' in str(caught.value)
         assert [request[0] for request in fake_webdav.requests] == ['MKCOL']
 
@@ -1719,8 +1798,12 @@ class TestVerifyCdn:
         """The stable CDN answers 416 for a zero-byte object, so it falls back."""
         fake_webdav.store_file(full('v1/empty.bin'), b'')
         info = ObjectInfo(size=0, last_modified=0.0)
-        with pytest.raises(CdnVerifyUnavailable, match='416') as caught:
-            await cdn_store.verify_cdn('v1/empty.bin', info)
+        with logger.mock_capture_writer() as capture:
+            with pytest.raises(CdnVerifyUnavailable, match='416') as caught:
+                await cdn_store.verify_cdn('v1/empty.bin', info)
+        assert capture.concat() == """\
+WARNING | Request to "http://vip.fake-pan123.local/test-uid/pack/Author_Repo_master/v1/empty.bin" failed (attempt 1/3): HTTPStatusError: Client error '416 Range Not Satisfiable' for url 'https://test-uid.cdn.123clouddisk.com/test-uid/pack/Author_Repo_master/v1/empty.bin'
+"""
         assert not isinstance(caught.value, ObjectNotFound)
 
     @pytest.mark.trio
@@ -1798,15 +1881,19 @@ class TestVerifyManyScheduling:
                 all_done.set()
 
         try:
-            async with trio.open_nursery() as nursery:
-                nursery.start_soon(consume)
-                with trio.fail_after(5):
-                    while not digest_relative_keys(fake_webdav):
-                        await trio.sleep(0)
-                assert [event.relative for event in events] == ['v1/c.bin']
-                fake_webdav.get_gate.set()
-                with trio.fail_after(5):
-                    await all_done.wait()
+            with logger.mock_capture_writer() as capture:
+                async with trio.open_nursery() as nursery:
+                    nursery.start_soon(consume)
+                    with trio.fail_after(5):
+                        while not digest_relative_keys(fake_webdav):
+                            await trio.sleep(0)
+                    assert [event.relative for event in events] == ['v1/c.bin']
+                    fake_webdav.get_gate.set()
+                    with trio.fail_after(5):
+                        await all_done.wait()
+            assert capture.concat() == """\
+INFO | readback: 0 files, 0.0 MiB; digest: 3 files
+"""
             assert [event.relative for event in events] == [
                 'v1/c.bin', 'v1/b.bin', 'v1/a.bin']
             assert sorted(result.relative for result in results) == [
@@ -1833,35 +1920,39 @@ class TestVerifyManyScheduling:
         all_done = trio.Event()
 
         try:
-            async with trio.open_nursery() as nursery:
-                nursery.start_soon(
-                    stream_verify, store, requests, results, all_done, readback_ready, 3)
-                with trio.fail_after(5):
-                    # all five WebDAV workers have claimed the largest keys and
-                    # wait on the digest gate; the single CDN worker holds the
-                    # smallest key behind the direct gate
-                    while (len(digest_relative_keys(fake_webdav)) < 5
-                           or len(direct_relative_keys(fake_webdav)) < 1):
-                        await trio.sleep(0)
-                assert direct_relative_keys(fake_webdav) == [keys[0]]
-                assert results == []
-                fake_webdav.direct_gate.set()
-                with trio.fail_after(5):
-                    await readback_ready.wait()
-                # results arrive in completion order; WebDAV is still blocked
-                assert [result.relative for result in results] == keys[:3]
-                assert all(result.md5 == expected[result.relative] for result in results)
-                assert direct_relative_keys(fake_webdav) == [
-                    key for key in keys[:3] for _ in range(2)]
-                direct_records = [
-                    record for record in fake_webdav.requests
-                    if record[1].startswith(fake_webdav.direct_base_path + '/')
-                ]
-                assert all('authorization' not in record[2] for record in direct_records)
-                assert set(digest_relative_keys(fake_webdav)) == set(keys[3:])
-                fake_webdav.get_gate.set()
-                with trio.fail_after(5):
-                    await all_done.wait()
+            with logger.mock_capture_writer() as capture:
+                async with trio.open_nursery() as nursery:
+                    nursery.start_soon(
+                        stream_verify, store, requests, results, all_done, readback_ready, 3)
+                    with trio.fail_after(5):
+                        # all five WebDAV workers have claimed the largest keys and
+                        # wait on the digest gate; the single CDN worker holds the
+                        # smallest key behind the direct gate
+                        while (len(digest_relative_keys(fake_webdav)) < 5
+                               or len(direct_relative_keys(fake_webdav)) < 1):
+                            await trio.sleep(0)
+                    assert direct_relative_keys(fake_webdav) == [keys[0]]
+                    assert results == []
+                    fake_webdav.direct_gate.set()
+                    with trio.fail_after(5):
+                        await readback_ready.wait()
+                    # results arrive in completion order; WebDAV is still blocked
+                    assert [result.relative for result in results] == keys[:3]
+                    assert all(result.md5 == expected[result.relative] for result in results)
+                    assert direct_relative_keys(fake_webdav) == [
+                        key for key in keys[:3] for _ in range(2)]
+                    direct_records = [
+                        record for record in fake_webdav.requests
+                        if record[1].startswith(fake_webdav.direct_base_path + '/')
+                    ]
+                    assert all('authorization' not in record[2] for record in direct_records)
+                    assert set(digest_relative_keys(fake_webdav)) == set(keys[3:])
+                    fake_webdav.get_gate.set()
+                    with trio.fail_after(5):
+                        await all_done.wait()
+            assert capture.concat() == """\
+INFO | readback: 3 files, 0.0 MiB; digest: 5 files
+"""
             assert sorted((result.relative, result.md5) for result in results) == sorted(
                 expected.items())
         finally:
@@ -1887,22 +1978,26 @@ class TestVerifyManyScheduling:
         all_done = trio.Event()
 
         try:
-            async with trio.open_nursery() as nursery:
-                nursery.start_soon(
-                    stream_verify, store, requests, results, all_done)
-                with trio.fail_after(5):
-                    while (not direct_relative_keys(fake_webdav)
-                           or not digest_relative_keys(fake_webdav)):
-                        await trio.sleep(0)
-                # the channel limit leaves one WebDAV slot: the largest key is
-                # proven by the digest and the smallest overflows to the direct
-                # link, rather than the five get slots claiming every key
-                assert digest_relative_keys(fake_webdav) == [keys[3]]
-                assert direct_relative_keys(fake_webdav) == [keys[0]]
-                fake_webdav.get_gate.set()
-                fake_webdav.direct_gate.set()
-                with trio.fail_after(5):
-                    await all_done.wait()
+            with logger.mock_capture_writer() as capture:
+                async with trio.open_nursery() as nursery:
+                    nursery.start_soon(
+                        stream_verify, store, requests, results, all_done)
+                    with trio.fail_after(5):
+                        while (not direct_relative_keys(fake_webdav)
+                               or not digest_relative_keys(fake_webdav)):
+                            await trio.sleep(0)
+                    # the channel limit leaves one WebDAV slot: the largest key is
+                    # proven by the digest and the smallest overflows to the direct
+                    # link, rather than the five get slots claiming every key
+                    assert digest_relative_keys(fake_webdav) == [keys[3]]
+                    assert direct_relative_keys(fake_webdav) == [keys[0]]
+                    fake_webdav.get_gate.set()
+                    fake_webdav.direct_gate.set()
+                    with trio.fail_after(5):
+                        await all_done.wait()
+            assert capture.concat() == """\
+INFO | readback: 2 files, 0.0 MiB; digest: 2 files
+"""
             assert sorted((result.relative, result.md5) for result in results) == sorted(
                 expected.items())
         finally:
@@ -1928,29 +2023,33 @@ class TestVerifyManyScheduling:
         all_done = trio.Event()
 
         try:
-            async with trio.open_nursery() as nursery:
-                nursery.start_soon(
-                    stream_verify, store, requests, results, all_done, proofs_ready, 3)
-                with trio.fail_after(5):
-                    while (not direct_relative_keys(fake_webdav)
-                           or not digest_relative_keys(fake_webdav)):
-                        await trio.sleep(0)
-                # the direct worker holds the smallest key; the single WebDAV
-                # worker waits on the largest key at the digest gate
-                assert direct_relative_keys(fake_webdav) == [keys[0]]
-                assert digest_relative_keys(fake_webdav) == [keys[3]]
-                fake_webdav.get_gate.set()
-                with trio.fail_after(5):
-                    await proofs_ready.wait()
-                assert {result.relative for result in results} == set(keys[1:])
-                assert all(result.md5 == expected[result.relative] for result in results)
-                # the smallest key holds the single direct-link task; the others
-                # were proven by the WebDAV digest even though they are small
-                assert direct_relative_keys(fake_webdav) == [keys[0]]
-                assert set(digest_relative_keys(fake_webdav)) == set(keys[1:])
-                fake_webdav.direct_gate.set()
-                with trio.fail_after(5):
-                    await all_done.wait()
+            with logger.mock_capture_writer() as capture:
+                async with trio.open_nursery() as nursery:
+                    nursery.start_soon(
+                        stream_verify, store, requests, results, all_done, proofs_ready, 3)
+                    with trio.fail_after(5):
+                        while (not direct_relative_keys(fake_webdav)
+                               or not digest_relative_keys(fake_webdav)):
+                            await trio.sleep(0)
+                    # the direct worker holds the smallest key; the single WebDAV
+                    # worker waits on the largest key at the digest gate
+                    assert direct_relative_keys(fake_webdav) == [keys[0]]
+                    assert digest_relative_keys(fake_webdav) == [keys[3]]
+                    fake_webdav.get_gate.set()
+                    with trio.fail_after(5):
+                        await proofs_ready.wait()
+                    assert {result.relative for result in results} == set(keys[1:])
+                    assert all(result.md5 == expected[result.relative] for result in results)
+                    # the smallest key holds the single direct-link task; the others
+                    # were proven by the WebDAV digest even though they are small
+                    assert direct_relative_keys(fake_webdav) == [keys[0]]
+                    assert set(digest_relative_keys(fake_webdav)) == set(keys[1:])
+                    fake_webdav.direct_gate.set()
+                    with trio.fail_after(5):
+                        await all_done.wait()
+            assert capture.concat() == """\
+INFO | readback: 1 files, 0.0 MiB; digest: 3 files
+"""
             assert sorted((result.relative, result.md5) for result in results) == sorted(
                 expected.items())
         finally:
@@ -1982,19 +2081,23 @@ class TestVerifyManyScheduling:
         all_done = trio.Event()
 
         try:
-            async with trio.open_nursery() as nursery:
-                nursery.start_soon(
-                    stream_verify, store, requests, results, all_done)
-                with trio.fail_after(5):
-                    while (not direct_relative_keys(fake_webdav)
-                           or not digest_relative_keys(fake_webdav)):
-                        await trio.sleep(0)
-                assert direct_relative_keys(fake_webdav) == [small]
-                assert digest_relative_keys(fake_webdav) == [big]
-                fake_webdav.direct_gate.set()
-                fake_webdav.get_gate.set()
-                with trio.fail_after(5):
-                    await all_done.wait()
+            with logger.mock_capture_writer() as capture:
+                async with trio.open_nursery() as nursery:
+                    nursery.start_soon(
+                        stream_verify, store, requests, results, all_done)
+                    with trio.fail_after(5):
+                        while (not direct_relative_keys(fake_webdav)
+                               or not digest_relative_keys(fake_webdav)):
+                            await trio.sleep(0)
+                    assert direct_relative_keys(fake_webdav) == [small]
+                    assert digest_relative_keys(fake_webdav) == [big]
+                    fake_webdav.direct_gate.set()
+                    fake_webdav.get_gate.set()
+                    with trio.fail_after(5):
+                        await all_done.wait()
+            assert capture.concat() == """\
+INFO | readback: 0 files, 0.0 MiB; digest: 2 files
+"""
             assert sorted((result.relative, result.md5) for result in results) == sorted(
                 expected.items())
             assert direct_relative_keys(fake_webdav) == [small]
@@ -2027,18 +2130,22 @@ class TestVerifyManyScheduling:
         all_done = trio.Event()
 
         try:
-            async with trio.open_nursery() as nursery:
-                nursery.start_soon(
-                    stream_verify, store, requests, results, all_done)
-                with trio.fail_after(5):
-                    while len(results) < 1:
-                        await trio.sleep(0)
-                assert [(result.relative, result.md5) for result in results] == [
-                    (small, hashlib.md5(b'evil').hexdigest())]
-                assert direct_relative_keys(fake_webdav) == [small, small]
-                fake_webdav.get_gate.set()
-                with trio.fail_after(5):
-                    await all_done.wait()
+            with logger.mock_capture_writer() as capture:
+                async with trio.open_nursery() as nursery:
+                    nursery.start_soon(
+                        stream_verify, store, requests, results, all_done)
+                    with trio.fail_after(5):
+                        while len(results) < 1:
+                            await trio.sleep(0)
+                    assert [(result.relative, result.md5) for result in results] == [
+                        (small, hashlib.md5(b'evil').hexdigest())]
+                    assert direct_relative_keys(fake_webdav) == [small, small]
+                    fake_webdav.get_gate.set()
+                    with trio.fail_after(5):
+                        await all_done.wait()
+            assert capture.concat() == """\
+INFO | readback: 1 files, 0.0 MiB; digest: 1 files
+"""
             assert sorted((result.relative, result.md5) for result in results) == sorted(
                 expected.items())
             assert direct_relative_keys(fake_webdav) == [small, small]
@@ -2219,11 +2326,15 @@ class TestVerifyManyScheduling:
             data = b'data'
             fake_webdav.store_file(full(relative), data)
             store = fake_webdav.store(prefix=PREFIX, **kwargs)
-            try:
-                results = await collect_verify(
-                    store, [verify_request(relative, data)])
-            finally:
-                await store.aclose()
+            with logger.mock_capture_writer() as capture:
+                try:
+                    results = await collect_verify(
+                        store, [verify_request(relative, data)])
+                finally:
+                    await store.aclose()
+            assert capture.concat() == """\
+INFO | readback: 0 files, 0.0 MiB; digest: 1 files
+"""
             assert [(result.relative, result.md5, result.via) for result in results] == [
                 (relative, hashlib.md5(data).hexdigest(), 'webdav')]
             assert direct_relative_keys(fake_webdav) == []
@@ -2241,13 +2352,17 @@ class TestVerifyManyScheduling:
         big_data = b'x' * 20
         fake_webdav.store_file(full(small), small_data)
         fake_webdav.store_file(full(big), big_data)
-        try:
-            results = await collect_verify(store, [
-                verify_request(small, small_data),
-                verify_request(big, big_data),
-            ])
-        finally:
-            await store.aclose()
+        with logger.mock_capture_writer() as capture:
+            try:
+                results = await collect_verify(store, [
+                    verify_request(small, small_data),
+                    verify_request(big, big_data),
+                ])
+            finally:
+                await store.aclose()
+        assert capture.concat() == """\
+INFO | readback: 1 files, 0.0 MiB; digest: 1 files
+"""
         assert {result.relative: result.via for result in results} == {
             small: 'cdn',
             big: 'webdav',
@@ -2263,11 +2378,15 @@ class TestVerifyManyScheduling:
         data = b'data'
         fake_webdav.store_file(full(relative), data)
         fake_webdav.direct_unavailable_keys.add(full(relative))
-        try:
-            results = await collect_verify(
-                store, [verify_request(relative, data)])
-        finally:
-            await store.aclose()
+        with logger.mock_capture_writer() as capture:
+            try:
+                results = await collect_verify(
+                    store, [verify_request(relative, data)])
+            finally:
+                await store.aclose()
+        assert capture.concat() == """\
+INFO | readback: 0 files, 0.0 MiB; digest: 1 files
+"""
         assert [(result.relative, result.md5, result.via) for result in results] == [
             (relative, hashlib.md5(data).hexdigest(), 'webdav')]
 
@@ -2287,7 +2406,12 @@ class TestVerifyManyScheduling:
             verify_request(changed_relative, changed_data),
             verify_request(missing_relative, b'miss'),
         ]
-        results = await collect_verify(cdn_store, requests)
+        with logger.mock_capture_writer() as capture:
+            results = await collect_verify(cdn_store, requests)
+        assert capture.concat() == """\
+WARNING | Request to "http://fake-pan123.local/webdav/Author_Repo_master/wheel/missing/1.0/missing.whl" failed (attempt 1/3): HTTPStatusError: Client error '404 Not Found' for url 'http://fake-pan123.local/webdav/Author_Repo_master/wheel/missing/1.0/missing.whl'
+INFO | readback: 0 files, 0.0 MiB; digest: 3 files
+"""
         assert sorted((result.relative, result.md5) for result in results) == sorted([
             (ok_relative, hashlib.md5(ok_data).hexdigest()),
             (changed_relative, hashlib.md5(changed_data).hexdigest()),

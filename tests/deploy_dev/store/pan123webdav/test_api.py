@@ -326,8 +326,12 @@ class TestPropfind:
     @pytest.mark.trio
     async def test_missing_path_is_status_404(self, api, fake_webdav):
         """A PROPFIND of a missing path raises Pan123WebDavError with status 404."""
-        with pytest.raises(Pan123WebDavError) as caught:
-            await api.propfind('v1/missing.bin', 0)
+        with logger.mock_capture_writer() as capture:
+            with pytest.raises(Pan123WebDavError) as caught:
+                await api.propfind('v1/missing.bin', 0)
+        assert capture.concat() == """\
+WARNING | Request to "http://fake-pan123.local/webdav/v1/missing.bin" failed (attempt 1/3): HTTPStatusError: Client error '404 Not Found' for url 'http://fake-pan123.local/webdav/v1/missing.bin'
+"""
         assert caught.value.status == 404
         assert 'PROPFIND' in str(caught.value)
         assert 'v1/missing.bin' in str(caught.value)
@@ -443,8 +447,12 @@ class TestMkcol:
     @pytest.mark.trio
     async def test_mkcol_missing_parent_raises_409(self, api, fake_webdav):
         """MKCOL whose parent collection is missing is refused with 409."""
-        with pytest.raises(Pan123WebDavError) as caught:
-            await api.mkcol('missing/child')
+        with logger.mock_capture_writer() as capture:
+            with pytest.raises(Pan123WebDavError) as caught:
+                await api.mkcol('missing/child')
+        assert capture.concat() == """\
+WARNING | Request to "http://fake-pan123.local/webdav/missing/child/" failed (attempt 1/3): HTTPStatusError: Client error '409 Conflict' for url 'http://fake-pan123.local/webdav/missing/child/'
+"""
         assert caught.value.status == 409
         assert 'MKCOL' in str(caught.value)
         assert fake_webdav.dirs == {''}
@@ -457,11 +465,16 @@ class TestMkcol:
             lambda request: httpx2.Response(status)))
         api = Pan123WebDavApi(
             'http://fake-pan123.local/webdav', 'u', 'p', client=raw)
-        try:
-            assert await api.mkcol('v1') == status
-        finally:
-            await api.aclose()
-            await raw.aclose()
+        with logger.mock_capture_writer() as capture:
+            try:
+                assert await api.mkcol('v1') == status
+            finally:
+                await api.aclose()
+                await raw.aclose()
+        expected = """\
+WARNING | Request to "http://fake-pan123.local/webdav/v1/" failed (attempt 1/3): HTTPStatusError: Client error '405 Method Not Allowed' for url 'http://fake-pan123.local/webdav/v1/'
+""" if status == 405 else ''
+        assert capture.concat() == expected
 
     @pytest.mark.trio
     async def test_mkcol_invalid_key_is_refused_before_request(self, api, fake_webdav):
@@ -612,8 +625,12 @@ class TestUpload:
         """A declared size that is not the size of the open file never reaches PUT."""
         data = b'x' * 100
         fs.create_file('/short.bin', contents=data)
-        with pytest.raises(Pan123WebDavError, match='declared 10 bytes'):
-            await api.upload('v1/short.bin', '/short.bin', 10, hashlib.md5(data).hexdigest())
+        with logger.mock_capture_writer() as capture:
+            with pytest.raises(Pan123WebDavError, match='declared 10 bytes'):
+                await api.upload('v1/short.bin', '/short.bin', 10, hashlib.md5(data).hexdigest())
+        assert capture.concat() == """\
+WARNING | Request to "http://fake-pan123.local/webdav/v1/short.bin" failed (attempt 1/3): Pan123WebDavError: Size of "v1/short.bin" is declared 10 bytes, the file has 100
+"""
         assert [request for request in fake_webdav.requests if request[0] == 'PUT'] == []
 
     @pytest.mark.trio
@@ -687,9 +704,14 @@ WARNING | Request to "http://fake-pan123.local/webdav/blocked.bin" failed (attem
         fake_webdav.fail_next_puts = 1
         data = b'retried body'
         calls = []
-        status = await uploader.upload(
-            fs, api, 'v1/data.bin', data,
-            on_progress=lambda: calls.append(len(fake_webdav.requests)))
+        with logger.mock_capture_writer() as capture:
+            status = await uploader.upload(
+                fs, api, 'v1/data.bin', data,
+                on_progress=lambda: calls.append(len(fake_webdav.requests)))
+        assert capture.concat() == """\
+WARNING | Request to "http://fake-pan123.local/webdav/v1/data.bin" failed (attempt 1/1): ReadTimeout: the fake service dropped the connection
+WARNING | Request to "http://fake-pan123.local/webdav/v1/data.bin" failed (attempt 1/3): ReadTimeout: the fake service dropped the connection
+"""
         assert status == 201
         puts = [request for request in fake_webdav.requests if request[0] == 'PUT']
         assert len(puts) == 2
@@ -738,10 +760,14 @@ WARNING | Request to "http://fake-pan123.local/webdav/blocked.bin" failed (attem
         data = b'x' * 100
         fs.create_file('/short.bin', contents=data)
         calls = []
-        with pytest.raises(Pan123WebDavError, match='declared 10 bytes'):
-            await api.upload(
-                'v1/short.bin', '/short.bin', 10, hashlib.md5(data).hexdigest(),
-                on_progress=lambda: calls.append(True))
+        with logger.mock_capture_writer() as capture:
+            with pytest.raises(Pan123WebDavError, match='declared 10 bytes'):
+                await api.upload(
+                    'v1/short.bin', '/short.bin', 10, hashlib.md5(data).hexdigest(),
+                    on_progress=lambda: calls.append(True))
+        assert capture.concat() == """\
+WARNING | Request to "http://fake-pan123.local/webdav/v1/short.bin" failed (attempt 1/3): Pan123WebDavError: Size of "v1/short.bin" is declared 10 bytes, the file has 100
+"""
         assert calls == [True]
         assert fake_webdav.requests == []
 
@@ -798,8 +824,12 @@ class TestDigest:
         fake_webdav.store_file('v1/data.bin', b'data')
         fake_webdav.fail_next_requests = 1
         calls = []
-        digest = await api.digest(
-            'v1/data.bin', on_progress=lambda: calls.append(len(fake_webdav.requests)))
+        with logger.mock_capture_writer() as capture:
+            digest = await api.digest(
+                'v1/data.bin', on_progress=lambda: calls.append(len(fake_webdav.requests)))
+        assert capture.concat() == """\
+WARNING | Request to "http://fake-pan123.local/webdav/v1/data.bin" failed (attempt 1/3): RetryableStatusError: Server error '500 Internal Server Error' for url 'http://fake-pan123.local/webdav/v1/data.bin'
+"""
         assert digest == hashlib.md5(b'data').hexdigest()
         assert [request[0] for request in fake_webdav.requests] == ['GET', 'GET']
         assert calls == [0]
@@ -984,8 +1014,12 @@ WARNING | Request to "http://fake-pan123.local/webdav/v1/missing.bin" failed (at
     async def test_get_collection_raises_405(self, api, fake_webdav):
         """GET of a collection answers 405 and is a status error."""
         fake_webdav.ensure_dirs('v1')
-        with pytest.raises(Pan123WebDavError) as caught:
-            await api.get('v1')
+        with logger.mock_capture_writer() as capture:
+            with pytest.raises(Pan123WebDavError) as caught:
+                await api.get('v1')
+        assert capture.concat() == """\
+WARNING | Request to "http://fake-pan123.local/webdav/v1" failed (attempt 1/3): HTTPStatusError: Client error '405 Method Not Allowed' for url 'http://fake-pan123.local/webdav/v1'
+"""
         assert caught.value.status == 405
 
     @pytest.mark.trio
@@ -1057,8 +1091,12 @@ class TestDelete:
         fake_webdav.store_file('v1/data.bin', b'data')
         fake_webdav.fail_next_requests = 1
         calls = []
-        status = await api.delete(
-            'v1/data.bin', on_progress=lambda: calls.append(len(fake_webdav.requests)))
+        with logger.mock_capture_writer() as capture:
+            status = await api.delete(
+                'v1/data.bin', on_progress=lambda: calls.append(len(fake_webdav.requests)))
+        assert capture.concat() == """\
+WARNING | Request to "http://fake-pan123.local/webdav/v1/data.bin" failed (attempt 1/3): RetryableStatusError: Server error '500 Internal Server Error' for url 'http://fake-pan123.local/webdav/v1/data.bin'
+"""
         assert status == 204
         assert [request[0] for request in fake_webdav.requests] == ['DELETE', 'DELETE']
         assert calls == [0]
@@ -1136,11 +1174,15 @@ WARNING | Request to "http://fake-pan123.local/webdav/v1/never.bin" failed (atte
         """A refused credential raises 401 and names no secret."""
         client = fake_webdav.api(password='the-wrong-password')
         fake_webdav.store_file('v1/data.bin', b'data')
-        try:
-            with pytest.raises(Pan123WebDavError) as caught:
-                await client.delete('v1/data.bin')
-        finally:
-            await client.aclose()
+        with logger.mock_capture_writer() as capture:
+            try:
+                with pytest.raises(Pan123WebDavError) as caught:
+                    await client.delete('v1/data.bin')
+            finally:
+                await client.aclose()
+        assert capture.concat() == """\
+WARNING | Request to "http://fake-pan123.local/webdav/v1/data.bin" failed (attempt 1/3): HTTPStatusError: Client error '401 Unauthorized' for url 'http://fake-pan123.local/webdav/v1/data.bin'
+"""
         assert caught.value.status == 401
         assert 'the-wrong-password' not in str(caught.value)
 
@@ -1771,18 +1813,22 @@ class TestRequestConcurrency:
                 acquired.set()
                 await release.wait()
 
-        try:
-            async with trio.open_nursery() as nursery:
-                nursery.start_soon(fetch)
-                nursery.start_soon(holder)
-                with trio.fail_after(1):
-                    await acquired.wait()
-                release.set()
-                with trio.fail_after(20):
-                    await done.wait()
-        finally:
-            await api.aclose()
-            await raw.aclose()
+        with logger.mock_capture_writer() as capture:
+            try:
+                async with trio.open_nursery() as nursery:
+                    nursery.start_soon(fetch)
+                    nursery.start_soon(holder)
+                    with trio.fail_after(1):
+                        await acquired.wait()
+                    release.set()
+                    with trio.fail_after(20):
+                        await done.wait()
+            finally:
+                await api.aclose()
+                await raw.aclose()
+        assert capture.concat() == """\
+WARNING | Request to "http://fake-pan123.local/webdav/" failed (attempt 1/3): ConnectError: refused
+"""
         assert calls == ['PROPFIND', 'PROPFIND']
         assert api._limiter.get('propfind').borrowed_tokens == 0
         assert api._limiter.get_default().borrowed_tokens == 0

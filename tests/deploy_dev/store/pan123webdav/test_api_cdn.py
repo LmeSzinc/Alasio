@@ -210,8 +210,12 @@ class TestCdnMd5:
     async def test_md5_empty_object_answers_416(self, cdn_api, fake_webdav):
         """A zero-byte object answers 416 on the stable CDN host."""
         fake_webdav.store_file('v1/empty.bin', b'')
-        with pytest.raises(Pan123CdnError) as caught:
-            await cdn_api.md5('v1/empty.bin', 1024)
+        with logger.mock_capture_writer() as capture:
+            with pytest.raises(Pan123CdnError) as caught:
+                await cdn_api.md5('v1/empty.bin', 1024)
+        assert capture.concat() == """\
+WARNING | Request to "http://vip.fake-pan123.local/test-uid/pack/v1/empty.bin" failed (attempt 1/3): HTTPStatusError: Client error '416 Range Not Satisfiable' for url 'https://test-uid.cdn.123clouddisk.com/test-uid/pack/v1/empty.bin'
+"""
         assert type(caught.value) is Pan123CdnError
         assert caught.value.status == 416
         assert '416' in str(caught.value)
@@ -453,12 +457,16 @@ WARNING | Request to "{CDN_BASE_URL}/v1/missing.bin" failed (attempt 1/3): HTTPS
 
         raw = httpx2.AsyncClient(transport=httpx2.MockTransport(handler))
         api = Pan123CdnApi(CDN_BASE_URL, client=raw)
-        try:
-            with pytest.raises(Pan123CdnError, match='too many redirects') as caught:
-                await api.md5('a.bin', 1024)
-        finally:
-            await api.aclose()
-            await raw.aclose()
+        with logger.mock_capture_writer() as capture:
+            try:
+                with pytest.raises(Pan123CdnError, match='too many redirects') as caught:
+                    await api.md5('a.bin', 1024)
+            finally:
+                await api.aclose()
+                await raw.aclose()
+        assert capture.concat() == """\
+WARNING | Request to "http://vip.fake-pan123.local/test-uid/pack/a.bin" failed (attempt 1/3): TooManyRedirects: Exceeded maximum allowed redirects.
+"""
         assert caught.value.status is None
         assert len(requests) == 21
 
@@ -624,17 +632,21 @@ class TestCdnConcurrency:
             assert await api.md5('v1/b.bin', 1024) == hashlib.md5(b'body').hexdigest()
             acquired_after_failure.set()
 
-        try:
-            async with trio.open_nursery() as nursery:
-                nursery.start_soon(first)
-                await failed_once.wait()
-                nursery.start_soon(second)
-                with trio.fail_after(1):
-                    await acquired_after_failure.wait()
-                release.set()
-        finally:
-            await api.aclose()
-            await raw.aclose()
+        with logger.mock_capture_writer() as capture:
+            try:
+                async with trio.open_nursery() as nursery:
+                    nursery.start_soon(first)
+                    await failed_once.wait()
+                    nursery.start_soon(second)
+                    with trio.fail_after(1):
+                        await acquired_after_failure.wait()
+                    release.set()
+            finally:
+                await api.aclose()
+                await raw.aclose()
+        assert capture.concat() == """\
+WARNING | Request to "http://vip.fake-pan123.local/test-uid/pack/v1/a.bin" failed (attempt 1/3): RetryableStatusError: Server error '500 Internal Server Error' for url 'http://vip.fake-pan123.local/test-uid/pack/v1/a.bin'
+"""
         assert api._limiter.get_default().borrowed_tokens == 0
 
     @pytest.mark.trio
