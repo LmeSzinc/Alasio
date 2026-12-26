@@ -12,6 +12,7 @@ import pytest
 
 from alasio.db.conn import SQLITE_POOL, ConnectionPool, SqlitePool
 from alasio.ext import env
+from alasio.logger import logger
 from tests.db.conn.conftest import TEST_DATA_DIR
 
 pytestmark = [
@@ -387,13 +388,16 @@ class TestErrorHandling:
 
     def test_uncommitted_transaction_warning(self, pool, caplog):
         """Test warning for uncommitted transaction"""
-        with pool.cursor() as cursor:
-            cursor.execute("DROP TABLE IF EXISTS test")
-            cursor.execute("CREATE TABLE test (id INTEGER)")
-            cursor.execute("BEGIN")
-            cursor.execute("INSERT INTO test VALUES (1)")
-            # Don't commit, just close
-
+        with logger.mock_capture_writer() as capture:
+            with pool.cursor() as cursor:
+                cursor.execute("DROP TABLE IF EXISTS test")
+                cursor.execute("CREATE TABLE test (id INTEGER)")
+                cursor.execute("BEGIN")
+                cursor.execute("INSERT INTO test VALUES (1)")
+                # Don't commit, just close
+        assert capture.concat() == """\
+ERROR | DEV ERROR: A transaction was not explicitly committed or rolled back, please check your code. Auto rolling back anyway.
+"""
         # Should have error log (requires actual logging system)
         # Here we just verify no crash
 
