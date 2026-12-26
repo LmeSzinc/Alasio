@@ -209,7 +209,13 @@ class Shop:
 """)
         gen = make_gen(fs)
         gen.start_task_entry_scan()
-        gen.generate_task_entry_file()
+        with logger.mock_capture_writer() as capture:
+            gen.generate_task_entry_file()
+        assert capture.concat() == f"""\
+WARNING | Scheduler task not overridden by task entry: GotoMain, RestartDevice, RestartGame, StopDevice, StopGame
+Scheduler task must be overridden by the MOD, either by an @alasio_task() entry, or by a method with the task name, otherwise the scheduler raises NotImplementedError when running the task
+INFO | Write file {gen.task_entry_file}
+"""
         content = atomic_read_text(gen.task_entry_file)
         # no scheduler task is overridden, so there is no divider for normal tasks
         assert content == '''\
@@ -244,7 +250,13 @@ class Reward:
 """)
         gen = make_gen(fs)
         gen.start_task_entry_scan()
-        gen.generate_task_entry_file()
+        with logger.mock_capture_writer() as capture:
+            gen.generate_task_entry_file()
+        assert capture.concat() == f"""\
+WARNING | Scheduler task not overridden by task entry: GotoMain, RestartDevice, RestartGame, StopDevice, StopGame
+Scheduler task must be overridden by the MOD, either by an @alasio_task() entry, or by a method with the task name, otherwise the scheduler raises NotImplementedError when running the task
+INFO | Write file {gen.task_entry_file}
+"""
         content = atomic_read_text(gen.task_entry_file)
         assert content == '''\
 from alasio.base.scheduler.scheduler import AlasioScheduler
@@ -272,7 +284,11 @@ class TaskEntryGenerated(AlasioScheduler):
         entry = ModEntry.alasio
         gen = GenTaskEntry(entry)
         gen.start_task_entry_scan()
-        gen.generate_task_entry_file()
+        with logger.mock_capture_writer() as capture:
+            gen.generate_task_entry_file()
+        assert capture.concat() == f"""\
+INFO | Write file {gen.task_entry_file}
+"""
         content = atomic_read_text(gen.task_entry_file)
         assert content == '''\
 from alasio.base.scheduler.scheduler import AlasioScheduler
@@ -297,7 +313,13 @@ class Plain:
 """)
         gen = make_gen(fs)
         gen.start_task_entry_scan()
-        gen.generate_task_entry_file()
+        with logger.mock_capture_writer() as capture:
+            gen.generate_task_entry_file()
+        assert capture.concat() == f"""\
+WARNING | Scheduler task not overridden by task entry: GotoMain, RestartDevice, RestartGame, StopDevice, StopGame
+Scheduler task must be overridden by the MOD, either by an @alasio_task() entry, or by a method with the task name, otherwise the scheduler raises NotImplementedError when running the task
+INFO | Write file {gen.task_entry_file}
+"""
         content = atomic_read_text(gen.task_entry_file)
         assert content == '''\
 from alasio.base.scheduler.scheduler import AlasioScheduler
@@ -319,7 +341,13 @@ class TaskEntryGenerated(AlasioScheduler):
         write_code(fs, 'module/reward.py', CODE_REWARD)
         gen = make_gen(fs)
         gen.start_task_entry_scan()
-        gen.generate_task_entry_file()
+        with logger.mock_capture_writer() as capture:
+            gen.generate_task_entry_file()
+        assert capture.concat() == f"""\
+WARNING | Scheduler task not overridden by task entry: GotoMain, StopDevice, StopGame
+Scheduler task must be overridden by the MOD, either by an @alasio_task() entry, or by a method with the task name, otherwise the scheduler raises NotImplementedError when running the task
+INFO | Write file {gen.task_entry_file}
+"""
         content = atomic_read_text(gen.task_entry_file)
         assert content == '''\
 from alasio.base.scheduler.scheduler import AlasioScheduler
@@ -355,7 +383,13 @@ class TaskEntryGenerated(AlasioScheduler):
         write_code(fs, 'module/restart.py', CODE_RESTART)
         gen = make_gen(fs)
         gen.start_task_entry_scan()
-        gen.generate_task_entry_file()
+        with logger.mock_capture_writer() as capture:
+            gen.generate_task_entry_file()
+        assert capture.concat() == f"""\
+WARNING | Scheduler task not overridden by task entry: GotoMain, StopDevice, StopGame
+Scheduler task must be overridden by the MOD, either by an @alasio_task() entry, or by a method with the task name, otherwise the scheduler raises NotImplementedError when running the task
+INFO | Write file {gen.task_entry_file}
+"""
         content = atomic_read_text(gen.task_entry_file)
         assert content == '''\
 from alasio.base.scheduler.scheduler import AlasioScheduler

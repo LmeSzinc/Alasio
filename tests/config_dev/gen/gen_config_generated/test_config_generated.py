@@ -83,7 +83,12 @@ class TestConfigGenerated:
     def test_file_content(self, fs):
         """Every group without args gets an annotation."""
         gen = build(fs)
-        assert generated(gen) == """\
+        with logger.mock_capture_writer() as capture:
+            code = generated(gen)
+        assert capture.concat() == """\
+INFO | Write file E:/module/config/_index/config_generated.py
+"""
+        assert code == """\
 import typing as t
 
 from alasio.config.base import AlasioConfigBase
@@ -133,7 +138,11 @@ Task:
   groups:
     SchedulerDaily:
 """})
-        code = generated(gen)
+        with logger.mock_capture_writer() as capture:
+            code = generated(gen)
+        assert capture.concat() == """\
+INFO | Write file E:/module/config/_index/config_generated.py
+"""
         assert '# SchedulerDaily: "main.SchedulerDaily"' in code
         assert '\n    SchedulerDaily:' not in code
 
@@ -156,7 +165,11 @@ Task:
         the order of nav.order.yaml.
         """
         gen = build(fs)
-        code = generated(gen)
+        with logger.mock_capture_writer() as capture:
+            code = generated(gen)
+        assert capture.concat() == """\
+INFO | Write file E:/module/config/_index/config_generated.py
+"""
         imports = [line.strip() for line in code.splitlines() if line.startswith('    from ..')]
         assert imports == [
             'from ..gems import gems_model as gems',
@@ -180,7 +193,11 @@ Task:
   displays:
     - [{info: Info}, Group]
 """})
-        code = generated(gen)
+        with logger.mock_capture_writer() as capture:
+            code = generated(gen)
+        assert capture.concat() == """\
+INFO | Write file E:/module/config/_index/config_generated.py
+"""
         assert 'Group: "main.Group"' in code
         assert 'Info:' not in code
 
@@ -278,7 +295,13 @@ Second:
     Group: Other
 """})
         # the second generation writes nothing, so the log holds the warning only
-        gen.generate_config_generated_file()
+        with logger.mock_capture_writer() as capture:
+            gen.generate_config_generated_file()
+        assert capture.concat() == (
+            'WARNING | Multiple validation model bound on group Second.Group, '
+            "might cause unexpected behaviour, models: ['main.Base', 'main.Other']\n"
+            'INFO | Write file E:/module/config/_index/config_generated.py\n'
+        )
         with logger.mock_capture_writer() as capture:
             gen.generate_config_generated_file()
         assert capture.concat() == (
@@ -328,7 +351,13 @@ Third:
   groups:
     Group: Other
 """})
-        gen.generate_config_generated_file()
+        with logger.mock_capture_writer() as capture:
+            gen.generate_config_generated_file()
+        assert capture.concat() == (
+            'WARNING | Multiple validation model bound on group Second.Group, '
+            "might cause unexpected behaviour, models: ['main.Base', 'main.Other']\n"
+            'INFO | Write file E:/module/config/_index/config_generated.py\n'
+        )
         with logger.mock_capture_writer() as capture:
             gen.generate_config_generated_file()
         assert capture.concat() == (

@@ -10,6 +10,7 @@ imports as unused (F401).
 from alasio.codegen.python import CodeGen
 from alasio.config_dev.gen_index import IndexGenerator
 from alasio.ext import env
+from alasio.logger import logger
 
 
 class TestGroupExport:
@@ -25,7 +26,11 @@ class TestGroupExport:
         generator = object.__new__(IndexGenerator)
         generator.path_config = env.ALASIO_ROOT.joinpath('alasio/config')
         generator.dict_nav_config = {}
-        generator.generate_group_export()
+        with logger.mock_capture_writer() as capture:
+            generator.generate_group_export()
+        assert capture.concat() == (
+            f'INFO | Write file {generator.path_config.joinpath("alasio/group_export.py")}\n'
+        )
 
         code = captured['code']
         assert code.startswith('# ruff: noqa: F401\n')

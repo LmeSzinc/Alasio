@@ -92,7 +92,9 @@ opsi: null
     def test_second_run_writes_nothing(self, fs):
         """The same order does not rewrite the file."""
         gen = build(fs)
-        gen.generate_nav_order()
+        with logger.mock_capture_writer() as capture:
+            gen.generate_nav_order()
+        assert capture.concat() == f'INFO | Write file {gen.nav_order_file}\n'
         gitadd = GitAddSpy()
         with logger.mock_capture_writer() as capture:
             gen.generate_nav_order(gitadd=gitadd)

@@ -9,6 +9,7 @@ import pytest
 from alasio.config_dev.gen_index import IndexGenerator
 from alasio.config_dev.parse.base import DefinitionError
 from alasio.ext.path.calc import joinpath
+from alasio.logger import logger
 from alasio.testing.filesystem import fs  # noqa: F401
 from tests.config_dev.gen.helpers import make_entry, nav_dir
 
@@ -101,7 +102,26 @@ class TestMigrateIndex:
             joinpath(gen.path_config, '_migrate/v1.py'),
             contents='def migrate_campaign(Farming_Campaign: dict) -> None:\n    pass\n')
 
-        gen._generate()
+        with logger.mock_capture_writer() as capture:
+            gen._generate()
+        assert capture.concat() == """\
+INFO | Write file E:/module/config/main/main_model.py
+INFO | Write file E:/module/config/main/main_i18n.json
+INFO | Write file E:/module/config/_index/model.index.json
+INFO | Write file E:/module/config/main/main_config.json
+INFO | Write file E:/module/config/_index/task.index.json
+INFO | Write file E:/module/config/_index/migrate.index.json
+INFO | Write file E:/module/config/_index/config.index.json
+INFO | Write file E:/module/config/_index/nav.order.yaml
+INFO | Write file E:/module/config/_index/nav.index.json
+INFO | Write file E:/module/config/_index/config_generated.py
+INFO | Write config E:/module/config/_index/mod_entry.yaml
+INFO | Write file E:/module/config/_index/mod_entry.yaml
+INFO | Write file E:/module/config/_index/mod_entry.py
+WARNING | Scheduler task not overridden by task entry: GotoMain, RestartDevice, RestartGame, StopDevice, StopGame
+Scheduler task must be overridden by the MOD, either by an @alasio_task() entry, or by a method with the task name, otherwise the scheduler raises NotImplementedError when running the task
+INFO | Write file E:/module/config/_index/task_entry.py
+"""
 
         assert gen.migrate_index_file.atomic_read_text() == """\
 {
@@ -114,7 +134,25 @@ class TestMigrateIndex:
     def test_not_written_without_a_rule(self, fs):
         gen = self.build(fs)
 
-        gen._generate()
+        with logger.mock_capture_writer() as capture:
+            gen._generate()
+        assert capture.concat() == """\
+INFO | Write file E:/module/config/main/main_model.py
+INFO | Write file E:/module/config/main/main_i18n.json
+INFO | Write file E:/module/config/_index/model.index.json
+INFO | Write file E:/module/config/main/main_config.json
+INFO | Write file E:/module/config/_index/task.index.json
+INFO | Write file E:/module/config/_index/config.index.json
+INFO | Write file E:/module/config/_index/nav.order.yaml
+INFO | Write file E:/module/config/_index/nav.index.json
+INFO | Write file E:/module/config/_index/config_generated.py
+INFO | Write config E:/module/config/_index/mod_entry.yaml
+INFO | Write file E:/module/config/_index/mod_entry.yaml
+INFO | Write file E:/module/config/_index/mod_entry.py
+WARNING | Scheduler task not overridden by task entry: GotoMain, RestartDevice, RestartGame, StopDevice, StopGame
+Scheduler task must be overridden by the MOD, either by an @alasio_task() entry, or by a method with the task name, otherwise the scheduler raises NotImplementedError when running the task
+INFO | Write file E:/module/config/_index/task_entry.py
+"""
 
         assert not gen.migrate_index_file.exists()
 
@@ -122,7 +160,26 @@ class TestMigrateIndex:
         gen = self.build(fs)
         fs.create_file(gen.migrate_index_file, contents='{"1": {"file": "_migrate/v1.py", "func": []}}')
 
-        gen._generate()
+        with logger.mock_capture_writer() as capture:
+            gen._generate()
+        assert capture.concat() == """\
+INFO | Write file E:/module/config/main/main_model.py
+INFO | Write file E:/module/config/main/main_i18n.json
+INFO | Write file E:/module/config/_index/model.index.json
+INFO | Write file E:/module/config/main/main_config.json
+INFO | Write file E:/module/config/_index/task.index.json
+INFO | Delete file E:/module/config/_index/migrate.index.json
+INFO | Write file E:/module/config/_index/config.index.json
+INFO | Write file E:/module/config/_index/nav.order.yaml
+INFO | Write file E:/module/config/_index/nav.index.json
+INFO | Write file E:/module/config/_index/config_generated.py
+INFO | Write config E:/module/config/_index/mod_entry.yaml
+INFO | Write file E:/module/config/_index/mod_entry.yaml
+INFO | Write file E:/module/config/_index/mod_entry.py
+WARNING | Scheduler task not overridden by task entry: GotoMain, RestartDevice, RestartGame, StopDevice, StopGame
+Scheduler task must be overridden by the MOD, either by an @alasio_task() entry, or by a method with the task name, otherwise the scheduler raises NotImplementedError when running the task
+INFO | Write file E:/module/config/_index/task_entry.py
+"""
 
         assert not gen.migrate_index_file.exists()
 
@@ -163,10 +220,28 @@ class TestMigrateIndex:
 class TestModelIndex:
     def test_written_without_any_task(self, fs):
         """A mod without a task still gets the plan of its model files."""
-        gen = build(fs, {
-            'main': 'Campaign:\n  args:\n    Name: main\n',
-            'gems': 'GemsCampaign:\n  parent: Campaign\n  args:\n    Name: gems\n',
-        })
+        with logger.mock_capture_writer() as capture:
+            gen = build(fs, {
+                'main': 'Campaign:\n  args:\n    Name: main\n',
+                'gems': 'GemsCampaign:\n  parent: Campaign\n  args:\n    Name: gems\n',
+            })
+        assert capture.concat() == """\
+INFO | Write file E:/module/config/main/main.tasks.yaml
+INFO | Write file E:/module/config/main/main_model.py
+INFO | Write file E:/module/config/main/main_i18n.json
+INFO | Write file E:/module/config/gems/gems.tasks.yaml
+INFO | Write file E:/module/config/gems/gems_model.py
+INFO | Write file E:/module/config/gems/gems_i18n.json
+INFO | Write file E:/module/config/_index/model.index.json
+INFO | Write file E:/module/config/_index/task.index.json
+INFO | Write file E:/module/config/_index/config_generated.py
+INFO | Write config E:/module/config/_index/mod_entry.yaml
+INFO | Write file E:/module/config/_index/mod_entry.yaml
+INFO | Write file E:/module/config/_index/mod_entry.py
+WARNING | Scheduler task not overridden by task entry: GotoMain, RestartDevice, RestartGame, StopDevice, StopGame
+Scheduler task must be overridden by the MOD, either by an @alasio_task() entry, or by a method with the task name, otherwise the scheduler raises NotImplementedError when running the task
+INFO | Write file E:/module/config/_index/task_entry.py
+"""
         assert gen.model_index_file.atomic_read_text() == """\
 {
   "main/main_model.py": {},
@@ -177,7 +252,22 @@ class TestModelIndex:
 
     def test_written_after_the_model_files(self, fs):
         """The plan lists a model file the same run has just generated."""
-        gen = build(fs, {'main': 'Campaign:\n  args:\n    Name: main\n'})
+        with logger.mock_capture_writer() as capture:
+            gen = build(fs, {'main': 'Campaign:\n  args:\n    Name: main\n'})
+        assert capture.concat() == """\
+INFO | Write file E:/module/config/main/main.tasks.yaml
+INFO | Write file E:/module/config/main/main_model.py
+INFO | Write file E:/module/config/main/main_i18n.json
+INFO | Write file E:/module/config/_index/model.index.json
+INFO | Write file E:/module/config/_index/task.index.json
+INFO | Write file E:/module/config/_index/config_generated.py
+INFO | Write config E:/module/config/_index/mod_entry.yaml
+INFO | Write file E:/module/config/_index/mod_entry.yaml
+INFO | Write file E:/module/config/_index/mod_entry.py
+WARNING | Scheduler task not overridden by task entry: GotoMain, RestartDevice, RestartGame, StopDevice, StopGame
+Scheduler task must be overridden by the MOD, either by an @alasio_task() entry, or by a method with the task name, otherwise the scheduler raises NotImplementedError when running the task
+INFO | Write file E:/module/config/_index/task_entry.py
+"""
         assert gen.dict_nav_config['main'].model_file.exists()
         assert list(gen.model_index_data) == ['main/main_model.py']
 
@@ -194,7 +284,22 @@ class TestModelIndex:
         gen = IndexGenerator(make_entry(fs))
         fs.create_file(gen.model_index_file, contents='{"main/main_model.py": {}}')
 
-        gen._generate()
+        with logger.mock_capture_writer() as capture:
+            gen._generate()
+        assert capture.concat() == """\
+INFO | Write file E:/module/config/main/main.tasks.yaml
+INFO | Delete file E:/module/config/main/main_model.py
+INFO | Write file E:/module/config/main/main_i18n.json
+INFO | Delete file E:/module/config/_index/model.index.json
+INFO | Write file E:/module/config/_index/task.index.json
+INFO | Write file E:/module/config/_index/config_generated.py
+INFO | Write config E:/module/config/_index/mod_entry.yaml
+INFO | Write file E:/module/config/_index/mod_entry.yaml
+INFO | Write file E:/module/config/_index/mod_entry.py
+WARNING | Scheduler task not overridden by task entry: GotoMain, RestartDevice, RestartGame, StopDevice, StopGame
+Scheduler task must be overridden by the MOD, either by an @alasio_task() entry, or by a method with the task name, otherwise the scheduler raises NotImplementedError when running the task
+INFO | Write file E:/module/config/_index/task_entry.py
+"""
 
         # the model of a nav without a class is stale, so the plan has no entry
         # left either: a plan listing a deleted file would be a broken import

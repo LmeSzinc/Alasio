@@ -876,7 +876,11 @@ INFO | Write file {gems.config_file}
     def test_second_run_writes_nothing(self, fs):
         """The same data does not rewrite the files."""
         gen = make_cross(fs, {'main': MAIN_ARGS}, {'main': MAIN_TASKS})
-        gen.generate_config_json()
+        with logger.mock_capture_writer() as capture:
+            gen.generate_config_json()
+        assert capture.concat() == (
+            f'INFO | Write file {gen.dict_nav_config["main"].config_file}\n'
+        )
         gitadd = GitAddSpy()
         with logger.mock_capture_writer() as capture:
             gen.generate_config_json(gitadd=gitadd)
@@ -911,7 +915,11 @@ class TestConfigJsonFile:
     def test_file_content(self, fs):
         """The file on disk is the pretty printed card data."""
         gen = make_cross(fs, {'main': MAIN_ARGS}, {'main': MAIN_TASKS})
-        gen.generate_config_json()
+        with logger.mock_capture_writer() as capture:
+            gen.generate_config_json()
+        assert capture.concat() == (
+            f'INFO | Write file {gen.dict_nav_config["main"].config_file}\n'
+        )
         content = gen.dict_nav_config['main'].config_file.atomic_read_text()
         assert content == """\
 {
@@ -942,7 +950,11 @@ class TestConfigJsonFile:
     def test_second_run_is_a_noop(self, fs):
         """The same data does not rewrite the file."""
         gen = make_cross(fs, {'main': MAIN_ARGS}, {'main': MAIN_TASKS})
-        gen.generate_config_json()
+        with logger.mock_capture_writer() as capture:
+            gen.generate_config_json()
+        assert capture.concat() == (
+            f'INFO | Write file {gen.dict_nav_config["main"].config_file}\n'
+        )
         config = gen.dict_nav_config['main']
         gitadd = GitAddSpy()
         with logger.mock_capture_writer() as capture:

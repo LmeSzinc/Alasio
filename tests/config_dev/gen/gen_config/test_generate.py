@@ -68,7 +68,14 @@ Group:
         """The files are staged to git in the same order as they are written."""
         gen = make_generator(fs, yaml=YAML)
         gitadd = GitAddSpy()
-        gen.generate(gitadd=gitadd)
+        with logger.mock_capture_writer() as capture:
+            gen.generate(gitadd=gitadd)
+        assert capture.concat() == f"""\
+INFO | Write file {gen.tasks_file}
+INFO | Write file {gen.model_file}
+INFO | Write file {gen.i18n_file}
+INFO | Write file {gen.file}
+"""
         assert gitadd.files == [
             str(gen.tasks_file),
             str(gen.model_file),
@@ -134,7 +141,14 @@ class TestGenerateIdempotent:
     def test_second_run_writes_nothing(self, fs):
         """The same input generates the same files, the second run is a no-op."""
         first = make_generator(fs, yaml=YAML)
-        first.generate()
+        with logger.mock_capture_writer() as capture:
+            first.generate()
+        assert capture.concat() == f"""\
+INFO | Write file {first.tasks_file}
+INFO | Write file {first.model_file}
+INFO | Write file {first.i18n_file}
+INFO | Write file {first.file}
+"""
         contents = {
             'yaml': first.file.atomic_read_text(),
             'model': first.model_file.atomic_read_text(),
@@ -158,6 +172,10 @@ class TestGenerateIdempotent:
 class Group(:
     pass
 """)
-        with pytest.raises(DefinitionError):
-            gen.generate()
+        with logger.mock_capture_writer() as capture:
+            with pytest.raises(DefinitionError):
+                gen.generate()
+        assert capture.concat() == f"""\
+INFO | Write file {gen.tasks_file}
+"""
         assert not gen.i18n_file.exists()

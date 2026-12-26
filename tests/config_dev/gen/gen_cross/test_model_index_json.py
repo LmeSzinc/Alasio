@@ -59,6 +59,30 @@ Deep:
 }
 
 
+DEFAULT_BUILD_LOG = """\
+INFO | Write file E:/module/config/main/main.tasks.yaml
+INFO | Write file E:/module/config/main/main_model.py
+INFO | Write file E:/module/config/main/main_i18n.json
+INFO | Write file E:/module/config/main/main.args.yaml
+INFO | Write file E:/module/config/gems/gems.tasks.yaml
+INFO | Write file E:/module/config/gems/gems_model.py
+INFO | Write file E:/module/config/gems/gems_i18n.json
+INFO | Write file E:/module/config/other/other.tasks.yaml
+INFO | Write file E:/module/config/other/other_model.py
+INFO | Write file E:/module/config/other/other_i18n.json
+INFO | Write file E:/module/config/mixed/mixed.tasks.yaml
+INFO | Write file E:/module/config/mixed/mixed_model.py
+INFO | Write file E:/module/config/mixed/mixed_i18n.json
+INFO | Write file E:/module/config/deep/deep.tasks.yaml
+INFO | Write file E:/module/config/deep/deep_model.py
+INFO | Write file E:/module/config/deep/deep_i18n.json
+"""
+INFO_BUILD_LOG = """\
+INFO | Write file E:/module/config/info/info.tasks.yaml
+INFO | Write file E:/module/config/info/info_i18n.json
+"""
+
+
 def build(fs, navs=NAVS, tasks=None):
     """
     Build a CrossNavGenerator and generate the model file of every nav.
@@ -93,7 +117,9 @@ def rendered(gen):
 class TestModelIndexData:
     def test_plan_of_every_model_file(self, fs):
         """Every model file is listed, a base class of another nav is injected."""
-        gen = build(fs)
+        with logger.mock_capture_writer() as capture:
+            gen = build(fs)
+        assert capture.concat() == DEFAULT_BUILD_LOG
         assert rendered(gen) == """\
 {
   "main/main_model.py": {},
@@ -112,7 +138,9 @@ class TestModelIndexData:
 
     def test_dependency_comes_first(self, fs):
         """A file is listed after the files it imports from."""
-        gen = build(fs)
+        with logger.mock_capture_writer() as capture:
+            gen = build(fs)
+        assert capture.concat() == DEFAULT_BUILD_LOG
         keys = list(gen.model_index_data)
         assert keys.index('main/main_model.py') < keys.index('gems/gems_model.py')
         assert keys.index('mixed/mixed_model.py') < keys.index('deep/deep_model.py')
@@ -127,26 +155,41 @@ class TestModelIndexData:
 
     def test_nav_without_model_file_is_skipped(self, fs):
         """A nav of inforef groups has no model file, so it is not a step."""
-        gen = build(fs, navs={'main': NAVS['main'], 'info': 'Info:\n'})
+        with logger.mock_capture_writer() as capture:
+            gen = build(fs, navs={'main': NAVS['main'], 'info': 'Info:\n'})
+        assert capture.concat() == """\
+INFO | Write file E:/module/config/main/main.tasks.yaml
+INFO | Write file E:/module/config/main/main_model.py
+INFO | Write file E:/module/config/main/main_i18n.json
+INFO | Write file E:/module/config/main/main.args.yaml
+INFO | Write file E:/module/config/info/info.tasks.yaml
+INFO | Write file E:/module/config/info/info_i18n.json
+"""
         assert list(gen.model_index_data) == ['main/main_model.py']
 
     def test_class_names_are_the_parent_groups(self, fs):
         """Only the classes the file really imports are injected."""
-        gen = build(fs)
+        with logger.mock_capture_writer() as capture:
+            gen = build(fs)
+        assert capture.concat() == DEFAULT_BUILD_LOG
         row = gen.model_index_data['gems/gems_model.py']
         assert list(row) == ['main/main_model.py']
         assert row['main/main_model.py'].value == ['Campaign', 'StopCondition']
 
     def test_no_model_file_at_all(self, fs):
         """A mod without a model file has no plan."""
-        gen = build(fs, navs={'info': 'Info:\n'})
+        with logger.mock_capture_writer() as capture:
+            gen = build(fs, navs={'info': 'Info:\n'})
+        assert capture.concat() == INFO_BUILD_LOG
         assert gen.model_index_data == {}
 
     def test_inherited_nav_without_model_file_is_reported(self, fs):
         """A base class of a nav without a model file can not be imported."""
-        gen = make_cross(fs, NAVS, {}, CrossNavGenerator)
-        for nav in gen.dict_nav_config.values():
-            nav.generate()
+        with logger.mock_capture_writer() as capture:
+            gen = make_cross(fs, NAVS, {}, CrossNavGenerator)
+            for nav in gen.dict_nav_config.values():
+                nav.generate()
+        assert capture.concat() == DEFAULT_BUILD_LOG
         # the model of the parent nav is gone, the child still inherits it
         gen.dict_nav_config['main'].model_file.atomic_remove()
         with pytest.raises(DefinitionError) as e:
@@ -157,7 +200,9 @@ class TestModelIndexData:
 class TestGenerateModelIndex:
     def test_writes_the_file(self, fs):
         """The plan is written and staged."""
-        gen = build(fs)
+        with logger.mock_capture_writer() as capture:
+            gen = build(fs)
+        assert capture.concat() == DEFAULT_BUILD_LOG
         gitadd = GitAddSpy()
         with logger.mock_capture_writer() as capture:
             gen.generate_model_index(gitadd=gitadd)
@@ -181,8 +226,12 @@ class TestGenerateModelIndex:
 
     def test_second_run_writes_nothing(self, fs):
         """The same plan does not rewrite the file."""
-        gen = build(fs)
-        gen.generate_model_index()
+        with logger.mock_capture_writer() as capture:
+            gen = build(fs)
+        assert capture.concat() == DEFAULT_BUILD_LOG
+        with logger.mock_capture_writer() as capture:
+            gen.generate_model_index()
+        assert capture.concat() == f'INFO | Write file {gen.model_index_file}\n'
         gitadd = GitAddSpy()
         with logger.mock_capture_writer() as capture:
             gen.generate_model_index(gitadd=gitadd)
@@ -191,7 +240,9 @@ class TestGenerateModelIndex:
 
     def test_deletes_an_orphan_file(self, fs):
         """A mod without a model file no longer has a plan."""
-        gen = build(fs, navs={'info': 'Info:\n'})
+        with logger.mock_capture_writer() as capture:
+            gen = build(fs, navs={'info': 'Info:\n'})
+        assert capture.concat() == INFO_BUILD_LOG
         fs.create_file(gen.model_index_file, contents='{}\n')
         gitadd = GitAddSpy()
         with logger.mock_capture_writer() as capture:
@@ -202,7 +253,9 @@ class TestGenerateModelIndex:
 
     def test_missing_file_is_not_deleted(self, fs):
         """Nothing to delete, nothing is logged."""
-        gen = build(fs, navs={'info': 'Info:\n'})
+        with logger.mock_capture_writer() as capture:
+            gen = build(fs, navs={'info': 'Info:\n'})
+        assert capture.concat() == INFO_BUILD_LOG
         gitadd = GitAddSpy()
         with logger.mock_capture_writer() as capture:
             gen.generate_model_index(gitadd=gitadd)

@@ -735,7 +735,17 @@ Group:
 
     def test_unchanged_i18n_file_is_not_written(self, fs):
         """The second generation of the same yaml writes nothing."""
-        make_generator(fs, yaml="Group:\n  args:\n    Mode: normal\n").generate()
+        with logger.mock_capture_writer() as capture:
+            make_generator(fs, yaml="""\
+Group:
+  args:
+    Mode: normal
+""").generate()
+        assert capture.concat() == f"""\
+INFO | Write file E:/module/config/testnav/testnav.tasks.yaml
+INFO | Write file E:/module/config/testnav/testnav_model.py
+INFO | Write file E:/module/config/testnav/testnav_i18n.json
+"""
         gitadd = GitAddSpy()
         gen = make_generator(fs, yaml=None)
         with logger.mock_capture_writer() as capture:
@@ -746,7 +756,11 @@ Group:
     def test_no_i18n_file_without_groups(self, fs):
         """No i18n file is created when there is nothing to translate."""
         gen = make_generator(fs, yaml="")
-        gen.generate()
+        with logger.mock_capture_writer() as capture:
+            gen.generate()
+        assert capture.concat() == """\
+INFO | Write file E:/module/config/testnav/testnav.tasks.yaml
+"""
         assert not gen.i18n_file.exists()
 
     def test_stale_i18n_file_is_removed(self, fs):
@@ -776,7 +790,13 @@ Variant:
             'Removed': {'_info': {'zh-CN': {'name': 'x'}}},
             'Base': {'_info': {'zh-CN': {'name': 'base'}}},
         })
-        gen.generate()
+        with logger.mock_capture_writer() as capture:
+            gen.generate()
+        assert capture.concat() == f"""\
+INFO | Write file {gen.tasks_file}
+INFO | Write file {gen.model_file}
+INFO | Write file {gen.i18n_file}
+"""
         # the nav still has a model, and only the groups of it are translated
         assert gen.model_file.exists()
         assert gen.i18n_file.atomic_read_text() == """\

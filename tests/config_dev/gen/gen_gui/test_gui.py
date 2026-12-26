@@ -53,7 +53,9 @@ class TestGenerateGuiFile:
         gen = build(fs)
         fs.create_file(gen.gui_file, contents='old\n')
 
-        assert gen.generate_gui_file() is True
+        with logger.mock_capture_writer() as capture:
+            assert gen.generate_gui_file() is True
+        assert capture.concat() == f'INFO | Write file {gen.gui_file}\n'
         assert gen.gui_file.atomic_read_text() == TEMPLATE
 
     def test_skipped_without_the_entry(self, fs):
@@ -68,7 +70,9 @@ class TestGenerateGuiFile:
         gen = build(fs)
         fs.create_file(gen.gui_file, contents='old\n')
 
-        assert gen.generate_gui_file() is True
+        with logger.mock_capture_writer() as capture:
+            assert gen.generate_gui_file() is True
+        assert capture.concat() == f'INFO | Write file {gen.gui_file}\n'
         assert gen.generate_gui_file() is False
 
     def test_crlf_entry_is_the_same_content(self, fs):
@@ -97,7 +101,9 @@ class TestGenerateGuiFile:
         fs.create_file(gen.gui_file, contents='old\n')
         gitadd = GitAddSpy()
 
-        assert gen.generate_gui_file(gitadd=gitadd) is True
+        with logger.mock_capture_writer() as capture:
+            assert gen.generate_gui_file(gitadd=gitadd) is True
+        assert capture.concat() == f'INFO | Write file {gen.gui_file}\n'
         assert gitadd.files == [str(gen.gui_file)]
 
         assert gen.generate_gui_file(gitadd=gitadd) is False
@@ -112,7 +118,20 @@ class TestIndexGeneratorGui:
         fs.create_file(gen_gui.GUI_TEMPLATE_FILE, contents=TEMPLATE)
         fs.create_file(gen.gui_file, contents='old\n')
 
-        gen._generate()
+        with logger.mock_capture_writer() as capture:
+            gen._generate()
+        assert capture.concat() == """\
+WARNING | ConfigGen path_config not exist: E:/module/config
+INFO | Write file E:/module/config/_index/task.index.json
+WARNING | No navigation configs found for config_generated.py
+INFO | Write config E:/module/config/_index/mod_entry.yaml
+INFO | Write file E:/module/config/_index/mod_entry.yaml
+INFO | Write file E:/module/config/_index/mod_entry.py
+INFO | Write file E:/gui.py
+WARNING | Scheduler task not overridden by task entry: GotoMain, RestartDevice, RestartGame, StopDevice, StopGame
+Scheduler task must be overridden by the MOD, either by an @alasio_task() entry, or by a method with the task name, otherwise the scheduler raises NotImplementedError when running the task
+INFO | Write file E:/module/config/_index/task_entry.py
+"""
 
         assert gen.gui_file.atomic_read_text() == TEMPLATE
 

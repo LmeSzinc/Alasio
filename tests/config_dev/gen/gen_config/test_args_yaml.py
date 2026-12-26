@@ -29,7 +29,14 @@ B:
   args:
     Y: 2
 """)
-        gen.generate()
+        with logger.mock_capture_writer() as capture:
+            gen.generate()
+        assert capture.concat() == f"""\
+INFO | Write file {gen.tasks_file}
+INFO | Write file {gen.model_file}
+INFO | Write file {gen.i18n_file}
+INFO | Write file {gen.file}
+"""
         assert gen.file.atomic_read_text() == """\
 A:
   args:
@@ -57,7 +64,14 @@ B:
   args:
     Y: 2
 """)
-        gen.generate()
+        with logger.mock_capture_writer() as capture:
+            gen.generate()
+        assert capture.concat() == f"""\
+INFO | Write file {gen.tasks_file}
+INFO | Write file {gen.model_file}
+INFO | Write file {gen.i18n_file}
+INFO | Write file {gen.file}
+"""
         assert gen.file.atomic_read_text() == """\
 # standalone
 
@@ -82,7 +96,13 @@ A:
   args:
     X: 主线
 """)
-        gen.generate()
+        with logger.mock_capture_writer() as capture:
+            gen.generate()
+        assert capture.concat() == f"""\
+INFO | Write file {gen.tasks_file}
+INFO | Write file {gen.model_file}
+INFO | Write file {gen.i18n_file}
+"""
         assert gen.file.atomic_read_text() == """\
 # 主线图设置
 A:
@@ -92,7 +112,7 @@ A:
 
     def test_formatted_file_is_not_written(self, fs):
         """A file that is already formatted is not written again."""
-        make_generator(fs, yaml="""\
+        gen = make_generator(fs, yaml="""\
 A:
   args:
     X: 1
@@ -100,7 +120,14 @@ A:
 B:
   args:
     Y: 2
-""").generate()
+""")
+        with logger.mock_capture_writer() as capture:
+            gen.generate()
+        assert capture.concat() == f"""\
+INFO | Write file {gen.tasks_file}
+INFO | Write file {gen.model_file}
+INFO | Write file {gen.i18n_file}
+"""
         gitadd = GitAddSpy()
         gen = make_generator(fs, yaml=None)
         with logger.mock_capture_writer() as capture:

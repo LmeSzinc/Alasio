@@ -12,6 +12,7 @@ from alasio.config.entry.mod_entry import ModEntry
 from alasio.config_dev.gen_alasio import Generator
 from alasio.config_dev.parse.base import DefinitionError
 from alasio.ext.file.jsonfile import json_dumps_custom_indent
+from alasio.logger import logger
 from alasio.testing.filesystem import fs  # noqa: F401
 
 pytestmark = [
@@ -186,7 +187,24 @@ class TestGenerateMigrateIndex:
         gen = build(fs)
         write_version(fs, gen, 1)
 
-        gen._generate()
+        with logger.mock_capture_writer() as capture:
+            gen._generate()
+        assert capture.concat() == """\
+INFO | Write file E:/ProgramData/Pycharm/Alasio/alasio/config/main/main_model.py
+INFO | Write file E:/ProgramData/Pycharm/Alasio/alasio/config/main/main_i18n.json
+INFO | Write file E:/ProgramData/Pycharm/Alasio/alasio/config/_index/model.index.json
+INFO | Write file E:/ProgramData/Pycharm/Alasio/alasio/config/main/main_config.json
+INFO | Write file E:/ProgramData/Pycharm/Alasio/alasio/config/_index/task.index.json
+INFO | Write file E:/ProgramData/Pycharm/Alasio/alasio/config/_index/migrate.index.json
+INFO | Write file E:/ProgramData/Pycharm/Alasio/alasio/config/_index/config.index.json
+INFO | Write file E:/ProgramData/Pycharm/Alasio/alasio/config/_index/nav.order.yaml
+INFO | Write file E:/ProgramData/Pycharm/Alasio/alasio/config/_index/nav.index.json
+INFO | Write file E:/ProgramData/Pycharm/Alasio/alasio/config/_index/config_generated.py
+INFO | Write config E:/ProgramData/Pycharm/Alasio/alasio/config/_index/mod_entry.yaml
+INFO | Write file E:/ProgramData/Pycharm/Alasio/alasio/config/_index/mod_entry.yaml
+INFO | Write file E:/ProgramData/Pycharm/Alasio/alasio/config/_index/task_entry.py
+INFO | Write file E:/ProgramData/Pycharm/Alasio/alasio/config/alasio/group_export.py
+"""
 
         assert gen.migrate_index_file.atomic_read_text() == INDEX
 

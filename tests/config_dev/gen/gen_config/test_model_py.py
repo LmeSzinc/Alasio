@@ -1750,11 +1750,17 @@ class Group(a.GroupBase):
 
     def test_unchanged_model_file_is_not_written(self, fs):
         """The second generation of the same yaml writes nothing."""
-        make_generator(fs, yaml="""\
+        with logger.mock_capture_writer() as capture:
+            make_generator(fs, yaml="""\
 Group:
   args:
     X: 1
 """).generate()
+        assert capture.concat() == """\
+INFO | Write file E:/module/config/testnav/testnav.tasks.yaml
+INFO | Write file E:/module/config/testnav/testnav_model.py
+INFO | Write file E:/module/config/testnav/testnav_i18n.json
+"""
         gitadd = GitAddSpy()
         gen = make_generator(fs, yaml=None)
         with logger.mock_capture_writer() as capture:
@@ -1765,7 +1771,12 @@ Group:
     def test_missing_model_file_without_groups(self, fs):
         """No model file is created when there is no class to generate."""
         gen = make_generator(fs, yaml="Info:\n")
-        gen.generate()
+        with logger.mock_capture_writer() as capture:
+            gen.generate()
+        assert capture.concat() == f"""\
+INFO | Write file {gen.tasks_file}
+INFO | Write file {gen.i18n_file}
+"""
         assert not gen.model_file.exists()
 
     def test_stale_model_file_is_removed(self, fs):
