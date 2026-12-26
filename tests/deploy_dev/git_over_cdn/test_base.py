@@ -17,6 +17,7 @@ from alasio.deploy_dev.pack_server.lookback import PackRepoLookback
 from alasio.deploy_dev.pack_server.model import ConfigError, LookbackConfig, RepoConfig
 from alasio.git.mock.mock_repo import MockGitRepo
 from alasio.git.stage.hashobj import blob_hash
+from alasio.logger import logger
 from alasio.testing.filesystem import fs  # noqa: F401
 from tests.deploy_dev.git_over_cdn.conftest import join_path
 
@@ -150,7 +151,13 @@ class TestTouch:
 
         base.touch(latest)
         base.touch(kept)
-        removed = base.cleanup.run()
+        with logger.mock_capture_writer() as capture:
+            removed = base.cleanup.run()
+        assert capture.concat() == f"""\
+INFO |   DEL     1/2              c9/c0.zip
+INFO |   DEL     2/2              c9  folder
+INFO | Cleaned up "{base.workspace.name}": 2 files kept, 2 removed
+"""
 
         assert latest.isfile()
         assert kept.isfile()

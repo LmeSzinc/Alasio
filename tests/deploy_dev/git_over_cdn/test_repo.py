@@ -139,6 +139,108 @@ def make_gen(repo, tool=None):
     return Repo(GitRepo(repo.path).read_lazy(), make_config(), tool=tool)
 
 
+def update_log(gen, latest, old, files=2, kept=False):
+    """The complete log of the update pack and release export steps."""
+    workspace = gen.base.workspace
+    if kept:
+        size = pretty_size(os.stat(gen.base.zip_file(old)).st_size).rjust(SIZE_COLUMN)
+        packs = (
+            f'INFO |   SAME    1/1    {size} {latest}/{old}.zip\n'
+            f'INFO | Update packs of "{CHANNEL}" generated: 1 versions, 1 kept, 0 built, latest={latest}\n')
+    else:
+        packs = (
+            f'INFO |   BUILD    1/1              {latest}/{old}.zip\n'
+            f'INFO | Writing update pack: {old} -> {latest}, "{workspace}/{latest}/{old}.zip"\n'
+            f'INFO | Update packs of "{CHANNEL}" generated: 1 versions, 0 kept, 1 built, latest={latest}\n')
+    return f"""\
+------------------------------------------- UPDATE PACKS -------------------------------------------
+INFO | UPDATE PACKS
+INFO | Generating update packs of "{CHANNEL}": 1 versions, latest={latest}
+{packs}------------------------------------------ RELEASE EXPORT ------------------------------------------
+INFO | RELEASE EXPORT
+INFO | Exporting the release tree of "{CHANNEL}": version={latest}
+INFO | Exported the working tree of {latest} to "{workspace}/.repo": {files} files
+INFO | The version has no config/deploy.template.yaml, no deploy config is exported
+INFO | Touched {files} release files of "{workspace}/.repo"
+"""
+
+
+def commit_log(gen, latest, files=3, private=2, write_version=True, manifest='write',
+               latest_write=True, delete_lines=(), kept=7, removed=0, stop=''):
+    """The complete log of the commit step."""
+    workspace = gen.base.workspace
+    text = f"""\
+------------------------------------------- VERSION INFO -------------------------------------------
+INFO | VERSION INFO
+"""
+    if stop == 'version':
+        return text
+    if write_version:
+        text += f'INFO | Writing version info of "{CHANNEL}": 1 update packs, "{workspace}/{latest}/info.json"\n'
+    text += """\
+--------------------------------------------- MANIFEST ---------------------------------------------
+INFO | MANIFEST
+"""
+    if stop == 'manifest':
+        return text
+    text += f'INFO | Manifest of "{CHANNEL}": version={latest}, {files} files, {private} private\n'
+    if manifest == 'write':
+        text += f"""\
+INFO | Write local manifest: "{workspace}/.manifest.json"
+INFO | Write manifest: "{workspace}/manifest.json"
+"""
+    else:
+        text += f"""\
+INFO | Local manifest exists, skipped: "{workspace}/.manifest.json"
+INFO | Manifest exists, skipped: "{workspace}/manifest.json"
+"""
+    text += """\
+------------------------------------------- LATEST INFO --------------------------------------------
+INFO | LATEST INFO
+"""
+    if latest_write:
+        text += f'INFO | Writing latest info: commit={latest}, "{workspace}/latest.json"\n'
+    text += """\
+------------------------------------------- STALE FILES --------------------------------------------
+INFO | STALE FILES
+"""
+    for line in delete_lines:
+        text += line + '\n'
+    text += f"""\
+INFO | Cleaned up "{CHANNEL}": {kept} files kept, {removed} removed
+INFO | Repo "{CHANNEL}" committed
+"""
+    return text
+
+
+def logged(expected, action):
+    """Run an action capturing its complete log and assert it."""
+    with logger.mock_capture_writer() as capture:
+        error = None
+        try:
+            result = action()
+        except BaseException as e:  # noqa: BLE001 - asserted after the log
+            error = e
+    assert capture.concat() == expected
+    if error is not None:
+        raise error
+    return result
+
+
+def generate(gen, latest, old, files=2, update_kept=False, **commit_kwargs):
+    """Run the generation and commit steps of a flow, asserting their complete log."""
+    result = []
+
+    def action():
+        gen.run()
+        result.append(gen.commit())
+
+    logged(
+        update_log(gen, latest, old, files=files, kept=update_kept) + commit_log(gen, latest, **commit_kwargs),
+        action)
+    return result[0]
+
+
 @pytest.fixture
 def repository(monkeypatch):
     """
@@ -191,8 +293,7 @@ class TestGeneration:
         repo, first, second, third = repository
         gen = make_gen(repo)
 
-        gen.run()
-        info = gen.commit()
+        info = generate(gen, third, second)
 
         base = gen.base
         assert base.workspace == env.PROJECT_ROOT.joinpath('pack').joinpath(CHANNEL)
@@ -207,8 +308,7 @@ class TestGeneration:
         """The working tree of the release is a checkout of the version in the clone."""
         repo, first, second, third = repository
         gen = make_gen(repo)
-        gen.run()
-        gen.commit()
+        generate(gen, third, second)
 
         root = gen.base.workspace.joinpath(REPO_DIR)
         assert root.joinpath('a.txt').atomic_read_bytes() == b'third\n'
@@ -220,8 +320,7 @@ class TestGeneration:
         """The tree is recorded, and a mirror never publishes it."""
         repo, first, second, third = repository
         gen = make_gen(repo)
-        gen.run()
-        gen.commit()
+        generate(gen, third, second)
 
         files, private = gen.base.repo_manifest()
         assert files == sorted(['latest.json', f'{third}/info.json', f'{third}/{second}.zip'])
@@ -231,8 +330,7 @@ class TestGeneration:
         """The manifest names the files a client may download, and their barrier."""
         repo, first, second, third = repository
         gen = make_gen(repo)
-        gen.run()
-        gen.commit()
+        generate(gen, third, second)
 
         manifest = Manifest.from_file(gen.base.manifest_file)
         barrier = gen.base.workspace.joinpath('latest.json').atomic_read_bytes()
@@ -267,8 +365,7 @@ class TestGeneration:
         record(latest_module)
         record(manifest_module)
 
-        gen.run()
-        gen.commit()
+        generate(gen, third, second)
 
         base = gen.base
         assert written == [
@@ -282,7 +379,8 @@ class TestGeneration:
         """A step of the flow leaves its result on the disk, not in the caller."""
         repo, first, second, third = repository
 
-        assert make_gen(repo).run() is None
+        gen = make_gen(repo)
+        assert logged(update_log(gen, third, second), gen.run) is None
 
     def test_commit_before_run(self, repository):
         """A version whose artifacts were not generated is never published."""
@@ -295,11 +393,13 @@ class TestGeneration:
         """The cleanup removes every file the run did not touch."""
         repo, first, second, third = repository
         gen = make_gen(repo)
-        gen.run()
+        logged(update_log(gen, third, second), gen.run)
         stray = gen.base.workspace.joinpath('stray.txt')
         stray.atomic_write(b'not of this run')
 
-        gen.commit()
+        logged(commit_log(
+            gen, third, delete_lines=('INFO |   DEL     1/1              stray.txt',),
+            kept=7, removed=1), gen.commit)
 
         assert not stray.exists()
 
@@ -309,14 +409,13 @@ class TestRerun:
         """Every kept zip proves itself, so the next run calls no git and writes no info."""
         repo, first, second, third = repository
         first_gen = make_gen(repo)
-        first_gen.run()
-        first_gen.commit()
+        generate(first_gen, third, second)
         info = first_gen.base.info_file(third).atomic_read_bytes()
 
         tool = CountingTool(GitPackTool(repo.path))
         second_gen = make_gen(repo, tool=tool)
-        second_gen.run()
-        second_gen.commit()
+        generate(second_gen, third, second, update_kept=True, write_version=False,
+                 manifest='skip', latest_write=False)
 
         assert tool.calls == []
         assert second_gen.base.info_file(third).atomic_read_bytes() == info
@@ -326,13 +425,12 @@ class TestRerun:
         """A no-change run does not re-encode the barrier it found."""
         repo, first, second, third = repository
         first_gen = make_gen(repo)
-        first_gen.run()
-        first_gen.commit()
+        generate(first_gen, third, second)
         barrier = first_gen.base.workspace.joinpath('latest.json').atomic_read_bytes()
 
         second_gen = make_gen(repo)
-        second_gen.run()
-        second_gen.commit()
+        generate(second_gen, third, second, update_kept=True, write_version=False,
+                 manifest='skip', latest_write=False)
 
         assert second_gen.base.workspace.joinpath('latest.json').atomic_read_bytes() == barrier
 
@@ -340,15 +438,18 @@ class TestRerun:
         """The new latest gets its zip, and the folder of the previous one is removed."""
         repo, first, second, third = repository
         first_gen = make_gen(repo)
-        first_gen.run()
-        first_gen.commit()
+        generate(first_gen, third, second)
         fourth = repo.commit({'a.txt': b'fourth\n'}, parent=third)
         repo.update_ref('refs/heads/master', fourth)
 
         tool = CountingTool(GitPackTool(repo.path))
         second_gen = make_gen(repo, tool=tool)
-        second_gen.run()
-        second_gen.commit()
+        generate(second_gen, fourth, third, files=1, private=1, delete_lines=(
+            'INFO |   DEL     1/4              .repo/b.txt',
+            f'INFO |   DEL     2/4              {third}/{second}.zip',
+            f'INFO |   DEL     3/4              {third}/info.json',
+            f'INFO |   DEL     4/4              {third}  folder',
+        ), kept=6, removed=4)
 
         base = second_gen.base
         assert tool.calls == [(fourth, third)]
@@ -393,8 +494,7 @@ INFO | Plan of stale files for "{CHANNEL}": nothing to remove
         """Every record of an unchanged generation is SAME, sized by the file on the disk."""
         repo, first, second, third = repository
         first_gen = make_gen(repo)
-        first_gen.run()
-        first_gen.commit()
+        generate(first_gen, third, second)
         workspace = first_gen.base.workspace
         sizes = {
             name: pretty_size(os.stat(workspace.joinpath(name)).st_size).rjust(SIZE_COLUMN)
@@ -432,8 +532,7 @@ INFO | Plan of stale files for "{CHANNEL}": nothing to remove
         """The pair of the new version is built, and the old generation is listed for removal."""
         repo, first, second, third = repository
         first_gen = make_gen(repo)
-        first_gen.run()
-        first_gen.commit()
+        generate(first_gen, third, second)
         fourth = repo.commit({'a.txt': b'fourth\n'}, parent=third)
         repo.update_ref('refs/heads/master', fourth)
         workspace = first_gen.base.workspace
@@ -472,15 +571,17 @@ INFO | Plan of stale files for "{CHANNEL}": 4 to remove
         """The plan of the stale files is the set the next commit removes."""
         repo, first, second, third = repository
         first_gen = make_gen(repo)
-        first_gen.run()
-        first_gen.commit()
+        generate(first_gen, third, second)
         fourth = repo.commit({'a.txt': b'fourth\n'}, parent=third)
         repo.update_ref('refs/heads/master', fourth)
         second_gen = make_gen(repo)
         planned = [path for path, _ in second_gen.base.cleanup.plan()]
-
-        second_gen.run()
-        second_gen.commit()
+        generate(second_gen, fourth, third, files=1, private=1, delete_lines=(
+            'INFO |   DEL     1/4              .repo/b.txt',
+            f'INFO |   DEL     2/4              {third}/{second}.zip',
+            f'INFO |   DEL     3/4              {third}/info.json',
+            f'INFO |   DEL     4/4              {third}  folder',
+        ), kept=6, removed=4)
 
         assert planned
         assert [path for path, _ in second_gen.base.cleanup.plan()] == []
@@ -491,13 +592,12 @@ class TestFailedCommit:
         """A commit that stops before the barrier never publishes the version."""
         repo, first, second, third = repository
         first_gen = make_gen(repo)
-        first_gen.run()
-        first_gen.commit()
+        generate(first_gen, third, second)
         barrier = first_gen.base.workspace.joinpath('latest.json').atomic_read_bytes()
         fourth = repo.commit({'a.txt': b'fourth\n'}, parent=third)
         repo.update_ref('refs/heads/master', fourth)
         second_gen = make_gen(repo)
-        second_gen.run()
+        logged(update_log(second_gen, fourth, third, files=1), second_gen.run)
 
         def fail(*args, **kwargs):
             raise OSError('disk full')
@@ -505,7 +605,7 @@ class TestFailedCommit:
         monkeypatch.setattr(module, 'ManifestWriter', _raise_on_run(fail))
 
         with pytest.raises(OSError, match='disk full'):
-            second_gen.commit()
+            logged(commit_log(second_gen, fourth, stop='manifest'), second_gen.commit)
 
         assert second_gen.base.workspace.joinpath('latest.json').atomic_read_bytes() == barrier
 
@@ -513,11 +613,11 @@ class TestFailedCommit:
         """A first generation that lost a zip writes no barrier and no contract."""
         repo, first, second, third = repository
         gen = make_gen(repo)
-        gen.run()
+        logged(update_log(gen, third, second), gen.run)
         file_remove(gen.base.zip_file(second))
 
         with pytest.raises(FileNotFoundError, match='not on the disk'):
-            gen.commit()
+            logged(commit_log(gen, third, stop='version'), gen.commit)
 
         assert not gen.base.workspace.joinpath('latest.json').exists()
         assert not gen.base.manifest_file.exists()

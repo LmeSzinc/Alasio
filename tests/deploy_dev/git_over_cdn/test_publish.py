@@ -21,6 +21,7 @@ from alasio.deploy_dev.pack_server.publish.channel import STATUS_OK
 from alasio.deploy_dev.pack_server.publish.upload import GenerationRun
 from alasio.ext.path.atomic import file_remove
 from alasio.git.mock.mock_repo import MockGitRepo
+from alasio.logger import logger
 from tests.deploy_dev.pack_server.publish import conftest as publish_fixtures
 from tests.deploy_dev.pack_server.publish.conftest import REMOTE, REMOTE_PREFIX, make_remote
 
@@ -87,9 +88,23 @@ def generation(run_dir):
         # the step that builds a zip declares it, the manifest is the touch record
         base.touch(file)
     latest = RepoLatest(base)
-    latest.write_info()
-    ManifestWriter(base, latest=latest).run()
-    latest.run()
+    with logger.mock_capture_writer() as capture:
+        latest.write_info()
+    channel = base.workspace.name
+    workspace = base.workspace
+    assert capture.concat() == (
+        f'INFO | Writing version info of "{channel}": 2 update packs, "{workspace}/c2/info.json"\n')
+    with logger.mock_capture_writer() as capture:
+        ManifestWriter(base, latest=latest).run()
+    assert capture.concat() == f"""\
+INFO | Manifest of "{channel}": version=c2, 4 files, 0 private
+INFO | Write local manifest: "{workspace}/.manifest.json"
+INFO | Write manifest: "{workspace}/manifest.json"
+"""
+    with logger.mock_capture_writer() as capture:
+        latest.run()
+    assert capture.concat() == (
+        f'INFO | Writing latest info: commit=c2, "{workspace}/latest.json"\n')
     return base, latest
 
 
@@ -108,16 +123,34 @@ def prefix_of(base):
 
 class TestPublication:
     @pytest.mark.trio
-    async def test_the_generation_reaches_the_mirror(self, generation, credentials_env):
+    async def test_the_generation_reaches_the_mirror(self, generation, credentials_env, monkeypatch):
         """Every file the contract names, the barrier and the contract are stored."""
         base, latest = generation
+        publish_fixtures.prewarm_upload_runs(monkeypatch)
         run = GenerationRun(
-            base.workspace, {REMOTE: make_remote()}, latest,
-            client=credentials_env.client())
+            base.workspace, {REMOTE: make_remote(Concurrency=1)}, latest,
+            client=credentials_env.client(), concurrency=1)
 
-        results = await run.run()
+        with logger.mock_capture_writer() as capture:
+            results = await run.run()
 
         assert [result.status for result in results] == [STATUS_OK]
+        assert capture.concat() == """\
+============================================== UPLOAD ==============================================
+INFO | UPLOAD
+---------------------- PUBLISH LMESZINC_AZURLANEAUTOSCRIPT_MASTER -> COS-MAIN ----------------------
+INFO | PUBLISH LMESZINC_AZURLANEAUTOSCRIPT_MASTER -> COS-MAIN
+INFO | Update publish
+INFO |   LIST    1/1              LmeSzinc_AzurLaneAutoScript_master
+INFO | Update listing done
+INFO | Update sync
+INFO |   PUT     1/5       10.00B c2/c0.zip
+INFO |   PUT     2/5       10.00B c2/c1.zip
+INFO |   PUT     3/5      189.00B c2/info.json
+INFO | [cos-main] LmeSzinc_AzurLaneAutoScript_master: version=c2 5 to upload (518.00B), 0 unchanged, 0 to retire (0.00B)
+INFO |   PUT     4/5       44.00B latest.json  barrier
+INFO |   PUT     5/5      265.00B manifest.json  manifest
+"""
         manifest = Manifest.from_file(base.manifest_file)
         prefix = prefix_of(base)
         expected = sorted(manifest.files + ['manifest.json'])
@@ -129,20 +162,55 @@ class TestPublication:
         assert stored.data == latest.file.atomic_read_bytes()
 
     @pytest.mark.trio
-    async def test_a_second_run_writes_nothing(self, generation, credentials_env):
+    async def test_a_second_run_writes_nothing(self, generation, credentials_env, monkeypatch):
         """The record of a warm generation is already on the mirror."""
         base, latest = generation
+        publish_fixtures.prewarm_upload_runs(monkeypatch)
         first = GenerationRun(
-            base.workspace, {REMOTE: make_remote()}, latest,
-            client=credentials_env.client())
-        await first.run()
+            base.workspace, {REMOTE: make_remote(Concurrency=1)}, latest,
+            client=credentials_env.client(), concurrency=1)
+        with logger.mock_capture_writer() as capture:
+            await first.run()
+        assert capture.concat() == """\
+============================================== UPLOAD ==============================================
+INFO | UPLOAD
+---------------------- PUBLISH LMESZINC_AZURLANEAUTOSCRIPT_MASTER -> COS-MAIN ----------------------
+INFO | PUBLISH LMESZINC_AZURLANEAUTOSCRIPT_MASTER -> COS-MAIN
+INFO | Update publish
+INFO |   LIST    1/1              LmeSzinc_AzurLaneAutoScript_master
+INFO | Update listing done
+INFO | Update sync
+INFO |   PUT     1/5       10.00B c2/c0.zip
+INFO |   PUT     2/5       10.00B c2/c1.zip
+INFO |   PUT     3/5      189.00B c2/info.json
+INFO | [cos-main] LmeSzinc_AzurLaneAutoScript_master: version=c2 5 to upload (518.00B), 0 unchanged, 0 to retire (0.00B)
+INFO |   PUT     4/5       44.00B latest.json  barrier
+INFO |   PUT     5/5      265.00B manifest.json  manifest
+"""
         second = GenerationRun(
-            base.workspace, {REMOTE: make_remote()}, latest,
-            client=credentials_env.client())
+            base.workspace, {REMOTE: make_remote(Concurrency=1)}, latest,
+            client=credentials_env.client(), concurrency=1)
 
-        results = await second.run()
+        with logger.mock_capture_writer() as capture:
+            results = await second.run()
 
         assert [result.status for result in results] == [STATUS_OK]
+        assert capture.concat() == """\
+============================================== UPLOAD ==============================================
+INFO | UPLOAD
+---------------------- PUBLISH LMESZINC_AZURLANEAUTOSCRIPT_MASTER -> COS-MAIN ----------------------
+INFO | PUBLISH LMESZINC_AZURLANEAUTOSCRIPT_MASTER -> COS-MAIN
+INFO | Update publish
+INFO |   LIST    1/1              LmeSzinc_AzurLaneAutoScript_master
+INFO | Update listing done
+INFO | Update sync
+INFO |   SAME    1/5       10.00B c2/c0.zip
+INFO |   SAME    2/5       10.00B c2/c1.zip
+INFO |   SAME    3/5      189.00B c2/info.json
+INFO | [cos-main] LmeSzinc_AzurLaneAutoScript_master: version=c2 0 to upload (0.00B), 5 unchanged, 0 to retire (0.00B)
+INFO |   SAME    4/5       44.00B latest.json  barrier
+INFO |   SAME    5/5      265.00B manifest.json  manifest
+"""
         assert results[0].uploaded == 0
         assert results[0].skipped == len(Manifest.from_file(base.manifest_file).files) + 1
 
@@ -155,8 +223,16 @@ class TestPublication:
         run = GenerationRun(
             base.workspace, {REMOTE: make_remote()}, latest,
             client=credentials_env.client())
-        results = await run.run()
+        with logger.mock_capture_writer() as capture:
+            results = await run.run()
 
         assert [result.status for result in results] == ['skipped']
+        assert capture.concat() == """\
+============================================== UPLOAD ==============================================
+INFO | UPLOAD
+---------------------- PUBLISH LMESZINC_AZURLANEAUTOSCRIPT_MASTER -> COS-MAIN ----------------------
+INFO | PUBLISH LMESZINC_AZURLANEAUTOSCRIPT_MASTER -> COS-MAIN
+INFO | [cos-main] LmeSzinc_AzurLaneAutoScript_master: skipped, manifest.json is not there yet
+"""
         assert 'not there yet' in results[0].reason
         assert list(credentials_env.objects) == []

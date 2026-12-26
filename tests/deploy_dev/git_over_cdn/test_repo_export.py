@@ -62,6 +62,42 @@ def repo_root(base):
     return base.workspace.joinpath(REPO_DIR)
 
 
+def logged(expected, action):
+    """Run an action capturing its complete log and assert it."""
+    with logger.mock_capture_writer() as capture:
+        error = None
+        try:
+            result = action()
+        except BaseException as e:  # noqa: BLE001 - asserted after the log
+            error = e
+    assert capture.concat() == expected
+    if error is not None:
+        raise error
+    return result
+
+
+def export_log(base, files=4):
+    """The complete log of a cold export."""
+    root = repo_root(base)
+    return f"""\
+INFO | Exporting the release tree of "{CHANNEL}": version={LATEST}
+INFO | Exported the working tree of {LATEST} to "{root}": {files} files
+INFO | Write deploy config of {LATEST}: "{root}/{DEPLOY_CONFIG}"
+INFO | Touched {files + 1} release files of "{root}"
+"""
+
+
+def warm_export_log(base, files=4):
+    """The complete log of an export whose files are already current."""
+    root = repo_root(base)
+    return f"""\
+INFO | Exporting the release tree of "{CHANNEL}": version={LATEST}
+INFO | Exported the working tree of {LATEST} to "{root}": {files} files
+INFO | Deploy config exists, skipped: "{root}/{DEPLOY_CONFIG}"
+INFO | Touched {files + 1} release files of "{root}"
+"""
+
+
 def make_config():
     """
     Build the config of the repo, a window of the latest commit only.
@@ -115,7 +151,7 @@ class TestTree:
 
     def test_the_files_of_the_version(self, base):
         """Every file of the version lands in the tree, in its folder."""
-        ReleaseExport(base).run()
+        logged(export_log(base), lambda: ReleaseExport(base).run())
 
         root = repo_root(base)
         assert file_read_bytes(root.joinpath('README.md')) == b'hello\n'
@@ -133,7 +169,7 @@ class TestTree:
         files['script/tool.bat'] = b'@echo off\necho hi\n'
         base = GitOverCdnBase(make_repo(files=files), make_config())
 
-        ReleaseExport(base).run()
+        logged(export_log(base, files=5), lambda: ReleaseExport(base).run())
 
         file = repo_root(base).joinpath('script/tool.bat')
         assert file_read_bytes(file) == b'@echo off\r\necho hi\r\n'
@@ -148,14 +184,14 @@ class TestTree:
         repo.register_file(LATEST, 'script/tool.sh', FILES['script/tool.sh'], mode=755)
         base = GitOverCdnBase(repo, make_config())
 
-        ReleaseExport(base).run()
+        logged(export_log(base), lambda: ReleaseExport(base).run())
 
         file = repo_root(base).joinpath('script/tool.sh')
         assert os.stat(file).st_mode & 0o111 == 0o111
 
     def test_the_deploy_config(self, base):
         """The deploy config is the template of the version, read from the repo."""
-        ReleaseExport(base).run()
+        logged(export_log(base), lambda: ReleaseExport(base).run())
 
         file = repo_root(base).joinpath(DEPLOY_CONFIG)
         assert file_read_bytes(file) == DEPLOY_TEMPLATE_TEXT
@@ -167,7 +203,7 @@ class TestTree:
         # the tree of an earlier run, with a template the version does not have
         root.joinpath(DEPLOY_TEMPLATE).atomic_write(b'local edit: not the version\n')
 
-        ReleaseExport(base).run()
+        logged(export_log(base), lambda: ReleaseExport(base).run())
 
         assert file_read_bytes(root.joinpath(DEPLOY_CONFIG)) == DEPLOY_TEMPLATE_TEXT
         # the template of the version replaced the local edit as well
@@ -210,7 +246,7 @@ class TestIdempotent:
     def test_a_second_export_writes_nothing(self, base):
         """Every file is current, so the second export does not touch the disk."""
         export = ReleaseExport(base)
-        export.run()
+        logged(export_log(base), lambda: export.run())
         root = repo_root(base)
         before = {
             path: os.stat(root.joinpath(path)).st_mtime_ns
@@ -235,11 +271,11 @@ INFO | Touched 5 release files of "{root}"
     def test_a_changed_file_is_written_again(self, base):
         """A file the tree holds with another content is replaced."""
         export = ReleaseExport(base)
-        export.run()
+        logged(export_log(base), lambda: export.run())
         file = repo_root(base).joinpath('README.md')
         file.atomic_write(b'local edit\n')
 
-        export.run()
+        logged(warm_export_log(base), lambda: export.run())
 
         assert file_read_bytes(file) == b'hello\n'
 
@@ -249,7 +285,7 @@ class TestTouch:
 
     def test_the_tree_is_private(self, base):
         """The tree is private: a mirror never receives it, the record names it."""
-        ReleaseExport(base).run()
+        logged(export_log(base), lambda: ReleaseExport(base).run())
 
         files, private = base.repo_manifest()
         assert [path for path in files if path.startswith(REPO_DIR)] == []
@@ -262,8 +298,11 @@ class TestTouch:
         stale = root.joinpath('old.txt')
         stale.atomic_write(b'gone\n')
 
-        ReleaseExport(base).run()
-        base.cleanup.run()
+        logged(export_log(base), lambda: ReleaseExport(base).run())
+        logged(f"""\
+INFO |   DEL     1/1              .repo/old.txt
+INFO | Cleaned up "{CHANNEL}": 5 files kept, 1 removed
+""", lambda: base.cleanup.run())
 
         assert not stale.exists()
         assert root.joinpath('README.md').exists()
@@ -289,7 +328,7 @@ INFO | Would write deploy config of {LATEST}: "{root}/{DEPLOY_CONFIG}"
 
     def test_the_plan_of_a_warm_tree(self, base):
         """A tree that is already current is reported as kept."""
-        ReleaseExport(base).run()
+        logged(export_log(base), lambda: ReleaseExport(base).run())
 
         with logger.mock_capture_writer() as capture:
             ReleaseExport(base).plan()
@@ -325,7 +364,8 @@ class TestFailure:
         base = GitOverCdnBase(make_repo(files=files), make_config())
 
         with pytest.raises(ValueError, match='is not a file of the workspace'):
-            ReleaseExport(base).run()
+            logged(f'INFO | Exporting the release tree of "{CHANNEL}": version={LATEST}\n',
+                   lambda: ReleaseExport(base).run())
 
         assert not repo_root(base).joinpath('CON.txt').exists()
 
@@ -352,6 +392,11 @@ class TestFailure:
         monkeypatch.setattr(repo_module, 'ReleaseExport', fail)
 
         with pytest.raises(ValueError, match='the export failed'):
-            gen.run()
+            logged("""\
+------------------------------------------- UPDATE PACKS -------------------------------------------
+INFO | UPDATE PACKS
+------------------------------------------ RELEASE EXPORT ------------------------------------------
+INFO | RELEASE EXPORT
+""", lambda: gen.run())
         with pytest.raises(RuntimeError, match='Repo.run'):
             gen.commit()
