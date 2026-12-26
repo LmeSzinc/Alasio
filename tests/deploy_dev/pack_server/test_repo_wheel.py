@@ -159,6 +159,35 @@ def published_folder(run_dir, name, version):
     return join_path(run_dir, WHEEL_ROOT, name, version)
 
 
+def wheel_flow_log(run_dir, name, version, wheels, index_url='http://provided.example/simple',
+                   cache_skipped=False, copy_wheels=None, published_skipped=()):
+    """Complete log of one RepoWheel run over one pin."""
+    cache = cache_folder(run_dir, name, version)
+    published = published_folder(run_dir, name, version)
+    base = index_url[:-len('/simple')] if index_url.endswith('/simple') else index_url
+    lines = [
+        'INFO | No pack_deps declared by module/config/_index/mod_entry.yaml at c3, no dependency pack is built',
+        f'INFO | [1/1] Fetching wheels of "{name}=={version}", index="{index_url}"',
+    ]
+    if cache_skipped:
+        lines.extend(f'INFO | Wheel exists, skipped: "{join_path(cache, wheel)}"' for wheel in wheels)
+    else:
+        lines.append(f'INFO | Download index page: "{index_url}/{name}/"')
+        lines.extend(
+            f'INFO | Download wheel: "{base}/packages/{wheel}" -> "{join_path(cache, wheel)}"'
+            for wheel in wheels
+        )
+    lines.append(f'INFO | [1/1] Publishing wheels of "{name}=={version}"')
+    copy_wheels = wheels if copy_wheels is None else copy_wheels
+    for wheel in wheels:
+        if wheel in published_skipped:
+            lines.append(f'INFO | Wheel exists, skipped: "{join_path(published, wheel)}"')
+        elif wheel in copy_wheels:
+            lines.append(
+                f'INFO | Copy wheel: "{join_path(cache, wheel)}" -> "{join_path(published, wheel)}"')
+    return '\n'.join(lines) + '\n'
+
+
 class TestFetch:
     """The wheels of the provided pins, from their own index."""
 
@@ -166,7 +195,10 @@ class TestFetch:
         """Every wheel of the version is fetched and published, one per platform."""
         contents = register_msgspec_wheels(mirror)
         gen = WheelFlow(make_provided_repo(), client=mirror.client)
-        gen.run()
+        with logger.mock_capture_writer() as capture:
+            gen.run()
+        assert_log_unordered(
+            capture, wheel_flow_log(run_dir, 'msgspec', '0.22.0', MSGS_WHEELS))
 
         # the cache of the version holds the page and the two wheels
         cache = cache_folder(run_dir, 'msgspec', '0.22.0')
@@ -220,7 +252,15 @@ INFO | Copy wheel: "{cache}/msgspec-0.22.0-cp38-cp38-win_amd64.whl" -> "{publish
         }
         entry = entry_source(provide=(PROVIDED_URL,))
         gen = WheelFlow(make_repo(requirements, entry=entry), client=mirror.client)
-        gen.run()
+        with logger.mock_capture_writer() as capture:
+            gen.run()
+        assert_log_unordered(
+            capture,
+            wheel_flow_log(
+                run_dir, 'httpx', '0.28.1',
+                ('httpx-0.28.1-py3-none-any.whl',),
+            ),
+        )
 
         assert list(gen.wheel.publish_files) == [('httpx', '0.28.1')]
         assert cache_folder(run_dir, 'httpx', '0.28.1').isdir()
@@ -235,8 +275,15 @@ INFO | Copy wheel: "{cache}/msgspec-0.22.0-cp38-cp38-win_amd64.whl" -> "{publish
         mirror.alias(PROVIDED_URL)
         gen = WheelFlow(make_provided_repo(), client=mirror.client)
 
-        with pytest.raises(WheelNotFoundError) as e:
-            gen.run()
+        with logger.mock_capture_writer() as capture:
+            with pytest.raises(WheelNotFoundError) as e:
+                gen.run()
+        assert_log_unordered(capture, """\
+INFO | No pack_deps declared by module/config/_index/mod_entry.yaml at c3, no dependency pack is built
+INFO | [1/1] Fetching wheels of "msgspec==0.22.0", index="http://provided.example/simple"
+INFO | Download index page: "http://provided.example/simple/msgspec/"
+WARNING | Request to "http://provided.example/simple/msgspec/" failed (attempt 1/3): HTTPStatusError: Client error '404 Not Found' for url 'http://provided.example/simple/msgspec/'
+""")
 
         assert str(e.value) == (
             'No usable wheel of the provided dependency "msgspec==0.22.0", '
@@ -251,8 +298,20 @@ INFO | Copy wheel: "{cache}/msgspec-0.22.0-cp38-cp38-win_amd64.whl" -> "{publish
         mirror.register('msgspec', '0.22.0', tags='cp38-cp38-win_amd64', digest='0' * 64)
         gen = WheelFlow(make_provided_repo(), client=mirror.client)
 
-        with pytest.raises(WheelHashError):
-            gen.run()
+        with logger.mock_capture_writer() as capture:
+            with pytest.raises(WheelHashError):
+                gen.run()
+        assert_log_unordered(capture, """\
+INFO | No pack_deps declared by module/config/_index/mod_entry.yaml at c3, no dependency pack is built
+INFO | [1/1] Fetching wheels of "msgspec==0.22.0", index="http://provided.example/simple"
+INFO | Download index page: "http://provided.example/simple/msgspec/"
+INFO | Download wheel: "http://provided.example/packages/msgspec-0.22.0-cp38-cp38-win_amd64.whl" -> "E:/pack_server/pack/Author_Repo_master/.wheel_cache/msgspec/0.22.0/msgspec-0.22.0-cp38-cp38-win_amd64.whl"
+WARNING | Request to "http://provided.example/packages/msgspec-0.22.0-cp38-cp38-win_amd64.whl" failed (attempt 1/3): WheelHashError: Hash of "http://provided.example/packages/msgspec-0.22.0-cp38-cp38-win_amd64.whl" does not match the index: a5cafb000f06d218b7fef7e7edc7480b5f135fd04f3917989a5da8e2418f9886 != 0000000000000000000000000000000000000000000000000000000000000000
+WARNING | The wheels do not match the index snapshot, downloaded again: "E:/pack_server/pack/Author_Repo_master/.wheel_cache/msgspec/0.22.0/index.html"
+INFO | Download index page: "http://provided.example/simple/msgspec/"
+INFO | Download wheel: "http://provided.example/packages/msgspec-0.22.0-cp38-cp38-win_amd64.whl" -> "E:/pack_server/pack/Author_Repo_master/.wheel_cache/msgspec/0.22.0/msgspec-0.22.0-cp38-cp38-win_amd64.whl"
+WARNING | Request to "http://provided.example/packages/msgspec-0.22.0-cp38-cp38-win_amd64.whl" failed (attempt 1/3): WheelHashError: Hash of "http://provided.example/packages/msgspec-0.22.0-cp38-cp38-win_amd64.whl" does not match the index: a5cafb000f06d218b7fef7e7edc7480b5f135fd04f3917989a5da8e2418f9886 != 0000000000000000000000000000000000000000000000000000000000000000
+""")
 
         assert not join_path(run_dir, WHEEL_ROOT).exists()
         assert gen.wheel.publish_files == {}
@@ -285,11 +344,32 @@ INFO | No pack_deps declared by module/config/_index/mod_entry.yaml at c3, no de
         # the pack serves the version, the wheel of it is not published
         entry = entry_source('httpx', provide=(PROVIDED_URL,))
         base = RepoBase(make_repo(requirements, entry=entry), make_config(), mirror.client)
-        RepoDep(base).run()
+        with logger.mock_capture_writer() as capture:
+            RepoDep(base).run()
+        assert_log_unordered(capture, f"""\
+INFO | Using pack_deps of module/config/_index/mod_entry.yaml at c3: httpx
+INFO | [1/3] Fetching wheel of "httpx==0.28.1", index="http://provided.example/simple", role=target
+INFO | Download index page: "http://provided.example/simple/httpx/"
+INFO | Download wheel: "http://provided.example/packages/httpx-0.28.1-py3-none-any.whl" -> "{run_dir}/pack/Author_Repo_master/.wheel_cache/httpx/0.28.1/httpx-0.28.1-py3-none-any.whl"
+INFO | [2/3] Fetching wheel of "httpx==0.27.8", index="http://mirror", role=historical
+INFO | Download index page: "http://mirror/httpx/"
+INFO | Download wheel: "http://mirror/packages/httpx-0.27.8-py3-none-any.whl" -> "{run_dir}/pack/Author_Repo_master/.wheel_cache/httpx/0.27.8/httpx-0.27.8-py3-none-any.whl"
+INFO | [3/3] Fetching wheel of "httpx==0.27.7", index="http://mirror", role=historical
+INFO | Download index page: "http://mirror/httpx/"
+INFO | Download wheel: "http://mirror/packages/httpx-0.27.7-py3-none-any.whl" -> "{run_dir}/pack/Author_Repo_master/.wheel_cache/httpx/0.27.7/httpx-0.27.7-py3-none-any.whl"
+INFO | Generating the dependency packs of "Author_Repo_master": 1 dependencies, 3 versions
+INFO | [1/1] Building dependency packs of "httpx": 3 versions, target=0.28.1
+INFO | Writing full pack: "{run_dir}/pack/Author_Repo_master/packdep/httpx/0.28.1/full.pack"
+INFO | Writing update pack: 0.27.8 -> 0.28.1, "{run_dir}/pack/Author_Repo_master/packdep/httpx/0.28.1/update_0.27.8.pack"
+INFO | Writing update pack: 0.27.7 -> 0.28.1, "{run_dir}/pack/Author_Repo_master/packdep/httpx/0.28.1/update_0.27.7.pack"
+INFO | Dependency packs of "Author_Repo_master" generated
+""")
         requests = list(mirror.requests)
 
         wheel = RepoWheel(base)
-        wheel.run()
+        with logger.mock_capture_writer() as capture:
+            wheel.run()
+        assert_log_unordered(capture, '')
 
         # the pack step already fetched the wheel, the second step asks for none
         assert mirror.requests == requests
@@ -322,7 +402,15 @@ class TestWheelFilterConfig:
         config = make_config()
         config.Wheel = WheelConfig(Python=['cp314t'], System=['windows_x64'])
         gen = WheelFlow(make_provided_repo(), config=config, client=mirror.client)
-        gen.run()
+        with logger.mock_capture_writer() as capture:
+            gen.run()
+        assert_log_unordered(capture, wheel_flow_log(
+            run_dir, 'msgspec', '0.22.0',
+            (
+                'msgspec-0.22.0-cp314-cp314t-win_amd64.whl',
+                'msgspec-0.22.0-py3-none-any.whl',
+            ),
+        ))
 
         selected = [
             'msgspec-0.22.0-cp314-cp314t-win_amd64.whl',
@@ -344,7 +432,15 @@ class TestWheelFilterConfig:
         config = make_config()
         config.Wheel = WheelConfig(Python=['cp314'])
         gen = WheelFlow(make_provided_repo(), config=config, client=mirror.client)
-        gen.run()
+        with logger.mock_capture_writer() as capture:
+            gen.run()
+        assert_log_unordered(capture, wheel_flow_log(
+            run_dir, 'msgspec', '0.22.0',
+            (
+                'msgspec-0.22.0-cp314-cp314-win_amd64.whl',
+                'msgspec-0.22.0-py3-none-any.whl',
+            ),
+        ))
 
         # cp314 accepts the GIL wheel of win64, the free-threaded wheel and the
         # other platforms are not compatible with cp314
@@ -361,7 +457,17 @@ class TestWheelFilterConfig:
         config = make_config()
         config.Wheel = WheelConfig(System=['windows_x64'])
         gen = WheelFlow(make_provided_repo(), config=config, client=mirror.client)
-        gen.run()
+        with logger.mock_capture_writer() as capture:
+            gen.run()
+        assert_log_unordered(capture, wheel_flow_log(
+            run_dir, 'msgspec', '0.22.0',
+            (
+                'msgspec-0.22.0-cp314-cp314t-win_amd64.whl',
+                'msgspec-0.22.0-cp38-cp38-win_amd64.whl',
+                'msgspec-0.22.0-cp314-cp314-win_amd64.whl',
+                'msgspec-0.22.0-py3-none-any.whl',
+            ),
+        ))
 
         selected = [
             'msgspec-0.22.0-cp314-cp314-win_amd64.whl',
@@ -380,8 +486,14 @@ class TestWheelFilterConfig:
         config.Wheel = WheelConfig(Python=['cp314t'], System=['windows_x64'])
         gen = WheelFlow(make_provided_repo(), config=config, client=mirror.client)
 
-        with pytest.raises(WheelNotFoundError) as e:
-            gen.run()
+        with logger.mock_capture_writer() as capture:
+            with pytest.raises(WheelNotFoundError) as e:
+                gen.run()
+        assert_log_unordered(capture, """\
+INFO | No pack_deps declared by module/config/_index/mod_entry.yaml at c3, no dependency pack is built
+INFO | [1/1] Fetching wheels of "msgspec==0.22.0", index="http://provided.example/simple"
+INFO | Download index page: "http://provided.example/simple/msgspec/"
+""")
 
         assert 'matches the configured wheel filter' in str(e.value)
         assert gen.wheel.publish_files == {}
@@ -461,7 +573,10 @@ class TestSync:
         """A published file with the sha256 of its cache file is kept as it is."""
         register_msgspec_wheels(mirror)
         repo = make_provided_repo()
-        WheelFlow(repo, client=mirror.client).generate()
+        with logger.mock_capture_writer() as capture:
+            WheelFlow(repo, client=mirror.client).generate()
+        assert_log_unordered(
+            capture, wheel_flow_log(run_dir, 'msgspec', '0.22.0', MSGS_WHEELS))
         files = [published_folder(run_dir, 'msgspec', '0.22.0').joinpath(name)
                  for name in MSGS_WHEELS]
         stats = [file.stat().st_mtime_ns for file in files]
@@ -491,7 +606,10 @@ INFO | Wheel exists, skipped: "{published_folder(run_dir, 'msgspec', '0.22.0')}/
         """A published file of another size is not the copy: it is written again."""
         register_msgspec_wheels(mirror)
         repo = make_provided_repo()
-        WheelFlow(repo, client=mirror.client).generate()
+        with logger.mock_capture_writer() as capture:
+            WheelFlow(repo, client=mirror.client).generate()
+        assert_log_unordered(
+            capture, wheel_flow_log(run_dir, 'msgspec', '0.22.0', MSGS_WHEELS))
         file = published_folder(run_dir, 'msgspec', '0.22.0').joinpath(MSGS_WHEELS[0])
         atomic_write(file, b'truncated')
 
@@ -521,7 +639,10 @@ INFO | Wheel exists, skipped: "{published_folder(run_dir, 'msgspec', '0.22.0')}/
         """A published file of the right size but another content is written again."""
         register_msgspec_wheels(mirror)
         repo = make_provided_repo()
-        WheelFlow(repo, client=mirror.client).generate()
+        with logger.mock_capture_writer() as capture:
+            WheelFlow(repo, client=mirror.client).generate()
+        assert_log_unordered(
+            capture, wheel_flow_log(run_dir, 'msgspec', '0.22.0', MSGS_WHEELS))
         file = published_folder(run_dir, 'msgspec', '0.22.0').joinpath(MSGS_WHEELS[1])
         content = file.atomic_read_bytes()
         atomic_write(file, b'\x00' * len(content))
@@ -556,7 +677,10 @@ INFO | Wheel exists, skipped: "{published_folder(run_dir, 'msgspec', '0.22.0')}/
         """
         register_msgspec_wheels(mirror)
         repo = make_provided_repo()
-        WheelFlow(repo, client=mirror.client).generate()
+        with logger.mock_capture_writer() as capture:
+            WheelFlow(repo, client=mirror.client).generate()
+        assert_log_unordered(
+            capture, wheel_flow_log(run_dir, 'msgspec', '0.22.0', MSGS_WHEELS))
 
         in_flight = []
         peak = []
@@ -577,8 +701,15 @@ INFO | Wheel exists, skipped: "{published_folder(run_dir, 'msgspec', '0.22.0')}/
                     in_flight.pop()
 
         monkeypatch.setattr(repo_wheel, '_is_synced', slow)
-        with logger.mock_capture_writer():
+        with logger.mock_capture_writer() as capture:
             WheelFlow(repo, client=mirror.client).generate()
+        assert_log_unordered(
+            capture,
+            wheel_flow_log(
+                run_dir, 'msgspec', '0.22.0', MSGS_WHEELS,
+                cache_skipped=True, published_skipped=MSGS_WHEELS,
+            ),
+        )
 
         # both wheels are verified at the same time, and the worker threads
         # keep the peak under the limit of the step
@@ -590,7 +721,10 @@ INFO | Wheel exists, skipped: "{published_folder(run_dir, 'msgspec', '0.22.0')}/
         """A file that cannot be written names itself and stops no other file."""
         register_msgspec_wheels(mirror)
         repo = make_provided_repo()
-        WheelFlow(repo, client=mirror.client).generate()
+        with logger.mock_capture_writer() as capture:
+            WheelFlow(repo, client=mirror.client).generate()
+        assert_log_unordered(
+            capture, wheel_flow_log(run_dir, 'msgspec', '0.22.0', MSGS_WHEELS))
         failed = published_folder(run_dir, 'msgspec', '0.22.0').joinpath(MSGS_WHEELS[0])
         kept = published_folder(run_dir, 'msgspec', '0.22.0').joinpath(MSGS_WHEELS[1])
         failed.file_remove()
@@ -603,8 +737,13 @@ INFO | Wheel exists, skipped: "{published_folder(run_dir, 'msgspec', '0.22.0')}/
             original(source, target, **kwargs)
 
         monkeypatch.setattr(repo_wheel, 'atomic_copy', copy)
-        with pytest.raises(OSError) as e:
-            WheelFlow(repo, client=mirror.client).generate()
+        with logger.mock_capture_writer() as capture:
+            with pytest.raises(OSError) as e:
+                WheelFlow(repo, client=mirror.client).generate()
+        assert_log_unordered(
+            capture,
+            wheel_flow_log(run_dir, 'msgspec', '0.22.0', MSGS_WHEELS, cache_skipped=True),
+        )
 
         assert str(failed) in str(e.value)
         assert 'disk is full' in str(e.value)
@@ -660,8 +799,22 @@ INFO | Wheel exists, skipped: "{published_folder(run_dir, 'msgspec', '0.22.0')}/
             return original(source, target, sha256)
 
         monkeypatch.setattr(repo_wheel, '_sync_wheel', sync)
-        with pytest.raises(OSError) as e:
-            WheelFlow(repo, client=mirror.client).generate()
+        cache_httpx = cache_folder(run_dir, 'httpx', '0.28.1')
+        cache_msgspec = cache_folder(run_dir, 'msgspec', '0.22.0')
+        with logger.mock_capture_writer() as capture:
+            with pytest.raises(OSError) as e:
+                WheelFlow(repo, client=mirror.client).generate()
+        assert_log_unordered(capture, f"""\
+INFO | No pack_deps declared by module/config/_index/mod_entry.yaml at c3, no dependency pack is built
+INFO | [1/2] Fetching wheels of "httpx==0.28.1", index="http://other.example/simple"
+INFO | Download index page: "http://other.example/simple/httpx/"
+INFO | Download wheel: "http://other.example/packages/httpx-0.28.1-py3-none-any.whl" -> "{cache_httpx}/httpx-0.28.1-py3-none-any.whl"
+INFO | [2/2] Fetching wheels of "msgspec==0.22.0", index="http://provided.example/simple"
+INFO | Download index page: "http://provided.example/simple/msgspec/"
+INFO | Download wheel: "http://provided.example/packages/msgspec-0.22.0-cp38-cp38-win_amd64.whl" -> "{cache_msgspec}/msgspec-0.22.0-cp38-cp38-win_amd64.whl"
+INFO | Download wheel: "http://provided.example/packages/msgspec-0.22.0-cp38-cp38-manylinux_2_17_x86_64.whl" -> "{cache_msgspec}/msgspec-0.22.0-cp38-cp38-manylinux_2_17_x86_64.whl"
+INFO | [1/2] Publishing wheels of "httpx==0.28.1"
+""")
 
         assert 'disk is full' in str(e.value)
         # the wheels of the second pin are not published at all
