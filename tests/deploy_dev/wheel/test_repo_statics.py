@@ -36,7 +36,9 @@ class TestWebappAsar:
             contents=b'{"main": "dist/main/index.js"}',
         )
 
-        files = StaticFiles('/repo').files
+        with logger.mock_capture_writer() as capture:
+            files = StaticFiles('/repo').files
+        assert capture.concat() == 'INFO | Loaded 7 webapp files -> 1 webapp files\n'
         assert list(files) == ['alasio/deploy_data/webapp/app.asar']
 
         with AsarArchive('/repo/webapp/release/app.asar') as asar:
@@ -85,7 +87,9 @@ class TestFrontendFiles:
         root = repo_root(fs)
         fs.create_file(f'{root}/frontend/build/index.html', contents=b'<html>')
 
-        files = StaticFiles(root, folder='pkg').files
+        with logger.mock_capture_writer() as capture:
+            files = StaticFiles(root, folder='pkg').files
+        assert capture.concat() == 'INFO | Loaded 1 frontend files\n'
 
         assert sorted(files) == [
             'pkg/deploy_data/frontend-manifest.pack',
