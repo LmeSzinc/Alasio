@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { Snippet } from "svelte";
-  import CircleX from "@lucide/svelte/icons/circle-x";
+  import X from "@lucide/svelte/icons/x";
   import * as Tooltip from "$lib/components/ui/tooltip";
   import { cn } from "$lib/utils";
 
@@ -27,8 +27,8 @@
           <button
             {...props}
             class={cn(
-              "flex h-7 w-7 cursor-pointer items-center justify-center text-destructive",
-              disabled ? "cursor-not-allowed opacity-50" : "group",
+              "flex h-7 w-7 cursor-pointer items-center justify-center rounded-full border-2 border-destructive/60 text-destructive/80",
+              disabled ? "cursor-not-allowed opacity-50" : "hover:border-destructive hover:text-destructive",
             )}
             {onclick}
             {disabled}
@@ -36,12 +36,19 @@
             {#if children}
               {@render children()}
             {:else}
-              <!-- Circle icon is the button itself; the cross is lucide's own
-                   circle-x, no rotation of a plus needed. h-7 button and svg
-                   box; scale-[1.2] grows the lucide circle (20/24 of the box)
-                   to the same 28px as the outlined pill. Hover thickens the
-                   stroke like the stop pill thickens its border -->
-              <CircleX class="h-7 w-7 shrink-0 scale-[1.2] group-hover:[stroke-width:1.5]" strokeWidth="1" />
+              <!-- The ring is the button's own border-2, shared with the
+                   other round buttons of the card: the browser snaps and
+                   paints it like the outlined pill's border at any device
+                   pixel ratio, where an svg circle stroke would keep its
+                   fractional width (2.5 device px at 125% scaling against
+                   the snapped 2). The cross is lucide's own x, no rotation of
+                   a plus needed, sized to the ~10px the circle-x icon drew
+                   inside its ring. The ring takes the 60% border of the
+                   outlined buttons; the cross sits at destructive/80, a
+                   touch lighter than the full-color pause and play glyphs
+                   because the red reads heavier at the same ink. Hover
+                   brings both the ring and the cross to full destructive. -->
+              <X class="h-4 w-4 shrink-0" />
             {/if}
           </button>
         {/snippet}
