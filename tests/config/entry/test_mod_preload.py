@@ -14,6 +14,7 @@ Two warmups run at backend startup, one thread each:
 ModPreload is the gate between the warmup and the requests: a request that
 arrives before its mod is warm waits on the event of that mod.
 """
+import importlib.util
 import os
 import threading
 from types import SimpleNamespace
@@ -29,6 +30,7 @@ from alasio.config.entry.model import JSON_PACK_CACHE, MOD_JSON_CACHE
 from alasio.config.entry.preload import ModPreload
 from alasio.ext.file.loadpy import LOADPY_CACHE
 from alasio.ext.path import PathStr
+from alasio.ext.path.calc import get_stem
 from alasio.logger import logger
 from alasio.testing.filesystem import fs  # noqa: F401
 
@@ -99,9 +101,11 @@ def syntax_error_text(file, source):
 
     CPython names the file of a syntax error its own way, and the way differs
     between the versions of the interpreter and between the hosts: the
-    separator of the path is the one of the platform, and a POSIX root is not
-    kept the same way. The test asks CPython for the text of the very file the
-    preload compiles instead of spelling it out.
+    separator of the path is the one of the platform, the module spec of
+    importlib resolves the path it is given to an absolute one, and CPython
+    prints the error without the root of that path. The test asks CPython for
+    the text of the very file the preload compiles instead of spelling it
+    out: the origin of the spec loadpy builds from the path.
 
     Args:
         file (str): Path the source is compiled with
@@ -110,8 +114,9 @@ def syntax_error_text(file, source):
     Returns:
         str: str() of the SyntaxError of the source
     """
+    location = importlib.util.spec_from_file_location(get_stem(file), file).origin
     try:
-        compile(source, file, 'exec')
+        compile(source, location, 'exec')
     except SyntaxError as e:
         return str(e)
     raise AssertionError(f'the source of {file} compiles')
