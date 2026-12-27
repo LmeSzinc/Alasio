@@ -34,6 +34,13 @@ from alasio.testing.filesystem import fs  # noqa: F401
 
 ROOT = '/mods/test_mod'
 CONFIG = f'{ROOT}/module/config'
+# the broken model of the preload tests
+BAD_MODEL = f'{CONFIG}/bad/bad_model.py'
+# `str()` of a SyntaxError names the base name of the file it failed on, and a
+# base name is taken at the separator of the platform: the path here is a POSIX
+# path, so a POSIX host prints the name alone while a Windows host, which
+# splits at the backslash, prints the whole path
+BAD_MODEL_NAME = os.path.basename(BAD_MODEL) if os.sep == '/' else BAD_MODEL
 
 # the in-memory filesystem of the running test, see fake_fs()
 FS = None
@@ -280,7 +287,7 @@ class TestPreloadModels:
         })
         write(f'{CONFIG}/main/main_model.py', MAIN_MODEL)
         write(f'{CONFIG}/gems/gems_model.py', GEMS_MODEL)
-        write(f'{CONFIG}/bad/bad_model.py', 'class Bad(:\n')
+        write(BAD_MODEL, 'class Bad(:\n')
 
         mod = make_mod()
         with logger.mock_capture_writer() as capture:
@@ -288,8 +295,8 @@ class TestPreloadModels:
                 assert mod.preload_models() == 3
         assert capture.concat() == f"""\
 WARNING | DataInconsistent: failed to preload model.py "bad/bad_model.py": \
-Could not load file "{CONFIG}/bad/bad_model.py", \
-invalid syntax ({CONFIG}/bad/bad_model.py, line 1)
+Could not load file "{BAD_MODEL}", \
+invalid syntax ({BAD_MODEL_NAME}, line 1)
 """
         assert LOADPY_CACHE.get(f'{CONFIG}/gems/gems_model.py').GemsCampaign
 
