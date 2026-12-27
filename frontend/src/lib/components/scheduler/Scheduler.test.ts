@@ -158,27 +158,31 @@ afterEach(() => {
 });
 
 describe("TestSchedulerStopButtons", () => {
-  it("renders the graceful actions and the cancel as circle icons", async () => {
-    // The round buttons are the lucide circle-* icons themselves (no frame of
-    // their own); the cross is lucide's own circle-x, never a rotated plus
+  it("renders the graceful actions and the cancel as ring icons", async () => {
+    // The round buttons draw their ring with the border of the button itself
+    // (border-2 rounded-full) and carry the glyph inside: the play of the
+    // resume and lucide's own x for the cancel, never a rotated plus.
     const running = await mountScheduler("running", null);
     expect(hasIcon(buttons(running)[1], "circle-pause")).toBe(true);
 
     const stopping = await mountScheduler("scheduler-stopping", null);
-    expect(hasIcon(buttons(stopping)[1], "circle-play")).toBe(true);
+    expect(hasIcon(buttons(stopping)[1], "play")).toBe(true);
 
     const parked = await mountScheduler("restarting", "stopping");
     const cancel = buttons(parked)[1];
-    const cross = cancel.querySelector("svg.lucide-circle-x");
+    const cross = cancel.querySelector("svg.lucide-x");
     expect(cross).not.toBeNull();
     expect(cross!.classList.contains("rotate-45")).toBe(false);
+    // the ring is the border of the button, not an svg circle stroke
+    expect(cancel.classList.contains("rounded-full")).toBe(true);
+    expect(cancel.classList.contains("border-destructive/60")).toBe(true);
   });
 
   it("keeps the plain scheduler stop without a restart", async () => {
     const target = await mountScheduler("scheduler-stopping", null);
     const [kill, continueRunning] = buttons(target);
     expect(labels(target)).toEqual([t.Scheduler.Kill(), ""]);
-    expect(hasIcon(continueRunning, "circle-play")).toBe(true);
+    expect(hasIcon(continueRunning, "play")).toBe(true);
 
     // Both buttons are debounced for a second after the worker entered the
     // state, so a double click cannot send a second command
@@ -200,7 +204,7 @@ describe("TestSchedulerStopButtons", () => {
       const target = await mountScheduler("scheduler-stopping", phase);
       const [keepResume, noResume] = buttons(target);
       expect(labels(target)).toEqual([t.Scheduler.KillKeepResume(), ""]);
-      expect(hasIcon(noResume, "circle-x")).toBe(true);
+      expect(hasIcon(noResume, "x")).toBe(true);
       // a stopping worker is not in the frozen resume list: both are live
       expect(keepResume.disabled).toBe(false);
       expect(noResume.disabled).toBe(false);
@@ -228,7 +232,7 @@ describe("TestSchedulerStopButtons", () => {
     // not count as a restart in progress
     const target = await mountScheduler("scheduler-stopping", "done");
     expect(labels(target)).toEqual([t.Scheduler.Kill(), ""]);
-    expect(hasIcon(buttons(target)[1], "circle-play")).toBe(true);
+    expect(hasIcon(buttons(target)[1], "play")).toBe(true);
   });
 });
 
@@ -238,7 +242,7 @@ describe("TestSchedulerCancelResume", () => {
     const [start, cancel] = buttons(target);
     expect(start.textContent?.trim()).toBe(t.Scheduler.Start());
     expect(start.disabled).toBe(true);
-    expect(hasIcon(cancel, "circle-x")).toBe(true);
+    expect(hasIcon(cancel, "x")).toBe(true);
     expect(cancel.disabled).toBe(false);
   });
 
@@ -248,7 +252,7 @@ describe("TestSchedulerCancelResume", () => {
     const target = await mountScheduler("restarting", "shutting-down");
     const [start, cancel] = buttons(target);
     expect(start.disabled).toBe(true);
-    expect(hasIcon(cancel, "circle-x")).toBe(true);
+    expect(hasIcon(cancel, "x")).toBe(true);
     expect(cancel.disabled).toBe(true);
   });
 
@@ -258,7 +262,7 @@ describe("TestSchedulerCancelResume", () => {
     const target = await mountScheduler("resuming", "shutting-down");
     const [start, cancel] = buttons(target);
     expect(start.disabled).toBe(true);
-    expect(hasIcon(cancel, "circle-x")).toBe(true);
+    expect(hasIcon(cancel, "x")).toBe(true);
     expect(cancel.disabled).toBe(false);
   });
 });
@@ -372,7 +376,7 @@ describe("TestSchedulerRestartTopic", () => {
     ws.serverMessage(JSON.stringify({ t: "Restart", o: "full", v: { phase: "stopping" } }));
     await flushEffects();
     expect(labels(target)).toEqual([t.Scheduler.KillKeepResume(), ""]);
-    expect(hasIcon(buttons(target)[1], "circle-x")).toBe(true);
+    expect(hasIcon(buttons(target)[1], "x")).toBe(true);
 
     // the queue was processed: the topic holds 'done' until it is cleared
     ws.serverMessage(JSON.stringify({ t: "Restart", o: "full", v: { phase: "done" } }));

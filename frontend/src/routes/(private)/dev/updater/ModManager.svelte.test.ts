@@ -377,20 +377,21 @@ describe("TestModManagerUpdateStates", () => {
     });
     const pill = () => statePill(cards(target)[0]);
 
-    // the value pushed when the page opens reads as its own state, without a flash
+    // the value pushed when the page opens reads as its own state, without a
+    // flash: the pill keeps the secondary background of the state
     expect(pill().className).toContain("bg-secondary");
-    expect(pill().className).not.toContain("bg-primary-static");
+    expect(pill().className).not.toContain("bg-primary");
 
     // a finished check (a new checked time) flashes the primary background
     updateData.alasio = update("uptodate", "ab41c81", "ab41c81", "", 2000);
     await flushEffects();
-    expect(pill().className).toContain("bg-primary-static");
+    expect(pill().className).toContain("bg-primary");
 
     // and the pill is back to its normal look one second later
     vi.advanceTimersByTime(1000);
     await flushEffects();
     expect(pill().className).toContain("bg-secondary");
-    expect(pill().className).not.toContain("bg-primary-static");
+    expect(pill().className).not.toContain("bg-primary");
   });
 
   it("keeps the failure message right below the title row", async () => {
