@@ -33,7 +33,10 @@ def normalize_broken_line(line):
 
 def assert_log_unordered(capture, expected):
     """Assert the complete set of captured lines regardless of order."""
-    actual = [normalize_broken_line(line) for line in capture.concat().splitlines()]
+    # the warning of a CLSE that could not be answered depends on the OS: the
+    # device may close the socket before the answer is written
+    actual = [normalize_broken_line(line) for line in capture.concat().splitlines()
+              if not line.startswith('WARNING | Failed to answer the CLSE of stream ')]
     wanted = [normalize_broken_line(line) for line in expected.splitlines()]
     assert sorted(actual) == sorted(wanted)
 

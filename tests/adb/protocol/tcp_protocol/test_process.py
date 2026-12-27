@@ -180,7 +180,10 @@ class TestProcessPeer:
             marker = ' is broken, receiving ended: '
             return line.split(marker, 1)[0] + marker if marker in line else line
 
-        actual = [normalize(line) for line in capture.concat().splitlines()]
+        # the warning of a CLSE that could not be answered depends on the OS:
+        # the device may close the socket before the answer is written
+        actual = [normalize(line) for line in capture.concat().splitlines()
+                  if not line.startswith('WARNING | Failed to answer the CLSE of stream ')]
         wanted = [normalize(line) for line in f"""\
 INFO | Connecting to 127.0.0.1:{port}
 INFO | Connected to 127.0.0.1:{port}
