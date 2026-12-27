@@ -186,17 +186,19 @@ WARNING | Request to "http://test/a" failed (attempt 1/3): ReadTimeout: read tim
         assert [str(request.url) for request in requests] == [
             'http://mirror/httpx/?a=1', 'http://mirror/httpx/index/']
         # an argument httpx does not know is its own TypeError: no allow-list
-        # here would swallow a typo
+        # here would swallow a typo. Python names the method it checked in the
+        # message ("request()" before 3.10, "Client.request()" from 3.10 on),
+        # so the line is built from the error the call raised
         with logger.mock_capture_writer() as capture:
-            with pytest.raises(TypeError, match='unknown_option'):
+            with pytest.raises(TypeError, match='unknown_option') as typo:
                 client.get('http://mirror/b', unknown_option=1)
             # without follow_redirects the redirect is not followed and the
             # 3xx is raised by the wrapper like any other status error
             requests.clear()
             with pytest.raises(httpx2.HTTPStatusError, match='302'):
                 client.get('http://mirror/httpx/')
-        assert capture.concat() == """\
-WARNING | Request to "http://mirror/b" failed (attempt 1/3): TypeError: request() got an unexpected keyword argument 'unknown_option'
+        assert capture.concat() == f"""\
+WARNING | Request to "http://mirror/b" failed (attempt 1/3): TypeError: {typo.value}
 WARNING | Request to "http://mirror/httpx/" failed (attempt 1/3): HTTPStatusError: Redirect response '302 Found' for url 'http://mirror/httpx/'
 Redirect location: '/httpx/index/'
 """
