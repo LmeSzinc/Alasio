@@ -301,15 +301,15 @@ WARNING | Request to "http://provided.example/simple/msgspec/" failed (attempt 1
         with logger.mock_capture_writer() as capture:
             with pytest.raises(WheelHashError):
                 gen.run()
-        assert_log_unordered(capture, """\
+        assert_log_unordered(capture, f"""\
 INFO | No pack_deps declared by module/config/_index/mod_entry.yaml at c3, no dependency pack is built
 INFO | [1/1] Fetching wheels of "msgspec==0.22.0", index="http://provided.example/simple"
 INFO | Download index page: "http://provided.example/simple/msgspec/"
-INFO | Download wheel: "http://provided.example/packages/msgspec-0.22.0-cp38-cp38-win_amd64.whl" -> "E:/pack_server/pack/Author_Repo_master/.wheel_cache/msgspec/0.22.0/msgspec-0.22.0-cp38-cp38-win_amd64.whl"
+INFO | Download wheel: "http://provided.example/packages/msgspec-0.22.0-cp38-cp38-win_amd64.whl" -> "{run_dir}/pack/Author_Repo_master/.wheel_cache/msgspec/0.22.0/msgspec-0.22.0-cp38-cp38-win_amd64.whl"
 WARNING | Request to "http://provided.example/packages/msgspec-0.22.0-cp38-cp38-win_amd64.whl" failed (attempt 1/3): WheelHashError: Hash of "http://provided.example/packages/msgspec-0.22.0-cp38-cp38-win_amd64.whl" does not match the index: a5cafb000f06d218b7fef7e7edc7480b5f135fd04f3917989a5da8e2418f9886 != 0000000000000000000000000000000000000000000000000000000000000000
-WARNING | The wheels do not match the index snapshot, downloaded again: "E:/pack_server/pack/Author_Repo_master/.wheel_cache/msgspec/0.22.0/index.html"
+WARNING | The wheels do not match the index snapshot, downloaded again: "{run_dir}/pack/Author_Repo_master/.wheel_cache/msgspec/0.22.0/index.html"
 INFO | Download index page: "http://provided.example/simple/msgspec/"
-INFO | Download wheel: "http://provided.example/packages/msgspec-0.22.0-cp38-cp38-win_amd64.whl" -> "E:/pack_server/pack/Author_Repo_master/.wheel_cache/msgspec/0.22.0/msgspec-0.22.0-cp38-cp38-win_amd64.whl"
+INFO | Download wheel: "http://provided.example/packages/msgspec-0.22.0-cp38-cp38-win_amd64.whl" -> "{run_dir}/pack/Author_Repo_master/.wheel_cache/msgspec/0.22.0/msgspec-0.22.0-cp38-cp38-win_amd64.whl"
 WARNING | Request to "http://provided.example/packages/msgspec-0.22.0-cp38-cp38-win_amd64.whl" failed (attempt 1/3): WheelHashError: Hash of "http://provided.example/packages/msgspec-0.22.0-cp38-cp38-win_amd64.whl" does not match the index: a5cafb000f06d218b7fef7e7edc7480b5f135fd04f3917989a5da8e2418f9886 != 0000000000000000000000000000000000000000000000000000000000000000
 """)
 

@@ -206,9 +206,9 @@ class TestIterConfig:
         with logger.mock_capture_writer() as capture:
             PackRepoConfig.write_template()
             GitOverCdnConfig.write_template()
-        assert capture.concat() == """\
-INFO | Write config E:/deploy/config/template.yaml
-INFO | Write config E:/deploy/config/template_git.yaml
+        assert capture.concat() == f"""\
+INFO | Write config {run_dir}/config/template.yaml
+INFO | Write config {run_dir}/config/template_git.yaml
 """
         assert list(DeployServer().iter_config()) == [
             (THIRD, 'pack'), (PACK_FILE, 'pack'), (GIT_FILE, 'git')]
@@ -442,11 +442,11 @@ class TestRunConfig:
         use_servers(monkeypatch, calls)
         with logger.mock_capture_writer() as capture:
             _run(DeployServer().run())
-        assert capture.concat() == """\
-INFO | Write config E:/deploy/config/template.yaml
-INFO | Write config E:/deploy/config/template_git.yaml
-INFO | Write config E:/deploy/config/LmeSzinc_AzurLaneAutoScript_master.yaml
-INFO | Running 1 config of "E:/deploy"
+        assert capture.concat() == f"""\
+INFO | Write config {run_dir}/config/template.yaml
+INFO | Write config {run_dir}/config/template_git.yaml
+INFO | Write config {run_dir}/config/LmeSzinc_AzurLaneAutoScript_master.yaml
+INFO | Running 1 config of "{run_dir}"
 +==================================================================================================+
 |                  RUNNING PACK CONFIG "LMESZINC_AZURLANEAUTOSCRIPT_MASTER.YAML"                   |
 +==================================================================================================+
