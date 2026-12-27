@@ -20,6 +20,7 @@ which the fake filesystem does not provide.
 """
 import os
 
+import httpx2
 import pytest
 import trio
 
@@ -1004,9 +1005,12 @@ INFO | Update done
         UpdateJob(UPDATE, server=server).write()
         with logger.mock_capture_writer() as capture:
             data, kept = await DeployJob(server=server)._get_update_pack('old', 'new')
+        # the message of the status error is httpx's own: the reason phrase of
+        # the status comes from the table of its version
+        phrase = httpx2.Response(416).reason_phrase
         assert capture.concat() == f"""\
-WARNING | Request to "http://mock/new/update_old.pack" failed (attempt 1/3): HTTPStatusError: Client error '416 Range Not Satisfiable' for url 'http://mock/new/update_old.pack'
-WARNING | Failed to read the checksum of the update pack old -> new: Client error '416 Range Not Satisfiable' for url 'http://mock/new/update_old.pack', downloading it
+WARNING | Request to "http://mock/new/update_old.pack" failed (attempt 1/3): HTTPStatusError: Client error '416 {phrase}' for url 'http://mock/new/update_old.pack'
+WARNING | Failed to read the checksum of the update pack old -> new: Client error '416 {phrase}' for url 'http://mock/new/update_old.pack', downloading it
 """
         assert bytes(data.data) == OTHER_UPDATE
         assert kept is False

@@ -213,8 +213,11 @@ class TestCdnMd5:
         with logger.mock_capture_writer() as capture:
             with pytest.raises(Pan123CdnError) as caught:
                 await cdn_api.md5('v1/empty.bin', 1024)
-        assert capture.concat() == """\
-WARNING | Request to "http://vip.fake-pan123.local/test-uid/pack/v1/empty.bin" failed (attempt 1/3): HTTPStatusError: Client error '416 Range Not Satisfiable' for url 'https://test-uid.cdn.123clouddisk.com/test-uid/pack/v1/empty.bin'
+        # the message of the status error is httpx's own: the reason phrase of
+        # the status comes from the table of its version
+        phrase = httpx2.Response(416).reason_phrase
+        assert capture.concat() == f"""\
+WARNING | Request to "http://vip.fake-pan123.local/test-uid/pack/v1/empty.bin" failed (attempt 1/3): HTTPStatusError: Client error '416 {phrase}' for url 'https://test-uid.cdn.123clouddisk.com/test-uid/pack/v1/empty.bin'
 """
         assert type(caught.value) is Pan123CdnError
         assert caught.value.status == 416
