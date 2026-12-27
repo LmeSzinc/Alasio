@@ -194,9 +194,13 @@ class TestDisconnect:
 
                 thread = threading.Thread(target=read, daemon=True)
                 thread.start()
+                dispatch = client._recv_thread
                 start = time.perf_counter()
                 adbd.drop_connections()
                 thread.join(timeout=5)
+                # the warning of the broken connection is logged by the dispatch
+                # thread on its way out: the capture ends only after it is gone
+                dispatch.join(timeout=5)
                 elapsed = time.perf_counter() - start
 
             assert_log_unordered(capture, f"""\
