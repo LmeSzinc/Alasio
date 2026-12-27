@@ -94,6 +94,37 @@ def make_downloader(work_dir, handler, **kwargs):
     return AttachmentDownloader(work_dir, client=make_client(handler), **kwargs)
 
 
+async def raises_on_unbuildable_location(location):
+    """
+    Whether the installed httpx2 raises out of a request answered by a redirect.
+
+    httpx2 builds the redirect request of a redirect response to fill in
+    `Response.next_request`, also when the caller does not follow it. Its
+    versions differ in what they do with a Location they cannot build: the
+    older ones raise the InvalidURL / RemoteProtocolError of the build out of
+    the request, the newer ones drop the request to build and hand the response
+    over, so the downloader refuses the Location on its own. A test asserts the
+    behaviour of the installed version.
+
+    Args:
+        location (str): Location header of the response of the request
+
+    Returns:
+        bool: True when the request itself raised
+    """
+    def handler(request):
+        return httpx2.Response(302, headers={'Location': location})
+
+    client = httpx2.AsyncClient(transport=httpx2.MockTransport(handler))
+    try:
+        await client.request('GET', URL, follow_redirects=False)
+    except (httpx2.HTTPError, httpx2.InvalidURL):
+        return True
+    finally:
+        await client.aclose()
+    return False
+
+
 def file_for_url(work_dir, url):
     """
     The local file expected for one attachment URL.
@@ -332,7 +363,9 @@ WARNING | Request to "{URL}" failed (attempt 1/3): HTTPStatusError: Redirect res
                 await downloader.download(URL)
         assert len(requests) == 1
         assert not downloader.work_dir.exists()
-        if location.startswith('javascript:'):
+        if await raises_on_unbuildable_location(location):
+            # the redirect request can not be built: the refusal of httpx2 is
+            # the failure the client logs for the attempt
             assert capture.concat() == f"""\
 WARNING | Request to "{URL}" failed (attempt 1/3): InvalidURL: For absolute URLs, path must be empty or begin with '/'
 """
@@ -343,8 +376,8 @@ Redirect location: '{location}'
 """
 
     @pytest.mark.trio
-    async def test_malformed_redirect_port_is_retried_by_the_client(self, fs, work_dir, autojump_clock):
-        """A Location with a malformed port is a transport error of httpx2: the client retries it"""
+    async def test_malformed_redirect_port_is_refused(self, fs, work_dir, autojump_clock):
+        """A Location with a malformed port is refused, by httpx2 or by the downloader"""
         requests = []
 
         def handler(request):
@@ -355,11 +388,22 @@ Redirect location: '{location}'
         with logger.mock_capture_writer() as capture:
             with pytest.raises(AttachmentError, match='invalid location'):
                 await downloader.download(URL)
-        assert len(requests) == 3
-        assert capture.concat() == f"""\
+        if await raises_on_unbuildable_location('http://cdn.example.com:bad/file'):
+            # httpx2 raises a transport error while building the redirect
+            # request: the client retries the request, every attempt is logged
+            assert len(requests) == 3
+            assert capture.concat() == f"""\
 WARNING | Request to "{URL}" failed (attempt 1/3): RemoteProtocolError: Invalid URL in location header: Invalid port: 'bad'.
 WARNING | Request to "{URL}" failed (attempt 2/3): RemoteProtocolError: Invalid URL in location header: Invalid port: 'bad'.
 WARNING | Request to "{URL}" failed (attempt 3/3): RemoteProtocolError: Invalid URL in location header: Invalid port: 'bad'.
+"""
+        else:
+            # httpx2 hands the 302 over: the downloader refuses the location
+            # itself, and a Location a retry cannot fix is not retried
+            assert len(requests) == 1
+            assert capture.concat() == f"""\
+WARNING | Request to "{URL}" failed (attempt 1/3): HTTPStatusError: Redirect response '302 Found' for url '{URL}'
+Redirect location: 'http://cdn.example.com:bad/file'
 """
 
     @pytest.mark.trio
