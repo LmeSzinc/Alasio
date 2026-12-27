@@ -6,7 +6,7 @@ import alasio.testing.managed_process as managed_process
 from alasio.testing.managed_process import ManagedProcess
 
 
-def spawn_printing_child(*lines, sleep_after=0.0):
+def spawn_printing_child(*lines, sleep_after=0.0, publish=None):
     """
     Start a child that prints the given lines and then exits
 
@@ -16,6 +16,9 @@ def spawn_printing_child(*lines, sleep_after=0.0):
     Args:
         *lines (str): Lines to print, in order
         sleep_after (float): Seconds to sleep after the last line
+        publish (callable): Called with the process before its collector thread
+            starts, so a test that patches the echo reaches the process from the
+            collector thread as well
 
     Returns:
         ManagedProcess: Started process
@@ -25,7 +28,16 @@ def spawn_printing_child(*lines, sleep_after=0.0):
         *[f'print({line!r}, flush=True)' for line in lines],
         f'time.sleep({sleep_after!r})',
     ])
-    return ManagedProcess('-c', code)
+
+    class PublishedProcess(ManagedProcess):
+        """A process handed to publish before its collector can echo a line."""
+
+        def _start_collector(self):
+            if publish is not None:
+                publish(self)
+            super()._start_collector()
+
+    return PublishedProcess('-c', code)
 
 
 class TestCollectorOrdering:
@@ -47,7 +59,7 @@ class TestCollectorOrdering:
             recorded.append((text, processes[0].has_output(text.strip())))
 
         monkeypatch.setattr(managed_process, 'print', echo, raising=False)
-        processes.append(spawn_printing_child('order probe', sleep_after=1.0))
+        spawn_printing_child('order probe', sleep_after=1.0, publish=processes.append)
 
         with processes[0] as proc:
             proc.wait_for_exit(timeout=10)
