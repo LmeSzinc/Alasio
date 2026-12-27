@@ -78,7 +78,11 @@ def make_mod(version=3, alasio_version=2):
 
 class TestCreate:
     def test_a_new_config_records_the_versions_of_its_mod(self, table):
-        table.config_add(CONFIG_NAME, make_mod(version=3, alasio_version=2))
+        with logger.mock_capture_writer() as capture:
+            table.config_add(CONFIG_NAME, make_mod(version=3, alasio_version=2))
+        assert capture.concat() == f"""\
+INFO | config_add: name="{CONFIG_NAME}", mod="{MOD_NAME}", version=3, alasio_version=2
+"""
 
         key_table = AlasioKeyTable(CONFIG_NAME)
         assert key_table.mod_get() == MOD_NAME
@@ -87,7 +91,11 @@ class TestCreate:
 
     def test_a_new_config_without_a_chain_records_zero(self, table):
         """A mod without a version file still records the fact it is at 0"""
-        table.config_add(CONFIG_NAME, make_mod(version=0, alasio_version=0))
+        with logger.mock_capture_writer() as capture:
+            table.config_add(CONFIG_NAME, make_mod(version=0, alasio_version=0))
+        assert capture.concat() == f"""\
+INFO | config_add: name="{CONFIG_NAME}", mod="{MOD_NAME}", version=0, alasio_version=0
+"""
 
         record = AlasioKeyTable(CONFIG_NAME).config_version_get()
         assert record == ConfigVersion(mod=MOD_NAME, version=0, alasio_version=0)
@@ -101,7 +109,11 @@ INFO | config_add: name="{CONFIG_NAME}", mod="{MOD_NAME}", version=1, alasio_ver
 """
 
     def test_an_existing_config_is_refused(self, table):
-        table.config_add(CONFIG_NAME, make_mod(version=1, alasio_version=0))
+        with logger.mock_capture_writer() as capture:
+            table.config_add(CONFIG_NAME, make_mod(version=1, alasio_version=0))
+        assert capture.concat() == f"""\
+INFO | config_add: name="{CONFIG_NAME}", mod="{MOD_NAME}", version=1, alasio_version=0
+"""
 
         with pytest.raises(Exception) as excinfo:
             table.config_add(CONFIG_NAME, make_mod(version=2, alasio_version=0))
@@ -118,9 +130,17 @@ INFO | config_add: name="{CONFIG_NAME}", mod="{MOD_NAME}", version=1, alasio_ver
 class TestCopy:
     def test_a_copied_config_keeps_the_record(self, table):
         """A copy is the same data, so it is the same versions"""
-        table.config_add(CONFIG_NAME, make_mod(version=3, alasio_version=2))
+        with logger.mock_capture_writer() as capture:
+            table.config_add(CONFIG_NAME, make_mod(version=3, alasio_version=2))
+        assert capture.concat() == f"""\
+INFO | config_add: name="{CONFIG_NAME}", mod="{MOD_NAME}", version=3, alasio_version=2
+"""
 
-        table.config_copy(CONFIG_NAME, COPY_NAME)
+        with logger.mock_capture_writer() as capture:
+            table.config_copy(CONFIG_NAME, COPY_NAME)
+        assert capture.concat() == f"""\
+INFO | config_copy: source="{CONFIG_NAME}", target="{COPY_NAME}"
+"""
 
         assert AlasioKeyTable(COPY_NAME).config_version_get() == ConfigVersion(
             mod=MOD_NAME, version=3, alasio_version=2)

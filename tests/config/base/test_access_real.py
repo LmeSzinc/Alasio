@@ -19,6 +19,7 @@ import pytest
 from alasio.config.base import AlasioConfigBase
 from alasio.db.conn import SQLITE_POOL
 from alasio.ext import env
+from alasio.logger import logger
 
 if TYPE_CHECKING:
     from alasio.config.alasio import alasio_model as scheduler
@@ -46,7 +47,12 @@ class TestAlasioConfigBase:
             Scheduler: "scheduler.Scheduler"
 
         try:
-            cfg = EmptyNameConfig('', task='')
+            with logger.mock_capture_writer() as capture:
+                cfg = EmptyNameConfig('', task='')
+            assert capture.concat() == f"""\
+INFO | Init config="" as mod="{example_mod.name}"
+INFO | [ConfigMigration] "" {example_mod.name} v0 -> v{example_mod.config_version}
+"""
             # Should not crash
             assert cfg.config_name == ''
             assert cfg.task == ''

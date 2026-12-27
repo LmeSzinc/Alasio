@@ -33,6 +33,7 @@ from alasio.adb.protocol.const import ADB_MAX_PAYLOAD, ADB_VERSION, AUTH_TOKEN_S
 from alasio.adb.protocol.keygen import load_user_key
 from alasio.ext import env
 from alasio.ext.concurrent.cmd import run_cmd
+from alasio.logger import logger
 
 pytestmark = [
     pytest.mark.skipif(
@@ -165,7 +166,11 @@ class TestTheAdbOfTheMachine:
 class TestTheKeyOfTheMachine:
     def test_the_binary_makes_a_key_the_module_reads(self, folder):
         """The whole point of the generation: adb writes, the module reads"""
-        key = load_user_key()
+        with logger.mock_capture_writer() as capture:
+            key = load_user_key()
+        assert capture.concat() == f"""\
+WARNING | Generated a new adb key at {key_path()}, allow it on the device when it asks
+"""
 
         assert key.n.bit_length() == 2048
         assert key.e == 65537
@@ -183,11 +188,17 @@ class TestTheKeyOfTheMachine:
 
     def test_the_second_call_reads_the_key_instead_of_making_one(self, folder):
         """The key is the identity of the machine, it is made once"""
-        first = load_user_key()
+        with logger.mock_capture_writer() as capture:
+            first = load_user_key()
+        assert capture.concat() == f"""\
+WARNING | Generated a new adb key at {key_path()}, allow it on the device when it asks
+"""
         with open(key_path(), 'rb') as f:
             content = f.read()
 
-        second = load_user_key()
+        with logger.mock_capture_writer() as capture:
+            second = load_user_key()
+        assert capture.concat() == ''
 
         assert (second.n, second.e, second.d) == (first.n, first.e, first.d)
         with open(key_path(), 'rb') as f:
@@ -209,7 +220,11 @@ class TestTheKeyOfTheMachine:
         target = os.path.join(folder, 'new', 'home', '.android', 'adbkey')
         monkeypatch.setattr(keygen, 'user_key_path', lambda: target)
 
-        key = load_user_key()
+        with logger.mock_capture_writer() as capture:
+            key = load_user_key()
+        assert capture.concat() == f"""\
+WARNING | Generated a new adb key at {target}, allow it on the device when it asks
+"""
 
         assert os.path.isfile(target)
         assert os.path.isfile(f'{target}.pub')
@@ -230,16 +245,27 @@ class TestTheKeyOfTheMachine:
 class TestTheContractWithAdb:
     def test_the_public_key_agrees_with_adb_pubkey(self, folder):
         """`adb pubkey` is adb itself turning the private key into the text"""
-        load_user_key()
+        with logger.mock_capture_writer() as capture:
+            load_user_key()
+        assert capture.concat() == f"""\
+WARNING | Generated a new adb key at {key_path()}, allow it on the device when it asks
+"""
 
         result = run_adb('pubkey', key_path())
 
         assert result.returncode == 0, result.stderr
-        assert load_user_key().public_key_text() == result.stdout.strip()
+        with logger.mock_capture_writer() as capture:
+            public_key_text = load_user_key().public_key_text()
+        assert capture.concat() == ''
+        assert public_key_text == result.stdout.strip()
 
     def test_the_file_of_the_public_key_holds_the_blob(self, folder):
         """The .pub adb writes next to the private key is the same key"""
-        key = load_user_key()
+        with logger.mock_capture_writer() as capture:
+            key = load_user_key()
+        assert capture.concat() == f"""\
+WARNING | Generated a new adb key at {key_path()}, allow it on the device when it asks
+"""
 
         with open(f'{key_path()}.pub') as f:
             text = f.read().strip()
@@ -249,7 +275,11 @@ class TestTheContractWithAdb:
 
     def test_the_signature_is_one_adbd_accepts(self, folder):
         """The numbers of the real public key verify the signature of a token"""
-        key = load_user_key()
+        with logger.mock_capture_writer() as capture:
+            key = load_user_key()
+        assert capture.concat() == f"""\
+WARNING | Generated a new adb key at {key_path()}, allow it on the device when it asks
+"""
 
         with open(f'{key_path()}.pub') as f:
             text = f.read().strip()
