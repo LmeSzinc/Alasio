@@ -15,7 +15,7 @@ from alasio.ext.path import PathStr
 from alasio.ext.path.atomic import atomic_read_text
 from alasio.logger import logger
 from alasio.testing.filesystem import fs  # noqa: F401
-from tests.config_dev.gen.helpers import GitAddSpy, make_entry
+from tests.config_dev.gen.helpers import GitAddSpy, fake_root, make_entry
 
 TEMPLATE = """\
 # test template
@@ -120,17 +120,18 @@ class TestIndexGeneratorGui:
 
         with logger.mock_capture_writer() as capture:
             gen._generate()
-        assert capture.concat() == """\
-WARNING | ConfigGen path_config not exist: E:/module/config
-INFO | Write file E:/module/config/_index/task.index.json
+        root = fake_root(fs)
+        assert capture.concat() == f"""\
+WARNING | ConfigGen path_config not exist: {root}module/config
+INFO | Write file {root}module/config/_index/task.index.json
 WARNING | No navigation configs found for config_generated.py
-INFO | Write config E:/module/config/_index/mod_entry.yaml
-INFO | Write file E:/module/config/_index/mod_entry.yaml
-INFO | Write file E:/module/config/_index/mod_entry.py
-INFO | Write file E:/gui.py
+INFO | Write config {root}module/config/_index/mod_entry.yaml
+INFO | Write file {root}module/config/_index/mod_entry.yaml
+INFO | Write file {root}module/config/_index/mod_entry.py
+INFO | Write file {root}gui.py
 WARNING | Scheduler task not overridden by task entry: GotoMain, RestartDevice, RestartGame, StopDevice, StopGame
 Scheduler task must be overridden by the MOD, either by an @alasio_task() entry, or by a method with the task name, otherwise the scheduler raises NotImplementedError when running the task
-INFO | Write file E:/module/config/_index/task_entry.py
+INFO | Write file {root}module/config/_index/task_entry.py
 """
 
         assert gen.gui_file.atomic_read_text() == TEMPLATE

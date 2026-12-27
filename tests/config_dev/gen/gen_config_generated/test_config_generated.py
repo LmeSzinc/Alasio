@@ -12,7 +12,7 @@ from alasio.config_dev.gen.gen_config_generated import GenConfigGenerated
 from alasio.config_dev.parse.base import DefinitionError
 from alasio.logger import logger
 from alasio.testing.filesystem import fs  # noqa: F401
-from tests.config_dev.gen.helpers import GitAddSpy, make_cross
+from tests.config_dev.gen.helpers import GitAddSpy, fake_root, make_cross
 
 NAVS = {
     'main': """\
@@ -85,8 +85,9 @@ class TestConfigGenerated:
         gen = build(fs)
         with logger.mock_capture_writer() as capture:
             code = generated(gen)
-        assert capture.concat() == """\
-INFO | Write file E:/module/config/_index/config_generated.py
+        root = fake_root(fs)
+        assert capture.concat() == f"""\
+INFO | Write file {root}module/config/_index/config_generated.py
 """
         assert code == """\
 import typing as t
@@ -140,8 +141,9 @@ Task:
 """})
         with logger.mock_capture_writer() as capture:
             code = generated(gen)
-        assert capture.concat() == """\
-INFO | Write file E:/module/config/_index/config_generated.py
+        root = fake_root(fs)
+        assert capture.concat() == f"""\
+INFO | Write file {root}module/config/_index/config_generated.py
 """
         assert '# SchedulerDaily: "main.SchedulerDaily"' in code
         assert '\n    SchedulerDaily:' not in code
@@ -167,8 +169,9 @@ INFO | Write file E:/module/config/_index/config_generated.py
         gen = build(fs)
         with logger.mock_capture_writer() as capture:
             code = generated(gen)
-        assert capture.concat() == """\
-INFO | Write file E:/module/config/_index/config_generated.py
+        root = fake_root(fs)
+        assert capture.concat() == f"""\
+INFO | Write file {root}module/config/_index/config_generated.py
 """
         imports = [line.strip() for line in code.splitlines() if line.startswith('    from ..')]
         assert imports == [
@@ -195,8 +198,9 @@ Task:
 """})
         with logger.mock_capture_writer() as capture:
             code = generated(gen)
-        assert capture.concat() == """\
-INFO | Write file E:/module/config/_index/config_generated.py
+        root = fake_root(fs)
+        assert capture.concat() == f"""\
+INFO | Write file {root}module/config/_index/config_generated.py
 """
         assert 'Group: "main.Group"' in code
         assert 'Info:' not in code
@@ -297,10 +301,11 @@ Second:
         # the second generation writes nothing, so the log holds the warning only
         with logger.mock_capture_writer() as capture:
             gen.generate_config_generated_file()
+        root = fake_root(fs)
         assert capture.concat() == (
             'WARNING | Multiple validation model bound on group Second.Group, '
             "might cause unexpected behaviour, models: ['main.Base', 'main.Other']\n"
-            'INFO | Write file E:/module/config/_index/config_generated.py\n'
+            f'INFO | Write file {root}module/config/_index/config_generated.py\n'
         )
         with logger.mock_capture_writer() as capture:
             gen.generate_config_generated_file()
@@ -353,10 +358,11 @@ Third:
 """})
         with logger.mock_capture_writer() as capture:
             gen.generate_config_generated_file()
+        root = fake_root(fs)
         assert capture.concat() == (
             'WARNING | Multiple validation model bound on group Second.Group, '
             "might cause unexpected behaviour, models: ['main.Base', 'main.Other']\n"
-            'INFO | Write file E:/module/config/_index/config_generated.py\n'
+            f'INFO | Write file {root}module/config/_index/config_generated.py\n'
         )
         with logger.mock_capture_writer() as capture:
             gen.generate_config_generated_file()

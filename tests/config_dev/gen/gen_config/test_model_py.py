@@ -24,7 +24,7 @@ from alasio.config_dev.parse import parse_groups
 from alasio.config_dev.parse.base import DefinitionError
 from alasio.logger import logger
 from alasio.testing.filesystem import fs  # noqa: F401
-from tests.config_dev.gen.helpers import GitAddSpy, make_alasio_generator, make_cross, make_generator
+from tests.config_dev.gen.helpers import GitAddSpy, fake_root, make_alasio_generator, make_cross, make_generator
 
 HEADER_MOD = """\
 import typing as t
@@ -1756,10 +1756,11 @@ Group:
   args:
     X: 1
 """).generate()
-        assert capture.concat() == """\
-INFO | Write file E:/module/config/testnav/testnav.tasks.yaml
-INFO | Write file E:/module/config/testnav/testnav_model.py
-INFO | Write file E:/module/config/testnav/testnav_i18n.json
+        root = fake_root(fs)
+        assert capture.concat() == f"""\
+INFO | Write file {root}module/config/testnav/testnav.tasks.yaml
+INFO | Write file {root}module/config/testnav/testnav_model.py
+INFO | Write file {root}module/config/testnav/testnav_i18n.json
 """
         gitadd = GitAddSpy()
         gen = make_generator(fs, yaml=None)

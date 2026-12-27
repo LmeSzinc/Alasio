@@ -13,7 +13,7 @@ from alasio.ext.file.jsonfile import NoIndent, json_dumps_custom_indent
 from alasio.ext.path.calc import joinpath
 from alasio.logger import logger
 from alasio.testing.filesystem import fs  # noqa: F401
-from tests.config_dev.gen.helpers import GitAddSpy, make_alasio_generator, make_generator
+from tests.config_dev.gen.helpers import GitAddSpy, fake_root, make_alasio_generator, make_generator
 
 
 def i18n_text(data):
@@ -741,10 +741,11 @@ Group:
   args:
     Mode: normal
 """).generate()
+        root = fake_root(fs)
         assert capture.concat() == f"""\
-INFO | Write file E:/module/config/testnav/testnav.tasks.yaml
-INFO | Write file E:/module/config/testnav/testnav_model.py
-INFO | Write file E:/module/config/testnav/testnav_i18n.json
+INFO | Write file {root}module/config/testnav/testnav.tasks.yaml
+INFO | Write file {root}module/config/testnav/testnav_model.py
+INFO | Write file {root}module/config/testnav/testnav_i18n.json
 """
         gitadd = GitAddSpy()
         gen = make_generator(fs, yaml=None)
@@ -758,8 +759,9 @@ INFO | Write file E:/module/config/testnav/testnav_i18n.json
         gen = make_generator(fs, yaml="")
         with logger.mock_capture_writer() as capture:
             gen.generate()
-        assert capture.concat() == """\
-INFO | Write file E:/module/config/testnav/testnav.tasks.yaml
+        root = fake_root(fs)
+        assert capture.concat() == f"""\
+INFO | Write file {root}module/config/testnav/testnav.tasks.yaml
 """
         assert not gen.i18n_file.exists()
 

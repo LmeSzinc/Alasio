@@ -150,3 +150,23 @@ def make_cross(fs, navs, tasks=None, generator_class=None):
     gen.build_group_mro()
     gen.validate_nav_model_parents()
     return gen
+
+
+def fake_root(fs):
+    """
+    The root of the fake filesystem as the logs print it, with its separator.
+
+    The generators log the absolute path of every file they write, with the
+    root of the filesystem the test runs on: a Windows host keeps the drive of
+    its working directory ("E:/"), a POSIX host the root "/". root_dir.path is
+    the bare drive there ("E:"), so the separator is what makes it the start of
+    a path: an expected log opens every path with {root} and reads the same on
+    both.
+
+    Args:
+        fs (FakeFilesystem): The in-memory filesystem fixture
+
+    Returns:
+        str: Root of the fake filesystem, e.g. "E:/" or "/"
+    """
+    return f'{fs.root_dir.path.rstrip("/")}/'
