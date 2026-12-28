@@ -1300,7 +1300,13 @@ class AdbProtocolTCP:
                 try:
                     self.message_send(sock, CLSE, local_id, remote_id)
                 except (AdbConnectionClosed, AdbConnectionTimeout) as e:
-                    logger.warning(f'Failed to answer the CLSE of stream {stream}: {e}')
+                    # disconnect() takes the write direction down before it
+                    # joins this thread: an answer of a connection that is no
+                    # longer the current one has no peer left to receive it,
+                    # the way the read loop ends without a warning once the
+                    # connection is gone
+                    if self._sock is sock:
+                        logger.warning(f'Failed to answer the CLSE of stream {stream}: {e}')
             try:
                 stream.send_event.release()
             except RuntimeError:
