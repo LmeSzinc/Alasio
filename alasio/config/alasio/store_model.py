@@ -59,6 +59,19 @@ class DashboardBase(a.GroupBase):
         update = servertime.get_last_update(self.ServerUpdate)
         return self.Time < update
 
+    def elapsed(self) -> float:
+        """
+        Time elapsed since the record was updated
+
+        A record that was never updated keeps the default `Time` of 2020-01-01,
+        so its elapsed time is as long as the record has existed.
+
+        Returns:
+            float: Seconds between `Time` and now,
+                negative if `Time` is in the future
+        """
+        return (getnow() - self.Time).total_seconds()
+
 
 class DashboardAmount(DashboardBase, dict=True):
     """

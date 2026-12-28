@@ -7,6 +7,7 @@ import pytest
 import typing_extensions as e
 
 from alasio.base.servertime import ServerTime
+from alasio.base.timer import getnow
 from alasio.config.alasio.store_model import (
     DashboardAmount, DashboardDynamicTotal, DashboardRemain, DashboardSoftTotal, DashboardTotal, cap_value
 )
@@ -187,6 +188,44 @@ class TestDashboardBaseIsExpired:
         default_time = d.datetime(2020, 1, 1, 0, 0, tzinfo=d.timezone.utc)
         obj = _DashboardAmountLimited(Value=50, Time=default_time)
         assert obj.is_expired() is False
+
+
+# ---- Tests: DashboardBase.elapsed ----
+
+
+class TestDashboardBaseElapsed:
+    """Test suite for DashboardBase.elapsed"""
+
+    def test_elapsed_since_update(self):
+        """elapsed is the seconds since Time"""
+        obj = _DashboardAmountLimited(Value=50, Time=getnow() - timedelta(hours=3))
+        elapsed = obj.elapsed()
+        assert isinstance(elapsed, float)
+        assert timedelta(hours=3).total_seconds() <= elapsed < timedelta(hours=3, seconds=5).total_seconds()
+
+    def test_elapsed_reset_by_set(self):
+        """set() refreshes Time, so elapsed restarts from zero"""
+        obj = _DashboardAmountLimited(Value=50, Time=getnow() - timedelta(hours=3))
+        obj.set(60)
+        assert 0 <= obj.elapsed() < timedelta(seconds=5).total_seconds()
+
+    def test_elapsed_of_other_timezone(self):
+        """Time stored in another timezone gives the same elapsed"""
+        obj = _DashboardAmountLimited(Value=50, Time=(getnow() - timedelta(minutes=30)).astimezone(timezone.utc))
+        elapsed = obj.elapsed()
+        assert isinstance(elapsed, float)
+        assert timedelta(minutes=30).total_seconds() <= elapsed < timedelta(minutes=30, seconds=5).total_seconds()
+
+    def test_elapsed_negative_for_future_time(self):
+        """Time in the future gives a negative elapsed"""
+        obj = _DashboardAmountLimited(Value=50, Time=getnow() + timedelta(hours=1))
+        elapsed = obj.elapsed()
+        assert timedelta(hours=-1, seconds=-5).total_seconds() < elapsed <= timedelta(hours=-1).total_seconds()
+
+    def test_elapsed_with_default_time(self):
+        """A never updated record keeps the 2020 default Time, a long elapsed"""
+        obj = _DashboardAmountLimited(Value=50)
+        assert obj.elapsed() > timedelta(days=365).total_seconds()
 
 
 class _DashboardDailyTotal(DashboardTotal):
