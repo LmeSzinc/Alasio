@@ -46,6 +46,13 @@ class NullSock:
         self.closed = True
 
 
+class BrokenSock(NullSock):
+    """A socket whose peer is gone: every write fails the way a closed pipe does"""
+
+    def sendall(self, data):
+        raise BrokenPipeError(32, 'Broken pipe')
+
+
 def make_stream(state='opened', recv_buffer_size=ADB_STREAM_RECV_BUFFER_SIZE, protocol=None):
     """
     Build a stream without a connection

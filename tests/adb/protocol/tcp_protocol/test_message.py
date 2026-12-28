@@ -16,7 +16,9 @@ from alasio.adb.protocol.tcp_protocol import AdbProtocolTCP
 from alasio.logger import logger
 from tests.adb.protocol.fake_adbd.model import ShellReply
 from tests.adb.protocol.fake_adbd.socket import FakeAdbd
-from tests.adb.protocol.tcp_protocol.helpers import _NullSock, buffered, decode_message, drip_bytes, make_stream, packed
+from tests.adb.protocol.tcp_protocol.helpers import (
+    BrokenSock, _NullSock, buffered, decode_message, drip_bytes, make_stream, packed
+)
 
 pytestmark = [
     pytest.mark.parallel,
@@ -177,6 +179,47 @@ INFO | Disconnected to 127.0.0.1:{port}
         assert sock.sent == []
         assert capture.fd.any_contains('Unexpected command')
         assert buffered(stream) == b''
+
+
+class TestCloseAnswer:
+    """The answer of the client to the CLSE of a stream"""
+
+    @staticmethod
+    def closing_stream():
+        """
+        Build a protocol with a stream the device just closed
+
+        Returns:
+            tuple: (protocol, sock, stream), the connection of the protocol is
+                the socket until a test detaches it
+        """
+        protocol = AdbProtocolTCP()
+        sock = BrokenSock()
+        protocol._sock = sock
+        stream = make_stream()
+        stream.remote_id = 9
+        protocol._stream_dict[stream.local_id] = stream
+        return protocol, sock, stream
+
+    def test_an_answer_of_a_live_connection_is_reported(self):
+        """An answer a live connection can not send is a warning"""
+        protocol, sock, stream = self.closing_stream()
+
+        with logger.mock_capture_writer() as capture:
+            protocol._dispatch_message(sock, CLSE, 9, stream.local_id, b'')
+
+        assert capture.fd.any_contains('Failed to answer the CLSE of stream')
+
+    def test_an_answer_of_a_detached_connection_is_silent(self):
+        """The disconnect of the connection already took its write direction down"""
+        protocol, sock, stream = self.closing_stream()
+        # disconnect() detaches the connection before it closes the socket
+        protocol._sock = None
+
+        with logger.mock_capture_writer() as capture:
+            protocol._dispatch_message(sock, CLSE, 9, stream.local_id, b'')
+
+        assert capture.concat() == ''
 
 
 class TestInvalidMessageText:
