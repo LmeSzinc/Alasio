@@ -125,6 +125,13 @@
     "zh-TW": "在下一個任務檢查點優雅停止",
     "es-ES": "Detener elegantemente en el próximo punto de control"
   },
+  "SchedulerContinue": {
+    "en-US": "Continue running",
+    "zh-CN": "继续运行",
+    "ja-JP": "実行を継続",
+    "zh-TW": "繼續運行",
+    "es-ES": "Continuar ejecución"
+  },
   "KillKeepResume": {
     "en-US": "Stop now",
     "zh-CN": "立即停止",
@@ -138,13 +145,6 @@
     "ja-JP": "今すぐ停止（再起動後に再開しない）",
     "zh-TW": "立即停止（重啟後不再恢復）",
     "es-ES": "Detener ahora (sin reanudar tras el reinicio)"
-  },
-  "SchedulerContinue": {
-    "en-US": "Continue running",
-    "zh-CN": "继续运行",
-    "ja-JP": "実行を継続",
-    "zh-TW": "繼續運行",
-    "es-ES": "Continuar ejecución"
   },
   "CancelResume": {
     "en-US": "Cancel resume",

@@ -6,6 +6,10 @@
  * picks the variant within that row. The tests drive the phase through the
  * prop the dev page overrides; the prop-less mounts cover the production path
  * (the phase comes from the topic then).
+ *
+ * The action row is locked for a moment whenever its controls swap or one of
+ * them is pressed; the guard tests drive the worker state through a reactive
+ * props object, the way the layout's Worker topic does.
  */
 import { mount, unmount } from "svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -51,6 +55,26 @@ async function mountScheduler(
   mounted.push(component);
   await flushEffects();
   return target;
+}
+
+/**
+ * Mounts the card over a reactive props object, so a test can drive the worker
+ * state the way the layout's Worker topic does.
+ */
+async function mountLiveScheduler(workerState: WORKER_STATE) {
+  const target = document.createElement("div");
+  document.body.appendChild(target);
+  const props = $state({
+    config_name: "TestConfig",
+    workerState: workerState as WORKER_STATE,
+    restartPhase: null as RestartPhase | null,
+    taskPending: [] as TaskItem[],
+    taskWaiting: [] as TaskItem[],
+  });
+  const component = mount(Scheduler, { target, props });
+  mounted.push(component);
+  await flushEffects();
+  return { target, props };
 }
 
 /** `count` due tasks of a queue fixture */
@@ -127,14 +151,19 @@ function hasTooltip(button: HTMLElement) {
   return button.hasAttribute("data-tooltip-trigger");
 }
 
-/** Args of the kill rpcs the last socket sent, in order */
-function killCalls() {
+/** Args of the rpcs of `func` the last socket sent, in order */
+function rpcCalls(func: string) {
   const ws = FakeWebSocket.last;
   if (!ws) return [];
   return ws.sent
     .map((raw) => JSON.parse(typeof raw === "string" ? raw : new TextDecoder().decode(raw)))
-    .filter((message) => message.t === "Worker" && message.o === "rpc" && message.f === "kill")
+    .filter((message) => message.t === "Worker" && message.o === "rpc" && message.f === func)
     .map((message) => message.v);
+}
+
+/** Args of the kill rpcs the last socket sent, in order */
+function killCalls() {
+  return rpcCalls("kill");
 }
 
 beforeEach(() => {
@@ -183,13 +212,8 @@ describe("TestSchedulerStopButtons", () => {
     const [kill, continueRunning] = buttons(target);
     expect(labels(target)).toEqual([t.Scheduler.Kill(), ""]);
     expect(hasIcon(continueRunning, "play")).toBe(true);
-
-    // Both buttons are debounced for a second after the worker entered the
-    // state, so a double click cannot send a second command
-    expect(kill.disabled).toBe(true);
-    expect(continueRunning.disabled).toBe(true);
-    vi.advanceTimersByTime(1000);
-    await flushEffects();
+    // A row that was rendered that way locks nothing: no control swapped under
+    // the pointer, so both buttons answer at once
     expect(kill.disabled).toBe(false);
     expect(continueRunning.disabled).toBe(false);
   });
@@ -220,6 +244,9 @@ describe("TestSchedulerStopButtons", () => {
     // the wide button force-stops and keeps the auto-resume
     keepResume.click();
     await flushEffects();
+    // the press locked the row: the other action waits for the guard to pass
+    vi.advanceTimersByTime(400);
+    await flushEffects();
     // the round X stops without resuming: the default kill cancels it
     noResume.click();
     await flushEffects();
@@ -233,6 +260,78 @@ describe("TestSchedulerStopButtons", () => {
     const target = await mountScheduler("scheduler-stopping", "done");
     expect(labels(target)).toEqual([t.Scheduler.Kill(), ""]);
     expect(hasIcon(buttons(target)[1], "play")).toBe(true);
+  });
+});
+
+describe("TestSchedulerActionRowGuard", () => {
+  // The guard window of the card (ROW_GUARD_MS): the row stays locked this long
+  // after its controls swapped or after one of them was pressed
+  const GUARD_MS = 400;
+
+  it("locks the row when the stop swaps the controls in", async () => {
+    const { target, props } = await mountLiveScheduler("running");
+    expect(buttons(target).every((button) => !button.disabled)).toBe(true);
+
+    props.workerState = "scheduler-stopping";
+    await flushEffects();
+    const [kill, continueRunning] = buttons(target);
+    expect(hasIcon(continueRunning, "play")).toBe(true);
+    expect(kill.disabled).toBe(true);
+    expect(continueRunning.disabled).toBe(true);
+
+    vi.advanceTimersByTime(GUARD_MS);
+    await flushEffects();
+    expect(buttons(target).every((button) => !button.disabled)).toBe(true);
+  });
+
+  it("locks the row when the continue swaps the controls back", async () => {
+    // Stopping and continuing are the same hazard seen from the two sides: the
+    // pause ring of the running row sits where the continue ring was, so the
+    // second click of a double click would stop the worker again
+    const { target, props } = await mountLiveScheduler("scheduler-stopping");
+    props.workerState = "running";
+    await flushEffects();
+    const [kill, schedulerStop] = buttons(target);
+    expect(hasIcon(schedulerStop, "circle-pause")).toBe(true);
+    expect(kill.disabled).toBe(true);
+    expect(schedulerStop.disabled).toBe(true);
+
+    vi.advanceTimersByTime(GUARD_MS);
+    await flushEffects();
+    expect(buttons(target).every((button) => !button.disabled)).toBe(true);
+  });
+
+  it("locks the row when the worker settles into a parked entry", async () => {
+    const { target, props } = await mountLiveScheduler("scheduler-stopping");
+    props.workerState = "restarting";
+    await flushEffects();
+    // the cancel of the parked row is live, but the swap is guarded like every
+    // other one
+    expect(buttons(target)[1].disabled).toBe(true);
+    vi.advanceTimersByTime(GUARD_MS);
+    await flushEffects();
+    expect(buttons(target)[1].disabled).toBe(false);
+  });
+
+  it("re-arms the guard on a press and swallows the second click", async () => {
+    const target = await mountScheduler("scheduler-stopping", null);
+    FakeWebSocket.last!.serverOpen();
+    await flushEffects();
+
+    buttons(target)[1].click();
+    await flushEffects();
+    // the command went out at once and the row shut behind it
+    expect(rpcCalls("scheduler_continue")).toHaveLength(1);
+    expect(buttons(target).every((button) => button.disabled)).toBe(true);
+
+    // the second click of a double click never reaches a control
+    buttons(target)[1].click();
+    await flushEffects();
+    expect(rpcCalls("scheduler_continue")).toHaveLength(1);
+
+    vi.advanceTimersByTime(GUARD_MS);
+    await flushEffects();
+    expect(buttons(target).every((button) => !button.disabled)).toBe(true);
   });
 });
 

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onDestroy, untrack } from "svelte";
   import CircleDotDashed from "@lucide/svelte/icons/circle-dot-dashed";
   import Hourglass from "@lucide/svelte/icons/hourglass";
   import ConfigState from "$lib/components/aside/ConfigState.svelte";
@@ -133,19 +134,54 @@
     }
   });
 
-  let isStoppingDebouncing = $state(false);
-  $effect(() => {
-    if (workerState === "scheduler-stopping") {
-      isStoppingDebouncing = true;
-      const timer = setTimeout(() => {
-        isStoppingDebouncing = false;
-      }, 1000);
-      return () => {
-        clearTimeout(timer);
-        isStoppingDebouncing = false;
-      };
-    }
+  // The action row swaps its controls in place: the ring is the graceful stop
+  // while running and the continue while stopping, the pill is the kill in both
+  // rows. A click landing right after a swap would run the opposite action (a
+  // double click on the continue stops the worker again), so the whole row is
+  // locked for a moment after its actions changed or after one of them was
+  // pressed. Stopping and continuing are the same hazard seen from the two
+  // sides, one guard covers both directions.
+  const ROW_GUARD_MS = 400;
+  /**
+   * The button row the card renders. The worker state picks the row and the
+   * Restart phase splits the stopping one in two; the template switches on it
+   * and the guard watches it, so the two can never disagree about which row is
+   * up. The identity changes exactly when the row swaps.
+   */
+  type ActionRow =
+    "idle" | "starting" | "running" | "stopping" | "stopping-restart" | "parked" | "resuming" | "killing";
+  const actionRow = $derived.by<ActionRow>(() => {
+    const state = displayState.value;
+    if (state === "idle" || state === "error") return "idle";
+    if (state === "starting") return "starting";
+    if (state === "running" || state === "scheduler-waiting") return "running";
+    if (state === "scheduler-stopping") return isBackendRestarting ? "stopping-restart" : "stopping";
+    if (state === "restarting" || state === "updating") return "parked";
+    if (state === "resuming") return "resuming";
+    return "killing";
   });
+  let rowLocked = $state(false);
+  let rowGuardTimer: number | undefined;
+  function lockActionRow() {
+    rowLocked = true;
+    clearTimeout(rowGuardTimer);
+    rowGuardTimer = window.setTimeout(() => {
+      rowLocked = false;
+      rowGuardTimer = undefined;
+    }, ROW_GUARD_MS);
+  }
+  let lastActionRow: ActionRow | undefined;
+  $effect(() => {
+    const row = actionRow;
+    untrack(() => {
+      // The first render locks nothing: no control swapped under the pointer
+      if (lastActionRow !== undefined && lastActionRow !== row) {
+        lockActionRow();
+      }
+      lastActionRow = row;
+    });
+  });
+  onDestroy(() => clearTimeout(rowGuardTimer));
 
   // RPCs
   const workerClient = useTopic("Worker");
@@ -156,28 +192,34 @@
   const killKeepResumeRpc = workerClient.rpc();
   function handleStart(e: Event) {
     e.stopPropagation();
+    lockActionRow();
     startRpc.call("start", { config: config_name });
   }
   function handleSchedulerStop(e: Event) {
     e.stopPropagation();
+    lockActionRow();
     schedulerStopRpc.call("scheduler_stop", { config: config_name });
   }
   function handleSchedulerContinue(e: Event) {
     e.stopPropagation();
+    lockActionRow();
     schedulerContinueRpc.call("scheduler_continue", { config: config_name });
   }
   function handleKill(e: Event) {
     e.stopPropagation();
+    lockActionRow();
     // during a graceful restart wait the default kill also cancels the resume
     killRpc.call("kill", { config: config_name });
   }
   function handleKillKeepResume(e: Event) {
     e.stopPropagation();
+    lockActionRow();
     // force stop now, the worker is still resumed after the backend restart
     killKeepResumeRpc.call("kill", { config: config_name, restart_resume: true });
   }
   function handleCancelResume(e: Event) {
     e.stopPropagation();
+    lockActionRow();
     // "restarting" / "resuming" entry: stop = cancel the auto-resume
     killRpc.call("kill", { config: config_name });
   }
@@ -313,44 +355,51 @@
        sizes (the filled pill is h-6, the outlined pill h-6.5, the icon
        buttons h-7) -->
   <div class="flex h-7 items-center gap-1">
-    {#if displayState.value === "idle" || displayState.value === "error"}
+    {#if actionRow === "idle"}
       <!-- idle, show one start button-->
-      <ActionStart onclick={handleStart} title={t.Scheduler.Start()} />
-    {:else if displayState.value === "starting"}
+      <ActionStart disabled={rowLocked} onclick={handleStart} title={t.Scheduler.Start()} />
+    {:else if actionRow === "starting"}
       <ActionStart disabled title={t.Scheduler.Start()} />
-    {:else if displayState.value === "running" || displayState.value === "scheduler-waiting"}
+    {:else if actionRow === "running"}
       <!-- running: kill (flex-1) + scheduler stop (right) -->
-      <ActionKill onclick={handleKill} title={t.Scheduler.Kill()} class="flex-1" />
-      <ActionSchedulerStop onclick={handleSchedulerStop} title={t.Scheduler.SchedulerStop()} />
-    {:else if displayState.value === "scheduler-stopping"}
-      {#if isBackendRestarting}
-        <!-- backend graceful restart: the wide button force-stops and keeps the
-             auto-resume, the round X stops without resuming (the default kill
-             cancels the pending resume) -->
-        <ActionKill onclick={handleKillKeepResume} title={t.Scheduler.KillKeepResume()} class="flex-1" />
-        <ActionCancelResume onclick={handleKill} title={t.Scheduler.KillNoResume()} />
-      {:else}
-        <!-- scheduler-stopping: kill (flex-1) + scheduler continue (right) -->
-        <ActionKill disabled={isStoppingDebouncing} onclick={handleKill} title={t.Scheduler.Kill()} class="flex-1" />
-        <ActionSchedulerContinue
-          disabled={isStoppingDebouncing}
-          onclick={handleSchedulerContinue}
-          title={t.Scheduler.SchedulerContinue()}
-        />
-      {/if}
-    {:else if displayState.value === "restarting" || displayState.value === "updating"}
+      <ActionKill disabled={rowLocked} onclick={handleKill} title={t.Scheduler.Kill()} class="flex-1" />
+      <ActionSchedulerStop disabled={rowLocked} onclick={handleSchedulerStop} title={t.Scheduler.SchedulerStop()} />
+    {:else if actionRow === "stopping"}
+      <!-- scheduler-stopping: kill (flex-1) + scheduler continue (right) -->
+      <ActionKill disabled={rowLocked} onclick={handleKill} title={t.Scheduler.Kill()} class="flex-1" />
+      <ActionSchedulerContinue
+        disabled={rowLocked}
+        onclick={handleSchedulerContinue}
+        title={t.Scheduler.SchedulerContinue()}
+      />
+    {:else if actionRow === "stopping-restart"}
+      <!-- stopping for a graceful backend restart: the wide button force-stops
+           and keeps the auto-resume, the round X stops without resuming (the
+           default kill cancels the pending resume) -->
+      <ActionKill
+        disabled={rowLocked}
+        onclick={handleKillKeepResume}
+        title={t.Scheduler.KillKeepResume()}
+        class="flex-1"
+      />
+      <ActionCancelResume disabled={rowLocked} onclick={handleKill} title={t.Scheduler.KillNoResume()} />
+    {:else if actionRow === "parked"}
       <!-- restarting / updating: the backend will resume it, start is disabled;
            the round button cancels the auto-resume (disabled once the resume
            list is frozen: 'shutting-down' is beyond the point of no return) -->
       <ActionStart disabled title={t.Scheduler.Start()} class="flex-1" />
-      <ActionCancelResume onclick={handleCancelResume} disabled={isResumeFrozen} title={t.Scheduler.CancelResume()} />
-    {:else if displayState.value === "resuming"}
+      <ActionCancelResume
+        onclick={handleCancelResume}
+        disabled={rowLocked || isResumeFrozen}
+        title={t.Scheduler.CancelResume()}
+      />
+    {:else if actionRow === "resuming"}
       <!-- queued for auto-resume: start is refused (it starts by itself soon),
            a stop cancels the resume -->
       <ActionStart disabled title={t.Scheduler.Start()} class="flex-1" />
-      <ActionCancelResume onclick={handleCancelResume} title={t.Scheduler.CancelResume()} />
-    {:else if displayState.value === "killing" || displayState.value === "force-killing" || displayState.value === "disconnected"}
-      <!-- killing: kill (flex-1) + scheduler stop (right) -->
+      <ActionCancelResume onclick={handleCancelResume} disabled={rowLocked} title={t.Scheduler.CancelResume()} />
+    {:else if actionRow === "killing"}
+      <!-- killing / disconnected: both actions are dead until the entry settles -->
       <ActionKill disabled title={t.Scheduler.Kill()} class="flex-1" />
       <ActionSchedulerStop disabled title={t.Scheduler.SchedulerStop()} />
     {/if}
