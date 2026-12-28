@@ -167,7 +167,7 @@
     // The highlight fades in over the colors' transition and ends at once: a
     // fade back would leave the row half lit after the values settled, racing
     // the indicator that already returned to the dot.
-    flashing && "bg-primary-static text-primary-foreground transition-colors duration-200",
+    flashing && "bg-indigo-500 dark:bg-indigo-400 text-primary-foreground transition-colors duration-200",
     className,
   )}
 >
