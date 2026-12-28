@@ -383,7 +383,21 @@ WARNING | DataInconsistent: failed to import model.py "nonexistent/nonexistent_m
         with pytest.raises(AttributeError) as excinfo:
             _ = config.Scheduler_Enable
 
-        assert 'Old config reference style detected' in str(excinfo.value)
+        assert str(excinfo.value) == (
+            "'MyConfig' object has no attribute 'Scheduler_Enable'. "
+            "Old config reference style detected, use self.config.Scheduler.Enable instead."
+        )
+
+    def test_constant_attribute_is_not_split_into_dotted_path(self, config):
+        """A constant with "_" is not reported as a dotted path of a config group"""
+        with pytest.raises(AttributeError) as excinfo:
+            _ = config.MAP_HAS_MODE_SWITCH
+
+        assert str(excinfo.value) == (
+            "'MyConfig' object has no attribute 'MAP_HAS_MODE_SWITCH'. "
+            "'MAP_HAS_MODE_SWITCH' is not a config arg of format 'Group_Arg'. "
+            "If it is a constant, read it from the class that defines it."
+        )
 
     def test_cross_get_non_existent_task(self, config):
         """Test cross_get with non-existent task"""

@@ -552,6 +552,35 @@ class AlasioConfigBaseAccess(AlasioConfigGenerated):
 
             return obj
 
+    def _old_style_attribute_error(self, item):
+        """
+        Build the AttributeError of an attribute name containing "_"
+
+        Old configs flattened every config arg into one attribute named
+        "{Group}_{Arg}", which is ambiguous with names that are no config args
+        at all, like the constant "MAP_HAS_MODE_SWITCH". The name is reported
+        as an old style reference only when its group part is a group declared
+        by this config, so a constant is never reported as a wrong path like
+        "MAP.HAS.MODE.SWITCH".
+
+        Args:
+            item (str): Attribute name, e.g. "Campaign_Name"
+
+        Returns:
+            AttributeError:
+        """
+        group, sep, arg = item.partition('_')
+        if sep and group in self._annotations:
+            return AttributeError(
+                f"'{self.__class__.__name__}' object has no attribute '{item}'. "
+                f"Old config reference style detected, use self.config.{group}.{arg} instead."
+            )
+        return AttributeError(
+            f"'{self.__class__.__name__}' object has no attribute '{item}'. "
+            f"'{item}' is not a config arg of format 'Group_Arg'. "
+            f"If it is a constant, read it from the class that defines it."
+        )
+
     def register_modify(self, task, group, arg, value):
         """
         Callback function when arg gets modified
@@ -619,10 +648,7 @@ class AlasioConfigBaseAccess(AlasioConfigGenerated):
 
                 # Reject old config style like self.config.Group_Arg
                 if '_' in item:
-                    raise AttributeError(
-                        f"'{self.__class__.__name__}' object has no attribute '{item}'. "
-                        f"Old config reference style detected, use self.config.{item.replace('_', '.')} instead."
-                    )
+                    raise self._old_style_attribute_error(item)
             except IndexError:
                 # this shouldn't happen
                 raise AttributeError(f"'{self.__class__.__name__}' object has no attribute '{item}'") from None
