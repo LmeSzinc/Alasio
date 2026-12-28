@@ -29,11 +29,11 @@ pytestmark = [
 
 # A byte conversion of a real number costs at most half a level, and the fixed
 # point coefficient table adds a rounding of its own, so one level is the bound
-# that holds for any build. The old two step float path sat exactly on 1.000.
+# that holds for any build.
 MAX_DEVIATION = 1.0
-# The mean distance separates the single rounding from a conversion that rounds
-# twice: the fixed point table averages 0.250 of a level, the old float path
-# averaged 0.333. Any vectorised build stays well inside this bound.
+# A conversion that rounds twice drifts away from the quarter level the fixed
+# point table averages, so the mean separates the two schemes without pinning
+# how many colors land one level off. Any vectorised build stays inside it.
 MAX_MEAN_DEVIATION = 0.30
 TOTAL_COLOURS = 256 * 65536
 
@@ -138,13 +138,6 @@ class TestRgb2Luma:
         diff = np.abs(result.astype(np.float64) - luma_exact(rgb888_image))
         assert diff.max() <= MAX_DEVIATION
 
-    def test_both_paths_agree(self, rgb888_image):
-        """
-        The `fast` parameter is kept for call compatibility only, the two values
-        must answer the same thing now.
-        """
-        np.testing.assert_array_equal(rgb2luma(rgb888_image), rgb2luma(rgb888_image, fast=False))
-
     @pytest.mark.parametrize(
         'pixel, expected',
         [
@@ -164,7 +157,6 @@ class TestRgb2Luma:
         """
         image = np.array([[pixel]], dtype=np.uint8)
         assert rgb2luma(image)[0, 0] == expected
-        assert rgb2luma(image, fast=False)[0, 0] == expected
 
     def test_gray_stays_gray(self):
         """
@@ -194,5 +186,4 @@ class TestRgb2Luma:
         source = rgb888_image[:8, :8].copy()
         original = source.copy()
         rgb2luma(source)
-        rgb2luma(source, fast=False)
         np.testing.assert_array_equal(source, original)

@@ -104,7 +104,7 @@ def rgb2hsv(image):
     return image
 
 
-def rgb2luma(image, fast=True):
+def rgb2luma(image):
     """
     Convert RGB to the Y channel (Luminance) in YUV color space.
 
@@ -120,15 +120,10 @@ def rgb2luma(image, fast=True):
     The three coefficients must sum to the power of two so that a gray stays
     gray, and the +-1 needed for that is distributed differently, so the two
     disagree by one level on 0.26% of the 16,777,216 colors. This function uses
-    the RGB2GRAY table: it is both faster than the float path and closer to the
-    exact real valued sum.
+    the RGB2GRAY table, which is closer to the exact real valued sum.
 
     Args:
         image (np.ndarray): Shape (height, width, channel)
-        fast (bool): Kept for call compatibility, both values now run the same
-                conversion. It used to select a two step float weighted sum that
-                cost a `cv2.split` and two `cv2.addWeighted` passes, with +- 1
-                color difference against the fixed point result.
 
     Returns:
         np.ndarray: Shape (height, width)
