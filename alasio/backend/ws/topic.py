@@ -7,7 +7,7 @@ from alasio.backend.topic.golden_test import GoldenTestFile, GoldenTestTree
 from alasio.backend.topic.log import Log
 from alasio.backend.topic.mod import ModHistory, ModList
 from alasio.backend.topic.preview import Preview
-from alasio.backend.topic.que import TaskQueue, TaskQueueI18n
+from alasio.backend.topic.que import TaskQueue, TaskQueueI18n, TaskRunning
 from alasio.backend.topic.restart import Restart
 from alasio.backend.topic.scan import ConfigScan
 from alasio.backend.topic.state import ConnState
@@ -47,6 +47,7 @@ class WebsocketServer(WebsocketTopicServer):
         Log,
         TaskQueue,
         TaskQueueI18n,
+        TaskRunning,
         Dashboard,
         GoldenTestTree,
         GoldenTestFile,
