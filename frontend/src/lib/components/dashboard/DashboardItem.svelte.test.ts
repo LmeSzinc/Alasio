@@ -37,7 +37,7 @@ import DashboardItem from "./DashboardItem.svelte";
 
 // One dashboard group, of the `Total` type: the value line shows a value over
 // its limit, which gives the item both a primary and a muted text.
-function makeItem(value: number): Record<string, ArgData> {
+function makeItem(value: unknown): Record<string, ArgData> {
   return {
     _info: {
       group: "Oil",
@@ -180,6 +180,64 @@ describe("TestDashboardItemFlash", () => {
     data._info.value = "changed";
     await flushEffects();
     expect(isFlashing(root)).toBe(false);
+  });
+
+  it("does not flash when an update carries the same value", async () => {
+    const data = $state(makeItem(1234));
+    const { root } = await mountItem(data);
+
+    data.Value.value = 1234;
+    await flushEffects();
+    expect(isFlashing(root)).toBe(false);
+    expect(arrow(root)).toBeNull();
+  });
+
+  it("flashes the dot alone when another value changes and the leading value stays", async () => {
+    const data = $state({
+      ...makeItem(1234),
+      Total: { task: "Dashboard", group: "Oil", arg: "Total", dt: "input-int", value: 25000, ge: 0, le: 25000 },
+    });
+    const { root } = await mountItem(data);
+
+    data.Total.value = 24000;
+    await flushEffects();
+    expect(isFlashing(root)).toBe(true);
+    expect(arrow(root)).toBeNull();
+    expect(dot(root)?.classList.contains("bg-primary-foreground")).toBe(true);
+    expect(dot(root)?.classList.contains("invisible")).toBe(false);
+  });
+
+  it("flashes the dot alone for non-number values", async () => {
+    const cases: [unknown, unknown][] = [
+      ["abc", "def"],
+      ["12abc", "13def"],
+      [Number.NaN, 42],
+      [Infinity, 1],
+      [null, "1"],
+      [undefined, 1],
+    ];
+    for (const [before, after] of cases) {
+      const data = $state(makeItem(before));
+      const { root } = await mountItem(data);
+
+      data.Value.value = after;
+      await flushEffects();
+      expect(isFlashing(root)).toBe(true);
+      expect(arrow(root)).toBeNull();
+      expect(dot(root)?.classList.contains("bg-primary-foreground")).toBe(true);
+      expect(dot(root)?.classList.contains("invisible")).toBe(false);
+    }
+  });
+
+  it("flashes the dot alone when a number turns into a non-number", async () => {
+    const data = $state(makeItem(1234));
+    const { root } = await mountItem(data);
+
+    data.Value.value = "abc";
+    await flushEffects();
+    expect(isFlashing(root)).toBe(true);
+    expect(arrow(root)).toBeNull();
+    expect(dot(root)?.classList.contains("bg-primary-foreground")).toBe(true);
   });
 
   it("restarts the second when another update lands during the flash", async () => {
@@ -368,5 +426,32 @@ describe("TestDashboardItemFlashArrow", () => {
     expect(isFlashing(root)).toBe(true);
     expect(arrow(root)).toBeNull();
     expect(dot(root)?.classList.contains("invisible")).toBe(false);
+  });
+
+  it("follows Progress for a Planner, not a Value/Total pair it also carries", async () => {
+    const data = $state<Record<string, ArgData>>({
+      ...makePlannerItem(80, "01:23:45"),
+      Value: { task: "Dashboard", group: "Research", arg: "Value", dt: "input-int", value: 10, ge: 0 },
+      Total: { task: "Dashboard", group: "Research", arg: "Total", dt: "input-int", value: 100, ge: 0 },
+    });
+    const { root } = await mountItem(data);
+
+    // The pair is not the number the value line leads with: changing it
+    // flashes the dot alone
+    data.Value.value = 20;
+    await flushEffects();
+    expect(isFlashing(root)).toBe(true);
+    expect(arrow(root)).toBeNull();
+    expect(dot(root)?.classList.contains("bg-primary-foreground")).toBe(true);
+
+    vi.advanceTimersByTime(1000);
+    await flushEffects();
+
+    // Progress decides the direction, even when the pair moves the other way
+    data.Progress.value = 75;
+    data.Value.value = 30;
+    await flushEffects();
+    expect(arrow(root)?.classList.contains("flash-arrow-down")).toBe(true);
+    expect(arrow(root)?.classList.contains("flash-arrow-up")).toBe(false);
   });
 });

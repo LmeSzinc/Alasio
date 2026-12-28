@@ -43,15 +43,23 @@
   /**
    * The number the item leads with, the one the arrow of the flash follows: the
    * value of the value line. Amount / Total / Remain / DynamicTotal / SoftTotal
-   * read `Value`, Planner reads `Progress`. A record whose value is not a number
-   * (missing, empty, NaN) has no number to compare.
+   * read `Value`, Planner reads `Progress` (see PrettyValue). A record whose
+   * value is not a number (missing, empty, NaN, a non-numeric string) has no
+   * number to compare, so its update flashes without an arrow.
    *
    * @param record The args of one dashboard item
    * @returns The number, or null when the item carries none
    */
   function leadingNumber(record: Record<string, ArgData>): number | null {
-    const raw = record.Value?.value ?? record.Progress?.value;
-    const number = typeof raw === "number" ? raw : parseFloat(String(raw ?? ""));
+    const raw = record._info?.dashboard === "Planner" ? record.Progress?.value : record.Value?.value;
+    let number: number;
+    if (typeof raw === "number") {
+      number = raw;
+    } else if (typeof raw === "string" && raw.trim() !== "") {
+      number = Number(raw);
+    } else {
+      return null;
+    }
     return Number.isFinite(number) ? number : null;
   }
 
