@@ -167,9 +167,10 @@
     // The highlight fades in over the colors' transition and ends at once: a
     // fade back would leave the row half lit after the values settled, racing
     // the indicator that already returned to the dot.
-    flashing && "bg-indigo-500 dark:bg-indigo-400 text-primary-foreground transition-colors duration-200",
+    flashing && "bg-indigo-500 text-primary-foreground transition-colors duration-200 dark:bg-indigo-400",
     className,
   )}
+  data-flashing={flashing ? "true" : undefined}
 >
   <!--
     The dot's column is exactly the box of the dot (`h-2 w-2`): the row

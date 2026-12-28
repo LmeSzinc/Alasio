@@ -118,9 +118,9 @@ function items(target: HTMLElement): HTMLElement[] {
   return grid ? ([...grid.children] as HTMLElement[]) : [];
 }
 
-/** The items that carry the flash colors. */
+/** The items that are highlighted, as marked by their flash state. */
 function flashing(target: HTMLElement): HTMLElement[] {
-  return items(target).filter((item) => item.classList.contains("bg-primary-static"));
+  return items(target).filter((item) => item.dataset.flashing === "true");
 }
 
 beforeEach(() => {
