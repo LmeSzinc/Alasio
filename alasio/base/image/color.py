@@ -1,7 +1,7 @@
 import cv2
 import numpy as np
 
-from alasio.base.image.imfile import crop
+from alasio.base.image.imfile import crop, image_channel
 
 
 def rgbmax(image):
@@ -58,7 +58,7 @@ def rgbminmax(image):
     return r, maximum
 
 
-def rgb2lightness(image):
+def rgb2lightness(image, allow_grayscale=False):
     """
     The lightness of the HSL color model, the per pixel midpoint of the
     extreme channels:
@@ -79,10 +79,15 @@ def rgb2lightness(image):
 
     Args:
         image (np.ndarray): Shape (height, width, channel)
+        allow_grayscale (bool): Default to False. When True, an image that is
+            already a single channel grayscale is returned as is; when False,
+            it reaches opencv as a color image and the conversion fails.
 
     Returns:
         np.ndarray: Shape (height, width)
     """
+    if allow_grayscale and image_channel(image) == 1:
+        return image
     # r, g, b = cv2.split(image)
     # return cv2.add(
     #     cv2.multiply(cv2.max(cv2.max(r, g), b), 0.5),
@@ -114,7 +119,7 @@ def rgb2hsv(image):
     return image
 
 
-def rgb2luma(image):
+def rgb2luma(image, allow_grayscale=False):
     """
     Convert RGB to the Y channel (Luminance) in YUV color space.
 
@@ -134,10 +139,15 @@ def rgb2luma(image):
 
     Args:
         image (np.ndarray): Shape (height, width, channel)
+        allow_grayscale (bool): Default to False. When True, an image that is
+            already a single channel grayscale is returned as is; when False,
+            `cv2.cvtColor` rejects it.
 
     Returns:
         np.ndarray: Shape (height, width)
     """
+    if allow_grayscale and image_channel(image) == 1:
+        return image
     return cv2.cvtColor(image, cv2.COLOR_RGB2GRAY)
 
 

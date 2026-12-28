@@ -151,6 +151,24 @@ class TestRgb2Lightness:
         image = np.array([[pixel]], dtype=np.uint8)
         assert rgb2lightness(image)[0, 0] in expected
 
+    @pytest.mark.parametrize('shape', [(8, 8), (8, 8, 1)], ids=['2d', 'single_channel_axis'])
+    def test_allow_grayscale_returns_the_input(self, shape):
+        """A grayscale image is already the answer when allow_grayscale is on"""
+        image = np.arange(64, dtype=np.uint8).reshape(shape)
+        assert rgb2lightness(image, allow_grayscale=True) is image
+
+    def test_allow_grayscale_converts_a_color(self, rgb888_image):
+        """The flag only skips a grayscale, a color image still converts"""
+        block = rgb888_image[:8, :8]
+        np.testing.assert_array_equal(rgb2lightness(block, allow_grayscale=True), rgb2lightness(block))
+
+    @pytest.mark.parametrize('shape', [(8, 8), (8, 8, 1)], ids=['2d', 'single_channel_axis'])
+    def test_grayscale_is_rejected_by_default(self, shape):
+        """Without the flag a grayscale is not a color image and the split fails"""
+        image = np.zeros(shape, dtype=np.uint8)
+        with pytest.raises(ValueError):
+            rgb2lightness(image)
+
 
 class TestRgb2Hsv:
     """rgb2hsv() must be the HSV of the module, in its own units"""
