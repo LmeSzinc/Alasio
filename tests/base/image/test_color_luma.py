@@ -9,7 +9,7 @@ conversion. The tests below pin four things:
 - over all 16,777,216 colours it stays within one level of the exact formula,
 - the average distance to that formula stays near the half level a byte
   conversion costs, which rules out a conversion that rounds twice,
-- it is not the lightness of rgb2gray(), a different channel in the same module.
+- it is not the lightness of rgb2lightness(), a different channel in the same module.
 
 The bounds are deliberately loose. OpenCV picks its vectorised path per machine
 build, and the exact number of colours that land one level off the formula moves
@@ -21,7 +21,7 @@ import cv2
 import numpy as np
 import pytest
 
-from alasio.base.image.color import rgb2gray, rgb2luma
+from alasio.base.image.color import rgb2gray, rgb2lightness, rgb2luma
 
 pytestmark = [
     pytest.mark.parallel,
@@ -132,6 +132,11 @@ class TestRgb2Luma:
         assert result.dtype == np.uint8
         np.testing.assert_array_equal(result, cv2.cvtColor(rgb888_image, cv2.COLOR_RGB2GRAY))
 
+    def test_rgb2gray_is_the_luma(self, rgb888_image):
+        """rgb2gray() is the grayscale of the module, which is this conversion"""
+        assert rgb2gray is rgb2luma
+        np.testing.assert_array_equal(rgb2gray(rgb888_image), rgb2luma(rgb888_image))
+
     def test_within_one_of_the_exact_sum(self, rgb888_image):
         """The fixed point table may only move the exact sum by one level"""
         result = rgb2luma(rgb888_image)
@@ -168,17 +173,17 @@ class TestRgb2Luma:
 
     def test_is_not_the_lightness(self, rgb888_image):
         """
-        rgb2gray() in the same module is (MAX + MIN) / 2, a different channel.
+        rgb2lightness() in the same module is (MAX + MIN) / 2, a different channel.
         A saturated color is the clearest case: red is 76 as luma and 128 as
         lightness.
         """
         red = np.array([[[255, 0, 0]]], dtype=np.uint8)
         assert rgb2luma(red)[0, 0] == 76
-        assert rgb2gray(red)[0, 0] == 128
-        assert rgb2luma(red)[0, 0] != rgb2gray(red)[0, 0]
+        assert rgb2lightness(red)[0, 0] == 128
+        assert rgb2luma(red)[0, 0] != rgb2lightness(red)[0, 0]
         # on a real image the two are far apart, not a rounding difference
         difference = np.abs(rgb2luma(rgb888_image).astype(np.int16)
-                            - rgb2gray(rgb888_image).astype(np.int16))
+                            - rgb2lightness(rgb888_image).astype(np.int16))
         assert difference.max() > 32
 
     def test_does_not_modify_the_source(self, rgb888_image):

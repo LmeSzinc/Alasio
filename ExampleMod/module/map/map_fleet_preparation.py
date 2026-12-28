@@ -1,7 +1,7 @@
 import cv2
 import numpy as np
 
-from alasio.base.image.color import color_similar, color_similarity_2d, rgb2gray
+from alasio.base.image.color import color_similar, color_similarity_2d, rgb2lightness
 from alasio.base.timer import Timer
 from alasio.logger import logger
 
@@ -251,7 +251,7 @@ class FleetOperator:
         if color_similar(color, (124, 141, 171), threshold=30):
             return True
 
-        gray = rgb2gray(image)
+        gray = rgb2lightness(image)
         return np.std(gray.flatten(), ddof=1) > self.FLEET_IN_USE_STD
 
     def ensure_to_be(self, index):

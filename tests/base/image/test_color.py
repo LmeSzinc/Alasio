@@ -1,6 +1,6 @@
 """
 Tests of the per pixel helpers and the scalar color distances of
-alasio.base.image.color: rgbmax(), rgbmin(), rgbminmax(), rgb2gray(),
+alasio.base.image.color: rgbmax(), rgbmin(), rgbminmax(), rgb2lightness(),
 rgb2hsv(), get_color(), color_similarity(), color_similar() and
 color_similar_1d().
 
@@ -15,7 +15,7 @@ import numpy as np
 import pytest
 
 from alasio.base.image.color import (
-    color_similar, color_similar_1d, color_similarity, get_color, rgb2gray, rgb2hsv, rgbmax, rgbmin, rgbminmax
+    color_similar, color_similar_1d, color_similarity, get_color, rgb2hsv, rgb2lightness, rgbmax, rgbmin, rgbminmax
 )
 
 pytestmark = [
@@ -120,12 +120,12 @@ class TestRgbMinMax:
         assert maximum.tolist() == [[200]]
 
 
-class TestRgb2Gray:
-    """rgb2gray() must be (MAX(r, g, b) + MIN(r, g, b)) / 2"""
+class TestRgb2Lightness:
+    """rgb2lightness() must be (MAX(r, g, b) + MIN(r, g, b)) / 2, the HSL lightness"""
 
     def test_every_color(self, rgb888_image):
         """Every RGB888 color gives the middle of its extreme channels"""
-        result = rgb2gray(rgb888_image)
+        result = rgb2lightness(rgb888_image)
         assert result.shape == rgb888_image.shape[:2]
         assert result.dtype == np.uint8
         low, high = gray_neighbours(*channel_extremes(rgb888_image))
@@ -149,7 +149,7 @@ class TestRgb2Gray:
     def test_one_pixel(self, pixel, expected):
         """A pixel gives the middle of its minimum and maximum"""
         image = np.array([[pixel]], dtype=np.uint8)
-        assert rgb2gray(image)[0, 0] in expected
+        assert rgb2lightness(image)[0, 0] in expected
 
 
 class TestRgb2Hsv:

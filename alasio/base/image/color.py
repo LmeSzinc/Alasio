@@ -58,9 +58,19 @@ def rgbminmax(image):
     return r, maximum
 
 
-def rgb2gray(image):
+def rgb2lightness(image):
     """
-    gray = ( MAX(r, g, b) + MIN(r, g, b)) / 2
+    The lightness of the HSL color model, the per pixel midpoint of the
+    extreme channels:
+        L = ( MAX(r, g, b) + MIN(r, g, b) ) / 2
+
+    It is the Bi-hexcone lightness of Joblove and Greenberg, and it is the
+    desaturation of Photoshop: Image > Adjustments > Desaturate and Hue /
+    Saturation at -100 both set the saturation of HSL to zero and keep L.
+    The middle channel is discarded and the channels are not weighted at all,
+    so a saturated color answers the same half gray whatever its hue:
+    (255, 0, 0), (0, 255, 0) and (0, 0, 255) all become 128. Use rgb2luma()
+    for the perceptually weighted grayscale, which is what rgb2gray() is.
 
     An odd sum is a tie, and rounding it belongs to `cv2.addWeighted`: the
     scalar and the SIMD paths of opencv round it differently, so a tie answers
@@ -110,7 +120,7 @@ def rgb2luma(image):
 
     This is the BT.601 luma, the same quantity `cvtColor(RGB2GRAY)` produces:
         Y = 0.299 R + 0.587 G + 0.114 B
-    It is not the lightness of `rgb2gray()`, which is (MAX + MIN) / 2, a
+    It is not the lightness of `rgb2lightness()`, which is (MAX + MIN) / 2, a
     different channel that ignores the weighting entirely.
 
     OpenCV evaluates it in fixed point, and each conversion path carries its own
@@ -129,6 +139,11 @@ def rgb2luma(image):
         np.ndarray: Shape (height, width)
     """
     return cv2.cvtColor(image, cv2.COLOR_RGB2GRAY)
+
+
+# rgb2gray() is this conversion, the grayscale that a perception based
+# grayscale means; the HSL lightness of the extreme channels is rgb2lightness()
+rgb2gray = rgb2luma
 
 
 def rgb565_to_rgb888(image):
