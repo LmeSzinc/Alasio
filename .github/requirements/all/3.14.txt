@@ -37,10 +37,10 @@ h2==4.4.1
 hpack==4.2.0
     # via h2
     # from https://py38deps.github.io/py38deps/simple/
-httpcore2==2.18.1 ; sys_platform != 'emscripten'
+httpcore2==2.18.3 ; sys_platform != 'emscripten'
     # via httpx2
     # from https://py38deps.github.io/py38deps/simple/
-httpx2==2.18.1
+httpx2==2.18.3
     # via alasio (pyproject.toml)
     # from https://py38deps.github.io/py38deps/simple/
 httpx2-jsfetch==1.0 ; sys_platform == 'emscripten'
@@ -49,9 +49,9 @@ httpx2-jsfetch==1.0 ; sys_platform == 'emscripten'
 hypercorn==0.18.0
     # via alasio (pyproject.toml)
     # from https://py38deps.github.io/py38deps/simple/
-hyperframe==6.2.0
+hyperframe==6.2.1
     # via h2
-    # from https://pypi.org/simple
+    # from https://py38deps.github.io/py38deps/simple/
 idna==3.22
     # via
     #   anyio
@@ -121,7 +121,7 @@ psutil==7.2.2
 pycparser==3.12 ; implementation_name != 'PyPy' and implementation_name != 'pypy' and os_name == 'nt'
     # via cffi
     # from https://pypi.org/simple
-pygments==2.21.0
+pygments==2.21.1
     # via
     #   pytest
     #   rich
@@ -161,7 +161,7 @@ sortedcontainers==2.4.0
     # from https://pypi.org/simple
 starlette==1.11.2
     # via alasio (pyproject.toml)
-    # from https://pypi.org/simple
+    # from https://py38deps.github.io/py38deps/simple/
 trio==0.35.0
     # via
     #   alasio (pyproject.toml)
