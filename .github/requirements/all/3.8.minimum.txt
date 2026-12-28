@@ -70,12 +70,9 @@ httpx2==2.12.0 ; python_full_version < '3.9'
 hypercorn==0.17.3
     # via alasio (pyproject.toml)
     # from https://pypi.org/simple
-hyperframe==6.1.0 ; python_full_version < '3.11'
+hyperframe==6.2.1
     # via h2
     # from https://py38deps.github.io/py38deps/simple/
-hyperframe==6.2.0 ; python_full_version >= '3.11'
-    # via h2
-    # from https://pypi.org/simple
 idna==3.22
     # via
     #   anyio
@@ -155,7 +152,7 @@ pycparser==3.11 ; (python_full_version == '3.10.*' and implementation_name != 'P
 pycparser==3.12 ; (python_full_version >= '3.11' and implementation_name != 'PyPy' and implementation_name != 'pypy' and os_name == 'nt') or (python_full_version >= '3.11' and implementation_name != 'PyPy' and platform_python_implementation == 'PyPy')
     # via cffi
     # from https://pypi.org/simple
-pygments==2.21.0
+pygments==2.21.1
     # via rich
     # from https://py38deps.github.io/py38deps/simple/
 pyjwt==2.9.0
