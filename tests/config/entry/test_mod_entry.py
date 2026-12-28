@@ -5,9 +5,8 @@ Tests for the mod entry of a mod (alasio/config/entry/const.py):
   (mirrors), in the input forms of Mirrors.from_input (see
   doc/2026-10-05_mod-update-backend-integration.md §9), the source of the
   distributions installed with pip (pypi_mirrors and its default), the
-  indexes the update packs provide (provide_wheel and its
-  default), and the dependency fields (requirements_file and
-  pack_deps);
+  distributions installed with pip (pypi_mirrors and its default) and the
+  dependency fields (requirements_file and pack_deps);
 - ``ModEntry``, the handle: the location of a declaration and the
   declaration it reads.
 """
@@ -16,9 +15,7 @@ from copy import deepcopy
 import pytest
 
 from alasio.base.filter import parse_filter
-from alasio.config.entry.mod_entry import (
-    DEFAULT_PYPI_MIRRORS, DEFAULT_UPDATE_PROVIDE_PYPI_MIRRORS, ModEntry, ModEntryModel
-)
+from alasio.config.entry.mod_entry import DEFAULT_PYPI_MIRRORS, ModEntry, ModEntryModel
 from alasio.deploy.httpclient.probe_mirrors import Mirrors
 from alasio.ext.path import PathStr
 from alasio.testing.filesystem import fs  # noqa: F401
@@ -206,38 +203,6 @@ class TestModEntryModelPypiMirrors:
 
         assert other.data.Update.pypi_mirrors == entry.data.Update.pypi_mirrors
         assert other.data.Update.pypi_mirrors is not entry.data.Update.pypi_mirrors
-
-
-class TestModEntryModelUpdateProvidePypiMirrors:
-    """The provide_wheel field of a declaration."""
-
-    def test_default(self):
-        """A mod that declares nothing provides the py38deps index."""
-        assert DEFAULT_UPDATE_PROVIDE_PYPI_MIRRORS == (
-            'https://py38deps.github.io/py38deps/simple/',)
-        assert ModEntryModel.build(name='m').Update.provide_wheel == \
-            DEFAULT_UPDATE_PROVIDE_PYPI_MIRRORS
-
-    def test_declared(self):
-        """A mod keeps the indexes it declares, in the declared order."""
-        model = ModEntryModel.build(
-            name='m',
-            provide_wheel=('https://a.example/simple', 'https://b.example/simple'),
-        )
-        assert model.Update.provide_wheel == (
-            'https://a.example/simple', 'https://b.example/simple')
-
-    def test_empty(self):
-        """A mod that provides no index declares an empty collection."""
-        assert ModEntryModel.build(name='m', provide_wheel=()).Update.provide_wheel == ()
-
-    def test_copy_keeps_the_provided_indexes(self):
-        """copy() (deepcopy) keeps the declared indexes."""
-        entry = entry_of(ModEntryModel.build(name='m', provide_wheel=('https://a.example/simple',)))
-
-        other = entry.copy()
-
-        assert other.data.Update.provide_wheel == entry.data.Update.provide_wheel
 
 
 class TestModEntryModelDependencies:

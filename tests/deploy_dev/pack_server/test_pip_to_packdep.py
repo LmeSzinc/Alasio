@@ -60,16 +60,12 @@ PIN_INDEX = 'http://mirror'
 WORKSPACE = 'pack/Author_Repo_master'
 DEP = 'demo'
 
-# t1: the dependency is a wheel of the provided index, installed by pip. t2:
-# the same dependency is a pack dep, served from its own channel. The library is
-# a pack dep of both versions: the export of a release ships its client archive
+# t1: the dependency is a wheel published to the pip index, installed by pip.
+# t2: the same dependency is a pack dep, served from its own channel. The
+# library is a pack dep of both versions: the export of a release ships its
+# client archive
 ENTRY = {
-    't1': (
-        'Mod:\n  name: DepsMod\n'
-        'Update:\n'
-        '  provide_wheel:\n'
-        f"  - '{PIN_INDEX}'\n"
-    ),
+    't1': 'Mod:\n  name: DepsMod\nUpdate: {}\n',
     't2': 'Mod:\n  name: DepsMod\nUpdate:\n  pack_deps:\n  - demo\n  - alasio\n',
 }
 
@@ -232,7 +228,7 @@ async def test_the_update_takes_the_delta_and_the_index_section(fs, run_dir, mon
 INFO | WHEELS
 INFO | Using pack_deps of module/config/_index/mod_entry.yaml at t1: alasio, msgspecerror
 WARNING | Dependency "msgspecerror" is not pinned to a version in the lookback window, nothing is built of it; a dependency of the mod entry pack_deps must be pinned with "==" in the dependency file of the repo
-INFO | Provided 1 pin of "Author_Repo_master": demo==1.0
+INFO | Published 1 pin of "Author_Repo_master": demo==1.0
 INFO | [1/1] Fetching wheels of "demo==1.0", index="http://mirror"
 INFO | Download index page: "http://mirror/demo/"
 INFO | Download wheel: "http://mirror/packages/demo-1.0-py3-none-any.whl" -> "{run_dir}/pack/Author_Repo_master/.wheel_cache/demo/1.0/demo-1.0-py3-none-any.whl"
@@ -361,7 +357,7 @@ INFO | Deploy config exists, skipped: "{run_dir}/pack/Author_Repo_master/.repo/c
 INFO | App asar exists, skipped: "{run_dir}/pack/Author_Repo_master/.repo/resources/app.asar"
 -------------------------------------------- PIP INDEX ---------------------------------------------
 INFO | PIP INDEX
-INFO | No provided dependency of "Author_Repo_master", no pip index page is written
+INFO | No dependency of "Author_Repo_master" to publish, no pip index page is written
 ------------------------------------------- LATEST PACK --------------------------------------------
 INFO | LATEST PACK
 INFO | Writing latest info: version=t2, "{run_dir}/pack/Author_Repo_master/packrepo/latest.pack"

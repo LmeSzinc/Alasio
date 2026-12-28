@@ -2,7 +2,7 @@
 Fetch the wheels of a distribution version from a PyPI simple index.
 
 A repo of the pack server builds the packs of its python dependencies and
-publishes the wheels of the provided ones, the wheels of a name are fetched for
+publishes the wheels of the rest, the wheels of a name are fetched for
 one of the two jobs only: this module downloads them from the PyPI simple
 index (PEP 503) of the pin into the cache folder of its version:
 
@@ -42,7 +42,7 @@ The modes are the ones of the shared fetcher, see select_wheels():
 - DOWNLOAD_MODE_PY3_ANY is the pure python wheel of python3, the only wheel a
   pack build can encode (the abi and the platform tag of the file are
   `none-any`): the input of the dependency packs, one file per version;
-- DOWNLOAD_MODE_ALL is every wheel of the version: the files of a provided
+- DOWNLOAD_MODE_ALL is every wheel of the version: the files of a published
   pin, one per platform, the client installs the one of its platform. A
   wheel_filter of the fetcher keeps only the wheels of the Python versions and
   systems the config selects, see
@@ -374,7 +374,7 @@ class WheelFetcher:
         """
         Keep the wheels of one version the configured filter accepts.
 
-        The filter applies to DOWNLOAD_MODE_ALL, the provided wheels of a repo;
+        The filter applies to DOWNLOAD_MODE_ALL, the wheels a repo publishes;
         the other modes select a single pure python wheel or the one wheel of
         an interpreter and are left to their own selection. A filtered version
         without any usable wheel is refused like a version with no wheel of the

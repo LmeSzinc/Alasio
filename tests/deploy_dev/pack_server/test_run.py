@@ -500,6 +500,17 @@ INFO | GENERATE
 ---------------------------------------------- WHEELS ----------------------------------------------
 INFO | WHEELS
 INFO | Using pack_deps of module/config/_index/mod_entry.yaml at c3: httpx, alasio
+INFO | Published 2 pins of "{CHANNEL}": demo==1.0, msgspec==0.22.0
+INFO | [1/2] Fetching wheels of "demo==1.0", index="http://mirror"
+INFO | Download index page: "http://mirror/demo/"
+INFO | Download wheel: "http://mirror/packages/demo-1.0-py3-none-any.whl" -> "{workspace}/.wheel_cache/demo/1.0/demo-1.0-py3-none-any.whl"
+INFO | [2/2] Fetching wheels of "msgspec==0.22.0", index="http://provided.example/simple"
+INFO | Download index page: "http://provided.example/simple/msgspec/"
+INFO | Download wheel: "http://provided.example/packages/msgspec-0.22.0-py3-none-any.whl" -> "{workspace}/.wheel_cache/msgspec/0.22.0/msgspec-0.22.0-py3-none-any.whl"
+INFO | [1/2] Publishing wheels of "demo==1.0"
+INFO | Copy wheel: "{workspace}/.wheel_cache/demo/1.0/demo-1.0-py3-none-any.whl" -> "{workspace}/wheel/demo/1.0/demo-1.0-py3-none-any.whl"
+INFO | [2/2] Publishing wheels of "msgspec==0.22.0"
+INFO | Copy wheel: "{workspace}/.wheel_cache/msgspec/0.22.0/msgspec-0.22.0-py3-none-any.whl" -> "{workspace}/wheel/msgspec/0.22.0/msgspec-0.22.0-py3-none-any.whl"
 ----------------------------------------- DEPENDENCY PACKS -----------------------------------------
 INFO | DEPENDENCY PACKS
 INFO | [1/2] Fetching wheel of "httpx==0.28.1", index="http://mirror", role=target
@@ -542,18 +553,22 @@ INFO | Copy deploy config: "{workspace}/.repo/config/deploy.template.yaml" -> "{
 INFO | Copy app asar: "{workspace}/.dep/alasio/deploy_data/webapp/app.asar" -> "{workspace}/.repo/resources/app.asar"
 -------------------------------------------- PIP INDEX ---------------------------------------------
 INFO | PIP INDEX
-INFO | No provided dependency of "{CHANNEL}", no pip index page is written
+INFO | Publishing the pip index pages of "{CHANNEL}": demo, msgspec
+INFO | Write page: "{workspace}/wheel/demo/index.html"
+INFO | Write page: "{workspace}/wheel/msgspec/index.html"
+INFO | Write page: "{workspace}/wheel/index.html"
+INFO | Write page: "{workspace}/wheel/flat.html"
 ------------------------------------------- LATEST PACK --------------------------------------------
 INFO | LATEST PACK
 INFO | Writing latest info: version={VERSION}, "{workspace}/packrepo/latest.pack"
 --------------------------------------------- MANIFEST ---------------------------------------------
 INFO | MANIFEST
-INFO | Manifest of "{CHANNEL}": version={VERSION}, 4 files, 29 private
+INFO | Manifest of "{CHANNEL}": version={VERSION}, 10 files, 33 private
 INFO | Write local manifest: "{workspace}/.manifest.json"
 INFO | Write manifest: "{workspace}/manifest.json"
 ------------------------------------------- STALE FILES --------------------------------------------
 INFO | STALE FILES
-INFO | Cleaned up "{CHANNEL}": 35 files kept, 0 removed
+INFO | Cleaned up "{CHANNEL}": 45 files kept, 0 removed
 INFO | Repo "{CHANNEL}" committed
 INFO | Config "{config.file}": the generation is done, version={VERSION}
 """
@@ -632,12 +647,18 @@ INFO | Update publish
 INFO |   LIST    1/1              {CHANNEL}
 INFO | Update listing done
 INFO | Update sync
-INFO |   PUT     1/5      892.00B packdep/alasio/2.0.3/full.pack
-INFO |   PUT     2/5       1.09KB packdep/httpx/0.28.1/full.pack
-INFO |   PUT     3/5      761.00B packrepo/{VERSION}/full.pack
-INFO | [cos-main] {CHANNEL}: version={VERSION} 5 to upload (3.03KB), 0 unchanged, 0 to retire (0.00B)
-INFO |   PUT     4/5       22.00B packrepo/latest.pack  barrier
-INFO |   PUT     5/5      311.00B manifest.json  manifest
+INFO |   PUT     1/11     892.00B packdep/alasio/2.0.3/full.pack
+INFO |   PUT     2/11      1.09KB packdep/httpx/0.28.1/full.pack
+INFO |   PUT     3/11     761.00B packrepo/{VERSION}/full.pack
+INFO |   PUT     4/11      33.00B wheel/demo/1.0/demo-1.0-py3-none-any.whl
+INFO |   PUT     5/11     374.00B wheel/demo/index.html
+INFO |   PUT     6/11      6.79KB wheel/flat.html
+INFO |   PUT     7/11     528.00B wheel/index.html
+INFO |   PUT     8/11      39.00B wheel/msgspec/0.22.0/msgspec-0.22.0-py3-none-any.whl
+INFO |   PUT     9/11     395.00B wheel/msgspec/index.html
+INFO | [cos-main] {CHANNEL}: version={VERSION} 11 to upload (11.36KB), 0 unchanged, 0 to retire (0.00B)
+INFO |   PUT    10/11      22.00B packrepo/latest.pack  barrier
+INFO |   PUT    11/11     527.00B manifest.json  manifest
 """
 
 
@@ -657,12 +678,18 @@ INFO | Update publish
 INFO |   LIST    1/1              {CHANNEL}
 INFO | Update listing done
 INFO | Update sync
-INFO |   WOULD PUT    1/5      892.00B packdep/alasio/2.0.3/full.pack
-INFO |   WOULD PUT    2/5       1.09KB packdep/httpx/0.28.1/full.pack
-INFO |   WOULD PUT    3/5      761.00B packrepo/{VERSION}/full.pack
-INFO | [cos-main] {CHANNEL}: version={VERSION} 5 to upload (3.03KB), 0 unchanged, 0 to retire (0.00B)
-INFO |   WOULD PUT    4/5       22.00B packrepo/latest.pack  barrier
-INFO |   WOULD PUT    5/5      311.00B manifest.json  manifest
+INFO |   WOULD PUT    1/11     892.00B packdep/alasio/2.0.3/full.pack
+INFO |   WOULD PUT    2/11      1.09KB packdep/httpx/0.28.1/full.pack
+INFO |   WOULD PUT    3/11     761.00B packrepo/{VERSION}/full.pack
+INFO |   WOULD PUT    4/11      33.00B wheel/demo/1.0/demo-1.0-py3-none-any.whl
+INFO |   WOULD PUT    5/11     374.00B wheel/demo/index.html
+INFO |   WOULD PUT    6/11      6.79KB wheel/flat.html
+INFO |   WOULD PUT    7/11     528.00B wheel/index.html
+INFO |   WOULD PUT    8/11      39.00B wheel/msgspec/0.22.0/msgspec-0.22.0-py3-none-any.whl
+INFO |   WOULD PUT    9/11     395.00B wheel/msgspec/index.html
+INFO | [cos-main] {CHANNEL}: version={VERSION} 11 to upload (11.36KB), 0 unchanged, 0 to retire (0.00B)
+INFO |   WOULD PUT   10/11      22.00B packrepo/latest.pack  barrier
+INFO |   WOULD PUT   11/11     527.00B manifest.json  manifest
 """
 
 
@@ -684,7 +711,7 @@ class TestTheFiveRuns:
             results = await PackRun(config, client=credentials_env.client()).run_config()
         assert capture.concat() == generation_log(config, workspace_of()) + upload_log()
         assert [result.status for result in results] == ['ok']
-        assert results[0].uploaded == 5
+        assert results[0].uploaded == 11
         assert f'pack/{CHANNEL}/manifest.json' in credentials_env.objects
 
     @pytest.mark.trio
@@ -849,9 +876,89 @@ def expected_put_lines():
         'INFO |   PUT 892.00B packdep/alasio/2.0.3/full.pack',
         'INFO |   PUT 1.09KB packdep/httpx/0.28.1/full.pack',
         f'INFO |   PUT 761.00B packrepo/{VERSION}/full.pack',
+        'INFO |   PUT 33.00B wheel/demo/1.0/demo-1.0-py3-none-any.whl',
+        'INFO |   PUT 374.00B wheel/demo/index.html',
+        'INFO |   PUT 6.79KB wheel/flat.html',
+        'INFO |   PUT 528.00B wheel/index.html',
+        'INFO |   PUT 39.00B wheel/msgspec/0.22.0/msgspec-0.22.0-py3-none-any.whl',
+        'INFO |   PUT 395.00B wheel/msgspec/index.html',
         'INFO |   PUT 22.00B packrepo/latest.pack  barrier',
-        'INFO |   PUT 311.00B manifest.json  manifest',
+        'INFO |   PUT 527.00B manifest.json  manifest',
     ])
+
+
+def proof_lines(log):
+    """
+    The proof lines of the content files of a concurrent publication, sorted.
+
+    A remote with Concurrency greater than one verifies the files in the order
+    the proof batch completes them, which trio schedules in any order. Every
+    line is printed once, and the SAME entry numbers are the positions of the
+    files in the batch: the suite checks the set of lines with the numbers
+    reduced to the marker, sorted, and the numbers themselves as a set.
+
+    Args:
+        log (str): Captured log of a run
+
+    Returns:
+        list[str]: The sorted proof lines between Update sync and the total
+    """
+    lines = without_list_progress(log).splitlines()
+    start = lines.index('INFO | Update sync') + 1
+    end = next(
+        index for index, line in enumerate(lines)
+        if line.startswith('INFO | readback:'))
+    return sorted(
+        re.sub(r'^(INFO \|   SAME)\s+\d+/\d+\s+', r'\1 ', line)
+        for line in lines[start:end + 1]
+    )
+
+
+def before_proof(log):
+    """
+    The lines of a run up to the Update sync line, the part before the proof.
+
+    Args:
+        log (str): Captured log of a run
+
+    Returns:
+        str: The lines, each with its newline
+    """
+    lines = without_list_progress(log).splitlines()
+    end = lines.index('INFO | Update sync') + 1
+    return '\n'.join(lines[:end]) + '\n'
+
+
+def after_proof(log):
+    """
+    The lines of a run from the total of the publication to the end.
+
+    Args:
+        log (str): Captured log of a run
+
+    Returns:
+        str: The lines, each with its newline
+    """
+    lines = without_list_progress(log).splitlines()
+    start = next(
+        index for index, line in enumerate(lines)
+        if line.startswith('INFO | [pan123] '))
+    return '\n'.join(lines[start:]) + '\n'
+
+
+def proof_numbers(log):
+    """
+    The entry numbers of the SAME lines of a publication, sorted.
+
+    Args:
+        log (str): Captured log of a run
+
+    Returns:
+        list[int]: The numbers of the SAME lines, e.g. [1, 2, ... 11]
+    """
+    return sorted(
+        int(number)
+        for number in re.findall(r'^INFO \|   SAME\s+(\d+)/\d+\s+', log, re.M))
 
 
 def webdav_upload_log(fake_pan123):
@@ -880,12 +987,18 @@ INFO |   LIST    1/1              {CHANNEL}
 WARNING | Request to "{missing}" failed (attempt 1/3): HTTPStatusError: Client error '404 Not Found' for url '{missing}'
 INFO | Update listing done
 INFO | Update sync
-INFO |   PUT     1/5      892.00B packdep/alasio/2.0.3/full.pack
-INFO |   PUT     2/5       1.09KB packdep/httpx/0.28.1/full.pack
-INFO |   PUT     3/5      761.00B packrepo/{VERSION}/full.pack
-INFO | [pan123] {CHANNEL}: version={VERSION} 5 to upload (3.03KB), 0 unchanged, 0 to retire (0.00B)
-INFO |   PUT     4/5       22.00B packrepo/latest.pack  barrier
-INFO |   PUT     5/5      311.00B manifest.json  manifest
+INFO |   PUT     1/11     892.00B packdep/alasio/2.0.3/full.pack
+INFO |   PUT     2/11      1.09KB packdep/httpx/0.28.1/full.pack
+INFO |   PUT     3/11     761.00B packrepo/{VERSION}/full.pack
+INFO |   PUT     4/11      33.00B wheel/demo/1.0/demo-1.0-py3-none-any.whl
+INFO |   PUT     5/11     374.00B wheel/demo/index.html
+INFO |   PUT     6/11      6.79KB wheel/flat.html
+INFO |   PUT     7/11     528.00B wheel/index.html
+INFO |   PUT     8/11      39.00B wheel/msgspec/0.22.0/msgspec-0.22.0-py3-none-any.whl
+INFO |   PUT     9/11     395.00B wheel/msgspec/index.html
+INFO | [pan123] {CHANNEL}: version={VERSION} 11 to upload (11.36KB), 0 unchanged, 0 to retire (0.00B)
+INFO |   PUT    10/11      22.00B packrepo/latest.pack  barrier
+INFO |   PUT    11/11     527.00B manifest.json  manifest
 """
 
 
@@ -907,7 +1020,7 @@ class TestWebDavWholeRun:
             generation_log(config, workspace_of()) + webdav_upload_log(fake_pan123))
         assert [result.status for result in results] == ['ok']
         assert results[0].remote == 'pan123'
-        assert results[0].uploaded == 5
+        assert results[0].uploaded == 11
         assert f'{CHANNEL}/manifest.json' in fake_pan123.files
 
     @pytest.mark.trio
@@ -915,11 +1028,11 @@ class TestWebDavWholeRun:
             self, run_dir, fake_pan123, mirror, monkeypatch):
         """An unchanged rerun logs the two-sided proof and its summary."""
         register_wheels(mirror)
-        # 900 bytes and two WebDAV slots: the 1.09 KB and 892 B files are
-        # proven by the WebDAV digest, the 761 B file is read back through the
-        # direct link
+        # the direct link is bounded at 33 bytes: only the smallest wheel (33 B)
+        # may be read back, the two WebDAV slots hold the largest files and the
+        # rest of the batch is proven by the digest
         remote = make_webdav_remote(
-            fake_pan123, ReadbackMaxBytes=900, Concurrency=2)
+            fake_pan123, ReadbackMaxBytes=33, Concurrency=2)
         write_config(run_dir, remotes={'pan123': remote})
         monkeypatch.setenv(f'{WEBDAV_ENV}_USERNAME', fake_pan123.username)
         monkeypatch.setenv(f'{WEBDAV_ENV}_PASSWORD', fake_pan123.password)
@@ -932,21 +1045,11 @@ class TestWebDavWholeRun:
             [first] = await PackRun(config, client=fake_pan123.client()).run_config(
                 steps=RunSteps(action=STEP_UPLOAD))
         assert first.status == 'ok'
-        assert first.uploaded == 5
+        assert first.uploaded == 11
         assert put_lines(first_capture.concat()) == expected_put_lines()
-        alasio = f'{CHANNEL}/packdep/alasio/2.0.3/full.pack'
-        httpx = f'{CHANNEL}/packdep/httpx/0.28.1/full.pack'
-        pack = f'{CHANNEL}/packrepo/{VERSION}/full.pack'
-        fake_pan123.direct_gates = {pack: trio.Event()}
-        fake_pan123.get_gate = trio.Event()
-        fake_pan123.get_gate_keys = {httpx}
-        before = len(fake_pan123.requests)
+        demo = f'{CHANNEL}/wheel/demo/1.0/demo-1.0-py3-none-any.whl'
+        fake_pan123.direct_gates = {demo: trio.Event()}
         results = []
-
-        def seen(path):
-            return any(
-                request_path == path
-                for _method, request_path, _headers, _body in fake_pan123.requests[before:])
 
         async def run():
             results.extend(await PackRun(config, client=fake_pan123.client()).run_config(
@@ -956,22 +1059,14 @@ class TestWebDavWholeRun:
             with trio.fail_after(5):
                 async with trio.open_nursery() as nursery:
                     nursery.start_soon(run)
-                    while not (
-                            seen(f'{fake_pan123.direct_base_path}/{pack}')
-                            and seen(f'{fake_pan123.base_path}/{alasio}')
-                            and seen(f'{fake_pan123.base_path}/{httpx}')):
+                    # hold the direct link of the smallest file until every
+                    # file of the digest is proven, so both channels appear in
+                    # the log of the one run
+                    while capture.concat().count('  via webdav') < 8:
                         await trio.sleep(0)
-                    # alasio is proven first; release the blocked WebDAV digest
-                    # of httpx, then the direct link of pack
-                    while 'SAME    1/5' not in capture.concat():
-                        await trio.sleep(0)
-                    fake_pan123.get_gate.set()
-                    while 'SAME    2/5' not in capture.concat():
-                        await trio.sleep(0)
-                    fake_pan123.direct_gates[pack].set()
-                    while 'SAME    3/5' not in capture.concat():
-                        await trio.sleep(0)
-        assert without_list_progress(capture.concat()) == f"""\
+                    fake_pan123.direct_gates[demo].set()
+        log = capture.concat()
+        assert before_proof(log) == f"""\
 INFO | Config "{config.file}": the generation is skipped
 ============================================== UPLOAD ==============================================
 INFO | UPLOAD
@@ -982,28 +1077,52 @@ INFO | Update listing done
 INFO |   VARI                     packrepo/latest.pack  the stored object
 INFO |   VARI                     manifest.json  the stored object
 INFO | Update sync
-INFO |   VARI                     packdep/httpx/0.28.1/full.pack  the stored object
-INFO |   VARI                     packdep/alasio/2.0.3/full.pack  the stored object
-INFO |   VARI                     packrepo/{VERSION}/full.pack  the stored object
-INFO |   SAME    1/5      892.00B packdep/alasio/2.0.3/full.pack  via webdav
-INFO |   SAME    2/5       1.09KB packdep/httpx/0.28.1/full.pack  via webdav
-INFO |   SAME    3/5      761.00B packrepo/{VERSION}/full.pack  via cdn
-INFO | readback: 1 files, 0.0 MiB; digest: 2 files
-INFO | [pan123] {CHANNEL}: version={VERSION} 0 to upload (0.00B), 5 unchanged, 0 to retire (0.00B)
-INFO |   SAME    4/5       22.00B packrepo/latest.pack  barrier
-INFO |   SAME    5/5      311.00B manifest.json  manifest
 """
+        assert after_proof(log) == f"""\
+INFO | [pan123] {CHANNEL}: version={VERSION} 0 to upload (0.00B), 11 unchanged, 0 to retire (0.00B)
+INFO |   SAME   10/11      22.00B packrepo/latest.pack  barrier
+INFO |   SAME   11/11     527.00B manifest.json  manifest
+"""
+        assert proof_lines(log) == sorted([
+            'INFO |   VARI                     packdep/alasio/2.0.3/full.pack  '
+            'the stored object',
+            'INFO |   VARI                     packdep/httpx/0.28.1/full.pack  '
+            'the stored object',
+            f'INFO |   VARI                     packrepo/{VERSION}/full.pack  '
+            'the stored object',
+            'INFO |   VARI                     wheel/demo/1.0/demo-1.0-py3-none-any.whl  '
+            'the stored object',
+            'INFO |   VARI                     wheel/demo/index.html  the stored object',
+            'INFO |   VARI                     wheel/flat.html  the stored object',
+            'INFO |   VARI                     wheel/index.html  the stored object',
+            'INFO |   VARI                     '
+            'wheel/msgspec/0.22.0/msgspec-0.22.0-py3-none-any.whl  the stored object',
+            'INFO |   VARI                     wheel/msgspec/index.html  the stored object',
+            'INFO |   SAME 1.09KB packdep/httpx/0.28.1/full.pack  via webdav',
+            'INFO |   SAME 33.00B wheel/demo/1.0/demo-1.0-py3-none-any.whl  via cdn',
+            'INFO |   SAME 374.00B wheel/demo/index.html  via webdav',
+            'INFO |   SAME 39.00B wheel/msgspec/0.22.0/msgspec-0.22.0-py3-none-any.whl  '
+            'via webdav',
+            'INFO |   SAME 395.00B wheel/msgspec/index.html  via webdav',
+            'INFO |   SAME 528.00B wheel/index.html  via webdav',
+            'INFO |   SAME 6.79KB wheel/flat.html  via webdav',
+            f'INFO |   SAME 761.00B packrepo/{VERSION}/full.pack  via webdav',
+            'INFO |   SAME 892.00B packdep/alasio/2.0.3/full.pack  via webdav',
+            'INFO | readback: 1 files, 0.0 MiB; digest: 8 files',
+        ])
+        assert proof_numbers(log) == list(range(1, 12))
         [second] = results
         assert second.status == 'ok'
         assert second.uploaded == 0
-        assert second.skipped == 5
+        assert second.skipped == 11
 
     @pytest.mark.trio
     async def test_a_failed_readback_falls_back_to_the_digest(
             self, run_dir, fake_pan123, mirror, monkeypatch):
         """A rerun whose direct link fails proves the object by 302 instead."""
         register_wheels(mirror)
-        remote = make_webdav_remote(fake_pan123, Concurrency=2)
+        remote = make_webdav_remote(
+            fake_pan123, ReadbackMaxBytes=33, Concurrency=2)
         write_config(run_dir, remotes={'pan123': remote})
         monkeypatch.setenv(f'{WEBDAV_ENV}_USERNAME', fake_pan123.username)
         monkeypatch.setenv(f'{WEBDAV_ENV}_PASSWORD', fake_pan123.password)
@@ -1016,24 +1135,13 @@ INFO |   SAME    5/5      311.00B manifest.json  manifest
             [first] = await PackRun(config, client=fake_pan123.client()).run_config(
                 steps=RunSteps(action=STEP_UPLOAD))
         assert first.status == 'ok'
-        assert first.uploaded == 5
+        assert first.uploaded == 11
         assert put_lines(first_capture.concat()) == expected_put_lines()
-        alasio = f'{CHANNEL}/packdep/alasio/2.0.3/full.pack'
-        httpx = f'{CHANNEL}/packdep/httpx/0.28.1/full.pack'
-        pack = f'{CHANNEL}/packrepo/{VERSION}/full.pack'
+        demo = f'{CHANNEL}/wheel/demo/1.0/demo-1.0-py3-none-any.whl'
         fake_pan123.direct_unavailable = True
-        # two WebDAV slots hold the two largest candidates; the smallest one
-        # overflows to the direct link, fails and falls back to the 302 digest
-        fake_pan123.direct_gates = {pack: trio.Event()}
-        fake_pan123.get_gate = trio.Event()
-        fake_pan123.get_gate_keys = {httpx}
+        fake_pan123.direct_gates = {demo: trio.Event()}
         before = len(fake_pan123.requests)
         results = []
-
-        def seen(path):
-            return any(
-                request_path == path
-                for _method, request_path, _headers, _body in fake_pan123.requests[before:])
 
         async def run():
             results.extend(await PackRun(config, client=fake_pan123.client()).run_config(
@@ -1043,20 +1151,11 @@ INFO |   SAME    5/5      311.00B manifest.json  manifest
             with trio.fail_after(5):
                 async with trio.open_nursery() as nursery:
                     nursery.start_soon(run)
-                    while not (
-                            seen(f'{fake_pan123.direct_base_path}/{pack}')
-                            and seen(f'{fake_pan123.base_path}/{alasio}')
-                            and seen(f'{fake_pan123.base_path}/{httpx}')):
+                    while capture.concat().count('  via webdav') < 8:
                         await trio.sleep(0)
-                    while 'SAME    1/5' not in capture.concat():
-                        await trio.sleep(0)
-                    fake_pan123.get_gate.set()
-                    while 'SAME    2/5' not in capture.concat():
-                        await trio.sleep(0)
-                    fake_pan123.direct_gates[pack].set()
-                    while 'SAME    3/5' not in capture.concat():
-                        await trio.sleep(0)
-        assert without_list_progress(capture.concat()) == f"""\
+                    fake_pan123.direct_gates[demo].set()
+        log = capture.concat()
+        assert before_proof(log) == f"""\
 INFO | Config "{config.file}": the generation is skipped
 ============================================== UPLOAD ==============================================
 INFO | UPLOAD
@@ -1067,18 +1166,47 @@ INFO | Update listing done
 INFO |   VARI                     packrepo/latest.pack  the stored object
 INFO |   VARI                     manifest.json  the stored object
 INFO | Update sync
-INFO |   VARI                     packdep/httpx/0.28.1/full.pack  the stored object
-INFO |   VARI                     packdep/alasio/2.0.3/full.pack  the stored object
-INFO |   VARI                     packrepo/{VERSION}/full.pack  the stored object
-INFO |   SAME    1/5      892.00B packdep/alasio/2.0.3/full.pack  via webdav
-INFO |   SAME    2/5       1.09KB packdep/httpx/0.28.1/full.pack  via webdav
-INFO |   SAME    3/5      761.00B packrepo/{VERSION}/full.pack  via webdav
-INFO | readback: 0 files, 0.0 MiB; digest: 3 files
-INFO | [pan123] {CHANNEL}: version={VERSION} 0 to upload (0.00B), 5 unchanged, 0 to retire (0.00B)
-INFO |   SAME    4/5       22.00B packrepo/latest.pack  barrier
-INFO |   SAME    5/5      311.00B manifest.json  manifest
 """
+        assert after_proof(log) == f"""\
+INFO | [pan123] {CHANNEL}: version={VERSION} 0 to upload (0.00B), 11 unchanged, 0 to retire (0.00B)
+INFO |   SAME   10/11      22.00B packrepo/latest.pack  barrier
+INFO |   SAME   11/11     527.00B manifest.json  manifest
+"""
+        # the direct link answered the smallest file with an unavailable
+        # object: the proof fell back to the WebDAV digest of the same run
+        assert proof_lines(log) == sorted([
+            'INFO |   VARI                     packdep/alasio/2.0.3/full.pack  '
+            'the stored object',
+            'INFO |   VARI                     packdep/httpx/0.28.1/full.pack  '
+            'the stored object',
+            f'INFO |   VARI                     packrepo/{VERSION}/full.pack  '
+            'the stored object',
+            'INFO |   VARI                     wheel/demo/1.0/demo-1.0-py3-none-any.whl  '
+            'the stored object',
+            'INFO |   VARI                     wheel/demo/index.html  the stored object',
+            'INFO |   VARI                     wheel/flat.html  the stored object',
+            'INFO |   VARI                     wheel/index.html  the stored object',
+            'INFO |   VARI                     '
+            'wheel/msgspec/0.22.0/msgspec-0.22.0-py3-none-any.whl  the stored object',
+            'INFO |   VARI                     wheel/msgspec/index.html  the stored object',
+            'INFO |   SAME 1.09KB packdep/httpx/0.28.1/full.pack  via webdav',
+            'INFO |   SAME 33.00B wheel/demo/1.0/demo-1.0-py3-none-any.whl  via webdav',
+            'INFO |   SAME 374.00B wheel/demo/index.html  via webdav',
+            'INFO |   SAME 39.00B wheel/msgspec/0.22.0/msgspec-0.22.0-py3-none-any.whl  '
+            'via webdav',
+            'INFO |   SAME 395.00B wheel/msgspec/index.html  via webdav',
+            'INFO |   SAME 528.00B wheel/index.html  via webdav',
+            'INFO |   SAME 6.79KB wheel/flat.html  via webdav',
+            f'INFO |   SAME 761.00B packrepo/{VERSION}/full.pack  via webdav',
+            'INFO |   SAME 892.00B packdep/alasio/2.0.3/full.pack  via webdav',
+            'INFO | readback: 0 files, 0.0 MiB; digest: 9 files',
+        ])
+        assert proof_numbers(log) == list(range(1, 12))
+        # the direct link was asked for the smallest file and failed
+        assert any(
+            path == f'{fake_pan123.direct_base_path}/{demo}'
+            for _method, path, _headers, _body in fake_pan123.requests[before:])
         [second] = results
         assert second.status == 'ok'
         assert second.uploaded == 0
-        assert second.skipped == 5
+        assert second.skipped == 11

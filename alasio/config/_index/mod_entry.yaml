@@ -55,12 +55,6 @@ Update:
       tencent: https://mirrors.cloud.tencent.com/pypi/simple
     global:
       pypi: https://pypi.org/simple
-  # PyPI indexes the update packs of the mod provide
-  # The wheels of the dependencies that a dependency file annotates with
-  # one of these indexes are published with the update pack
-  # Use an empty list to provide no index
-  provide_wheel:
-  - https://py38deps.github.io/py38deps/simple/
   # Distributions updated from the pack channel instead of pip
   # Any case and separator style, the compare is on the PEP 503 name
   # A distribution not declared here installs with pip

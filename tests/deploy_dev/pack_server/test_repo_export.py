@@ -28,8 +28,8 @@ from alasio.testing.filesystem import fs  # noqa: F401
 from tests.deploy.simple_pip.conftest import build_wheel
 from tests.deploy_dev.pack_server.conftest import BUNDLED_APP_ASAR_CONTENT, join_path
 from tests.deploy_dev.pack_server.test_repo import (
-    DEP_FOLDER, DEPLOY_TEMPLATE_TEXT, LIBRARY_REQUIREMENT, WORKSPACE, entry_source, make_config, make_repo, read_tree,
-    register_wheels, repo_file, requirement, run_commit
+    DEP_FOLDER, DEPLOY_TEMPLATE_TEXT, LIBRARY_REQUIREMENT, STANDARD_PUBLISHED, WORKSPACE, entry_source, make_config,
+    make_repo, published_entries, published_wheel_lines, read_tree, register_wheels, repo_file, requirement, run_commit
 )
 
 pytestmark = [
@@ -169,7 +169,8 @@ MANIFEST_HEADER = '--------------------------------------------- MANIFEST ------
 STALE_FILES_HEADER = '------------------------------------------- STALE FILES --------------------------------------------'
 
 
-def wheels_log(run_dir, version, pack_deps, warning=None):
+def wheels_log(run_dir, version, pack_deps, warning=None,
+               published=STANDARD_PUBLISHED, skip=False):
     """Complete log of the wheel section and its pack_deps header."""
     lines = [
         WHEELS_HEADER,
@@ -178,6 +179,7 @@ def wheels_log(run_dir, version, pack_deps, warning=None):
     ]
     if warning:
         lines.append(warning)
+    lines.extend(published_wheel_lines(run_dir, published, skip=skip))
     return '\n'.join(lines) + '\n'
 
 
@@ -310,13 +312,33 @@ def export_log(run_dir, version, deps, repo_touched, deploy='copy', asar='copy',
 
 def commit_log(
         run_dir, version, manifest_files, manifest_private, kept,
-        removed=0, manifest_skip=False, del_lines=()):
+        removed=0, manifest_skip=False, del_lines=(), published_names=(), pages='write'):
     """Complete log of the publication and cleanup sections."""
     workspace = join_path(run_dir, WORKSPACE)
     lines = [
         PIP_INDEX_HEADER,
         'INFO | PIP INDEX',
-        'INFO | No provided dependency of "Author_Repo_master", no pip index page is written',
+    ]
+    if published_names:
+        names = sorted(published_names)
+        lines.append(
+            f'INFO | Publishing the pip index pages of "Author_Repo_master": '
+            f'{", ".join(names)}')
+        page_files = [join_path(workspace, 'wheel', name, 'index.html') for name in names]
+        page_files.extend([
+            join_path(workspace, 'wheel', 'index.html'),
+            join_path(workspace, 'wheel', 'flat.html'),
+        ])
+        for page in page_files:
+            if pages == 'skip':
+                lines.append(f'INFO | Page exists, skipped: "{page}"')
+            else:
+                lines.append(f'INFO | Write page: "{page}"')
+    else:
+        lines.append(
+            'INFO | No dependency of "Author_Repo_master" to publish, '
+            'no pip index page is written')
+    lines.extend([
         LATEST_PACK_HEADER,
         'INFO | LATEST PACK',
         f'INFO | Writing latest info: version={version}, '
@@ -325,7 +347,7 @@ def commit_log(
         'INFO | MANIFEST',
         f'INFO | Manifest of "Author_Repo_master": version={version}, '
         f'{manifest_files} files, {manifest_private} private',
-    ]
+    ])
     if manifest_skip:
         lines.append(f'INFO | Local manifest exists, skipped: "{join_path(workspace, ".manifest.json")}"')
         lines.append(f'INFO | Manifest exists, skipped: "{join_path(workspace, "manifest.json")}"')
@@ -346,12 +368,16 @@ def repo_log(
         run_dir, version='c3', pack_deps='httpx, alasio', wheel_warning=None,
         deps=STANDARD_DEPS, skip=False, pack_old=None, pack_warning=None,
         repo_touched=6, deploy='copy', asar='copy', export_stop=None,
-        include_commit=True, manifest_files=8, manifest_private=33, kept=43,
-        removed=0, manifest_skip=False, del_lines=()):
+        include_commit=True, manifest_files=14, manifest_private=37, kept=53,
+        removed=0, manifest_skip=False, del_lines=(),
+        published=STANDARD_PUBLISHED, pages=None):
     """Complete log of one run of the repo flow, from wheels to commit."""
     if pack_old is None:
         pack_old = ('c2', 'c1') if version == 'c3' else ()
-    log = wheels_log(run_dir, version, pack_deps, wheel_warning)
+    if pages is None:
+        pages = 'skip' if skip else 'write'
+    log = wheels_log(
+        run_dir, version, pack_deps, wheel_warning, published=published, skip=skip)
     log += dependency_packs_log(run_dir, deps, skip=skip)
     log += packs_log(run_dir, version, pack_old, skip=skip, warning=pack_warning)
     log += export_log(
@@ -359,7 +385,9 @@ def repo_log(
     if include_commit:
         log += commit_log(
             run_dir, version, manifest_files, manifest_private, kept,
-            removed=removed, manifest_skip=manifest_skip, del_lines=del_lines)
+            removed=removed, manifest_skip=manifest_skip, del_lines=del_lines,
+            published_names=[name for name, *_ in published_entries(published, skip)],
+            pages=pages)
     return log
 
 
@@ -487,6 +515,7 @@ class TestTree:
         expected = repo_log(
             run_dir, version='c4', pack_deps='alasio, msgspecerror',
             wheel_warning=MSGDEP_WARNING, deps=(('alasio', '2.0.3', (), 8),),
+            published=(('httpx', '0.28.1', ('py3-none-any',), 'http://mirror'),),
             pack_old=('c3', 'c2', 'c1'), repo_touched=4,
             export_stop='after_deps', include_commit=False)
         assert capture.concat() == expected
@@ -527,7 +556,7 @@ class TestTree:
             run_commit(repo, config, mirror.client)
         assert capture.concat() == repo_log(
             run_dir, skip=True, deploy='skip', asar='skip', manifest_skip=True,
-            removed=1, kept=43,
+            removed=1, kept=53,
             del_lines=('INFO |   DEL     1/1              .repo/module/removed.py',))
         assert not stale_unindexed.exists()
         # the record of the version is restored, not kept as it was found
@@ -547,8 +576,9 @@ class TestCopiedRecord:
         expected = repo_log(
             run_dir, version='c1', pack_deps='alasio, msgspecerror',
             wheel_warning=MSGDEP_WARNING, deps=(('alasio', '2.0.3', (), 8),),
-            pack_old=(), repo_touched=7, manifest_files=3,
-            manifest_private=19, kept=24)
+            published=(('httpx', '0.28.1', ('py3-none-any',), 'http://mirror'),),
+            pack_old=(), repo_touched=7, manifest_files=7,
+            manifest_private=21, kept=30)
         assert capture.concat() == expected
         root = repo_root(run_dir)
         assert file_read_bytes(root.joinpath('module/dup_a.py')) == DUPLICATE_CONTENT
@@ -596,7 +626,7 @@ class TestAppAsar:
             MockGitRepo: Repo
         """
         return make_repo(
-            {'c1': requirement(pin) + requirement('demo==1.0')},
+            {'c1': requirement(pin)},
             entry=entry_source(LIBRARY))
 
     def test_shipped(self, fs, run_dir, mirror):
@@ -606,7 +636,7 @@ class TestAppAsar:
             gen = run_commit(self._repo(pin), make_config(), mirror.client)
         expected = repo_log(
             run_dir, version='c1', pack_deps='alasio',
-            deps=(('alasio', '2.0.3', (), 8),), pack_old=(),
+            deps=(('alasio', '2.0.3', (), 8),), published=(), pack_old=(),
             manifest_files=3, manifest_private=18, kept=23)
         assert capture.concat() == expected
         file = repo_root(run_dir).joinpath(APP_ASAR)
@@ -627,7 +657,7 @@ class TestAppAsar:
                 gen.run()
         expected = repo_log(
             run_dir, version='c1', pack_deps='httpx',
-            deps=(('httpx', '0.28.1', (), 9),), pack_old=(),
+            deps=(('httpx', '0.28.1', (), 9),), published=(), pack_old=(),
             export_stop='after_deploy', include_commit=False)
         assert capture.concat() == expected
         assert not repo_root(run_dir).joinpath(APP_ASAR).exists()
@@ -649,7 +679,7 @@ class TestAppAsar:
                 gen.run()
         expected = repo_log(
             run_dir, version='c1', pack_deps='alasio',
-            deps=(('alasio', '2.0.3', (), 7),), pack_old=(),
+            deps=(('alasio', '2.0.3', (), 7),), published=(), pack_old=(),
             export_stop='after_deploy', include_commit=False)
         assert capture.concat() == expected
         assert not repo_root(run_dir).joinpath(APP_ASAR).exists()
@@ -664,7 +694,7 @@ class TestAppAsar:
             run_commit(repo, config, mirror.client)
         expected = repo_log(
             run_dir, version='c1', pack_deps='alasio',
-            deps=(('alasio', '2.0.3', (), 8),), pack_old=(),
+            deps=(('alasio', '2.0.3', (), 8),), published=(), pack_old=(),
             manifest_files=3, manifest_private=18, kept=23)
         assert capture.concat() == expected
         file = repo_root(run_dir).joinpath(APP_ASAR)
@@ -673,7 +703,7 @@ class TestAppAsar:
             run_commit(repo, config, mirror.client)
         expected = repo_log(
             run_dir, version='c1', pack_deps='alasio',
-            deps=(('alasio', '2.0.3', (), 8),), pack_old=(), skip=True,
+            deps=(('alasio', '2.0.3', (), 8),), published=(), pack_old=(), skip=True,
             deploy='skip', asar='skip', manifest_files=3,
             manifest_private=18, kept=23, manifest_skip=True)
         assert capture.concat() == expected
@@ -688,7 +718,7 @@ class TestAppAsar:
             run_commit(repo, config, mirror.client)
         expected = repo_log(
             run_dir, version='c1', pack_deps='alasio',
-            deps=(('alasio', '2.0.3', (), 8),), pack_old=(),
+            deps=(('alasio', '2.0.3', (), 8),), published=(), pack_old=(),
             manifest_files=3, manifest_private=18, kept=23)
         assert capture.concat() == expected
         file = repo_root(run_dir).joinpath(APP_ASAR)
@@ -698,7 +728,7 @@ class TestAppAsar:
         new_pin = self._library_wheel(mirror, b'NEW-ASAR-CONTENT', version='2.0.4')
         repo.register_file(
             COMMIT_DUPLICATE, 'requirements.txt',
-            (requirement(new_pin) + requirement('demo==1.0')).encode())
+            requirement(new_pin).encode())
         repo.register_commit(
             COMMIT_DUPLICATE, parents=['c1'], author_name='Author', message='')
         repo.register_branch('master', COMMIT_DUPLICATE)
@@ -711,7 +741,7 @@ class TestAppAsar:
             run_commit(repo, config, mirror.client)
         expected = repo_log(
             run_dir, version='c1', pack_deps='alasio',
-            deps=(('alasio', '2.0.4', (), 8),), pack_old=(),
+            deps=(('alasio', '2.0.4', (), 8),), published=(), pack_old=(),
             pack_warning=warning, deploy='skip', asar='copy',
             manifest_files=3, manifest_private=18, kept=23, removed=5,
             del_lines=(
@@ -921,7 +951,7 @@ class TestCleanup:
             run_commit(repo, config, mirror.client)
         expected = repo_log(
             run_dir, skip=True, deploy='skip', asar='skip', manifest_skip=True,
-            removed=3, kept=43,
+            removed=3, kept=53,
             del_lines=(
                 'INFO |   DEL     1/3              .dep/httpx/removed.py',
                 'INFO |   DEL     2/3              .repo/module/removed.py',

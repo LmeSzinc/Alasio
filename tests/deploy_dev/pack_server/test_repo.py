@@ -38,8 +38,9 @@ from tests.deploy.simple_pip.conftest import build_wheel, site_packages
 from tests.deploy_dev.pack_server.conftest import join_path
 
 # the dependency files of the mock repo: httpx is pinned to a new version on
-# every commit, demo is pinned but is not a name the entry declares, so it gets
-# no pack, and msgspec is provided to pip with the wheels of its index
+# every commit, demo is pinned but is not a name the entry declares, so its
+# wheel is published, and msgspec comes from a second index and is published
+# too
 
 pytestmark = [
     pytest.mark.parallel,
@@ -50,12 +51,12 @@ pytestmark = [
 # it was resolved from
 MIRROR_URL = 'http://mirror'
 
-# base url of the index the repo provides: a second base of the mock mirror,
-# with a path, like the index of a real mod
+# base url of a second index of the mock mirror: a base with a path, like an
+# index of a real mod
 PROVIDED_URL = 'http://provided.example/simple'
 
-# base url of an index that is neither the mirror of the pins nor the index of
-# the repo, the source of a pin the repo does not provide
+# base url of a third index the pins of the tests may come from, the source of
+# a pin whose index is neither the mirror of the tests nor the second index
 OTHER_URL = 'https://other.example/simple'
 
 # the proxy of the downloads of the tests: a local port the tests never connect
@@ -145,17 +146,13 @@ def _fresh_cache(monkeypatch):
     monkeypatch.setattr(pack_wheel, 'WHEEL_CACHE', PackCache())
 
 
-def entry_source(*names, provide=None, requirements_file=None):
+def entry_source(*names, requirements_file=None):
     """
     Build the declaration of a mod entry declaring pack_deps.
 
     Args:
-        *names (str): Names to declare, none for a declaration that omits the
-            key (an entry never declares the mirror the pack server fetches
-            from: the pins of the dependency file do)
-        provide (Iterable[str] | None): Value of the
-            provide_wheel declaration, None for a declaration
-            that omits the key (the default of ModEntry)
+        *names (str): Names to declare as pack_deps, none for a declaration
+            that updates nothing by pack
         requirements_file (str | None): Value of the requirements_file
             declaration, None for a declaration that omits the key
 
@@ -170,9 +167,6 @@ def entry_source(*names, provide=None, requirements_file=None):
         # the declaration updates nothing by pack: an omitted key would mean
         # the default, the library itself
         lines.append('  pack_deps: []')
-    if provide is not None:
-        lines.append('  provide_wheel:')
-        lines.extend(f'  - {url!r}' for url in provide)
     if requirements_file is not None:
         lines.append(f'  requirements_file: {requirements_file!r}')
     return '\n'.join(lines) + '\n'
@@ -305,9 +299,9 @@ def register_library(mirror, version=ALASIO_VERSION, asar=ALASIO_ASAR):
     mirror.register('alasio', version, content=file_read_bytes(path))
 
 
-def register_wheels(mirror):
+def register_pack_dep_wheels(mirror):
     """
-    Register the wheels of the mock repo.
+    Register the wheels of the pack dependencies of the mock repo.
 
     Args:
         mirror (MockMirror): Mirror to register the wheels in
@@ -316,6 +310,19 @@ def register_wheels(mirror):
     register_wheel(mirror, '0.27.8', CORE_V1)
     register_wheel(mirror, '0.28.1', CORE_V2)
     register_library(mirror)
+
+
+def register_wheels(mirror):
+    """
+    Register every wheel the standard mock repo of the tests fetches.
+
+    Args:
+        mirror (MockMirror): Mirror to register the wheels in
+    """
+    register_pack_dep_wheels(mirror)
+    mirror.alias(PROVIDED_URL)
+    mirror.register('demo', '1.0')
+    mirror.register('msgspec', '0.22.0')
 
 
 def cache_file(run_dir, version, name='httpx'):
@@ -416,13 +423,17 @@ def commit_header(run_dir):
     return (
         '-------------------------------------------- PIP INDEX ---------------------------------------------\n'
         'INFO | PIP INDEX\n'
-        'INFO | No provided dependency of "Author_Repo_master", no pip index page is written\n'
+        'INFO | Publishing the pip index pages of "Author_Repo_master": demo, msgspec\n'
+        f'INFO | Write page: "{join_path(workspace, "wheel", "demo", "index.html")}"\n'
+        f'INFO | Write page: "{join_path(workspace, "wheel", "msgspec", "index.html")}"\n'
+        f'INFO | Write page: "{join_path(workspace, "wheel", "index.html")}"\n'
+        f'INFO | Write page: "{join_path(workspace, "wheel", "flat.html")}"\n'
         '------------------------------------------- LATEST PACK --------------------------------------------\n'
         'INFO | LATEST PACK\n'
         f'INFO | Writing latest info: version=c3, "{join_path(workspace, "packrepo", "latest.pack")}"\n'
         '--------------------------------------------- MANIFEST ---------------------------------------------\n'
         'INFO | MANIFEST\n'
-        'INFO | Manifest of "Author_Repo_master": version=c3, 8 files, 33 private\n'
+        'INFO | Manifest of "Author_Repo_master": version=c3, 14 files, 37 private\n'
         f'INFO | Write local manifest: "{join_path(workspace, ".manifest.json")}"\n'
         f'INFO | Write manifest: "{join_path(workspace, "manifest.json")}"\n'
         '------------------------------------------- STALE FILES --------------------------------------------\n'
@@ -434,6 +445,13 @@ def commit_header(run_dir):
 STANDARD_DEPS = (
     ('httpx', '0.28.1', ('0.27.8', '0.27.7'), 9),
     ('alasio', '2.0.3', (), 8),
+)
+
+# (name, version, tags, source) of the pins the standard repo publishes: the
+# latest pins of the dependency file that are not pack dependencies
+STANDARD_PUBLISHED = (
+    ('demo', '1.0', ('py3-none-any',), MIRROR_URL),
+    ('msgspec', '0.22.0', ('py3-none-any',), PROVIDED_URL),
 )
 
 WHEELS_HEADER = '---------------------------------------------- WHEELS ----------------------------------------------'
@@ -454,44 +472,86 @@ def pack_wheel_base(source):
     return f'{root}/packages'
 
 
-def provided_wheel_lines(run_dir, provided):
+def published_entries(published, skip=False):
     """
-    Lines of the provided pin in the wheels section.
+    Normalize the published pins of a test to the six values of a log line.
+
+    Args:
+        published (Iterable[tuple]): (name, version, tags, source) or
+            (name, version, tags, source, fetch, publish) of every pin
+        skip (bool): Whether an entry without its own modes skips the fetch
+            and the copy. Defaults to False
+
+    Returns:
+        list[tuple]: [(name, version, tags, fetch, publish, source)]
+    """
+    entries = []
+    for entry in published:
+        name, version, tags, source = entry[:4]
+        if len(entry) > 4:
+            fetch, publish = entry[4:6]
+        else:
+            fetch = 'skip' if skip else 'download'
+            publish = 'skip' if skip else 'copy'
+        entries.append((name, version, tags, fetch, publish, source))
+    return entries
+
+
+def published_wheel_lines(run_dir, published, skip=False):
+    """
+    Lines of the published pins in the wheels section.
+
+    The fetch of every pin is logged before the copies of any pin, the shape
+    of RepoWheel: the step downloads every wheel of the run, then syncs them.
 
     Args:
         run_dir (PathStr): Run directory
-        provided (tuple): (name, version, tags, fetch, publish)
+        published (Iterable[tuple]): Pins of the run, see published_entries
+        skip (bool): Whether a pin without its own modes is skipped.
+            Defaults to False
 
     Returns:
         list[str]: Log lines
     """
-    name, version, tags, fetch, publish = provided
     workspace = join_path(run_dir, WORKSPACE)
-    base = pack_wheel_base(PROVIDED_URL)
+    entries = published_entries(published, skip)
+    if not entries:
+        return []
+    total = len(entries)
     lines = [
-        f'INFO | Provided 1 pin of "Author_Repo_master": {name}=={version}',
-        f'INFO | [1/1] Fetching wheels of "{name}=={version}", index="{PROVIDED_URL}"',
+        f'INFO | Published {total} pin{"s" if total > 1 else ""} of "Author_Repo_master": '
+        + ', '.join(f'{name}=={version}' for name, version, *_ in entries)
     ]
-    files = [
-        (
-            join_path(workspace, '.wheel_cache', name, version, f'{name}-{version}-{tag}.whl'),
-            join_path(workspace, 'wheel', name, version, f'{name}-{version}-{tag}.whl'),
-        )
-        for tag in tags
-    ]
-    if fetch == 'skip':
-        for cache, _ in files:
-            lines.append(f'INFO | Wheel exists, skipped: "{cache}"')
-    else:
-        lines.append(f'INFO | Download index page: "{PROVIDED_URL}/{name}/"')
+
+    def files_of(name, version, tags):
+        return [
+            (
+                join_path(workspace, '.wheel_cache', name, version, f'{name}-{version}-{tag}.whl'),
+                join_path(workspace, 'wheel', name, version, f'{name}-{version}-{tag}.whl'),
+            )
+            for tag in tags
+        ]
+
+    for index, (name, version, tags, fetch, publish, source) in enumerate(entries, 1):
+        base = pack_wheel_base(source)
+        files = files_of(name, version, tags)
+        lines.append(
+            f'INFO | [{index}/{total}] Fetching wheels of "{name}=={version}", index="{source}"')
+        if fetch == 'skip':
+            for cache, _ in files:
+                lines.append(f'INFO | Wheel exists, skipped: "{cache}"')
+            continue
+        lines.append(f'INFO | Download index page: "{source}/{name}/"')
         for cache, _ in files:
             wheel = cache.rpartition('/')[2]
             lines.append(f'INFO | Download wheel: "{base}/{wheel}" -> "{cache}"')
-    lines.append(f'INFO | [1/1] Publishing wheels of "{name}=={version}"')
-    if publish == 'skip':
-        for _, target in files:
-            lines.append(f'INFO | Wheel exists, skipped: "{target}"')
-    else:
+    for index, (name, version, tags, fetch, publish, source) in enumerate(entries, 1):
+        files = files_of(name, version, tags)
+        lines.append(f'INFO | [{index}/{total}] Publishing wheels of "{name}=={version}"')
+        if publish == 'skip':
+            for _, target in files:
+                lines.append(f'INFO | Wheel exists, skipped: "{target}"')
+            continue
         for cache, target in files:
             lines.append(f'INFO | Copy wheel: "{cache}" -> "{target}"')
     return lines
@@ -500,7 +560,7 @@ def provided_wheel_lines(run_dir, provided):
 def repo_generation_log(
         run_dir, version='c3', pack_deps='httpx, alasio', deps=STANDARD_DEPS,
         skip=False, pack_old=None, pack_skip=None, source_overrides=None,
-        provided=None, repo_touched=6, deploy='copy', asar='copy'):
+        published=STANDARD_PUBLISHED, repo_touched=6, deploy='copy', asar='copy'):
     """Complete log of the generation steps of a repo flow."""
     if pack_old is None:
         pack_old = {
@@ -517,8 +577,7 @@ def repo_generation_log(
         'INFO | WHEELS',
         f'INFO | Using pack_deps of module/config/_index/mod_entry.yaml at {version}: {pack_deps}',
     ]
-    if provided is not None:
-        lines.extend(provided_wheel_lines(run_dir, provided))
+    lines.extend(published_wheel_lines(run_dir, published, skip=skip))
     lines.extend([
         DEPENDENCY_PACKS_HEADER,
         'INFO | DEPENDENCY PACKS',
@@ -620,23 +679,27 @@ def repo_generation_log(
 
 
 def repo_commit_log(
-        run_dir, version='c3', manifest_files=8, manifest_private=33,
-        kept=43, removed=0, manifest_skip=False, del_lines=(),
-        provided_name=None, pages='write'):
+        run_dir, version='c3', manifest_files=14, manifest_private=37,
+        kept=53, removed=0, manifest_skip=False, del_lines=(),
+        published_names=None, pages='write'):
     """Complete log of the publication and cleanup sections."""
     workspace = join_path(run_dir, WORKSPACE)
+    if published_names is None:
+        published_names = tuple(name for name, *_ in STANDARD_PUBLISHED)
     lines = [
         PIP_INDEX_HEADER,
         'INFO | PIP INDEX',
     ]
-    if provided_name:
+    if published_names:
+        names = sorted(published_names)
         lines.append(
-            f'INFO | Publishing the pip index pages of "Author_Repo_master": {provided_name}')
-        page_files = (
-            join_path(workspace, 'wheel', provided_name, 'index.html'),
+            f'INFO | Publishing the pip index pages of "Author_Repo_master": '
+            f'{", ".join(names)}')
+        page_files = [join_path(workspace, 'wheel', name, 'index.html') for name in names]
+        page_files.extend([
             join_path(workspace, 'wheel', 'index.html'),
             join_path(workspace, 'wheel', 'flat.html'),
-        )
+        ])
         for page in page_files:
             if pages == 'skip':
                 lines.append(f'INFO | Page exists, skipped: "{page}"')
@@ -644,7 +707,8 @@ def repo_commit_log(
                 lines.append(f'INFO | Write page: "{page}"')
     else:
         lines.append(
-            'INFO | No provided dependency of "Author_Repo_master", no pip index page is written')
+            'INFO | No dependency of "Author_Repo_master" to publish, '
+            'no pip index page is written')
     lines.extend([
         LATEST_PACK_HEADER,
         'INFO | LATEST PACK',
@@ -671,15 +735,18 @@ def repo_commit_log(
     return '\n'.join(lines) + '\n'
 
 
-def repo_flow_log(run_dir, version='c3', **kwargs):
+def repo_flow_log(run_dir, version='c3', published=STANDARD_PUBLISHED, **kwargs):
     """Complete log of one run of the repo flow, generation and commit."""
     commit_keys = {
         'manifest_files', 'manifest_private', 'kept', 'removed',
-        'manifest_skip', 'del_lines', 'provided_name', 'pages',
+        'manifest_skip', 'del_lines', 'published_names', 'pages',
     }
     commit_kwargs = {key: kwargs.pop(key) for key in tuple(kwargs) if key in commit_keys}
+    if 'published_names' not in commit_kwargs:
+        commit_kwargs['published_names'] = tuple(
+            name for name, *_ in published_entries(published, kwargs.get('skip', False)))
     return (
-        repo_generation_log(run_dir, version=version, **kwargs)
+        repo_generation_log(run_dir, version=version, published=published, **kwargs)
         + repo_commit_log(run_dir, version=version, **commit_kwargs)
     )
 
@@ -707,55 +774,75 @@ def read_tree(root):
 
 
 class TestDeps:
-    """The dependencies of the window, and what each of them asks for."""
+    """Every pin of the latest commit, and what each of them asks for."""
 
-    def test_deps(self, fs, run_dir, mirror):
-        """A declared name carries the pins of the window, the latest first."""
+    def test_every_pin_of_the_latest_commit(self, fs, run_dir, mirror):
+        """Every pin of the latest commit is in the mapping, pack dep or not."""
         gen = Repo(make_repo(), make_config())
         with logger.mock_capture_writer() as capture:
             deps = gen.base.deps
         assert capture.concat() == (
             'INFO | Using pack_deps of module/config/_index/mod_entry.yaml at c3: httpx, alasio\n')
-        # demo is pinned by the files but is neither declared nor provided: no
-        # entry, nothing to build of it
-        assert list(deps) == ['httpx', 'alasio']
+        # the order is the order of the pins in the dependency file of the
+        # latest commit
+        assert list(deps) == ['httpx', 'demo', 'msgspec', 'alasio']
         info = deps['httpx']
         assert info.name == 'httpx'
         assert info.latest.version == '0.28.1'
         assert list(info.lookbacks) == ['0.27.8', '0.27.7']
         assert [pin.version for pin in info.versions] == ['0.28.1', '0.27.8', '0.27.7']
-        # the entry declares httpx for pack updates, its source is not provided
+        # the entry declares httpx for pack updates: the pack channel builds it
+        # and its wheels are not published to the pip index
         assert info.pack_dep is True
-        assert info.provide_wheel is False
+        # demo is pinned by the file and the entry declares no pack channel of
+        # it: its wheel is published to the pip index
+        demo = deps['demo']
+        assert demo.latest.version == '1.0'
+        assert demo.latest.source == MIRROR_URL
+        assert demo.lookbacks == {}
+        assert demo.pack_dep is False
+        # msgspec comes from a second index and is published too: the source
+        # of a pin is the index it is fetched from, not whether it is published
+        msgspec = deps['msgspec']
+        assert msgspec.latest.version == '0.22.0'
+        assert msgspec.latest.source == PROVIDED_URL
+        assert msgspec.pack_dep is False
         # the library is declared by the entry and pinned by the files, and it
         # is the channel the export ships the archive of the client from
         library = deps['alasio']
         assert library.latest.version == ALASIO_VERSION
         assert library.lookbacks == {}
         assert library.pack_dep is True
-        assert library.provide_wheel is False
 
     def test_undeclared_name(self, fs, run_dir, mirror):
-        """A pinned name the mod entry does not declare is not in the mapping."""
+        """A pinned name the mod entry does not declare is published, not packed."""
         gen = Repo(make_repo(entry=entry_source('demo')), make_config())
         with logger.mock_capture_writer() as capture:
             deps = gen.base.deps
         assert capture.concat() == (
             'INFO | Using pack_deps of module/config/_index/mod_entry.yaml at c3: demo\n')
-        assert list(deps) == ['demo']
+        assert list(deps) == ['httpx', 'demo', 'msgspec', 'alasio']
         assert deps['demo'].latest.version == '1.0'
         assert deps['demo'].lookbacks == {}
         assert deps['demo'].pack_dep is True
+        # the other pins of the latest commit are not declared: they are
+        # published to the pip index
+        assert deps['httpx'].pack_dep is False
+        assert deps['msgspec'].pack_dep is False
+        assert deps['alasio'].pack_dep is False
 
     def test_name_without_pin(self, fs, run_dir, mirror):
         """A declared name the window does not pin is reported, nothing is built of it."""
         with logger.mock_capture_writer() as capture:
             gen = Repo(make_repo(entry=entry_source('requests')), make_config())
-            assert gen.base.deps == {}
+            deps = gen.base.deps
         assert capture.concat() == """\
 INFO | Using pack_deps of module/config/_index/mod_entry.yaml at c3: requests
 WARNING | Dependency "requests" is not pinned to a version in the lookback window, nothing is built of it; a dependency of the mod entry pack_deps must be pinned with "==" in the dependency file of the repo
 """
+        # the pins of the latest commit are still published
+        assert list(deps) == ['httpx', 'demo', 'msgspec', 'alasio']
+        assert not any(info.pack_dep for info in deps.values())
 
     def test_name_is_normalized(self, fs, run_dir, mirror):
         """The names of the entry and of the files are compared PEP 503 normalized."""
@@ -767,25 +854,33 @@ WARNING | Dependency "requests" is not pinned to a version in the lookback windo
             'INFO | Using pack_deps of module/config/_index/mod_entry.yaml at c1: ruamel_yaml\n')
         assert list(deps) == ['ruamel-yaml']
         assert deps['ruamel-yaml'].latest.version == '0.18.6'
+        assert deps['ruamel-yaml'].pack_dep is True
 
     def test_entry_without_pack_deps(self, fs, run_dir, mirror):
-        """An entry without pack_deps declares no dependency."""
+        """An entry without pack_deps publishes every pin of the latest commit."""
         gen = Repo(make_repo(entry=entry_source()), make_config())
         with logger.mock_capture_writer() as capture:
-            assert gen.base.deps == {}
+            deps = gen.base.deps
         assert capture.concat() == (
             'INFO | No pack_deps declared by module/config/_index/mod_entry.yaml at c3, '
             'no dependency pack is built\n')
+        assert list(deps) == ['httpx', 'demo', 'msgspec', 'alasio']
+        assert not any(info.pack_dep for info in deps.values())
 
     def test_entry_missing(self, fs, run_dir, mirror):
         """A repo without an entry gets the defaults: the library updated by pack."""
         with logger.mock_capture_writer() as capture:
             gen = Repo(make_repo(entry=None), make_config())
-            assert list(gen.base.deps) == ['alasio']
+            deps = gen.base.deps
         assert capture.concat() == """\
 INFO | Using pack_deps of module/config/_index/mod_entry.yaml at c3: alasio, msgspecerror
 WARNING | Dependency "msgspecerror" is not pinned to a version in the lookback window, nothing is built of it; a dependency of the mod entry pack_deps must be pinned with "==" in the dependency file of the repo
 """
+        assert list(deps) == ['httpx', 'demo', 'msgspec', 'alasio']
+        assert deps['alasio'].pack_dep is True
+        assert not deps['httpx'].pack_dep
+        assert not deps['demo'].pack_dep
+        assert not deps['msgspec'].pack_dep
 
     def test_entry_broken(self, fs, run_dir, mirror):
         """A declaration that cannot be read fails the sample, nothing is silently dropped."""
@@ -802,11 +897,15 @@ WARNING | Dependency "msgspecerror" is not pinned to a version in the lookback w
         }
         gen = Repo(make_repo(requirements, entry=entry_source('httpx')), make_config())
         with logger.mock_capture_writer() as capture:
-            assert gen.base.deps == {}
+            deps = gen.base.deps
         assert capture.concat() == """\
 INFO | Using pack_deps of module/config/_index/mod_entry.yaml at c2: httpx
 WARNING | Dependency "httpx" is not pinned by the latest commit, no pack is built of it, its historical packs are kept
 """
+        # httpx is not pinned by the latest commit: it has no version a client
+        # updates to, the pin demo of the latest commit is published
+        assert list(deps) == ['demo']
+        assert deps['demo'].pack_dep is False
 
 
 class TestFetchIndex:
@@ -820,7 +919,7 @@ class TestFetchIndex:
         with logger.mock_capture_writer() as capture:
             run_commit(make_repo(requirements), make_config(), mirror.client)
         expected = repo_flow_log(
-            run_dir, version='c1',
+            run_dir, version='c1', published=(),
             deps=(('httpx', '0.28.1', (), 9), ('alasio', '2.0.3', (), 8)),
             source_overrides={('httpx', '0.28.1'): OTHER_URL},
             manifest_files=4, manifest_private=29, kept=35)
@@ -841,7 +940,7 @@ class TestFetchIndex:
         with logger.mock_capture_writer() as capture:
             run_commit(make_repo(requirements), make_config(), mirror.client)
         expected = repo_flow_log(
-            run_dir, version='c1',
+            run_dir, version='c1', published=(),
             deps=(('httpx', '0.28.1', (), 9), ('alasio', '2.0.3', (), 8)),
             source_overrides={('httpx', '0.28.1'): DEFAULT_INDEX},
             manifest_files=4, manifest_private=29, kept=35)
@@ -864,7 +963,7 @@ class TestFetchIndex:
         with logger.mock_capture_writer() as capture:
             run_commit(make_repo(requirements), make_config(), mirror.client)
         expected = repo_flow_log(
-            run_dir, version='c1',
+            run_dir, version='c1', published=(),
             deps=(('httpx', '0.28.1', (), 9), ('alasio', '2.0.3', (), 8)),
             source_overrides={('httpx', '0.28.1'): OTHER_URL},
             manifest_files=4, manifest_private=29, kept=35)
@@ -873,81 +972,111 @@ class TestFetchIndex:
         assert mirror.requests[0] == f'{OTHER_URL}/httpx/'
 
 
-class TestProvidedPins:
-    """The pins whose index the repo provides, and the index they are fetched from."""
+class TestPublishedPins:
+    """The pins the pip index publishes, and the index each is fetched from."""
 
-    def test_provide_wheel_default(self, fs, run_dir):
-        """An entry that declares no provided index keeps the default of ModEntry."""
-        from alasio.config.entry.mod_entry import DEFAULT_UPDATE_PROVIDE_PYPI_MIRRORS
-
-        gen = Repo(make_repo(), make_config())
-        url = DEFAULT_UPDATE_PROVIDE_PYPI_MIRRORS[0]
-        assert gen.base.provide_wheel == {url.rstrip('/'): url}
-
-    def test_provide_wheel_normalized(self, fs, run_dir):
-        """The declared indexes are normalized, the repeated one is kept once."""
-        entry = entry_source('httpx', provide=(
-            'http://Deps.Example:80/simple/',
-            'http://deps.example/simple',
-        ))
-        gen = Repo(make_repo(entry=entry), make_config())
-        assert gen.base.provide_wheel == {
-            'http://deps.example/simple': 'http://Deps.Example:80/simple/',
-        }
-
-    def test_provided_pins(self, fs, run_dir):
-        """Every pin of the latest commit from a provided index is provided, declared or not."""
+    def test_every_non_pack_pin_is_published(self, fs, run_dir, mirror):
+        """Every pin of the latest commit that is no pack dep is published, whatever its source."""
+        register_wheels(mirror)
         requirements = {
             'c1': requirement('httpx==0.27.7'),
             'c2': requirement('httpx==0.27.8', f'{PROVIDED_URL}/'),
             'c3': (
                 requirement('httpx==0.28.1', f'{PROVIDED_URL}/')
-                + requirement('demo==1.0', PROVIDED_URL)
+                + requirement('demo==1.0')
+                + requirement('msgspec==0.22.0', f'{PROVIDED_URL}/')
             ),
         }
-        entry = entry_source('httpx', provide=(f'{PROVIDED_URL}/',))
-        gen = Repo(make_repo(requirements, entry=entry), make_config())
+        entry = entry_source('httpx')
+        gen = Repo(make_repo(requirements, entry=entry), make_config(), client=mirror.client)
         with logger.mock_capture_writer() as capture:
             deps = gen.base.deps
         assert capture.concat() == (
             'INFO | Using pack_deps of module/config/_index/mod_entry.yaml at c3: httpx\n')
-        assert list(deps) == ['httpx', 'demo']
-        # httpx is declared by the entry, so it is a pack channel, and a pack
-        # channel is not provided too: the pack already serves the version
+        assert list(deps) == ['httpx', 'demo', 'msgspec']
+        # httpx is declared by the entry: the pack channel serves the version
+        # and its wheel is not published
         assert deps['httpx'].latest.version == '0.28.1'
         assert deps['httpx'].pack_dep is True
-        assert deps['httpx'].provide_wheel is False
-        # demo is not declared, it is provided anyway: the client installs it
-        # with pip
+        # demo comes from the mirror of the pins and msgspec from the second
+        # index: both are published, the source of the pin decides the index it
+        # is fetched from only
         assert deps['demo'].latest.version == '1.0'
-        assert deps['demo'].provide_wheel is True
-        assert deps['demo'].pack_dep is False
+        assert deps['demo'].latest.source == MIRROR_URL
         assert deps['demo'].lookbacks == {}
+        assert deps['demo'].pack_dep is False
+        assert deps['msgspec'].latest.version == '0.22.0'
+        assert deps['msgspec'].latest.source == PROVIDED_URL
+        assert deps['msgspec'].pack_dep is False
 
-    def test_provided_pin_of_an_unprovided_source(self, fs, run_dir):
-        """A pin from an index the repo does not provide is not provided."""
+        with logger.mock_capture_writer():
+            gen.wheel.run()
+        # only the pins that are no pack dependency are published
+        assert list(gen.wheel.publish_files) == [('demo', '1.0'), ('msgspec', '0.22.0')]
+        assert wheel_file(run_dir, '1.0', 'demo').isfile()
+        assert wheel_file(run_dir, '0.22.0', 'msgspec').isfile()
+        # each pin is fetched from the index its own annotation names
+        assert 'http://mirror/demo/' in mirror.requests
+        assert f'{PROVIDED_URL}/msgspec/' in mirror.requests
+
+    def test_pack_dep_is_never_published(self, fs, run_dir, mirror):
+        """A pack dep is served by its pack channel, its wheel is not published."""
+        register_wheels(mirror)
+        requirements = {'c1': requirement('httpx==0.28.1', f'{PROVIDED_URL}/') + LIBRARY_REQUIREMENT}
+        entry = entry_source('httpx', 'alasio')
+        gen = Repo(make_repo(requirements, entry=entry), make_config(), client=mirror.client)
+        with logger.mock_capture_writer() as capture:
+            deps = gen.base.deps
+        assert capture.concat() == (
+            'INFO | Using pack_deps of module/config/_index/mod_entry.yaml at c1: httpx, alasio\n')
+        assert {name: info.pack_dep for name, info in deps.items()} == {
+            'httpx': True, 'alasio': True}
+
+        with logger.mock_capture_writer() as capture:
+            gen.wheel.run()
+        assert capture.concat() == ''
+        assert gen.wheel.publish_files == {}
+        assert mirror.requests == []
+        assert not join_path(run_dir, WORKSPACE, 'wheel').exists()
+
+    def test_pin_of_another_index(self, fs, run_dir, mirror):
+        """A pin of an index that is neither the mirror nor the second index is published."""
+        mirror.alias(OTHER_URL)
+        register_wheels(mirror)
         requirements = {'c1': requirement('httpx==0.28.1', f'{OTHER_URL}/')}
-        entry = entry_source('httpx', provide=(PROVIDED_URL,))
-        gen = Repo(make_repo(requirements, entry=entry), make_config())
+        entry = entry_source()
+        gen = Repo(make_repo(requirements, entry=entry), make_config(), client=mirror.client)
         with logger.mock_capture_writer() as capture:
             info = gen.base.deps['httpx']
         assert capture.concat() == (
-            'INFO | Using pack_deps of module/config/_index/mod_entry.yaml at c1: httpx\n')
-        assert info.provide_wheel is False
-        assert info.pack_dep is True
+            'INFO | No pack_deps declared by module/config/_index/mod_entry.yaml at c1, '
+            'no dependency pack is built\n')
+        assert info.pack_dep is False
+        assert info.latest.source == OTHER_URL
 
-    def test_provided_pins_of_a_repo_without_pack_deps(self, fs, run_dir):
-        """A repo that declares no pack channel still provides its pins."""
+        with logger.mock_capture_writer():
+            gen.wheel.run()
+        assert list(gen.wheel.publish_files) == [('httpx', '0.28.1')]
+        # the wheel is fetched from the index the pin names
+        assert mirror.requests == [
+            f'{OTHER_URL}/httpx/',
+            'https://other.example/packages/httpx-0.28.1-py3-none-any.whl',
+        ]
+        assert wheel_file(run_dir, '0.28.1').isfile()
+
+    def test_pins_of_a_repo_without_pack_deps(self, fs, run_dir, mirror):
+        """A repo that declares no pack channel publishes every pin of the latest commit."""
         requirements = {'c1': requirement('httpx==0.28.1', f'{PROVIDED_URL}/')}
-        entry = entry_source(provide=(PROVIDED_URL,))
+        entry = entry_source()
         gen = Repo(make_repo(requirements, entry=entry), make_config())
         with logger.mock_capture_writer() as capture:
             info = gen.base.deps['httpx']
         assert capture.concat() == (
             'INFO | No pack_deps declared by module/config/_index/mod_entry.yaml at c1, '
             'no dependency pack is built\n')
-        assert info.provide_wheel is True
         assert info.pack_dep is False
+        assert info.latest.version == '0.28.1'
+        assert info.latest.source == PROVIDED_URL
 
 
 class TestRun:
@@ -964,7 +1093,12 @@ class TestRun:
         # 1. the wheel of every version is fetched to the private cache
         for version in ('0.27.7', '0.27.8', '0.28.1'):
             assert cache_file(run_dir, version).isfile()
-        assert not any('demo' in url for url in mirror.requests)
+        # the published pins of the latest commit are fetched from their own
+        # index and synced to the pip index
+        assert wheel_file(run_dir, '1.0', 'demo').isfile()
+        assert wheel_file(run_dir, '0.22.0', 'msgspec').isfile()
+        assert 'http://mirror/demo/' in mirror.requests
+        assert f'{PROVIDED_URL}/msgspec/' in mirror.requests
 
         # 2. the full pack of the target version and the update pack of every
         # other version to it
@@ -1004,22 +1138,31 @@ class TestRun:
             'alasio': (ALASIO_VERSION, bytes(library.extract_index_pack())[-20:]),
         }
 
-    def test_no_pip_index_without_provided_pins(self, fs, run_dir, mirror):
-        """A repo that provides no index publishes no wheel."""
+    def test_pip_index_of_the_latest_pins(self, fs, run_dir, mirror):
+        """A repo publishes a page and the wheel of every pin its latest commit pins."""
         register_wheels(mirror)
         with logger.mock_capture_writer() as capture:
             run_commit(make_repo(), make_config(), mirror.client)
         assert capture.concat() == repo_flow_log(run_dir)
-        assert not join_path(run_dir, WORKSPACE, 'wheel').exists()
+        for name, version in (('demo', '1.0'), ('msgspec', '0.22.0')):
+            assert join_path(run_dir, WORKSPACE, 'wheel', name, 'index.html').isfile()
+            assert wheel_file(run_dir, version, name).isfile()
+        assert join_path(run_dir, WORKSPACE, 'wheel', 'index.html').isfile()
+        # a pack dependency is served by its pack channel, not by the index
+        assert not join_path(run_dir, WORKSPACE, 'wheel', 'httpx').exists()
+        assert not join_path(run_dir, WORKSPACE, 'wheel', 'alasio').exists()
 
     def test_no_dependency(self, fs, run_dir, mirror):
         """A repo without a dependency channel ships no client archive: no release."""
+        register_wheel(mirror, '0.28.1', CORE_V2)
         requirements = {'c1': requirement('httpx==0.28.1')}
         gen = Repo(
             make_repo(requirements, entry=entry_source()), make_config(),
             client=mirror.client)
         with logger.mock_capture_writer() as capture:
-            assert gen.base.deps == {}
+            deps = gen.base.deps
+            assert list(deps) == ['httpx']
+            assert deps['httpx'].pack_dep is False
             with pytest.raises(ReleaseExportError, match='carry no app.asar'):
                 gen.run()
         workspace = join_path(run_dir, WORKSPACE)
@@ -1028,6 +1171,12 @@ class TestRun:
 INFO | No pack_deps declared by module/config/_index/mod_entry.yaml at c1, no dependency pack is built
 {WHEELS_HEADER}
 INFO | WHEELS
+INFO | Published 1 pin of "Author_Repo_master": httpx==0.28.1
+INFO | [1/1] Fetching wheels of "httpx==0.28.1", index="http://mirror"
+INFO | Download index page: "http://mirror/httpx/"
+INFO | Download wheel: "http://mirror/packages/httpx-0.28.1-py3-none-any.whl" -> "{cache_file(run_dir, '0.28.1')}"
+INFO | [1/1] Publishing wheels of "httpx==0.28.1"
+INFO | Copy wheel: "{cache_file(run_dir, '0.28.1')}" -> "{wheel_file(run_dir, '0.28.1')}"
 {DEPENDENCY_PACKS_HEADER}
 INFO | DEPENDENCY PACKS
 INFO | No dependency to build of "Author_Repo_master", skipped
@@ -1083,41 +1232,52 @@ INFO | Unpack done
         """A target without a usable wheel fails the run, no latest.pack is written."""
         register_wheel(mirror, '0.27.8', CORE_V1)
         register_wheel(mirror, '0.27.7', CORE_V1)
+        mirror.alias(PROVIDED_URL)
+        mirror.register('demo', '1.0')
+        mirror.register('msgspec', '0.22.0')
         gen = Repo(make_repo(), make_config(), client=mirror.client)
         with logger.mock_capture_writer() as capture:
             with pytest.raises(WheelNotFoundError, match='No usable wheel of the target dependency'):
                 gen.run()
-        assert capture.concat() == f"""\
-{WHEELS_HEADER}
-INFO | WHEELS
-INFO | Using pack_deps of module/config/_index/mod_entry.yaml at c3: httpx, alasio
-{DEPENDENCY_PACKS_HEADER}
-INFO | DEPENDENCY PACKS
-INFO | [1/4] Fetching wheel of "httpx==0.28.1", index="http://mirror", role=target
-INFO | Download index page: "http://mirror/httpx/"
-"""
+        lines = [
+            WHEELS_HEADER,
+            'INFO | WHEELS',
+            'INFO | Using pack_deps of module/config/_index/mod_entry.yaml at c3: httpx, alasio',
+            *published_wheel_lines(run_dir, STANDARD_PUBLISHED),
+            DEPENDENCY_PACKS_HEADER,
+            'INFO | DEPENDENCY PACKS',
+            'INFO | [1/4] Fetching wheel of "httpx==0.28.1", index="http://mirror", role=target',
+            'INFO | Download index page: "http://mirror/httpx/"',
+        ]
+        assert capture.concat() == '\n'.join(lines) + '\n'
         assert not repo_file(run_dir, 'latest.pack').exists()
 
     def test_missing_historical_wheel_fails(self, fs, run_dir, mirror):
         """A historical version without a usable wheel fails the complete build."""
         register_wheel(mirror, '0.28.1', CORE_V2)
         register_wheel(mirror, '0.27.7', CORE_V1)
+        mirror.alias(PROVIDED_URL)
+        mirror.register('demo', '1.0')
+        mirror.register('msgspec', '0.22.0')
         gen = Repo(make_repo(), make_config(), client=mirror.client)
         with logger.mock_capture_writer() as capture:
             with pytest.raises(WheelNotFoundError, match='No usable wheel of the historical dependency'):
                 gen.run()
-        assert capture.concat() == f"""\
-{WHEELS_HEADER}
-INFO | WHEELS
-INFO | Using pack_deps of module/config/_index/mod_entry.yaml at c3: httpx, alasio
-{DEPENDENCY_PACKS_HEADER}
-INFO | DEPENDENCY PACKS
-INFO | [1/4] Fetching wheel of "httpx==0.28.1", index="http://mirror", role=target
-INFO | Download index page: "http://mirror/httpx/"
-INFO | Download wheel: "http://mirror/packages/httpx-0.28.1-py3-none-any.whl" -> "{cache_file(run_dir, '0.28.1')}"
-INFO | [2/4] Fetching wheel of "httpx==0.27.8", index="http://mirror", role=historical
-INFO | Download index page: "http://mirror/httpx/"
-"""
+        lines = [
+            WHEELS_HEADER,
+            'INFO | WHEELS',
+            'INFO | Using pack_deps of module/config/_index/mod_entry.yaml at c3: httpx, alasio',
+            *published_wheel_lines(run_dir, STANDARD_PUBLISHED),
+            DEPENDENCY_PACKS_HEADER,
+            'INFO | DEPENDENCY PACKS',
+            'INFO | [1/4] Fetching wheel of "httpx==0.28.1", index="http://mirror", role=target',
+            'INFO | Download index page: "http://mirror/httpx/"',
+            'INFO | Download wheel: "http://mirror/packages/httpx-0.28.1-py3-none-any.whl" -> '
+            f'"{cache_file(run_dir, "0.28.1")}"',
+            'INFO | [2/4] Fetching wheel of "httpx==0.27.8", index="http://mirror", role=historical',
+            'INFO | Download index page: "http://mirror/httpx/"',
+        ]
+        assert capture.concat() == '\n'.join(lines) + '\n'
         assert not repo_file(run_dir, 'latest.pack').exists()
 
     def test_commit_requires_run(self, fs, run_dir, mirror):
@@ -1127,13 +1287,13 @@ INFO | Download index page: "http://mirror/httpx/"
             gen.commit()
 
 
-class TestProvidedIndex:
-    """The pip index of the provided pins."""
+class TestPublishedIndex:
+    """The pip index of the published pins."""
 
     def test_provided_wheels_published(self, fs, run_dir, mirror):
-        """Every wheel of a provided pin is copied from the cache to the pip index."""
+        """Every wheel of a published pin is copied from the cache to the pip index."""
         mirror.alias(PROVIDED_URL)
-        register_wheels(mirror)
+        register_pack_dep_wheels(mirror)
         mirror.register('msgspec', '0.22.0', tags='cp38-cp38-win_amd64')
         mirror.register('msgspec', '0.22.0', tags='cp38-cp38-manylinux_2_17_x86_64')
         requirements = {
@@ -1145,34 +1305,34 @@ class TestProvidedIndex:
                 + LIBRARY_REQUIREMENT
             ),
         }
-        entry = entry_source('httpx', 'alasio', provide=(PROVIDED_URL,))
+        entry = entry_source('httpx', 'alasio')
         with logger.mock_capture_writer() as capture:
             run_commit(make_repo(requirements, entry=entry), make_config(), mirror.client)
         expected = repo_flow_log(
             run_dir,
-            provided=(
+            published=((
                 'msgspec', '0.22.0',
                 ('cp38-cp38-win_amd64', 'cp38-cp38-manylinux_2_17_x86_64'),
-                'download', 'copy',
-            ),
-            provided_name='msgspec', manifest_files=13, manifest_private=36, kept=51)
+                PROVIDED_URL, 'download', 'copy',
+            ),),
+            manifest_files=13, manifest_private=36, kept=51)
         # the mirror returns the wheel tags in unspecified order
         assert sorted(capture.concat().splitlines()) == sorted(expected.splitlines())
 
-        # the provided pin is in the cache and in the pip index, one file per
+        # the published pin is in the cache and in the pip index, one file per
         # platform, the version folder of the index
         folder = join_path(run_dir, WORKSPACE, 'wheel', 'msgspec', '0.22.0')
         assert sorted(folder.iter_filenames()) == [
             'msgspec-0.22.0-cp38-cp38-manylinux_2_17_x86_64.whl',
             'msgspec-0.22.0-cp38-cp38-win_amd64.whl',
         ]
-        # the declared dependency is not provided: its wheel stays private
+        # the declared dependency is a pack channel: its wheel stays private
         assert not join_path(run_dir, WORKSPACE, 'wheel', 'httpx').exists()
-        # the fetch of the provided pin used its own index
+        # the fetch of the published pin used its own index
         assert f'{PROVIDED_URL}/msgspec/' in mirror.requests
 
     def test_pack_channel_pin_is_not_published(self, fs, run_dir, mirror):
-        """A provided pin of a pack channel is fetched as pack input, never published."""
+        """A pin of a pack channel is fetched as pack input, never published."""
         mirror.alias(PROVIDED_URL)
         register_wheels(mirror)
         requirements = {
@@ -1180,11 +1340,12 @@ class TestProvidedIndex:
             'c2': requirement('httpx==0.27.8') + LIBRARY_REQUIREMENT,
             'c3': requirement('httpx==0.28.1', f'{PROVIDED_URL}/') + LIBRARY_REQUIREMENT,
         }
-        entry = entry_source('httpx', 'alasio', provide=(PROVIDED_URL,))
+        entry = entry_source('httpx', 'alasio')
         with logger.mock_capture_writer() as capture:
             run_commit(make_repo(requirements, entry=entry), make_config(), mirror.client)
         expected = repo_flow_log(
-            run_dir, source_overrides={('httpx', '0.28.1'): PROVIDED_URL})
+            run_dir, published=(), source_overrides={('httpx', '0.28.1'): PROVIDED_URL},
+            manifest_files=8, manifest_private=33, kept=43)
         assert capture.concat() == expected
 
         assert f'{PROVIDED_URL}/httpx/' in mirror.requests
@@ -1194,16 +1355,16 @@ class TestProvidedIndex:
         assert cache_file(run_dir, '0.28.1').isfile()
         assert not wheel_file(run_dir, '0.28.1').isfile()
 
-    def test_unprovided_pin_not_published(self, fs, run_dir, mirror):
-        """A pin of an index the repo does not provide is fetched, not published."""
+    def test_pack_dep_of_another_index_is_not_published(self, fs, run_dir, mirror):
+        """A pack dep is not published either, whatever index its pin names."""
         mirror.alias(OTHER_URL)
         register_wheels(mirror)
         requirements = {'c1': requirement('httpx==0.28.1', f'{OTHER_URL}/') + LIBRARY_REQUIREMENT}
-        entry = entry_source('httpx', 'alasio', provide=(PROVIDED_URL,))
+        entry = entry_source('httpx', 'alasio')
         with logger.mock_capture_writer() as capture:
             run_commit(make_repo(requirements, entry=entry), make_config(), mirror.client)
         expected = repo_flow_log(
-            run_dir, version='c1',
+            run_dir, version='c1', published=(),
             deps=(('httpx', '0.28.1', (), 9), ('alasio', '2.0.3', (), 8)),
             source_overrides={('httpx', '0.28.1'): OTHER_URL},
             manifest_files=4, manifest_private=29, kept=35)
@@ -1260,12 +1421,12 @@ class TestCleanup:
         """Every file of the workspace the run did not touch goes, the used ones stay."""
         register_wheels(mirror)
         # the files of earlier runs: a version out of the window in both
-        # folders, a name the entry does not declare, the packs of a replaced
+        # folders, a distribution no run publishes, the packs of a replaced
         # version, and a file of another tool
         stale = [
             join_path(run_dir, WORKSPACE, '.wheel_cache', 'httpx', '0.26.0', 'index.html'),
-            join_path(run_dir, WORKSPACE, '.wheel_cache', 'demo', '1.0',
-                      'demo-1.0-py3-none-any.whl'),
+            join_path(run_dir, WORKSPACE, '.wheel_cache', 'oldpkg', '1.0',
+                      'oldpkg-1.0-py3-none-any.whl'),
             pack_file(run_dir, '0.26.0', 'full.pack'),
             join_path(run_dir, DEP_FOLDER, '0.28.1', 'update_0.26.0.pack'),
             repo_file(run_dir, 'c2', 'full.pack'),
@@ -1288,29 +1449,33 @@ class TestCleanup:
         assert capture.concat() == f"""\
 -------------------------------------------- PIP INDEX ---------------------------------------------
 INFO | PIP INDEX
-INFO | No provided dependency of "Author_Repo_master", no pip index page is written
+INFO | Publishing the pip index pages of "Author_Repo_master": demo, msgspec
+INFO | Write page: "{join_path(run_dir, WORKSPACE, 'wheel', 'demo', 'index.html')}"
+INFO | Write page: "{join_path(run_dir, WORKSPACE, 'wheel', 'msgspec', 'index.html')}"
+INFO | Write page: "{join_path(run_dir, WORKSPACE, 'wheel', 'index.html')}"
+INFO | Write page: "{join_path(run_dir, WORKSPACE, 'wheel', 'flat.html')}"
 ------------------------------------------- LATEST PACK --------------------------------------------
 INFO | LATEST PACK
 INFO | Writing latest info: version=c3, "{repo_file(run_dir, 'latest.pack')}"
 --------------------------------------------- MANIFEST ---------------------------------------------
 INFO | MANIFEST
-INFO | Manifest of "Author_Repo_master": version=c3, 8 files, 33 private
+INFO | Manifest of "Author_Repo_master": version=c3, 14 files, 37 private
 INFO | Write local manifest: "{join_path(run_dir, WORKSPACE, '.manifest.json')}"
 INFO | Write manifest: "{join_path(run_dir, WORKSPACE, 'manifest.json')}"
 ------------------------------------------- STALE FILES --------------------------------------------
 INFO | STALE FILES
-INFO |   DEL     1/11             .wheel_cache/demo/1.0/demo-1.0-py3-none-any.whl
-INFO |   DEL     2/11             .wheel_cache/demo/1.0  folder
-INFO |   DEL     3/11             .wheel_cache/demo  folder
-INFO |   DEL     4/11             .wheel_cache/httpx/0.26.0/index.html
-INFO |   DEL     5/11             .wheel_cache/httpx/0.26.0  folder
+INFO |   DEL     1/11             .wheel_cache/httpx/0.26.0/index.html
+INFO |   DEL     2/11             .wheel_cache/httpx/0.26.0  folder
+INFO |   DEL     3/11             .wheel_cache/oldpkg/1.0/oldpkg-1.0-py3-none-any.whl
+INFO |   DEL     4/11             .wheel_cache/oldpkg/1.0  folder
+INFO |   DEL     5/11             .wheel_cache/oldpkg  folder
 INFO |   DEL     6/11             notes.txt
 INFO |   DEL     7/11             packdep/httpx/0.26.0/full.pack
 INFO |   DEL     8/11             packdep/httpx/0.26.0  folder
 INFO |   DEL     9/11             packdep/httpx/0.28.1/update_0.26.0.pack
 INFO |   DEL    10/11             packrepo/c2/full.pack
 INFO |   DEL    11/11             packrepo/c2  folder
-INFO | Cleaned up "Author_Repo_master": 43 files kept, 11 removed
+INFO | Cleaned up "Author_Repo_master": 53 files kept, 11 removed
 INFO | Repo "Author_Repo_master" committed
 """
         for file in stale:
@@ -1323,8 +1488,11 @@ INFO | Repo "Author_Repo_master" committed
         assert pack_file(run_dir, '0.28.1', 'update_0.27.7.pack').isfile()
         assert repo_file(run_dir, 'c3', 'full.pack').isfile()
         assert repo_file(run_dir, 'latest.pack').isfile()
+        # the published wheels and pages of the run are kept
+        assert wheel_file(run_dir, '1.0', 'demo').isfile()
+        assert wheel_file(run_dir, '0.22.0', 'msgspec').isfile()
         # the folders the removal left empty are gone
-        assert not join_path(run_dir, WORKSPACE, '.wheel_cache', 'demo').exists()
+        assert not join_path(run_dir, WORKSPACE, '.wheel_cache', 'oldpkg').exists()
         assert not join_path(run_dir, WORKSPACE, 'packdep', 'httpx', '0.26.0').exists()
 
     def test_stale_file_in_the_cache_folder_removed(self, fs, run_dir, mirror):
@@ -1352,16 +1520,19 @@ INFO | Repo "Author_Repo_master" committed
         assert join_path(
             run_dir, WORKSPACE, '.wheel_cache', 'httpx', '0.28.1', 'index.html').isfile()
 
-    def test_nothing_provided_leaves_no_wheel(self, fs, run_dir, mirror):
-        """A repo that provides no pin keeps no file of the pip index."""
+    def test_no_published_pin_leaves_no_wheel(self, fs, run_dir, mirror):
+        """A repo that publishes no pin keeps no file of the pip index."""
         register_wheels(mirror)
         stale = join_path(run_dir, WORKSPACE, 'wheel', 'demo', '1.0', 'demo-1.0-py3-none-any.whl')
         fs.create_file(stale, contents=b'stale')
+        requirements = {'c1': requirement('httpx==0.28.1') + LIBRARY_REQUIREMENT}
 
         with logger.mock_capture_writer() as capture:
-            run_commit(make_repo(), make_config(), mirror.client)
+            run_commit(make_repo(requirements), make_config(), mirror.client)
         expected = repo_flow_log(
-            run_dir, removed=4,
+            run_dir, version='c1', published=(),
+            deps=(('httpx', '0.28.1', (), 9), ('alasio', '2.0.3', (), 8)),
+            manifest_files=4, manifest_private=29, kept=35, removed=4,
             del_lines=(
                 'INFO |   DEL     1/4              wheel/demo/1.0/demo-1.0-py3-none-any.whl',
                 'INFO |   DEL     2/4              wheel/demo/1.0  folder',
@@ -1371,7 +1542,7 @@ INFO | Repo "Author_Repo_master" committed
         assert capture.concat() == expected
 
         assert not stale.exists()
-        assert not join_path(run_dir, WORKSPACE, 'wheel', 'demo').exists()
+        assert not join_path(run_dir, WORKSPACE, 'wheel').exists()
 
     def test_removal_is_best_effort(self, fs, run_dir, mirror, monkeypatch):
         """A file the filesystem refuses to remove is logged and left, the flow goes on."""
@@ -1395,7 +1566,7 @@ INFO |   DEL     1/2              packdep/httpx/0.26.0/full.pack
 WARNING | Failed to remove stale file "packdep/httpx/0.26.0/full.pack"
 INFO |   DEL     2/2              packdep/httpx/0.26.0  folder
 WARNING | Failed to remove stale folder "packdep/httpx/0.26.0"
-INFO | Cleaned up "Author_Repo_master": 43 files kept, 0 removed, 2 left to the next run
+INFO | Cleaned up "Author_Repo_master": 53 files kept, 0 removed, 2 left to the next run
 INFO | Repo "Author_Repo_master" committed
 """
         assert stale.isfile()
@@ -1434,7 +1605,7 @@ WARNING | Failed to remove stale file "packdep/httpx/0.26.0/full.pack": \
 [Errno 13] The process cannot access the file: '{stale}'
 INFO |   DEL     2/2              packdep/httpx/0.26.0  folder
 WARNING | Failed to remove stale folder "packdep/httpx/0.26.0"
-INFO | Cleaned up "Author_Repo_master": 43 files kept, 0 removed, 2 left to the next run
+INFO | Cleaned up "Author_Repo_master": 53 files kept, 0 removed, 2 left to the next run
 INFO | Repo "Author_Repo_master" committed
 """
         assert stale.isfile()
@@ -1466,7 +1637,7 @@ INFO |   DEL     1/2              packrepo/c2/full.pack
 INFO |   DEL     2/2              packrepo/c2  folder
 WARNING | Failed to remove stale folder "packrepo/c2": \
 [Errno 13] The process cannot access the file: '{stale}'
-INFO | Cleaned up "Author_Repo_master": 43 files kept, 1 removed, 1 left to the next run
+INFO | Cleaned up "Author_Repo_master": 53 files kept, 1 removed, 1 left to the next run
 INFO | Repo "Author_Repo_master" committed
 """
         assert stale.isdir()
@@ -1503,7 +1674,7 @@ INFO | Repo "Author_Repo_master" committed
         assert log == commit_header(run_dir) + """\
 INFO |   DEL     1/2              packdep/httpx/0.26.0/full.pack
 INFO |   DEL     2/2              packdep/httpx/0.26.0  folder
-INFO | Cleaned up "Author_Repo_master": 43 files kept, 2 removed
+INFO | Cleaned up "Author_Repo_master": 53 files kept, 2 removed
 INFO | Repo "Author_Repo_master" committed
 """
         assert not stale.exists()
@@ -1541,7 +1712,7 @@ WARNING | Failed to list the folder of the workspace "packrepo/c2": \
 [Errno 13] Access is denied: '{blocked}'
 INFO |   DEL     1/2              packdep/httpx/0.26.0/full.pack
 INFO |   DEL     2/2              packdep/httpx/0.26.0  folder
-INFO | Cleaned up "Author_Repo_master": 43 files kept, 2 removed
+INFO | Cleaned up "Author_Repo_master": 53 files kept, 2 removed
 INFO | Repo "Author_Repo_master" committed
 """
         assert join_path(blocked, 'full.pack').isfile()
@@ -1571,18 +1742,22 @@ INFO | Repo "Author_Repo_master" committed
         assert log == f"""\
 -------------------------------------------- PIP INDEX ---------------------------------------------
 INFO | PIP INDEX
-INFO | No provided dependency of "Author_Repo_master", no pip index page is written
+INFO | Publishing the pip index pages of "Author_Repo_master": demo, msgspec
+INFO | Page exists, skipped: "{join_path(workspace, 'wheel', 'demo', 'index.html')}"
+INFO | Page exists, skipped: "{join_path(workspace, 'wheel', 'msgspec', 'index.html')}"
+INFO | Page exists, skipped: "{join_path(workspace, 'wheel', 'index.html')}"
+INFO | Page exists, skipped: "{join_path(workspace, 'wheel', 'flat.html')}"
 ------------------------------------------- LATEST PACK --------------------------------------------
 INFO | LATEST PACK
 INFO | Writing latest info: version=c3, "{join_path(workspace, 'packrepo', 'latest.pack')}"
 --------------------------------------------- MANIFEST ---------------------------------------------
 INFO | MANIFEST
-INFO | Manifest of "Author_Repo_master": version=c3, 8 files, 33 private
+INFO | Manifest of "Author_Repo_master": version=c3, 14 files, 37 private
 INFO | Local manifest exists, skipped: "{join_path(workspace, '.manifest.json')}"
 INFO | Manifest exists, skipped: "{join_path(workspace, 'manifest.json')}"
 ------------------------------------------- STALE FILES --------------------------------------------
 INFO | STALE FILES
-INFO | Cleaned up "Author_Repo_master": 43 files kept, 0 removed
+INFO | Cleaned up "Author_Repo_master": 53 files kept, 0 removed
 INFO | Repo "Author_Repo_master" committed
 """
 
@@ -1609,8 +1784,8 @@ INFO | Repo "Author_Repo_master" committed
             run_commit(repo, make_config(), mirror.client)
         expected = repo_flow_log(
             run_dir, version='c4', skip=True, pack_skip=False,
-            deploy='skip', asar='skip', manifest_files=9,
-            manifest_private=33, kept=44, removed=4,
+            deploy='skip', asar='skip', manifest_files=15,
+            manifest_private=37, kept=54, removed=4, pages='skip',
             del_lines=(
                 'INFO |   DEL     1/4              packrepo/c3/full.pack',
                 'INFO |   DEL     2/4              packrepo/c3/update_c1.pack',
@@ -1640,7 +1815,11 @@ class TestWheelCache:
         assert capture.concat() == repo_generation_log(run_dir)
         file = cache_file(run_dir, '0.28.1')
         assert file.isfile()
-        assert not join_path(run_dir, WORKSPACE, 'wheel').exists()
+        # the published pins of the run are copied to the pip index, the wheel
+        # of a pack dependency stays in the private cache
+        assert not join_path(run_dir, WORKSPACE, 'wheel', 'httpx').exists()
+        assert wheel_file(run_dir, '1.0', 'demo').isfile()
+        assert wheel_file(run_dir, '0.22.0', 'msgspec').isfile()
 
     def test_cache_is_not_published(self, fs, run_dir, mirror):
         """The cache and the release trees are private: the name starts with '.'."""
@@ -1649,7 +1828,8 @@ class TestWheelCache:
             Repo(make_repo(), make_config(), client=mirror.client).run()
         assert capture.concat() == repo_generation_log(run_dir)
         folders = list(join_path(run_dir, WORKSPACE).iter_foldernames())
-        assert sorted(folders) == ['.dep', '.repo', '.wheel_cache', 'packdep', 'packrepo']
+        assert sorted(folders) == [
+            '.dep', '.repo', '.wheel_cache', 'packdep', 'packrepo', 'wheel']
 
     def test_wheel_sync_is_idempotent(self, fs, run_dir, mirror):
         """A second run keeps the published wheels, the copies are not rewritten."""
@@ -1658,15 +1838,15 @@ class TestWheelCache:
         requirements = {
             'c1': f'httpx==0.28.1\n    # from {PROVIDED_URL}/\n' + LIBRARY_REQUIREMENT,
         }
-        entry = entry_source('alasio', provide=(PROVIDED_URL,))
+        entry = entry_source('alasio')
         repo = make_repo(requirements, entry=entry)
         with logger.mock_capture_writer() as capture:
             run_commit(repo, make_config(), mirror.client)
         expected = repo_flow_log(
             run_dir, version='c1', pack_deps='alasio',
             deps=(('alasio', '2.0.3', (), 8),),
-            provided=('httpx', '0.28.1', ('py3-none-any',), 'download', 'copy'),
-            provided_name='httpx', manifest_files=7, manifest_private=20, kept=29)
+            published=(('httpx', '0.28.1', ('py3-none-any',), PROVIDED_URL),),
+            manifest_files=7, manifest_private=20, kept=29)
         assert capture.concat() == expected
         file = wheel_file(run_dir, '0.28.1')
         stat = file.stat()
@@ -1676,10 +1856,9 @@ class TestWheelCache:
         expected = repo_flow_log(
             run_dir, version='c1', pack_deps='alasio',
             deps=(('alasio', '2.0.3', (), 8),), skip=True,
-            provided=('httpx', '0.28.1', ('py3-none-any',), 'skip', 'skip'),
+            published=(('httpx', '0.28.1', ('py3-none-any',), PROVIDED_URL),),
             deploy='skip', asar='skip', manifest_files=7,
-            manifest_private=20, kept=29, manifest_skip=True,
-            provided_name='httpx', pages='skip')
+            manifest_private=20, kept=29, manifest_skip=True, pages='skip')
         assert capture.concat() == expected
         assert file.stat().st_mtime_ns == stat.st_mtime_ns
 
@@ -1690,15 +1869,15 @@ class TestWheelCache:
         requirements = {
             'c1': f'httpx==0.28.1\n    # from {PROVIDED_URL}/\n' + LIBRARY_REQUIREMENT,
         }
-        entry = entry_source('alasio', provide=(PROVIDED_URL,))
+        entry = entry_source('alasio')
         repo = make_repo(requirements, entry=entry)
         with logger.mock_capture_writer() as capture:
             run_commit(repo, make_config(), mirror.client)
         expected = repo_flow_log(
             run_dir, version='c1', pack_deps='alasio',
             deps=(('alasio', '2.0.3', (), 8),),
-            provided=('httpx', '0.28.1', ('py3-none-any',), 'download', 'copy'),
-            provided_name='httpx', manifest_files=7, manifest_private=20, kept=29)
+            published=(('httpx', '0.28.1', ('py3-none-any',), PROVIDED_URL),),
+            manifest_files=7, manifest_private=20, kept=29)
         assert capture.concat() == expected
         file = wheel_file(run_dir, '0.28.1')
         content = file.atomic_read_bytes()
@@ -1711,10 +1890,9 @@ class TestWheelCache:
         expected = repo_flow_log(
             run_dir, version='c1', pack_deps='alasio',
             deps=(('alasio', '2.0.3', (), 8),), skip=True,
-            provided=('httpx', '0.28.1', ('py3-none-any',), 'skip', 'copy'),
+            published=(('httpx', '0.28.1', ('py3-none-any',), PROVIDED_URL, 'skip', 'copy'),),
             deploy='skip', asar='skip', manifest_files=7,
-            manifest_private=20, kept=29, manifest_skip=True,
-            provided_name='httpx', pages='skip')
+            manifest_private=20, kept=29, manifest_skip=True, pages='skip')
         assert capture.concat() == expected
         assert file.atomic_read_bytes() == content
 
@@ -1808,7 +1986,7 @@ class TestManifest:
         # the record of the generation is written, then the removal reports that
         # nothing of the run was stale
         assert capture.concat() == commit_header(run_dir) + """\
-INFO | Cleaned up "Author_Repo_master": 43 files kept, 0 removed
+INFO | Cleaned up "Author_Repo_master": 53 files kept, 0 removed
 INFO | Repo "Author_Repo_master" committed
 """
         assert self.manifest_file(run_dir).isfile()
@@ -1834,18 +2012,22 @@ INFO | Repo "Author_Repo_master" committed
         assert capture.concat() == f"""\
 -------------------------------------------- PIP INDEX ---------------------------------------------
 INFO | PIP INDEX
-INFO | No provided dependency of "Author_Repo_master", no pip index page is written
+INFO | Publishing the pip index pages of "Author_Repo_master": demo, msgspec
+INFO | Page exists, skipped: "{join_path(workspace, 'wheel', 'demo', 'index.html')}"
+INFO | Page exists, skipped: "{join_path(workspace, 'wheel', 'msgspec', 'index.html')}"
+INFO | Page exists, skipped: "{join_path(workspace, 'wheel', 'index.html')}"
+INFO | Page exists, skipped: "{join_path(workspace, 'wheel', 'flat.html')}"
 ------------------------------------------- LATEST PACK --------------------------------------------
 INFO | LATEST PACK
 INFO | Writing latest info: version=c3, "{join_path(workspace, 'packrepo', 'latest.pack')}"
 --------------------------------------------- MANIFEST ---------------------------------------------
 INFO | MANIFEST
-INFO | Manifest of "Author_Repo_master": version=c3, 8 files, 33 private
+INFO | Manifest of "Author_Repo_master": version=c3, 14 files, 37 private
 INFO | Local manifest exists, skipped: "{join_path(workspace, '.manifest.json')}"
 INFO | Manifest exists, skipped: "{join_path(workspace, 'manifest.json')}"
 ------------------------------------------- STALE FILES --------------------------------------------
 INFO | STALE FILES
-INFO | Cleaned up "Author_Repo_master": 43 files kept, 0 removed
+INFO | Cleaned up "Author_Repo_master": 53 files kept, 0 removed
 INFO | Repo "Author_Repo_master" committed
 """
         assert [file.atomic_read_bytes() for file in files] == first
@@ -1892,11 +2074,12 @@ class TestGenerationLog:
         dep_root = join_path(workspace, '.dep')
         alasio_dep = join_path(workspace, 'packdep', 'alasio', '2.0.3')
         httpx_dep = join_path(workspace, 'packdep', 'httpx', '0.28.1')
+        published = '\n'.join(published_wheel_lines(run_dir, STANDARD_PUBLISHED)) + '\n'
         assert capture.concat() == f"""\
 ---------------------------------------------- WHEELS ----------------------------------------------
 INFO | WHEELS
 INFO | Using pack_deps of module/config/_index/mod_entry.yaml at c3: httpx, alasio
------------------------------------------ DEPENDENCY PACKS -----------------------------------------
+{published}----------------------------------------- DEPENDENCY PACKS -----------------------------------------
 INFO | DEPENDENCY PACKS
 INFO | [1/4] Fetching wheel of "httpx==0.28.1", index="http://mirror", role=target
 INFO | Download index page: "http://mirror/httpx/"
@@ -1975,11 +2158,13 @@ INFO | Copy app asar: "{join_path(dep_root, 'alasio', 'deploy_data', 'webapp', '
         httpx_dep = join_path(workspace, 'packdep', 'httpx', '0.28.1')
         alasio_dep = join_path(workspace, 'packdep', 'alasio', '2.0.3')
         packs = join_path(workspace, 'packrepo', 'c3')
+        published = '\n'.join(
+            published_wheel_lines(run_dir, STANDARD_PUBLISHED, skip=True)) + '\n'
         assert capture.concat() == f"""\
 ---------------------------------------------- WHEELS ----------------------------------------------
 INFO | WHEELS
 INFO | Using pack_deps of module/config/_index/mod_entry.yaml at c3: httpx, alasio
------------------------------------------ DEPENDENCY PACKS -----------------------------------------
+{published}----------------------------------------- DEPENDENCY PACKS -----------------------------------------
 INFO | DEPENDENCY PACKS
 INFO | [1/4] Fetching wheel of "httpx==0.28.1", index="http://mirror", role=target
 INFO | Wheel exists, skipped: "{cache_file(run_dir, '0.28.1')}"

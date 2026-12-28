@@ -25,7 +25,7 @@ from alasio.testing.filesystem import fs  # noqa: F401
 from tests.deploy_dev.pack_server.conftest import join_path
 from tests.deploy_dev.pack_server.test_fetch_wheel import assert_log_unordered
 from tests.deploy_dev.pack_server.test_repo import (
-    LIBRARY_REQUIREMENT, PROVIDED_URL, Repo as RepoFlow, entry_source, make_config, make_repo, register_wheels,
+    LIBRARY_REQUIREMENT, PROVIDED_URL, Repo as RepoFlow, entry_source, make_config, make_repo, register_pack_dep_wheels,
     requirement, run_commit
 )
 
@@ -39,7 +39,7 @@ WORKSPACE = 'pack/Author_Repo_master'
 # folder of the pages and of the wheels a client installs with pip
 WHEEL_ROOT = f'{WORKSPACE}/wheel'
 
-# the wheels of the provided pins of the tests: a compiled extension of two
+# the wheels of the published pins of the tests: a compiled extension of two
 # platforms, and a wheel of pure python
 MSGS_WHEELS = (
     'msgspec-0.22.0-cp38-cp38-manylinux_2_17_x86_64.whl',
@@ -47,8 +47,8 @@ MSGS_WHEELS = (
 )
 HTTPX_WHEEL = 'httpx-0.28.1-py3-none-any.whl'
 
-# the dependency files of the tests: the latest commit provides the index of
-# the two dependencies, the older commits pin the versions of the window
+# the dependency files of the tests: the latest commit pins the two published
+# dependencies, the older commits pin the versions of the window
 REQUIREMENTS = {
     'c1': requirement('httpx==0.27.7'),
     'c2': requirement('httpx==0.27.8'),
@@ -62,7 +62,7 @@ REQUIREMENTS = {
 
 def make_provided_repo(requirements=None):
     """
-    Build the repo of the provided pins of the tests.
+    Build the repo of the published pins of the tests.
 
     Args:
         requirements (dict, optional): {commit: dependency file}. Defaults to
@@ -73,18 +73,18 @@ def make_provided_repo(requirements=None):
     """
     return make_repo(
         requirements if requirements is not None else REQUIREMENTS,
-        entry=entry_source('alasio', provide=(PROVIDED_URL,)))
+        entry=entry_source('alasio'))
 
 
 def register_provided_wheels(mirror):
     """
-    Register the wheels of the provided pins in the mock mirror.
+    Register the wheels of the published pins in the mock mirror.
 
     Args:
         mirror (MockMirror): Mirror to register the wheels in
     """
     mirror.alias(PROVIDED_URL)
-    register_wheels(mirror)
+    register_pack_dep_wheels(mirror)
     for tags in ('cp38-cp38-manylinux_2_17_x86_64', 'cp38-cp38-win_amd64'):
         mirror.register('msgspec', '0.22.0', tags=tags)
 
@@ -242,16 +242,18 @@ INFO | Page exists, skipped: "{page_file(run_dir, 'index.html')}"
 INFO | Page exists, skipped: "{page_file(run_dir, 'flat.html')}"
 """
 
-    def test_no_provided_pin(self, fs, run_dir, mirror):
-        """A repo that provides no index writes no page, and no folder."""
-        register_wheels(mirror)
-        gen = PypiFlow(make_repo(), client=mirror.client)
+    def test_no_published_pin(self, fs, run_dir, mirror):
+        """A repo that publishes no pin writes no page, and no folder."""
+        requirements = {'c1': requirement('httpx==0.28.1')}
+        entry = entry_source('httpx', 'alasio')
+        gen = PypiFlow(make_repo(requirements, entry=entry), client=mirror.client)
 
         with logger.mock_capture_writer() as capture:
             gen.run()
 
         assert capture.concat().endswith(
-            'INFO | No provided dependency of "Author_Repo_master", no pip index page is written\n')
+            'INFO | No dependency of "Author_Repo_master" to publish, '
+            'no pip index page is written\n')
         assert gen.pypi.pages == []
         assert not join_path(run_dir, WHEEL_ROOT).exists()
 
@@ -572,14 +574,17 @@ INFO | Repo "Author_Repo_master" committed
 """
 
     def test_no_page_after_the_set_is_empty(self, fs, run_dir, mirror):
-        """A version that provides nothing leaves no page of the previous one."""
+        """A version that publishes nothing leaves no page of the previous one."""
         register_provided_wheels(mirror)
         with logger.mock_capture_writer():
             run_commit(make_provided_repo(), make_config(), mirror.client)
         assert page_file(run_dir, 'flat.html').isfile()
 
+        # the next version pins only the pack dependencies: no pin is published
+        requirements = {'c1': requirement('httpx==0.28.1') + LIBRARY_REQUIREMENT}
+        entry = entry_source('httpx', 'alasio')
         with logger.mock_capture_writer():
-            run_commit(make_repo(), make_config(), mirror.client)
+            run_commit(make_repo(requirements, entry=entry), make_config(), mirror.client)
 
         assert not join_path(run_dir, WHEEL_ROOT).exists()
 

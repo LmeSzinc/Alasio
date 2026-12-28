@@ -1,11 +1,12 @@
 """
 Filter the wheels of a version by the Python versions and systems to publish.
 
-The pack server publishes the wheels of the provided pins to a pip index that
-the clients install from. A compiled distribution carries one wheel per Python
-version and platform, and the release usually publishes far more than the
-clients of a repo install: the config can name the Python versions and the
-systems the wheels are downloaded for, so the rest of the index page is never
+The pack server publishes the wheels of the pins that are not pack
+dependencies to a pip index that the clients install from. A compiled
+distribution carries one wheel per Python version and platform, and the
+release usually publishes far more than the clients of a repo install: the
+config can name the Python versions and the systems the wheels are downloaded
+for, so the rest of the index page is never
 transferred:
 
     Wheel:

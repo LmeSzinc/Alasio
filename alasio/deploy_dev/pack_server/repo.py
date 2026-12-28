@@ -9,10 +9,10 @@ on the disk.
 
     1. the workspace, the folder of the repo, is pack/{Author}_{Repo}_{Branch}
        (see RepoBase)
-    2. the wheels of the pins the repo provides are downloaded to the private
-       cache `.wheel_cache/{name}/{version}/` and synced to the pip index
-       `wheel/{name}/{version}/` (see repo_wheel), the files a client installs
-       when it cannot reach the index the pin came from
+    2. the wheels of the pins the pip index publishes are downloaded to the
+       private cache `.wheel_cache/{name}/{version}/` and synced to the pip
+       index `wheel/{name}/{version}/` (see repo_wheel), the files a client
+       installs when it cannot reach the index the pin came from
     3. the pure python wheel of every version the dependency packs are built of
        is downloaded to the same cache, and the packs of the dependencies are
        built to `packdep/{name}/{version}/` (see repo_dep): the latest commit
@@ -150,18 +150,18 @@ class Repo:
         atomic_failure_cleanup(self.base.packrepo_folder, recursive=True)
 
         logger.hr('Wheels', level=2)
-        # the pins the repo provides, logged before the steps: the set is the
-        # input of the pip index and does not depend on the pack channel
-        provided = [
-            (name, info.latest) for name, info in self.base.deps.items() if info.provide_wheel]
-        if provided:
-            count = len(provided)
+        # the pins the pip index publishes, logged before the steps: the set
+        # is the input of the pip index and does not depend on the pack channel
+        published = [
+            (name, info.latest) for name, info in self.base.deps.items() if not info.pack_dep]
+        if published:
+            count = len(published)
             plural = 's' if count > 1 else ''
             logger.info(
-                f'Provided {count} pin{plural} of "{self.base.workspace.name}": '
-                + ', '.join(f'{name}=={pin.version}' for name, pin in provided))
+                f'Published {count} pin{plural} of "{self.base.workspace.name}": '
+                + ', '.join(f'{name}=={pin.version}' for name, pin in published))
 
-        # 1. the wheels of the provided pins, the files the index is written of
+        # 1. the wheels of the published pins, the files the index is written of
         self.wheel.run()
         # 2. the wheels of the dependency packs and the packs themselves, the
         # snapshots go to the tree pack

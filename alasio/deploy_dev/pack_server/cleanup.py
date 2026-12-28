@@ -121,7 +121,7 @@ class WorkspaceCleanup:
         Remove every file and folder of the workspace nobody touched.
 
         The set of touched files is the whole truth of a run: a version that
-        slid out of a window, a wheel of a pin that left the provided set, the
+        slid out of a window, a wheel of a pin that left the published set, the
         folder of a pack renamed away, the page of a version no step reads
         anymore. A folder that holds no touched file is removed as a whole,
         without walking it, see CleanupByPreserved: the parts of the cache and

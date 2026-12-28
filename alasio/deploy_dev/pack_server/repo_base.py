@@ -13,9 +13,9 @@ The generation is the flow of PackRepoModel, one module per step:
 - repo_dep: steps 4.1 and 6, the pure python wheel of every version the
   dependency packs are built of, downloaded to `.wheel_cache/{name}/{version}/`,
   and the packs of the dependencies to `packdep/{name}/{version}/`;
-- repo_wheel: steps 4.2 and 5, every wheel of the pins the repo provides,
-  downloaded to the same cache and synced to `wheel/{name}/{version}/`, the
-  folder a client installs from;
+- repo_wheel: steps 4.2 and 5, every wheel of the pins that are not pack
+  dependencies, downloaded to the same cache and synced to
+  `wheel/{name}/{version}/`, the folder a client installs from;
 - repo_pypi: the pages of the pip index of that folder: the simple page of
   every name, the find-links page of the folder and the flat page. The pages
   are written with latest.pack, never before it: the page of a distribution
@@ -36,11 +36,10 @@ like the git flow of the packs. Nothing here writes to the repo and nothing
 writes to the workspace: the steps of the flow do.
 
 The mod entry of the latest commit declares what is generated, see
-ModEntry: the dependency file of the repo (requirements_file), the names
-that update by pack (pack_deps) and the indexes the repo provides
-(provide_wheel). The declarations are read from the entry file
-of the commit, never from the config of the run directory: the config is the
-same for every version of the repo, the entry is the version.
+ModEntry: the dependency file of the repo (requirements_file) and the names
+that update by pack (pack_deps). The declarations are read from the entry
+file of the commit, never from the config of the run directory: the config
+is the same for every version of the repo, the entry is the version.
 
 The wheels are fetched from the index every pin of the dependency file
 annotates ('# from <index>', the annotation uv writes with
@@ -63,7 +62,7 @@ from typing import Dict
 import msgspec
 
 from alasio.config.entry.mod_entry import MOD_ENTRY_PATH
-from alasio.deploy.simple_pip.parse_req import DepInfo, normalize_index_url
+from alasio.deploy.simple_pip.parse_req import DepInfo
 from alasio.deploy_dev.pack_server.cleanup import WorkspaceCleanup
 from alasio.deploy_dev.pack_server.fetch_wheel import create_client
 from alasio.deploy_dev.pack_server.lookback_wheel import LookbackWheel
@@ -101,8 +100,9 @@ class DepBuildInfo(msgspec.Struct):
     One dependency of the window, and what the repo asks to build of it.
 
     A dependency is in the mapping of RepoBase.deps once, with its versions and
-    its objectives on one object: a dependency is a pack channel or a set of
-    provided wheels, never both, see RepoBase.deps.
+    its objective on one object: a pack dep is served by its pack channel,
+    every other dependency gets every wheel of its version published to the
+    pip index, see RepoBase.deps.
 
     Attributes:
         name (str): PEP 503 normalized distribution name
@@ -111,18 +111,15 @@ class DepBuildInfo(msgspec.Struct):
         lookbacks (Dict[str, DepInfo]): {version: pin} of the older versions of
             the window, the versions a client may still be on, the old side of
             the update packs
-        pack_dep (bool): True when the name is one of the pack_deps of
-            the mod entry: the dependency packs are built of it
-        provide_wheel (bool): True when the latest pin comes from an index the
-            mod entry provides and the name is not a pack dep: every wheel of
-            the version is published to the pip index
+        pack_dep (bool): True when the name is one of the pack_deps of the
+            mod entry: the dependency packs are built of it, its wheels are not
+            published to the pip index (the pack channel serves the version)
     """
 
     name: str
     latest: DepInfo
     lookbacks: Dict[str, DepInfo] = msgspec.field(default_factory=dict)
     pack_dep: bool = False
-    provide_wheel: bool = False
 
     @property
     def versions(self):
@@ -134,29 +131,6 @@ class DepBuildInfo(msgspec.Struct):
                 lookback commits in the order they were read
         """
         return [self.latest, *self.lookbacks.values()]
-
-
-def is_provided_source(source, provide_mirrors):
-    """
-    Whether a pin source is one of the indexes the mod entry provides.
-
-    The compare is on the normalized url (see normalize_index_url): the
-    dependency file and the entry write the same index differently, e.g. a
-    trailing slash or the case of the host.
-
-    Args:
-        source (str): Normalized base url of the index of a pin, '' when the
-            pin has no source
-        provide_mirrors (dict[str, str]): The provided indexes of the entry,
-            see RepoBase.provide_wheel
-
-    Returns:
-        bool: True when the pin comes from a provided index, the ones the
-            update pack provides to the client
-    """
-    if not source:
-        return False
-    return normalize_index_url(source) in provide_mirrors
 
 
 class RepoBase:
@@ -182,8 +156,8 @@ class RepoBase:
                 the mod entry and of a dependency file is read from it
             config (PackRepoModel): Config of the repo, read from a
                 PackRepoConfig: the Lookback group is the window to sample.
-                The dependency file, the pack names and the provided indexes
-                are declared by the mod entry of the latest commit
+                The dependency file and the pack names are declared by the mod
+                entry of the latest commit
             client (httpx2.AsyncClient | AsyncHttpClient, optional): Client
                 the wheel fetches of the flow are sent with, e.g. the injected
                 client of a test. Its lifetime belongs to the caller. Defaults
@@ -441,60 +415,15 @@ class RepoBase:
         return self.wheel.repo_entry[self.latest_commit]
 
     @cached_property
-    def provide_wheel(self):
-        """
-        The indexes the mod entry provides with the update pack, normalized.
-
-        The provide_wheel of the mod entry at the latest commit
-        of the repo: the wheels of the dependencies whose dependency file
-        annotates one of these indexes are the ones the repo provides, the
-        ones a client cannot install from the index it installs the other
-        dependencies from, see deps. The keys are normalized with
-        normalize_index_url, the rule the parser of a dependency file applies
-        to its '# from' annotations, so the two sides agree on what one index
-        is.
-
-        Returns:
-            dict[str, str]: Normalized index base url -> url as the entry
-                declares it
-
-        Raises:
-            ValueError: If the repo has no branch to pack, the entry cannot
-                be read, or an index of it is not an http(s) url (see
-                ModEntry)
-        """
-        out = {}
-        commit = self.latest_commit
-        for url in self.entry.provide_wheel:
-            normalized = normalize_index_url(url)
-            if not normalized:
-                # the model refuses a url that is not http(s), this is the
-                # guard of a value that reached it another way (an entry built
-                # in code, never read from a file)
-                logger.warning(
-                    f'Provided index of {MOD_ENTRY_PATH} at commit {commit} '
-                    f'is not an http(s) url, skipped: {url!r}')
-                continue
-            out.setdefault(normalized, url)
-        logger.debug(
-            f'Using provide_wheel of {MOD_ENTRY_PATH} at commit '
-            f'{commit}: {", ".join(out)}')
-        return out
-
-    @cached_property
     def deps(self):
         """
-        The dependencies to build, and what each of them asks for.
+        The dependencies of the window, and what each of them asks for.
 
-        The names of the mod entry pack_deps and the names whose latest
-        pin comes from an index the entry provides, see DepBuildInfo: the first
-        ones get the dependency packs, the second ones get their wheels
-        published to the pip index. The two objectives never apply to the same
-        name: a name that updates by pack is already served by its pack
-        channel, publishing its wheels too would be the same version served
-        twice, so a pack dep is never provided, whatever index its pin comes
-        from. A name is in the mapping once, with the versions of the window
-        and the objectives on one object.
+        Every pin of the latest commit is in the mapping: the names of the mod
+        entry pack_deps get the dependency packs (pack_dep), the other ones get
+        every wheel of their version published to the pip index (see
+        repo_wheel). A name is in the mapping once, with the versions of the
+        window and the objective on one object.
 
         A name the latest commit does not pin is not in the mapping: it has no
         version a client updates to, so nothing is built of it this run.
@@ -518,31 +447,23 @@ class RepoBase:
                 f'No pack_deps declared by {MOD_ENTRY_PATH} at {commit}, '
                 f'no dependency pack is built')
         # the names are matched PEP 503 normalized: the entry may write a name
-        # the dependency file writes another way. A dict keeps the order of the
-        # declaration and answers 'in' in constant time
+        # the dependency file writes another way. A dict keeps the order of
+        # the declaration and answers 'in' in constant time
         pack_names = dict.fromkeys(normalize_name(name) for name in declared)
 
         # the window is sampled here: it reads the entries and the dependency
         # files of the commits, the same lookup the entry above comes from
         latest_deps = self.wheel.latest_deps
         lookback_deps = self.wheel.lookback_deps
-        provide_mirrors = self.provide_wheel
 
-        deps = {}
-        for name, pin in latest_deps.items():
-            pack_dep = name in pack_names
-            # a name of both objectives is served by its pack channel alone:
-            # the wheels of the same version are not published a second time
-            provide_wheel = not pack_dep and is_provided_source(pin.source, provide_mirrors)
-            if not (pack_dep or provide_wheel):
-                # neither a pack channel nor a provided wheel of this repo
-                continue
-            deps[name] = DepBuildInfo(
-                name=name, latest=pin, pack_dep=pack_dep, provide_wheel=provide_wheel)
+        deps = {
+            name: DepBuildInfo(name=name, latest=pin, pack_dep=name in pack_names)
+            for name, pin in latest_deps.items()
+        }
 
         # the historical versions are the old side of the update packs: only a
-        # pack channel reads them, a provided pin is installed at the version
-        # of the latest commit
+        # pack channel reads them, a published wheel is installed at the
+        # version of the latest commit
         for (name, version), pin in lookback_deps.items():
             info = deps.get(name)
             if info is not None:

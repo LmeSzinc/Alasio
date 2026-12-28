@@ -1,9 +1,9 @@
 """
-Tests for the wheels of the provided pins of a repo: repo_wheel.RepoWheel.
+Tests for the wheels of the published pins of a repo: repo_wheel.RepoWheel.
 
-The step downloads every wheel of the pins whose index the mod entry declares
-in provide_wheel to the private cache, and syncs them to the
-folder a client installs from:
+The step downloads every wheel of the pins of the latest commit that are not
+pack dependencies to the private cache, and syncs them to the folder a client
+installs from:
 
     {workspace}/.wheel_cache/{name}/{version}/*.whl   the cache
     {workspace}/wheel/{name}/{version}/*.whl          the pip index
@@ -58,12 +58,10 @@ MSGS_WHEELS = (
 # a second index the repo provides, for the tests of more than one provided pin
 OTHER_URL = 'http://other.example/simple'
 
-# the dependency files of the tests: msgspec comes from the index the repo
-# provides, httpx from the mirror of the pins (not provided by the repo)
+# the dependency file of the tests: the latest commit pins msgspec, a compiled
+# dependency from the second index that the repo publishes
 MSGS_REQUIREMENTS = {
-    'c1': requirement('httpx==0.27.7'),
-    'c2': requirement('httpx==0.27.8'),
-    'c3': requirement('httpx==0.28.1') + requirement('msgspec==0.22.0', f'{PROVIDED_URL}/'),
+    'c3': requirement('msgspec==0.22.0', f'{PROVIDED_URL}/'),
 }
 
 
@@ -106,20 +104,20 @@ class WheelFlow:
 
 def make_provided_repo(requirements=None, entry=None):
     """
-    Build the repo of the provided pin of the tests.
+    Build the repo of the published pin of the tests.
 
     Args:
         requirements (dict, optional): {commit: dependency file}, Defaults to
             None, MSGS_REQUIREMENTS
         entry (str, optional): Source of the mod entry. Defaults to None, an
-            entry that provides PROVIDED_URL and declares no pack channel
+            entry that declares no pack channel: every pin is published
 
     Returns:
         MockGitRepo: Repo of the tests
     """
     return make_repo(
         requirements if requirements is not None else MSGS_REQUIREMENTS,
-        entry=entry if entry is not None else entry_source(provide=(PROVIDED_URL,)))
+        entry=entry if entry is not None else entry_source())
 
 
 def register_msgspec_wheels(mirror):
@@ -250,7 +248,7 @@ INFO | Copy wheel: "{cache}/msgspec-0.22.0-cp38-cp38-win_amd64.whl" -> "{publish
             'c2': requirement('httpx==0.27.8'),
             'c3': requirement('httpx==0.28.1', f'{PROVIDED_URL}/'),
         }
-        entry = entry_source(provide=(PROVIDED_URL,))
+        entry = entry_source()
         gen = WheelFlow(make_repo(requirements, entry=entry), client=mirror.client)
         with logger.mock_capture_writer() as capture:
             gen.run()
@@ -286,7 +284,7 @@ WARNING | Request to "http://provided.example/simple/msgspec/" failed (attempt 1
 """)
 
         assert str(e.value) == (
-            'No usable wheel of the provided dependency "msgspec==0.22.0", '
+            'No usable wheel of the dependency "msgspec==0.22.0", '
             'the pip index cannot be generated: '
             'No index of "msgspec" in "http://provided.example/simple"')
         assert gen.wheel.publish_files == {}
@@ -316,20 +314,46 @@ WARNING | Request to "http://provided.example/packages/msgspec-0.22.0-cp38-cp38-
         assert not join_path(run_dir, WHEEL_ROOT).exists()
         assert gen.wheel.publish_files == {}
 
-    def test_no_provided_pin(self, fs, run_dir, mirror):
-        """A repo that provides no index fetches and publishes nothing."""
+    def test_no_published_pin(self, fs, run_dir, mirror):
+        """A repo whose latest pins are pack dependencies fetches and publishes nothing."""
         register_wheels(mirror)
-        gen = WheelFlow(make_repo(entry=entry_source()), client=mirror.client)
+        requirements = {'c3': requirement('httpx==0.28.1')}
+        gen = WheelFlow(make_repo(requirements, entry=entry_source('httpx')), client=mirror.client)
 
         with logger.mock_capture_writer() as capture:
             gen.generate()
         assert capture.concat() == """\
-INFO | No pack_deps declared by module/config/_index/mod_entry.yaml at c3, no dependency pack is built
+INFO | Using pack_deps of module/config/_index/mod_entry.yaml at c3: httpx
 """
         assert mirror.requests == []
         assert gen.wheel.publish_files == {}
         assert not join_path(run_dir, CACHE_ROOT).exists()
         assert not join_path(run_dir, WHEEL_ROOT).exists()
+
+    def test_every_non_pack_pin_is_published(self, fs, run_dir, mirror):
+        """Every pin of the latest commit that is no pack dep is published from its own index."""
+        register_msgspec_wheels(mirror)
+        mirror.register('httpx', '0.28.1')
+        requirements = {
+            'c3': (
+                requirement('httpx==0.28.1')
+                + requirement('msgspec==0.22.0', f'{PROVIDED_URL}/')
+            ),
+        }
+        gen = WheelFlow(make_repo(requirements, entry=entry_source()), client=mirror.client)
+
+        with logger.mock_capture_writer():
+            gen.run()
+
+        # the pins are published in the order the dependency file reads them
+        assert list(gen.wheel.publish_files) == [('httpx', '0.28.1'), ('msgspec', '0.22.0')]
+        assert published_folder(run_dir, 'httpx', '0.28.1').joinpath(
+            'httpx-0.28.1-py3-none-any.whl').isfile()
+        for wheel in MSGS_WHEELS:
+            assert published_folder(run_dir, 'msgspec', '0.22.0').joinpath(wheel).isfile()
+        # each pin is fetched from the index its own annotation names
+        assert 'http://mirror/httpx/' in mirror.requests
+        assert f'{PROVIDED_URL}/msgspec/' in mirror.requests
 
     def test_pack_channel_is_not_published(self, fs, run_dir, mirror):
         """A version the pack step fetched is not published again as a wheel."""
@@ -340,9 +364,9 @@ INFO | No pack_deps declared by module/config/_index/mod_entry.yaml at c3, no de
             'c2': requirement('httpx==0.27.8'),
             'c3': requirement('httpx==0.28.1', f'{PROVIDED_URL}/'),
         }
-        # the entry declares httpx as a pack channel and provides its index:
-        # the pack serves the version, the wheel of it is not published
-        entry = entry_source('httpx', provide=(PROVIDED_URL,))
+        # the entry declares httpx as a pack channel: the pack serves the
+        # version, the wheel of it is not published
+        entry = entry_source('httpx')
         base = RepoBase(make_repo(requirements, entry=entry), make_config(), mirror.client)
         with logger.mock_capture_writer() as capture:
             RepoDep(base).run()
@@ -766,7 +790,7 @@ INFO | Wheel exists, skipped: "{published_folder(run_dir, 'msgspec', '0.22.0')}/
             'c3': (requirement('httpx==0.28.1', f'{other}/')
                    + requirement('msgspec==0.22.0', f'{PROVIDED_URL}/')),
         }
-        repo = make_repo(requirements, entry=entry_source(provide=(other, PROVIDED_URL)))
+        repo = make_repo(requirements, entry=entry_source())
         with logger.mock_capture_writer() as capture:
             WheelFlow(repo, client=mirror.client).generate()
 
@@ -790,7 +814,7 @@ INFO | Wheel exists, skipped: "{published_folder(run_dir, 'msgspec', '0.22.0')}/
             'c3': (requirement('httpx==0.28.1', f'{other}/')
                    + requirement('msgspec==0.22.0', f'{PROVIDED_URL}/')),
         }
-        repo = make_repo(requirements, entry=entry_source(provide=(other, PROVIDED_URL)))
+        repo = make_repo(requirements, entry=entry_source())
         original = repo_wheel._sync_wheel
 
         def sync(source, target, sha256):

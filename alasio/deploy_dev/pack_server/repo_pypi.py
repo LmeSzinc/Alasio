@@ -1,7 +1,7 @@
 """
-Write the pages of the pip index of the wheels a repo provides.
+Write the pages of the pip index of the wheels a repo publishes.
 
-The wheels of the provided pins are synced to the folder a client reads by
+The wheels of the published pins are synced to the folder a client reads by
 repo_wheel:
 
     {workspace}/wheel/{name}/{version}/{filename}.whl
@@ -32,7 +32,7 @@ The three pages are three readers:
 
 The pages of a name the run did not publish are removed by the cleanup of the
 run (base.cleanup.run()), like every other file of the workspace the run did not
-touch: a name that leaves the provided set takes its folder with it.
+touch: a name that leaves the published set takes its folder with it.
 
 The step runs with the publication barrier, see repo.Repo.commit(): a page
 lists the wheels of a version, and a client of the previous version must keep
@@ -97,7 +97,7 @@ class RepoPypi:
 
         A run that publishes no wheel writes no page: the pages of the previous
         run are removed by the cleanup of the version, so an index of a set of
-        names this version does not provide does not outlive it.
+        names this version does not publish does not outlive it.
 
         Raises:
             OSError: If a page cannot be written
@@ -106,7 +106,7 @@ class RepoPypi:
         groups = self._groups()
         if not groups:
             logger.info(
-                f'No provided dependency of "{self.base.workspace.name}", '
+                f'No dependency of "{self.base.workspace.name}" to publish, '
                 f'no pip index page is written')
             return
         pages = self._pages(groups)

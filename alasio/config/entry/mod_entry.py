@@ -83,15 +83,6 @@ DEFAULT_PYPI_MIRRORS = {
     },
 }
 
-# pypi indexes the update pack of a mod provides: the wheels of the
-# dependencies a dependency file annotates with one of these indexes (the
-# '# from <url>' comment uv writes) are published with the update pack, so a
-# client installs them even when the index itself is unreachable. Defaults to
-# the py38deps index of the python3.8 runtime the mods ship with
-DEFAULT_UPDATE_PROVIDE_PYPI_MIRRORS = (
-    'https://py38deps.github.io/py38deps/simple/',
-)
-
 # Default task order of the scheduler: the DSL of alasio.base.filter, a task
 # runs before the tasks written after it. A mod that declares no order still
 # runs, see ModScheduler
@@ -137,7 +128,7 @@ DEFAULT_PACK_DEPS = ('alasio', 'msgspecerror')
 # The fields of a declaration that are a fixed set rather than an ordered list,
 # see UpdateModel: they are tuples in the model, and the code that builds a
 # declaration names them as a list or a tuple
-TUPLE_FIELDS = ('provide_wheel', 'pack_deps')
+TUPLE_FIELDS = ('pack_deps',)
 
 # Modules of the library that live next to it, relative to PROJECT_ROOT, the
 # mods the backend loads besides the project root itself. A folder without a
@@ -149,12 +140,6 @@ MOD_FOLDERS = ('ExampleMod', 'AzurLaneAutoScript', 'StarRailCopilot')
 # the flat/nested mix, see
 # alasio.deploy.httpclient.probe_mirrors.Mirrors.from_input()
 ModMirrorInput = Union[str, Dict[str, Union[str, Dict[str, str]]]]
-
-# An index the update pack of a mod provides: an http(s) base url, no trailing
-# slash required. The urls are matched against the sources of a dependency
-# file, a value the pack server cannot request would silently provide nothing,
-# so the declaration is refused instead
-ModProvideIndex = Annotated[str, Meta(pattern=r'^https?://\S+$')]
 
 
 class ModEntryError(ValueError):
@@ -238,12 +223,6 @@ class UpdateModel(Struct):
         "Mirrors of the PyPI simple index the distributions are downloaded from",
         "The same forms as 'mirrors'; remove the key to use the default mirrors",
     ]})] = field(default_factory=lambda: deepcopy(DEFAULT_PYPI_MIRRORS))
-    provide_wheel: Annotated[Tuple[ModProvideIndex, ...], Meta(extra={"help": [
-        "PyPI indexes the update packs of the mod provide",
-        "The wheels of the dependencies that a dependency file annotates with",
-        "one of these indexes are published with the update pack",
-        "Use an empty list to provide no index",
-    ]})] = DEFAULT_UPDATE_PROVIDE_PYPI_MIRRORS
     pack_deps: Annotated[Tuple[str, ...], Meta(extra={"help": [
         "Distributions updated from the pack channel instead of pip",
         "Any case and separator style, the compare is on the PEP 503 name",
@@ -294,10 +273,9 @@ class ModEntryModel(Struct):
 
     The collections are lists, the order is meaningful (the asset languages
     are tried in the declared order), and a value may repeat: the ordered sets
-    the runtime uses are the views of :class:`ModEntry`. The two update lists
-    that the framework reads as a fixed set, ``provide_wheel`` and
-    ``pack_deps``, are tuples: a mod may write them as a yaml list, and the
-    model answers a tuple either way.
+    the runtime uses are the views of :class:`ModEntry`. The update list that
+    the framework reads as a fixed set, ``pack_deps``, is a tuple: a mod may
+    write it as a yaml list, and the model answers a tuple either way.
 
     ``root`` and ``path_config`` are not fields: they are facts of the
     location, owned by :class:`ModEntry`. A file that declares them is read
@@ -325,9 +303,9 @@ class ModEntryModel(Struct):
         names them directly, the section is resolved from the field:
         ``ModEntryModel.build(name='m', pack_deps=['httpx'])`` is
         ``ModEntryModel(Mod=ModModel(name='m'), Update=UpdateModel(pack_deps=('httpx',)))``.
-        The collections a declaration reads as tuples, ``provide_wheel`` and
-        ``pack_deps``, are converted: a list and a tuple name the same set, and
-        the value a caller builds is the value a file reads back.
+        The collection a declaration reads as a tuple, ``pack_deps``, is
+        converted: a list and a tuple name the same set, and the value a
+        caller builds is the value a file reads back.
 
         Args:
             **fields: The declared fields, of any section
@@ -586,14 +564,6 @@ class ModEntry:
         except (ValueError, TypeError) as e:
             logger.warning(f'Invalid {label} of "{self.name}" in "{self.file}": {e}')
             return None
-
-    @cached_property
-    def provide_wheel(self):
-        """
-        Returns:
-            tuple[str, ...]: PyPI indexes the update packs of the mod provide
-        """
-        return tuple(dict.fromkeys(self.data.Update.provide_wheel))
 
     @cached_property
     def requirements_file(self):

@@ -1,11 +1,11 @@
 """
-Publish the wheels of the indexes a repo provides (steps 4.2 and 5).
+Publish the wheels of the dependencies of a repo (steps 4.2 and 5).
 
-A client installs the dependencies of the pins whose source is one of the
-indexes the mod entry declares in provide_wheel with pip, and
-those indexes are not reachable from every client: the repo serves the files
-itself. The step downloads every wheel of those pins to the private cache and
-syncs them to the folder a client reads:
+A client installs the dependencies of the pins with pip, and the indexes the
+dependency file names are not reachable from every client: the repo serves the
+wheels itself. The step downloads every wheel of the pins of the latest commit
+that are not pack dependencies to the private cache and syncs them to the
+folder a client reads:
 
     {workspace}/.wheel_cache/{name}/{version}/index.html   the index page
     {workspace}/.wheel_cache/{name}/{version}/{file}.whl    the cached wheels
@@ -21,9 +21,9 @@ version it updated to, and an old version keeps the wheels of the run that
 published it.
 
 The packs of the dependencies fetch their own wheels (repo_dep): the two steps
-share the cache folder and the fetcher, but a name belongs to one of them only,
-a pack dep is never a provided wheel (RepoBase.deps), so neither step depends
-on the order of the other.
+share the cache folder and the fetcher, but a name belongs to one of them only:
+a pack dep is not published to the pip index (RepoBase.deps), so neither step
+depends on the order of the other.
 
 A published wheel is verified against the cached one: a file that is already
 there with the sha256 of its cache file is kept as it is, a file that is
@@ -47,7 +47,7 @@ Usage:
     base = RepoBase(repo, config.data)
     wheel = RepoWheel(base)
     wheel.run()
-    wheel.publish_files   # {(name, version): [WheelInfo]} of the provided pins
+    wheel.publish_files   # {(name, version): [WheelInfo]} of the published pins
 """
 
 import hashlib
@@ -70,7 +70,7 @@ SYNC_CONCURRENT = 8
 
 class RepoWheel:
     """
-    Publish the wheels of the provided pins, see the module docstring.
+    Publish the wheels of the pins that are not pack dependencies, see the module docstring.
 
     Usage:
         wheel = RepoWheel(base)
@@ -87,20 +87,20 @@ class RepoWheel:
         # every wheel of the version, the default of the config
         self.wheel_filter = WheelFilter(
             base.config.Wheel.Python, base.config.Wheel.System)
-        # {(name, version): [WheelInfo]} of the provided pins fetched by
+        # {(name, version): [WheelInfo]} of the published pins fetched by
         # run(), the files the pip index publishes, see repo_pypi
         self.publish_files = {}
 
     def run(self):
         """
-        Download the wheels of the provided pins and sync them to the pip index.
+        Download the wheels of the published pins and sync them to the pip index.
 
         Both halves run on the one event loop of the step: the fetch overlaps
         the transfers of a version, the sync overlaps the verification and the
         copy of every file.
 
         Raises:
-            WheelNotFoundError: If a provided pin has no usable wheel
+            WheelNotFoundError: If a published pin has no usable wheel
             WheelHashError: If a downloaded wheel does not match its index link
             httpx2.HTTPError: If a request fails
             OSError: If a wheel cannot be written
@@ -117,16 +117,16 @@ class RepoWheel:
 
     async def _fetch(self):
         """
-        Download every wheel of every provided pin to the private cache.
+        Download every wheel of every published pin to the private cache.
 
         Raises:
-            WheelNotFoundError: If a provided pin has no usable wheel
+            WheelNotFoundError: If a published pin has no usable wheel
             WheelHashError: If a downloaded wheel does not match its index link
             httpx2.HTTPError: If a request fails
             OSError: If a wheel cannot be written
         """
         targets = [
-            (info.name, info.latest) for info in self.base.deps.values() if info.provide_wheel]
+            (info.name, info.latest) for info in self.base.deps.values() if not info.pack_dep]
         total = len(targets)
         # one client for the whole step, see RepoBase.fetch_client: the proxy of
         # the run when it is set, None means a client per fetcher
@@ -152,7 +152,7 @@ class RepoWheel:
                         self.base.touch(fetcher.index_file)
                     except WheelNotFoundError as e:
                         raise WheelNotFoundError(
-                            f'No usable wheel of the provided dependency "{name}=={pin.version}", '
+                            f'No usable wheel of the dependency "{name}=={pin.version}", '
                             f'the pip index cannot be generated: {e}') from e
                 finally:
                     await fetcher.aclose()

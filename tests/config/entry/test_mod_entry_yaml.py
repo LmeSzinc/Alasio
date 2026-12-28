@@ -12,8 +12,7 @@ import pytest
 
 from alasio.base.filter import parse_filter
 from alasio.config.entry.mod_entry import (
-    ALASIO_CONFIG, DEFAULT_UPDATE_PROVIDE_PYPI_MIRRORS, MOD_CONFIG, MOD_ENTRY_FILE, MOD_ENTRY_FOLDER, ModEntry,
-    ModEntryError, ModEntryModel
+    ALASIO_CONFIG, MOD_CONFIG, MOD_ENTRY_FILE, MOD_ENTRY_FOLDER, ModEntry, ModEntryError, ModEntryModel
 )
 from alasio.config_dev.format.format_i18n import format_i18n
 from alasio.deploy.httpclient.probe_mirrors import Mirrors
@@ -42,7 +41,6 @@ Update:
   pypi_mirrors:
     cn:
       self: https://pypi.example/simple
-  provide_wheel: [https://a.example/simple/]
   pack_deps: [httpx, ruamel.yaml]
   requirements_file: deps/requirements.txt
 """
@@ -144,7 +142,6 @@ class TestFromSource:
         assert model.Scheduler.task_entry_folders == ['module', 'jobs']
         assert model.Update.mirrors == 'https://mirror.example/alas'
         assert model.Update.pypi_mirrors == {'cn': {'self': 'https://pypi.example/simple'}}
-        assert model.Update.provide_wheel == ('https://a.example/simple/',)
         assert model.Update.requirements_file == 'deps/requirements.txt'
         assert model.Update.pack_deps == ('httpx', 'ruamel.yaml')
         assert tuple(parse_filter(model.Scheduler.scheduler_priority)) == ('RestartDevice', 'RestartGame')
@@ -191,11 +188,13 @@ class TestFromSource:
         """A key the model does not know is ignored, msgspec drops it."""
         assert ModEntry.from_source('Mod:\n  name: m\nfuture_key: 1\n').name == 'm'
 
-    @pytest.mark.parametrize('url', ['ftp://a.example/simple', 'a.example/simple', 'https://'])
-    def test_provided_index_must_be_http(self, url):
-        """An index the pack server cannot request is refused, not silently skipped."""
-        with pytest.raises(ModEntryError, match='invalid entry value'):
-            ModEntry.from_source(f'Mod:\n  name: m\nUpdate:\n  provide_wheel: ["{url}"]\n')
+    def test_removed_provide_wheel_is_ignored(self):
+        """An old declaration that still writes provide_wheel is read as it is."""
+        entry = ModEntry.from_source(
+            'Mod:\n  name: m\nUpdate:\n  provide_wheel: [https://a.example/simple/]\n')
+
+        assert entry.name == 'm'
+        assert not hasattr(entry.data.Update, 'provide_wheel')
 
     @pytest.mark.parametrize('key', ['root', 'path_config'])
     def test_location_keys_are_ignored(self, key):
@@ -271,22 +270,19 @@ class TestViews:
         assert entry.data.Mod.asset_lang == ['cn', 'en', 'cn']
 
     def test_ordered_tuples(self):
-        """The declared lists are tuples, a repeat is kept once."""
+        """The declared list is a tuple, a repeat is kept once."""
         entry = ModEntry.from_source(
             'Mod:\n  name: m\nUpdate:\n'
             '  pack_deps: [httpx, ruamel.yaml, httpx]\n'
-            '  provide_wheel: [https://a.example/simple/, https://a.example/simple/]\n'
         )
 
         assert entry.pack_deps == ('httpx', 'ruamel.yaml')
-        assert entry.provide_wheel == ('https://a.example/simple/',)
 
     def test_empty_lists(self):
         """An empty list is an empty collection, not the default."""
-        entry = ModEntry.from_source('Mod:\n  name: m\nUpdate:\n  pack_deps: []\n  provide_wheel: []\n')
+        entry = ModEntry.from_source('Mod:\n  name: m\nUpdate:\n  pack_deps: []\n')
 
         assert entry.pack_deps == ()
-        assert entry.provide_wheel == ()
 
     def test_scalars(self):
         """The scalar fields are the model values."""
@@ -313,7 +309,6 @@ class TestViews:
         assert entry.path_main == 'module/main.py'
         assert entry.path_collection == 'collection'
         assert entry.asset_ext == {'.png': None, '.gif': None}
-        assert entry.provide_wheel == DEFAULT_UPDATE_PROVIDE_PYPI_MIRRORS
         assert entry.scheduler_priority == 'RestartDevice > RestartGame'
         # no update source declared, the mod is unmanaged
         assert entry.mirrors is None
