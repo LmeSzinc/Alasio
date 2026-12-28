@@ -12,6 +12,15 @@
  * state for a caller that wants it fixed (the debug page uses it to show the
  * highlight).
  *
+ * The dot of a flashing item hands its place over to an arrow of the direction
+ * the value moved: up from the bottom edge of the row for a value that grew,
+ * down from the top edge for one that shrank. An update that lands while the
+ * arrow still travels replays the motion from the edge.
+ *
+ * The colors transition into the highlight and are replaced at once when it
+ * ends: the row, its text, the dot and the arrow all return in the same frame,
+ * so the row is never left half lit next to an already restored dot.
+ *
  * Props of a mounted component cannot be reassigned from the outside, so
  * the tests mount the item over a `$state` object and mutate that object:
  * svelte's deep proxy makes the mutation visible to the derived value and
@@ -45,6 +54,26 @@ function makeItem(value: number): Record<string, ArgData> {
   };
 }
 
+// One dashboard group of the `Planner` type: the value line reads `Progress`
+// and `Eta` instead of `Value`.
+function makePlannerItem(progress: number, eta: string): Record<string, ArgData> {
+  return {
+    _info: {
+      group: "Research",
+      arg: "_info",
+      task: "Dashboard",
+      dt: "dashboard-planner",
+      dashboard: "Planner",
+      dashboard_color: "#7f7f7f",
+      name: "Research",
+      value: "",
+    },
+    Progress: { task: "Dashboard", group: "Research", arg: "Progress", dt: "input-int", value: progress },
+    Eta: { task: "Dashboard", group: "Research", arg: "Eta", dt: "input", value: eta },
+    Time: { task: "Dashboard", group: "Research", arg: "Time", dt: "datetime", value: "2020-01-01T00:00:00" },
+  };
+}
+
 // mount() is generic over the component's props/exports, so its return type
 // cannot be spelled with ReturnType; the array only holds component handles
 // for unmount.
@@ -74,6 +103,11 @@ function dot(root: HTMLElement): HTMLElement | null {
   return root.querySelector<HTMLElement>("div[style]");
 }
 
+/** The arrow of the flash, which takes the place of the dot (see FlashArrow). */
+function arrow(root: HTMLElement): HTMLElement | null {
+  return root.querySelector<HTMLElement>(".flash-arrow");
+}
+
 beforeEach(() => {
   vi.useFakeTimers();
 });
@@ -99,11 +133,10 @@ describe("TestDashboardItemFlash", () => {
     expect(isFlashing(root)).toBe(false);
     expect(root.classList.contains("text-primary-foreground")).toBe(false);
     expect(tail(root)?.classList.contains("text-muted-foreground")).toBe(true);
-    // The color transition belongs to the steady state too: a class that only
-    // arrives with the flash colors would animate the fade in, never the fade
-    // out, which changes no property to begin with
-    expect(root.classList.contains("transition-colors")).toBe(true);
-    expect(tail(root)?.classList.contains("transition-colors")).toBe(true);
+    // The color transition belongs to the highlight only: a steady item
+    // carries none, so the end of a flash replaces its colors at once
+    expect(root.classList.contains("transition-colors")).toBe(false);
+    expect(tail(root)?.classList.contains("transition-colors")).toBe(false);
   });
 
   it("flashes for one second when a value changes", async () => {
@@ -115,8 +148,12 @@ describe("TestDashboardItemFlash", () => {
     expect(isFlashing(root)).toBe(true);
     expect(root.classList.contains("text-primary-foreground")).toBe(true);
     expect(tail(root)?.classList.contains("text-primary-foreground")).toBe(true);
+    // The colors transition into the highlight ...
+    expect(root.classList.contains("transition-colors")).toBe(true);
+    expect(tail(root)?.classList.contains("transition-colors")).toBe(true);
 
-    // ... and is back to plain one second later, not before
+    // ... and are back to plain one second later, not before, at once: the
+    // end of the flash replaces them in the same frame
     vi.advanceTimersByTime(999);
     await flushEffects();
     expect(isFlashing(root)).toBe(true);
@@ -126,6 +163,8 @@ describe("TestDashboardItemFlash", () => {
     expect(isFlashing(root)).toBe(false);
     expect(root.classList.contains("text-primary-foreground")).toBe(false);
     expect(tail(root)?.classList.contains("text-muted-foreground")).toBe(true);
+    expect(root.classList.contains("transition-colors")).toBe(false);
+    expect(tail(root)?.classList.contains("transition-colors")).toBe(false);
   });
 
   it("keeps the value the item shows as the only trigger", async () => {
@@ -194,7 +233,7 @@ describe("TestDashboardItemFlash", () => {
   });
 
   it("gives the dot the color of the config, and the flash foreground while it flashes", async () => {
-    const data = $state(makeItem(1234));
+    const data = $state(makePlannerItem(80, "01:23:45"));
     const { root } = await mountItem(data);
     // The config color travels in a custom property the dot paints with, so a
     // color class can take over from it
@@ -202,10 +241,132 @@ describe("TestDashboardItemFlash", () => {
     expect(dot(root)?.classList.contains("bg-(--dot-color)")).toBe(true);
     expect(dot(root)?.classList.contains("bg-primary-foreground")).toBe(false);
 
-    data.Value.value = 1235;
+    // A change without a direction (the Eta moves, the progress stays) keeps
+    // the dot in its place: it joins the flash color on its own
+    data.Eta.value = "01:23:46";
     await flushEffects();
+    expect(arrow(root)).toBeNull();
     // The flash class replaces the config color (tailwind-merge)
     expect(dot(root)?.classList.contains("bg-primary-foreground")).toBe(true);
     expect(dot(root)?.classList.contains("bg-(--dot-color)")).toBe(false);
+  });
+});
+
+describe("TestDashboardItemFlashArrow", () => {
+  it("raises an up arrow from the bottom for a value that grew", async () => {
+    const data = $state(makeItem(1234));
+    const { root } = await mountItem(data);
+    expect(arrow(root)).toBeNull();
+
+    data.Value.value = 1235;
+    await flushEffects();
+    const up = arrow(root);
+    expect(up).not.toBeNull();
+    expect(up?.classList.contains("flash-arrow-up")).toBe(true);
+    expect(up?.classList.contains("flash-arrow-down")).toBe(false);
+    // Decorative: the value line already carries the new number
+    expect(up?.getAttribute("aria-hidden")).toBe("true");
+    // The dot steps aside for the arrow without fading or recoloring: it is
+    // back in the color of the config the moment the arrow leaves
+    expect(dot(root)?.classList.contains("invisible")).toBe(true);
+    expect(dot(root)?.classList.contains("bg-(--dot-color)")).toBe(true);
+    expect(dot(root)?.classList.contains("bg-primary-foreground")).toBe(false);
+    expect(dot(root)?.classList.contains("opacity-0")).toBe(false);
+
+    // The arrow stays on the dot for the whole flash, not only while it travels
+    vi.advanceTimersByTime(999);
+    await flushEffects();
+    expect(arrow(root)).toBe(up);
+
+    // The flash ends in the same frame for everything it shows: the arrow
+    // leaves and the dot returns, in the color of the config and without any
+    // fade of its own
+    vi.advanceTimersByTime(1);
+    await flushEffects();
+    expect(isFlashing(root)).toBe(false);
+    expect(arrow(root)).toBeNull();
+    expect(dot(root)?.classList.contains("invisible")).toBe(false);
+    expect(dot(root)?.classList.contains("bg-(--dot-color)")).toBe(true);
+    expect(dot(root)?.classList.contains("opacity-0")).toBe(false);
+  });
+
+  it("drops a down arrow from the top for a value that shrank", async () => {
+    const data = $state(makeItem(1234));
+    const { root } = await mountItem(data);
+
+    data.Value.value = 1200;
+    await flushEffects();
+    expect(arrow(root)?.classList.contains("flash-arrow-down")).toBe(true);
+    expect(arrow(root)?.classList.contains("flash-arrow-up")).toBe(false);
+  });
+
+  it("replays the arrow when an update lands while it still travels", async () => {
+    const data = $state(makeItem(1234));
+    const { root } = await mountItem(data);
+
+    data.Value.value = 1235;
+    await flushEffects();
+    const first = arrow(root);
+    expect(first).not.toBeNull();
+    vi.advanceTimersByTime(200);
+
+    // The second update remounts the arrow, which is what restarts its CSS
+    // animation from the edge of the row
+    data.Value.value = 1236;
+    await flushEffects();
+    const second = arrow(root);
+    expect(second).not.toBeNull();
+    expect(second).not.toBe(first);
+
+    // The flash still ends one second after the last update, together with
+    // the arrow
+    vi.advanceTimersByTime(999);
+    await flushEffects();
+    expect(arrow(root)).toBe(second);
+    vi.advanceTimersByTime(1);
+    await flushEffects();
+    expect(arrow(root)).toBeNull();
+  });
+
+  it("turns the arrow around when the next update goes the other way", async () => {
+    const data = $state(makeItem(1234));
+    const { root } = await mountItem(data);
+
+    data.Value.value = 1235;
+    await flushEffects();
+    expect(arrow(root)?.classList.contains("flash-arrow-up")).toBe(true);
+
+    data.Value.value = 1200;
+    await flushEffects();
+    expect(arrow(root)?.classList.contains("flash-arrow-down")).toBe(true);
+    expect(arrow(root)?.classList.contains("flash-arrow-up")).toBe(false);
+  });
+
+  it("keeps the dot alone for a change without a number to follow", async () => {
+    const data = $state(makePlannerItem(80, "01:23:45"));
+    const { root } = await mountItem(data);
+
+    // The Eta moves while the progress stays: the item flashes, but there is
+    // no direction the arrow could show
+    data.Eta.value = "01:23:46";
+    await flushEffects();
+    expect(isFlashing(root)).toBe(true);
+    expect(arrow(root)).toBeNull();
+    expect(dot(root)?.classList.contains("bg-primary-foreground")).toBe(true);
+    expect(dot(root)?.classList.contains("invisible")).toBe(false);
+
+    // The progress of the planner is the number it leads with, so a change of
+    // it does carry a direction
+    data.Progress.value = 85;
+    await flushEffects();
+    expect(arrow(root)?.classList.contains("flash-arrow-up")).toBe(true);
+  });
+
+  it("shows no arrow on a pinned flash", async () => {
+    const data = $state(makeItem(1234));
+    const { root } = await mountItem(data, true);
+    expect(isFlashing(root)).toBe(true);
+    expect(arrow(root)).toBeNull();
+    expect(dot(root)?.classList.contains("invisible")).toBe(false);
   });
 });

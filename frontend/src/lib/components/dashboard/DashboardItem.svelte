@@ -3,6 +3,7 @@
   import { cn } from "$lib/utils";
   import { type ArgData, getArgName, i18nTextToOneLine } from "../arg/utils.svelte";
   import ColorDot from "./ColorDot.svelte";
+  import FlashArrow from "./FlashArrow.svelte";
   import PrettyValue from "./PrettyValue.svelte";
   import ReadableTime from "./ReadableTime.svelte";
 
@@ -35,6 +36,25 @@
   // off in the middle of a burst of them (trading terminal).
   const FLASH_DURATION = 1000;
 
+  // Direction of a value change: the arrow the item shows on its dot (see
+  // FlashArrow).
+  type FlashDirection = "up" | "down";
+
+  /**
+   * The number the item leads with, the one the arrow of the flash follows: the
+   * value of the value line. Amount / Total / Remain / DynamicTotal / SoftTotal
+   * read `Value`, Planner reads `Progress`. A record whose value is not a number
+   * (missing, empty, NaN) has no number to compare.
+   *
+   * @param record The args of one dashboard item
+   * @returns The number, or null when the item carries none
+   */
+  function leadingNumber(record: Record<string, ArgData>): number | null {
+    const raw = record.Value?.value ?? record.Progress?.value;
+    const number = typeof raw === "number" ? raw : parseFloat(String(raw ?? ""));
+    return Number.isFinite(number) ? number : null;
+  }
+
   // The values the item displays (see PrettyValue), as one comparable string:
   // every arg but the timestamp and the static `_info` metadata. The timestamp
   // is republished on every dashboard update, including the ones that carry no
@@ -47,12 +67,23 @@
   );
 
   let valueFlash = $state(false);
+  // The direction of the last value change: `null` when the change carries no
+  // number to follow (see leadingNumber), in which case the dot flashes alone.
+  let flashDirection = $state<FlashDirection | null>(null);
+  // A fresh token per value update: it keys the arrow (see the markup), so
+  // every update remounts the element and replays the motion from the edge of
+  // the row. The token is replaced, never counted, and the effect below does
+  // not read it: reading it there would make the write re-run the effect and
+  // drop the deadline it just set.
+  let flashToken = $state<object>({});
   // The value the item is mounted with is its starting point, not a change: an
   // item that appears with the first snapshot of the dashboard flashes only
   // once a later update changes one of its values.
   let lastValueKey = untrack(() => valueKey);
   // The record those values were read from (see the effect below).
   let lastData = untrack(() => data);
+  // The number of the record the item showed (see the effect below).
+  let lastNumber = untrack(() => leadingNumber(data));
 
   $effect(() => {
     const record = data;
@@ -70,25 +101,47 @@
     if (record !== lastData) {
       lastData = record;
       lastValueKey = key;
+      lastNumber = leadingNumber(record);
       valueFlash = false;
+      flashDirection = null;
       return;
     }
     if (key === lastValueKey) {
       return;
     }
     lastValueKey = key;
+    const number = leadingNumber(record);
+    const previous = lastNumber;
+    lastNumber = number;
     // A pinned item follows its caller, not its values.
     if (untrack(() => overrideFlash) !== undefined) {
       return;
     }
     valueFlash = true;
-    const timeout = setTimeout(() => (valueFlash = false), FLASH_DURATION);
+    // An up arrow rises from the bottom edge of the row for a value that grew,
+    // a down arrow drops from the top edge for one that shrank. A change with
+    // no direction to show keeps the dot alone.
+    flashDirection =
+      number !== null && previous !== null && number !== previous ? (number > previous ? "up" : "down") : null;
+    // Every update replays the motion, including one that lands while the
+    // arrow of the previous update is still travelling.
+    flashToken = {};
+    // The highlight ends one second after the last update, and it ends in one
+    // frame for everything it shows: the row, its text, the dot and the arrow
+    // return together, so nothing is left half lit or half restored.
+    const timeout = setTimeout(() => {
+      valueFlash = false;
+      flashDirection = null;
+    }, FLASH_DURATION);
     // Runs before the next value change and on destroy: the previous deadline
     // is dropped here, which is what makes only the last update count.
     return () => clearTimeout(timeout);
   });
 
   const flashing = $derived(overrideFlash ?? valueFlash);
+  // The arrow of the flash: a pinned item has no update of its own to follow,
+  // so only a flash started by a value change carries a direction.
+  const arrow = $derived(flashing ? flashDirection : null);
 </script>
 
 <!--
@@ -102,24 +155,51 @@
 -->
 <div
   class={cn(
-    "flex min-w-0 items-stretch gap-2.5 overflow-hidden rounded-md px-2.5 pt-1 pb-2 transition-colors duration-200",
-    flashing && "bg-primary-static text-primary-foreground",
+    "flex min-w-0 items-stretch gap-2.5 overflow-hidden rounded-md px-2.5 pt-1 pb-2",
+    // The highlight fades in over the colors' transition and ends at once: a
+    // fade back would leave the row half lit after the values settled, racing
+    // the indicator that already returned to the dot.
+    flashing && "bg-primary-static text-primary-foreground transition-colors duration-200",
     className,
   )}
 >
-  <div class="mt-2">
-    <!-- The dot joins the highlight while the item flashes, when it takes the
-         same color as the text (`bg-(--dot-color)`, the color of the config,
-         yields to it in ColorDot) -->
+  <!--
+    The dot's column is exactly the box of the dot (`h-2 w-2`): the row
+    stretches its children, so a column without a height would be as tall as
+    the row and the arrow would settle below the dot instead of on it.
+  -->
+  <div class="relative mt-2 h-2 w-2 shrink-0">
+    <!--
+      The dot joins the highlight while the item flashes, when it takes the
+      same color as the text (`bg-(--dot-color)`, the color of the config,
+      yields to it in ColorDot). An update with a direction hands the dot's
+      place over to the arrow (see FlashArrow): the dot steps aside as it is,
+      without fading or recoloring, so it is back in the color of the config
+      the moment the arrow leaves.
+    -->
     <ColorDot
       color={data._info?.dashboard_color ?? "#777"}
-      class={cn("h-2 w-2 rounded-full transition-colors duration-200", flashing && "bg-primary-foreground")}
+      class={cn(
+        "h-2 w-2 rounded-full",
+        // The color transition belongs to the highlight as well: the dot fades
+        // into the flash color with the row and snaps back out of it.
+        flashing && "transition-colors duration-200",
+        flashing && !arrow && "bg-primary-foreground",
+        arrow && "invisible",
+      )}
     />
+    {#if arrow}
+      <span class="pointer-events-none absolute inset-0 flex items-center justify-center">
+        {#key flashToken}
+          <FlashArrow direction={arrow} class="text-primary-foreground" />
+        {/key}
+      </span>
+    {/if}
   </div>
 
   <div class="flex min-w-0 flex-1 flex-col gap-0.5">
     <!-- Pretty Value -->
-    <PrettyValue {data} mutedClass={flashing ? "text-primary-foreground" : undefined} />
+    <PrettyValue {data} mutedClass={flashing ? "text-primary-foreground" : undefined} mutedTransition={flashing} />
 
     <!-- Info -->
     <!-- Arg Name - Time -->
@@ -143,8 +223,8 @@
     -->
     <div
       class={cn(
-        "flex h-4 flex-wrap content-start items-center gap-0.5 overflow-hidden text-xs whitespace-nowrap transition-colors duration-200",
-        flashing ? "text-primary-foreground" : "text-muted-foreground",
+        "flex h-4 flex-wrap content-start items-center gap-0.5 overflow-hidden text-xs whitespace-nowrap",
+        flashing ? "text-primary-foreground transition-colors duration-200" : "text-muted-foreground",
       )}
     >
       <span class="max-w-full shrink-0 truncate" title={displayName}>

@@ -6,6 +6,7 @@
     data,
     variant = "default",
     mutedClass = "text-muted-foreground",
+    mutedTransition = true,
     class: className,
   }: {
     data: Record<string, ArgData>;
@@ -16,6 +17,12 @@
      * is highlighted; on its own the value line keeps the muted text color.
      */
     mutedClass?: string;
+    /**
+     * Whether the secondary half transitions into its color. The dashboard item
+     * turns this on for the highlight only: the flash fades in, while the end of
+     * a flash replaces the colors at once (see DashboardItem).
+     */
+    mutedTransition?: boolean;
     class?: string;
   } = $props();
 
@@ -69,7 +76,11 @@
     information while either of them alone still would.
   -->
   <span
-    class={cn("max-w-max min-w-0 grow basis-[2.5em] truncate text-[0.8em] transition-colors duration-200", mutedClass)}
+    class={cn(
+      "max-w-max min-w-0 grow basis-[2.5em] truncate text-[0.8em]",
+      mutedTransition && "transition-colors duration-200",
+      mutedClass,
+    )}
   >
     / {pairDenominator(val, denom)}
   </span>
@@ -113,7 +124,8 @@
     </span>
     <span
       class={cn(
-        "max-w-max min-w-0 grow basis-[2.5em] truncate text-[0.8em] transition-colors duration-200",
+        "max-w-max min-w-0 grow basis-[2.5em] truncate text-[0.8em]",
+        mutedTransition && "transition-colors duration-200",
         mutedClass,
       )}
     >

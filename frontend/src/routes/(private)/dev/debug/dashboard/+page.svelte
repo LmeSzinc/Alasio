@@ -522,8 +522,13 @@
         An item highlights for one second when one of its values changes: the background turns
         <code class="rounded bg-muted px-1">primary</code>, the text
         <code class="rounded bg-muted px-1">primary-foreground</code>, the dot
-        <code class="rounded bg-muted px-1">background</code>, and the colors transition. An update that arrives while
-        the item still flashes restarts that second, so the highlight follows the last update.
+        <code class="rounded bg-muted px-1">background</code>, and the colors transition into the highlight. The dot
+        hands its place over to an arrow of the direction the value moved: a value that grew sends an up arrow up from
+        the bottom edge of the row, a value that shrank a down arrow down from the top edge, and either comes to rest on
+        the dot. The arrow stays there while the item is lit and leaves with the highlight, which ends at once rather
+        than fading back, so the row, its text, the dot and the arrow all return in the same frame. An update that
+        arrives while the item still flashes restarts both the second and the arrow's motion, so the highlight follows
+        the last update.
       </p>
     </div>
 
@@ -543,6 +548,8 @@
         Values are rewritten every 800 ms: the fast item on every tick, each other item on a random fifth of them
         (roughly every 4 s), so only a few items flash at a time. An item written again while it still flashes stays lit
         (its second is restarted) instead of blinking off in between, which is what the fast item shows: it never ends.
+        The arrow of the dot is replayed on every tick as well, so the fast item keeps sending its arrow in from the
+        edge of the row, in the direction the value moved.
       </p>
       <DashboardCard items={liveItems} class="h-64 rounded-lg bg-card" />
     </div>
