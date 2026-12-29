@@ -164,10 +164,12 @@
   // sits in cardWidth() (the config pages, the mod page, the settings page ...
   // all use it)
   const cardClass = $derived(cardWidth(parentWidth));
+  // The view names the nav it belongs to at its root (`_info`): metadata, not a card
+  const cards = $derived(Object.entries(data || {}).filter(([cardKey]) => cardKey !== "_info"));
 </script>
 
 <div bind:this={root} {@attach elementSize(containerSize)} class={cn("relative space-y-4", className)}>
-  {#each Object.entries(data || {}) as [cardKey] (cardKey)}
+  {#each cards as [cardKey] (cardKey)}
     <div
       bind:this={groupElements[cardKey]}
       {@attach elementViewportSize({

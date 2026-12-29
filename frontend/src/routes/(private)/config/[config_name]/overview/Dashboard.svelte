@@ -17,11 +17,12 @@
   type ConfigArgData = Record<string, Record<string, Record<string, ArgData>>>;
   const topicClient = useTopic<ConfigArgData>("Dashboard");
 
+  // The view names its nav at the root (`_info`): metadata, not a card, so it is
+  // left out before the cards are flattened into the items of the dashboard
   const itemList = $derived(
-    Object.values(topicClient.data ?? ({} as ConfigArgData)).reduce<Record<string, Record<string, ArgData>>>(
-      (items, card) => Object.assign(items, card),
-      {},
-    ),
+    Object.entries(topicClient.data ?? ({} as ConfigArgData))
+      .filter(([cardKey]) => cardKey !== "_info")
+      .reduce<Record<string, Record<string, ArgData>>>((items, [, card]) => Object.assign(items, card), {}),
   );
 </script>
 

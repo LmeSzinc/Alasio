@@ -170,7 +170,18 @@ class ModLoader:
                 it against the gui_language of the mod
 
         Returns:
-
+            dict[str, dict[str, dict]]: The view of the nav, keyed by
+                {card_name}.{group_name}.{arg_name}:
+                {"_info": {"nav": nav_name}} names the nav the view belongs to:
+                    the ConfigArg topic keeps the previous snapshot while a nav
+                    switch is in flight, so a snapshot may only drive the state
+                    of its own nav. The key is metadata like the `_info` rows of
+                    a card or a group, consumers skip it.
+                {"group": group_name, "arg": "_info"} for the _info row of a card
+                {"task": task, "group": group_name, "arg": arg_name, ...} for
+                    normal rows: the generated row, the translation of the nav's
+                    i18n merged in and `value` replaced by the user setting
+                {} for an unknown mod or nav
         """
         try:
             mod = self.dict_mod[mod_name]
@@ -259,6 +270,8 @@ class ModLoader:
                     arg_data['default'] = arg_data.get('value')
                 arg_data['value'] = value
 
+        # The nav the view belongs to, see the Returns of this function
+        out['_info'] = {'nav': nav_name}
         return out
 
     def gui_config_set(self, mod_name, config_name, task_name, group_name, arg_name, value):

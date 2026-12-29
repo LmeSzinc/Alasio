@@ -140,3 +140,40 @@ class TestExampleModAdvancedRows:
         assert row['advanced'] == ADVANCED_MODIFIED
         # the frontend compares the value with this default
         assert row['default'] is True
+
+
+class TestViewNavIdentity:
+    """
+    The view names the nav it belongs to.
+
+    The ConfigArg topic keeps the previous snapshot while a nav switch is in
+    flight, so the frontend has to know which nav a snapshot describes before it
+    lets the snapshot drive anything: card keys repeat across navs.
+    """
+
+    def test_the_view_names_its_nav(self, loader, example_mod):
+        view = loader.get_gui_config('example_mod', ':memory:', 'main', 'en-US')
+
+        assert view['_info'] == {'nav': 'main'}
+
+    def test_the_identity_adds_no_card(self, loader, example_mod):
+        """The metadata key is not a card: every other key holds a card of the nav."""
+        view = loader.get_gui_config('example_mod', ':memory:', 'main', 'en-US')
+        nav_ref = example_mod.config_index_data()['main']
+        generated = example_mod.nav_config_json(nav_ref.file)
+
+        assert list(view['_info']) == ['nav']
+        assert set(view) == set(generated) | {'_info'}
+
+    def test_a_dashboard_view_names_the_dashboard_nav(self, loader, example_mod):
+        """The Dashboard topic shares the builder with nav fixed to 'dashboard'."""
+        view = loader.get_gui_config('example_mod', ':memory:', 'dashboard', 'en-US')
+
+        assert view['_info'] == {'nav': 'dashboard'}
+
+    def test_an_unknown_nav_answers_no_view(self, loader, example_mod):
+        """Nothing to name when the nav does not exist."""
+        assert loader.get_gui_config('example_mod', ':memory:', 'no_such_nav', 'en-US') == {}
+
+    def test_an_unknown_mod_answers_no_view(self, loader, example_mod):
+        assert loader.get_gui_config('no_such_mod', ':memory:', 'main', 'en-US') == {}
