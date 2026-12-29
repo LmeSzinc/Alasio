@@ -64,6 +64,7 @@ from alasio.deploy.simple_pip.parse_req import DepInfo, Requirements, Requiremen
 # keeps its own normalize_name in alasio.deploy.simple_pip.pip_list.
 from alasio.ext.cache import cached_property
 from alasio.ext.file.tomlfile import toml_loads
+from alasio.ext.version import Version
 from alasio.logger import logger
 
 
@@ -540,7 +541,9 @@ def _poetry_parts(name, constraint, version):
         raise ValueError(
             f'The poetry constraint "{constraint}" of "{name}" does not name a plain '
             f'release number, which "^" and "~" are computed from')
-    return [int(part) for part in version.split('.')]
+    # the pattern is the plain release segment of PEP 440, so the parser reads
+    # the numbers of the version and does not fail here
+    return list(Version(version).release)
 
 
 class RequirementsParser(Requirements):

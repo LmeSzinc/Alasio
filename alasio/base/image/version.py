@@ -3,25 +3,25 @@ OpenCV version capability flags shared by the image helpers.
 """
 import cv2
 
+from alasio.ext.version import InvalidVersion, Version
+
 
 def _parse_opencv_version():
     """
     Parse the version of the imported opencv from cv2.__version__.
 
     Returns:
-        tuple[int, ...]: Major, minor and patch version numbers, e.g. (4, 12, 0)
+        tuple[int, ...]: Major, minor and patch version numbers, e.g. (4, 12, 0);
+            (0, 0, 0) when the string is not a PEP 440 version
     """
-    version = []
-    for part in cv2.__version__.split('.'):
-        digits = ''
-        for char in part:
-            if not char.isdigit():
-                break
-            digits += char
-        version.append(int(digits) if digits else 0)
-    while len(version) < 3:
-        version.append(0)
-    return tuple(version[:3])
+    try:
+        release = Version(cv2.__version__).release
+    except InvalidVersion:
+        return 0, 0, 0
+    # the build number of the wheel (the fourth part of '4.12.0.88') is not a
+    # capability threshold, only the release triple is kept
+    release = release[:3]
+    return release + (0,) * (3 - len(release))
 
 
 OPENCV_VERSION = _parse_opencv_version()

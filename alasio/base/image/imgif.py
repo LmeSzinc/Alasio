@@ -6,6 +6,7 @@ import imageio
 from alasio.base.image.imfile import crop, image_channel
 from alasio.ext.path.atomic import atomic_replace_tmp, to_tmp_file
 from alasio.ext.path.calc import get_suffix
+from alasio.ext.version import InvalidVersion, Version
 
 
 def gif_load_imageio(file, area=None):
@@ -46,18 +47,23 @@ def gif_load_imageio(file, area=None):
     return frames
 
 
-# Alright I just don't wanna import packaging, simple version compare should work
-version = tuple(int(semi) if semi.isdigit() else semi for semi in imageio.__version__.split('.'))
-if version >= (2, 21, 3):
-    # since https://github.com/imageio/imageio/releases/tag/v2.21.3 mimsave(fps=...) is not allowed,
-    # so we convert it
-    def mimsave(uri, ims, format=None, **kwargs):
-        fps = kwargs.pop('fps', None)
-        if fps:
-            kwargs['duration'] = 1000 / fps
-        return imageio.mimsave(uri, ims, format=format, **kwargs)
-else:
-    mimsave = imageio.mimsave
+def _mimsave_duration(uri, ims, format=None, **kwargs):
+    # since https://github.com/imageio/imageio/releases/tag/v2.21.3 mimsave(fps=...)
+    # is not allowed, so the frame rate is converted to a frame duration
+    fps = kwargs.pop('fps', None)
+    if fps:
+        kwargs['duration'] = 1000 / fps
+    return imageio.mimsave(uri, ims, format=format, **kwargs)
+
+
+try:
+    _MIMSAVE_TAKES_FPS = Version(imageio.__version__) < Version('2.21.3')
+except InvalidVersion:
+    # a version string this project cannot read takes the converting call: it
+    # passes no fps to imageio, the keyword the newer releases refuse
+    _MIMSAVE_TAKES_FPS = False
+
+mimsave = imageio.mimsave if _MIMSAVE_TAKES_FPS else _mimsave_duration
 
 
 def gif_save_imageio(frames, file, fps=5):

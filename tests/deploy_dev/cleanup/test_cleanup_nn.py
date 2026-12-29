@@ -194,6 +194,22 @@ class TestCleanupGluoncv:
         assert sorted(tree) == original
         assert root.missing == []
 
+    @pytest.mark.parametrize('version', ['0.8.0', '0.8.0.post1', '1.0.0'])
+    def test_the_tests_folder_goes_from_0_8_0(self, version):
+        """The tests/ folder ships since 0.8.0 and is removed from that release."""
+        tree = make_tree(GLUONCV_FILES)
+        cleanup_distribution(TreeRoot(tree), 'gluoncv', version)
+        assert not [path for path in tree if path.startswith('tests/')]
+
+    @pytest.mark.parametrize('version', ['0.8.0b1', '0.8.0.dev1', 'not-a-version'])
+    def test_a_prerelease_or_unreadable_version_leaves_the_tests_folder(self, version):
+        """A version before 0.8.0, or one the parser cannot read, touches nothing."""
+        tree = make_tree(GLUONCV_FILES)
+        original = sorted(tree)
+        root = cleanup_distribution(TreeRoot(tree), 'gluoncv', version)
+        assert sorted(tree) == original
+        assert root.missing == []
+
     def test_keeps_the_files_of_another_tests_folder(self, fs):
         site = f'{fs.root_dir.path}/site'
         for path in GLUONCV_FILES:

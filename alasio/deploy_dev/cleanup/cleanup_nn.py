@@ -3,30 +3,7 @@ The cleanup rules of the neural network inference libraries.
 """
 
 from alasio.deploy_dev.cleanup.registry import cleanup_rule
-
-
-def _version_tuple(version):
-    """
-    Convert the leading parts of a display version to a tuple of integers.
-
-    Args:
-        version (str): Display version, e.g. '0.10.5.post0'
-
-    Returns:
-        tuple[int, ...]: Leading numeric parts, e.g. (0, 10, 5); an empty
-            tuple when the text starts without a number
-    """
-    parts = []
-    for text in version.split('.'):
-        digits = ''
-        for char in text:
-            if not char.isdigit():
-                break
-            digits += char
-        if not digits:
-            break
-        parts.append(int(digits))
-    return tuple(parts)
+from alasio.ext.version import InvalidVersion, Version
 
 
 @cleanup_rule('onnxruntime')
@@ -122,8 +99,14 @@ def cleanup_gluoncv(root, version):
     - 0.3.0 ~ 0.7.0 ship no `tests/`, the rule returns before the version 0.8.0
     """
     # The tests/ folder ships since 0.8.0: an older version returns before
-    # touching the folder, a top-level tests/ of another distribution stays
-    if _version_tuple(version) < (0, 8, 0):
+    # touching the folder, a top-level tests/ of another distribution stays.
+    # A version string the parser cannot read counts as older: touching
+    # nothing is the answer that is safe for a version we do not know.
+    try:
+        older = Version(version) < Version('0.8.0')
+    except InvalidVersion:
+        older = True
+    if older:
         return
     # The test suites of gluoncv under the top-level tests/ folder: no module
     # of the package imports them

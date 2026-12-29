@@ -1,11 +1,34 @@
 import pytest
 import zstandard as zstd
 
-from alasio.ext.compress.algo_zstd import zstd_compress, zstd_decompress
+from alasio.ext.compress.algo_zstd import _zstd_version, zstd_compress, zstd_decompress
+from alasio.ext.version import Version
 
 pytestmark = [
     pytest.mark.parallel,
 ]
+
+
+class TestZstdVersion:
+    """Tests for the zstandard version capability flag."""
+
+    @pytest.mark.parametrize('raw, supported', [
+        ('0.23.0', False),
+        ('0.24.0', True),
+        ('0.24.0.post1', True),
+        ('1.0.0', True),
+        ('0.24.0a1', False),
+        ('not-a-version', True),
+    ])
+    def test_magicless_support(self, monkeypatch, raw, supported):
+        """The version is compared with 0.24 by the PEP 440 rule."""
+        monkeypatch.setattr(zstd, '__version__', raw)
+        assert (_zstd_version() >= Version('0.24')) is supported
+
+    def test_missing_version_attribute(self, monkeypatch):
+        """A module without a version string takes the newer behavior."""
+        monkeypatch.delattr(zstd, '__version__')
+        assert _zstd_version() == Version('99.0')
 
 
 class TestZstdCompress:

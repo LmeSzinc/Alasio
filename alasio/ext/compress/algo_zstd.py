@@ -1,5 +1,7 @@
 import zstandard as zstd
 
+from alasio.ext.version import InvalidVersion, Version
+
 # Below this input size a higher level is not reliably smaller: zstd levels are
 # not monotone on small inputs, level 22 can emit a few bytes more than level 3
 # for a small file. Level 3 is then tried as well and the smaller output wins,
@@ -12,14 +14,14 @@ def _zstd_version():
     Version of the zstandard module
 
     Returns:
-        tuple[int, int]: Major and minor version, (99, 0) when the version
-            string is not the expected layout
+        Version: The parsed version. A version string that cannot be read is
+            reported as 99.0: the newer behavior stays the fallback, as the
+            unreadable builds are the ones newer than the versions known here
     """
     try:
-        major, minor = zstd.__version__.split('.')[:2]
-        return int(major), int(minor)
-    except (AttributeError, ValueError):
-        return 99, 0
+        return Version(zstd.__version__)
+    except (AttributeError, InvalidVersion):
+        return Version('99.0')
 
 
 # zstandard 0.24.0 made the single call decompress() honor the frame format of
@@ -28,7 +30,7 @@ def _zstd_version():
 # was probed with ZSTD_getFrameContentSize(), which always reads the default
 # frame format, so a magic-less frame failed with
 # "error determining content size from frame header".
-MAGICLESS_DECOMPRESS_SUPPORTED = _zstd_version() >= (0, 24)
+MAGICLESS_DECOMPRESS_SUPPORTED = _zstd_version() >= Version('0.24')
 
 
 def _zstd_window_log(level, data, source):

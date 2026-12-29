@@ -21,10 +21,16 @@ class TestParseOpencvVersion:
             ('4.10.0', (4, 10, 0)),
             ('4.12.0.88', (4, 12, 0)),
             ('4.12.0-dev', (4, 12, 0)),
+            ('4.12.0rc1', (4, 12, 0)),
+            ('4.12.0.dev1', (4, 12, 0)),
             ('5.1', (5, 1, 0)),
             ('', (0, 0, 0)),
+            ('not-a-version', (0, 0, 0)),
         ],
-        ids=['4.13.0', '4.5.4', '4.10.0', 'four_parts', 'suffix', 'short', 'empty'],
+        ids=[
+            '4.13.0', '4.5.4', '4.10.0', 'four_parts', 'suffix', 'prerelease',
+            'dev', 'short', 'empty', 'invalid',
+        ],
     )
     def test_parse_opencv_version(self, monkeypatch, raw, expected):
         """The version string is parsed into a tuple of integers"""
