@@ -10,7 +10,7 @@ Game:
       # The group is the i18n prefix of the value, so groups are translated
       # ("cn_android" -> 国服安卓) while the indexed values stay as they are.
       # "disabled" is not a server, it lives in its own group.
-      option_dict:
+      option_group:
         none: [ disabled, ]
         cn_android: [
           cn_android-0, cn_android-1, cn_android-2, cn_android-3, cn_android-4,

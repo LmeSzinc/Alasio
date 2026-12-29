@@ -49,7 +49,7 @@
 
   // Group names are only a navigation aid for long option lists, they carry no
   // meaning in the stored value: only clicking an option commits.
-  const optionDict = $derived<Record<string, any[]>>(data.option_dict ?? {});
+  const optionDict = $derived<Record<string, any[]>>(data.option_group ?? {});
   // Keep the order the backend generated (chapter1..chapter15): sorting the
   // keys would order "chapter10" before "chapter2".
   const groups = $derived(Object.keys(optionDict));

@@ -110,7 +110,7 @@ Group:
     Server:
       dt: secondary-select
       value: cn-1
-      option_dict:
+      option_group:
         cn: [cn-0, cn-1]
       width:
         group: 1
@@ -136,7 +136,8 @@ Task:
         "arg": "Server",
         "dt": "secondary-select",
         "value": "cn-1",
-        "option_dict": {
+        "option": ["cn-0", "cn-1"],
+        "option_group": {
           "cn": ["cn-0", "cn-1"]
         },
         "width": {
@@ -157,7 +158,7 @@ Group:
     Server:
       dt: secondary-select
       value: cn-1
-      option_dict:
+      option_group:
         cn: [cn-0, cn-1]
       width:
         group: 1
@@ -182,7 +183,8 @@ Task:
         "arg": "Server",
         "dt": "secondary-select",
         "value": "cn-1",
-        "option_dict": {
+        "option": ["cn-0", "cn-1"],
+        "option_group": {
           "cn": ["cn-0", "cn-1"]
         },
         "width": {
@@ -278,7 +280,7 @@ Group:
     Server:
       dt: secondary-select
       value: cn-1
-      option_dict:
+      option_group:
         cn: [cn-0, cn-1]
 """,
         }, {
@@ -301,7 +303,8 @@ Task:
         "arg": "Server",
         "dt": "secondary-select",
         "value": "cn-1",
-        "option_dict": {
+        "option": ["cn-0", "cn-1"],
+        "option_group": {
           "cn": ["cn-0", "cn-1"]
         }
       }
@@ -347,7 +350,7 @@ Task:
 }"""
 
     def test_secondary_select_compact_payload(self, fs):
-        """A secondary-select-compact keeps its dt, option_dict and width."""
+        """A secondary-select-compact keeps its dt, option_group and width."""
         gen = make_cross(fs, {
             'main': """\
 Group:
@@ -355,7 +358,7 @@ Group:
     Name:
       dt: secondary-select-compact
       value: 20261221_d3
-      option_dict:
+      option_group:
         '20261221': [20261221_d1, 20261221_d3]
         '20250520': [20250520_d3]
       width:
@@ -381,7 +384,8 @@ Task:
         "arg": "Name",
         "dt": "secondary-select-compact",
         "value": "20261221_d3",
-        "option_dict": {
+        "option": ["20261221_d1", "20261221_d3", "20250520_d3"],
+        "option_group": {
           "20261221": ["20261221_d1", "20261221_d3"],
           "20250520": ["20250520_d3"]
         },

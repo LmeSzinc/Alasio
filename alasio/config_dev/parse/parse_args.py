@@ -17,7 +17,7 @@ from alasio.config_dev.parse.parse_filter_utils import (
     validate_filter_order_select, validate_filter_order_select_group, validate_filter_regex
 )
 from alasio.config_dev.parse.parse_range import parse_range
-from alasio.config_dev.parse.parse_select_utils import validate_secondary_select_width
+from alasio.config_dev.parse.parse_select_utils import validate_secondary_select, validate_secondary_select_width
 
 """
 The following dicts require manual maintain
@@ -80,11 +80,12 @@ TYPE_DT_TO_PYTHON = {
     # default value is an unordered subset of "option" (see dt="filter-order")
 
     # secondary-select is like select in data structure level
-    # frontend will display wth secondary select menu, group -> option
+    # frontend will display wth secondary select menu, group -> item
+    # "option_group" maps a display group to its items, both are the two levels
     'secondary-select': 'str',
     # secondary-select-compact is a display variant of secondary-select:
-    # constraints, option_dict rules and data structure are the same, the
-    # frontend renders a single option as static, a single group as a normal
+    # constraints, option_group rules and data structure are the same, the
+    # frontend renders a single item as static, a single group as a normal
     # select and otherwise the secondary select menu
     'secondary-select-compact': 'str',
     # datatime
@@ -311,18 +312,22 @@ def preprocess_arg(arg: dict) -> dict:
         raise DefinitionError('datatype "filter" must not have "option" defined, '
                               'use "filter-order" if the value is limited to "option"')
 
-    # "option_group" is the display grouping of the two grouped filter-order
-    # datatypes, every other datatype rejects it
-    if 'option_group' in arg and dt not in ('filter-order-select-group', 'filter-order-group'):
+    # "option_group" is the group - item two levels of the secondary selects and
+    # the display grouping of the two grouped filter-order datatypes, every
+    # other datatype rejects it
+    if 'option_group' in arg and dt not in (
+        'secondary-select', 'secondary-select-compact',
+        'filter-order-select-group', 'filter-order-group'
+    ):
         raise DefinitionError(
             f'datatype "{dt}" must not have "option_group" defined, '
-            'use "filter-order-select-group" or "filter-order-group"')
+            'use "secondary-select", "filter-order-select-group" or "filter-order-group"')
 
     # Check if literal args have option
     # dt="secondary-select" and dt="secondary-select-compact" are checked in the
-    # block below, because their options may be given as "option_dict"; the two
-    # grouped filter-order datatypes derive their "option" from "option_group" in
-    # their own branches
+    # block below, their items are declared in "option_group"; the two grouped
+    # filter-order datatypes derive their "option" from "option_group" in their
+    # own branches
     if dt in TYPE_ARG_LITERAL and dt not in (
         'secondary-select', 'secondary-select-compact',
         'filter-order-select-group', 'filter-order-group'
@@ -330,33 +335,21 @@ def preprocess_arg(arg: dict) -> dict:
         raise DefinitionError(f'datatype "{dt}" must have "option" defined')
 
     # populate secondary-select / secondary-select-compact
-    # convert 'option' and 'option_dict'
     if dt in ('secondary-select', 'secondary-select-compact'):
         if 'option' in arg:
-            if 'option_dict' in arg:
-                raise DefinitionError('"option" and "option_dict" cannot be defined at the same time')
-            else:
-                # copy option to option_dict
-                arg['option_dict'] = arg['option']
-                arg.pop('option', None)
+            raise DefinitionError(
+                f'datatype "{dt}" must not have "option" defined, '
+                'declare the groups in "option_group"')
         if 'option_dict' in arg:
-            option_dict = arg['option_dict']
-            if not option_dict:
-                raise DefinitionError('"option_dict" is empty')
-            # validate all options
-            try:
-                option = []
-                for _group, _options in option_dict.items():
-                    option.extend(_options)
-                validate_option(option, value)
-                option = set(option)
-                for _group in option_dict:
-                    if _group in option:
-                        raise DefinitionError(f'"option_dict" group name "{_group}" cannot be in "option"')
-            except (AttributeError, TypeError) as e:
-                raise DefinitionError(f'"option_dict" must be a dict[str, list] if dt="{dt}", {e}')
-        else:
-            raise DefinitionError(f'dt="{dt}" must have "option" or "option_dict" defined')
+            raise DefinitionError(
+                f'datatype "{dt}" must not have "option_dict" defined, '
+                'use "option_group"')
+        if 'option_group' not in arg:
+            raise DefinitionError(
+                f'datatype "{dt}" must have "option_group" defined')
+        # The flat items are what the literal, the frontend payload and the i18n
+        # read, the group names only order and label the left column of the popup
+        arg['option'] = validate_secondary_select(arg['option_group'], value)
     elif dt in TYPE_ARG_FILTER_ORDER:
         # every filter-order datatype: the flat "option" list is the universe of
         # items the frontend editor can add, the value is an ordered subset of it.
@@ -528,16 +521,16 @@ class ArgData(Struct, omit_defaults=True, forbid_unknown_fields=True):
     # default value
     value: Any
     option: Union[list, UnsetType] = UNSET
-    # {group: [option1, option2, ...]} in secondary-select and
-    # secondary-select-compact (the group is only a navigation aid of the
-    # frontend)
     # {item: [secondary option, ...]} in filter-order-select,
     # filter-order-select-group and filter-order-pair, an item of the value then
     # carries its secondary option as "item-option"
     option_dict: Union[Dict[str, list], UnsetType] = UNSET
-    # Display groups of a filter-order-select-group ({group: [primary item, ...]})
-    # or a filter-order-group ({group: [option, ...]}). The group name orders and
-    # labels the unused column of the editor, it never enters the value
+    # {group: [item, ...]} in secondary-select and secondary-select-compact, the
+    # group is only a navigation aid of the frontend and the items are the
+    # options of the arg. Display groups of a filter-order-select-group
+    # ({group: [primary item, ...]}) or a filter-order-group ({group: [option,
+    # ...]}), the group name orders and labels the unused column of the editor,
+    # it never enters the value
     option_group: Union[Dict[str, list], UnsetType] = UNSET
     # Items of a filter-order-pair or filter-order-group value that carry no item, e.g.
     # the "shortest" of a commission filter
@@ -688,15 +681,16 @@ class ArgData(Struct, omit_defaults=True, forbid_unknown_fields=True):
 
     def get_literal_groups(self):
         """
-        Get the literal items of this arg, grouped like "option_dict"
+        Get the literal items of this arg, grouped like its option groups
 
         A two level filter-order is a flat group of composite items, so the
         generated literal rejects a secondary option that does not belong to its
         primary item, while a filter-order-group expands to the options
-        themselves. The display group names of "option_group" never enter the
-        literal. The "option_command" of a filter-order-pair or
-        filter-order-group are entries of their own, they are part of the literal
-        too.
+        themselves. A secondary select is grouped by its display groups, the
+        group names never enter the literal. The display group names of a
+        filter-order never enter the literal either. The "option_command" of a
+        filter-order-pair or filter-order-group are entries of their own, they
+        are part of the literal too.
 
         Returns:
             dict[str, list]: Literal items of each group, keyed by group name,
@@ -713,8 +707,8 @@ class ArgData(Struct, omit_defaults=True, forbid_unknown_fields=True):
             if self.option_command:
                 items.extend(self.option_command)
             return {'': items}
-        if self.option_dict:
-            return dict(self.option_dict)
+        if self.dt in ('secondary-select', 'secondary-select-compact'):
+            return dict(self.option_group)
         return {'': self.option}
 
     def get_literal(self, literal_ref=''):

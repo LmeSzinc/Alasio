@@ -1472,4 +1472,4 @@ option_group:
 """)
         assert e.value.msg == (
             f'datatype "{dt}" must not have "option_group" defined, '
-            'use "filter-order-select-group" or "filter-order-group"')
+            'use "secondary-select", "filter-order-select-group" or "filter-order-group"')

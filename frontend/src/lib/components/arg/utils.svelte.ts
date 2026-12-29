@@ -97,12 +97,6 @@ export type ArgData = {
 
   option?: any[];
   /**
-   * Groups of options if arg is `dt=secondary-select` or
-   * `dt=secondary-select-compact`, might be
-   * `{chapter1: [1-1, 1-2], chapter2: [2-1, 2-2]}`
-   * The group is only a navigation aid of the frontend, the value stores the
-   * option only
-   *
    * Secondary options of an item if arg is `dt=filter-order-select`,
    * `dt=filter-order-select-group` or `dt=filter-order-pair`, might be
    * `{PlateT4: [gun, general], BookT3: [red, blue]}`. An item of the value then
@@ -111,6 +105,11 @@ export type ArgData = {
    */
   option_dict?: Record<string, any[]>;
   /**
+   * Two levels of `dt=secondary-select` or `dt=secondary-select-compact`
+   * (group to items), might be `{chapter1: [1-1, 1-2], chapter2: [2-1, 2-2]}`:
+   * the group is only a navigation aid of the frontend, the items are the
+   * options of the arg and the value stores the item only.
+   *
    * Display groups of `dt=filter-order-select-group` (group to primary items)
    * or `dt=filter-order-group` (group to options): the group name only orders
    * and labels the unused column of the editor, it never enters the value.

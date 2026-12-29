@@ -34,50 +34,50 @@ describe("TestSelectCompactView", () => {
 
 describe("TestSecondarySelectCompactView", () => {
   it("shows a single option in several empty groups as static", () => {
-    expect(secondarySelectCompactView(arg({ value: "x", option_dict: { a: ["x"], b: [] } }))).toBe("static");
+    expect(secondarySelectCompactView(arg({ value: "x", option_group: { a: ["x"], b: [] } }))).toBe("static");
   });
 
   it("shows a single option of a single group as static", () => {
-    expect(secondarySelectCompactView(arg({ value: "x", option_dict: { a: ["x"] } }))).toBe("static");
+    expect(secondarySelectCompactView(arg({ value: "x", option_group: { a: ["x"] } }))).toBe("static");
   });
 
   it("shows a single group with several options as a plain select", () => {
-    expect(secondarySelectCompactView(arg({ value: "x", option_dict: { a: ["x", "y"] } }))).toBe("select");
+    expect(secondarySelectCompactView(arg({ value: "x", option_group: { a: ["x", "y"] } }))).toBe("select");
   });
 
   it("keeps the secondary select for several groups", () => {
-    expect(secondarySelectCompactView(arg({ value: "x", option_dict: { a: ["x", "y"], b: ["z"] } }))).toBe(
+    expect(secondarySelectCompactView(arg({ value: "x", option_group: { a: ["x", "y"], b: ["z"] } }))).toBe(
       "secondary-select",
     );
   });
 
   it("counts an empty group as a group", () => {
-    const emptyFirst = arg({ value: "x", option_dict: { a: [], b: ["x", "y"] } });
-    const emptyLast = arg({ value: "x", option_dict: { a: ["x", "y"], b: [] } });
+    const emptyFirst = arg({ value: "x", option_group: { a: [], b: ["x", "y"] } });
+    const emptyLast = arg({ value: "x", option_group: { a: ["x", "y"], b: [] } });
     expect(secondarySelectCompactView(emptyFirst)).toBe("secondary-select");
     expect(secondarySelectCompactView(emptyLast)).toBe("secondary-select");
   });
 
-  it("falls back to the secondary select without option_dict", () => {
-    expect(secondarySelectCompactView(arg({ value: "x", option_dict: undefined }))).toBe("secondary-select");
+  it("falls back to the secondary select without option_group", () => {
+    expect(secondarySelectCompactView(arg({ value: "x", option_group: undefined }))).toBe("secondary-select");
   });
 });
 
 describe("TestSecondarySelectSingleGroup", () => {
   it("returns the only group and its options in order", () => {
-    const data = arg({ value: "b", option_dict: { "20261221": ["a", "b", "c"] } });
+    const data = arg({ value: "b", option_group: { "20261221": ["a", "b", "c"] } });
     expect(secondarySelectSingleGroup(data)).toEqual({ group: "20261221", options: ["a", "b", "c"] });
   });
 
   it("returns an empty option list for the only empty group", () => {
-    expect(secondarySelectSingleGroup(arg({ option_dict: { a: [] } }))).toEqual({ group: "a", options: [] });
+    expect(secondarySelectSingleGroup(arg({ option_group: { a: [] } }))).toEqual({ group: "a", options: [] });
   });
 
   it("returns null for several groups, including an empty one", () => {
-    expect(secondarySelectSingleGroup(arg({ option_dict: { a: ["x"], b: [] } }))).toBeNull();
+    expect(secondarySelectSingleGroup(arg({ option_group: { a: ["x"], b: [] } }))).toBeNull();
   });
 
-  it("returns null without option_dict", () => {
-    expect(secondarySelectSingleGroup(arg({ option_dict: undefined }))).toBeNull();
+  it("returns null without option_group", () => {
+    expect(secondarySelectSingleGroup(arg({ option_group: undefined }))).toBeNull();
   });
 });

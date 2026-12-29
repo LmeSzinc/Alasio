@@ -30,7 +30,7 @@ function makeArg(): ArgData {
     arg: "Name",
     dt: "secondary-select",
     value: "2-2",
-    option_dict: {
+    option_group: {
       chapter1: ["1-1", "1-2"],
       chapter2: ["2-1", "2-2"],
       chapter3: ["3-1", "3-2"],
@@ -149,9 +149,9 @@ describe("TestSecondarySelectRender", () => {
     expect(content()).toBeNull();
   });
 
-  it("falls back to the empty state without option_dict", async () => {
+  it("falls back to the empty state without option_group", async () => {
     const arg = makeArg();
-    arg.option_dict = undefined;
+    arg.option_group = undefined;
     const { target } = await mountInput(arg);
 
     expect(trigger(target).textContent?.trim()).toBe("2-2");

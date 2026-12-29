@@ -7,7 +7,7 @@
  *   name as its heading;
  * - several groups keep the two column secondary select.
  *
- * The option_dict rules, the empty groups and the data structure are the same
+ * The option_group rules, the empty groups and the data structure are the same
  * as dt=secondary-select: an empty group is kept and counts as a group.
  */
 import { mount, unmount } from "svelte";
@@ -30,7 +30,7 @@ function makeArg(overrides: Partial<ArgData> = {}): ArgData {
     arg: "Name",
     dt: "secondary-select-compact",
     value: "20261221_d2",
-    option_dict: {
+    option_group: {
       "20261221": ["20261221_d1", "20261221_d2"],
       "20250520": ["20250520_d1", "20250520_d2"],
     },
@@ -114,7 +114,7 @@ afterEach(() => {
 describe("TestSecondarySelectCompactStatic", () => {
   it("renders a single option as static", async () => {
     const { target } = await mountInput(
-      makeArg({ value: "20261221_d2", option_dict: { "20261221": ["20261221_d2"] } }),
+      makeArg({ value: "20261221_d2", option_group: { "20261221": ["20261221_d2"] } }),
     );
 
     expect(selectTrigger(target)).toBeNull();
@@ -125,7 +125,7 @@ describe("TestSecondarySelectCompactStatic", () => {
     const { target } = await mountInput(
       makeArg({
         value: "20261221_sp",
-        option_dict: { "20261221": ["20261221_sp"] },
+        option_group: { "20261221": ["20261221_sp"] },
         option_i18n: { "20261221_sp": "SP stage" },
       }),
     );
@@ -135,7 +135,7 @@ describe("TestSecondarySelectCompactStatic", () => {
 
   it("is static even when other groups are empty", async () => {
     const { target } = await mountInput(
-      makeArg({ value: "20261221_d2", option_dict: { "20261221": ["20261221_d2"], "20250520": [] } }),
+      makeArg({ value: "20261221_d2", option_group: { "20261221": ["20261221_d2"], "20250520": [] } }),
     );
 
     expect(selectTrigger(target)).toBeNull();
@@ -146,7 +146,7 @@ describe("TestSecondarySelectCompactOneGroup", () => {
   const oneGroup = () =>
     makeArg({
       value: "20261221_d2",
-      option_dict: { "20261221": ["20261221_d1", "20261221_d2", "20261221_d3"] },
+      option_group: { "20261221": ["20261221_d1", "20261221_d2", "20261221_d3"] },
       option_i18n: {
         "20261221": "2026-12-21 活动",
         "20261221_d1": "D1",
@@ -191,7 +191,7 @@ describe("TestSecondarySelectCompactOneGroup", () => {
     const { arg, target, handleEdit } = await mountInput(
       makeArg({
         value: 1,
-        option_dict: { only: [1, 2, 3] },
+        option_group: { only: [1, 2, 3] },
         option_i18n: {},
       }),
     );
@@ -239,7 +239,7 @@ describe("TestSecondarySelectCompactMultiGroup", () => {
     const { target } = await mountInput(
       makeArg({
         value: "20261221_d2",
-        option_dict: { "20261221": ["20261221_d1", "20261221_d2"], "20250520": [] },
+        option_group: { "20261221": ["20261221_d1", "20261221_d2"], "20250520": [] },
         option_i18n: { "20261221": "2026-12-21 活动", "20250520": "2025-05-20 活动" },
       }),
     );
@@ -263,7 +263,7 @@ describe("TestSecondarySelectCompactMultiGroup", () => {
     const { target } = await mountInput(
       makeArg({
         value: "20261221_d2",
-        option_dict: { "20250520": [], "20261221": ["20261221_d1", "20261221_d2"] },
+        option_group: { "20250520": [], "20261221": ["20261221_d1", "20261221_d2"] },
         option_i18n: { "20261221": "2026-12-21 活动", "20250520": "2025-05-20 活动" },
       }),
     );
@@ -274,8 +274,8 @@ describe("TestSecondarySelectCompactMultiGroup", () => {
 });
 
 describe("TestSecondarySelectCompactEmpty", () => {
-  it("falls back to the secondary select empty state without option_dict", async () => {
-    const { target } = await mountInput(makeArg({ option_dict: undefined }));
+  it("falls back to the secondary select empty state without option_group", async () => {
+    const { target } = await mountInput(makeArg({ option_group: undefined }));
 
     expect(selectTrigger(target)).not.toBeNull();
     await openSecondary(target);

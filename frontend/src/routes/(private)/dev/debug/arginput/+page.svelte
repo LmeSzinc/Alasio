@@ -166,7 +166,7 @@
           // is a navigation aid (it is not stored), only an option commits
           Chapter: arg("Select", "Chapter", "secondary-select", "2-3", {
             name: "secondary-select",
-            option_dict: {
+            option_group: {
               chapter1: ["1-1", "1-2", "1-3"],
               chapter2: ["2-1", "2-2", "2-3"],
               chapter3: ["3-1", "3-2", "3-3"],
@@ -202,7 +202,7 @@
           // the activity date, option_i18n translates it to the activity name.
           SecondaryCompactSingle: arg("Select", "SecondaryCompactSingle", "secondary-select-compact", "20261221_d3", {
             name: "secondary-select-compact (single)",
-            option_dict: { "20261221": ["20261221_d3"] },
+            option_group: { "20261221": ["20261221_d3"] },
             option_i18n: { "20261221": "2026-12-21 活动", "20261221_d3": "D3" },
           }),
           SecondaryCompactOneGroup: arg(
@@ -212,7 +212,7 @@
             "20261221_d3",
             {
               name: "secondary-select-compact (one group)",
-              option_dict: {
+              option_group: {
                 "20261221": ["20261221_d1", "20261221_d2", "20261221_d3", "20261221_sp"],
               },
               option_i18n: {
@@ -231,7 +231,7 @@
             "20261221_d3",
             {
               name: "secondary-select-compact (multi group)",
-              option_dict: {
+              option_group: {
                 "20261221": ["20261221_d1", "20261221_d2", "20261221_d3", "20261221_sp"],
                 "20250520": ["20250520_d1", "20250520_d2", "20250520_d3", "20250520_sp"],
               },
@@ -258,7 +258,7 @@
             "20261221_d2",
             {
               name: "secondary-select-compact (empty group)",
-              option_dict: {
+              option_group: {
                 "20261221": ["20261221_d1", "20261221_d2"],
                 "20250520": [],
               },

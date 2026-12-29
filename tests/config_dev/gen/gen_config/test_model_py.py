@@ -750,7 +750,7 @@ class Group(a.GroupBase):
     Mode: LITERAL_Group_Mode = 'campaign_main'
 """
 
-    def test_secondary_select_option_dict(self, fs):
+    def test_secondary_select_option_group(self, fs):
         """The literal of a secondary-select is the flattened option groups."""
         gen = make_generator(fs, yaml="""\
 Group:
@@ -758,7 +758,7 @@ Group:
     Table:
       dt: secondary-select
       value: 1-1
-      option_dict:
+      option_group:
         chapter1: [1-1, 1-2]
         chapter2: [2-1, 2-2]
 """)
@@ -775,8 +775,8 @@ class Group(a.GroupBase):
     Table: LITERAL_Group_Table = '1-1'
 """
 
-    def test_secondary_select_option_as_dict(self, fs):
-        """A secondary-select accepts "option" written like "option_dict"."""
+    def test_secondary_select_option_is_rejected(self, fs):
+        """The groups are declared in "option_group", a dict "option" is gone."""
         gen = make_generator(fs, yaml="""\
 Group:
   args:
@@ -786,16 +786,11 @@ Group:
       option:
         chapter1: [1-1, 1-2]
 """)
-        assert definitions(model_code(gen)) == """\
-LITERAL_Group_Table = t.Literal[
-    # chapter1
-    '1-1', '1-2',
-]
-
-
-class Group(a.GroupBase):
-    Table: LITERAL_Group_Table = '1-1'
-"""
+        with pytest.raises(DefinitionError) as e:
+            _ = gen.model_gen
+        assert e.value.msg == (
+            'datatype "secondary-select" must not have "option" defined, '
+            'declare the groups in "option_group"')
 
     def test_secondary_select_compact_literal(self, fs):
         """A secondary-select-compact generates the same literal as secondary-select."""
@@ -805,7 +800,7 @@ Group:
     Table:
       dt: secondary-select-compact
       value: 20261221_d3
-      option_dict:
+      option_group:
         '20261221': [20261221_d1, 20261221_d3]
         '20250520': [20250520_d1, 20250520_d3]
 """)
@@ -830,12 +825,12 @@ Group:
     First:
       dt: secondary-select
       value: 1-1
-      option_dict:
+      option_group:
         chapter1: [1-1, 1-2]
     Second:
       dt: secondary-select
       value: 1-1
-      option_dict:
+      option_group:
         chapter2: [1-1, 1-2]
 """)
         assert definitions(model_code(gen)) == """\
@@ -1038,15 +1033,15 @@ class Group(a.GroupBase):
 
 
 class TestLiteralWrap:
-    def test_option_dict_rows(self, fs):
-        """A long option_dict is expanded with one row per option group."""
+    def test_option_group_rows(self, fs):
+        """A long option_group is expanded with one row per group."""
         gen = make_generator(fs, yaml="""\
 Group:
   args:
     Table:
       dt: secondary-select
       value: chapter1-1
-      option_dict:
+      option_group:
         chapter1: [chapter1-1, chapter1-2, chapter1-3, chapter1-4]
         chapter2: [chapter2-1, chapter2-2, chapter2-3, chapter2-4]
 """)
@@ -1063,7 +1058,7 @@ class Group(a.GroupBase):
     Table: LITERAL_Group_Table = 'chapter1-1'
 """
 
-    def test_option_dict_group_wraps_under_comment(self, fs):
+    def test_option_group_group_wraps_under_comment(self, fs):
         """The group comment stays on its own row while a long group wraps."""
         item_e = 'E' * 25
         gen = make_generator(fs, yaml=f"""\
@@ -1072,7 +1067,7 @@ Group:
     Table:
       dt: secondary-select
       value: {ITEM_A}
-      option_dict:
+      option_group:
         chapter1: [{ITEM_A}, {ITEM_B}, {ITEM_C}, {ITEM_D}, {item_e}]
         chapter2: [2-1]
 """)
@@ -1924,7 +1919,7 @@ Child:
     Table:
       dt: secondary-select
       value: 1-1
-      option_dict:
+      option_group:
         chapter1: [1-1, 1-2]
     Order:
       dt: filter-order

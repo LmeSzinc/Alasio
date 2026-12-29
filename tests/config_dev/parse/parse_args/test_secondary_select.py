@@ -2,7 +2,7 @@
 dt="secondary-select": one value out of a grouped option list.
 
 The groups are only a navigation aid of the frontend, the stored value is the
-option only. The default value may live in any group, but it must be an option.
+item only. The default value may live in any group, but it must be an item.
 """
 
 import pytest
@@ -13,177 +13,232 @@ from tests.config_dev.parse.parse_args.helpers import parse_arg
 
 
 class TestSecondarySelect:
-    def test_option_dict(self):
+    def test_option_group(self):
         arg = parse_arg("""\
 dt: secondary-select
 value: 1-2
-option_dict:
+option_group:
   chapter1: [1-1, 1-2]
   chapter2: [2-1, 2-2]
 """)
         assert arg.dt == 'secondary-select'
         assert arg.value == '1-2'
-        assert arg.option_dict == {
+        assert arg.option_group == {
             'chapter1': ['1-1', '1-2'],
             'chapter2': ['2-1', '2-2'],
         }
-        assert arg.option is UNSET
+        assert arg.option == ['1-1', '1-2', '2-1', '2-2']
+        assert arg.option_dict is UNSET
 
-    def test_option_dict_keeps_group_order(self):
+    def test_option_group_keeps_group_order(self):
         """Group order is what the frontend shows, keep it as defined."""
         arg = parse_arg("""\
 dt: secondary-select
 value: jp-0
-option_dict:
+option_group:
   cn_android: [cn_android-0, cn_android-1]
   en: [en-0]
   jp: [jp-0]
 """)
-        assert list(arg.option_dict) == ['cn_android', 'en', 'jp']
+        assert list(arg.option_group) == ['cn_android', 'en', 'jp']
+        assert arg.option == ['cn_android-0', 'cn_android-1', 'en-0', 'jp-0']
 
     def test_literal_groups(self):
-        """The literal items are grouped like "option_dict"."""
+        """The literal items are grouped by "option_group"."""
         arg = parse_arg("""\
 dt: secondary-select
 value: 1-2
-option_dict:
+option_group:
   chapter1: [1-1, 1-2]
   chapter2: [2-1, 2-2]
 """)
         assert arg.get_literal_groups() == {'chapter1': ['1-1', '1-2'], 'chapter2': ['2-1', '2-2']}
         assert arg.get_literal() == "t.Literal['1-1', '1-2', '2-1', '2-2']"
-        assert arg.get_anno(literal_ref='LITERAL_Campaign_Name') == 'LITERAL_Campaign_Name'
 
-    def test_option_dict_groups_may_be_prefixed_values(self):
+    def test_literal_groups_keep_group_order(self):
+        """Neither the groups nor the items are sorted into the literal."""
+        arg = parse_arg("""\
+dt: secondary-select
+value: 2-1
+option_group:
+  chapter2: [2-2, 2-1]
+  chapter1: [1-1]
+""")
+        assert arg.get_literal_groups() == {'chapter2': ['2-2', '2-1'], 'chapter1': ['1-1']}
+        assert arg.get_literal() == "t.Literal['2-2', '2-1', '1-1']"
+
+    def test_option_group_groups_may_be_prefixed_values(self):
         """Group names may be the i18n prefix of the values, not a value."""
         arg = parse_arg("""\
 dt: secondary-select
 value: cn_android-1
-option_dict:
+option_group:
   cn_android: [cn_android-0, cn_android-1]
   jp: [jp-0]
 """)
-        assert arg.option_dict['cn_android'] == ['cn_android-0', 'cn_android-1']
+        assert arg.option_group['cn_android'] == ['cn_android-0', 'cn_android-1']
 
-    def test_option_converted_to_option_dict(self):
-        """A dict given as "option" is moved to "option_dict"."""
+    def test_empty_group_is_allowed(self):
+        """A group without an item stays as a group of the popup."""
         arg = parse_arg("""\
 dt: secondary-select
 value: 1-1
-option:
+option_group:
   chapter1: [1-1, 1-2]
+  chapter2: []
 """)
-        assert arg.option_dict == {'chapter1': ['1-1', '1-2']}
-        assert arg.option is UNSET
-
-
-class TestSecondarySelectValidate:
-    def test_option_and_option_dict(self):
-        """Both defined at the same time is ambiguous."""
-        with pytest.raises(DefinitionError) as e:
-            parse_arg("""\
-dt: secondary-select
-value: 1-1
-option:
-  chapter1: [1-1]
-option_dict:
-  chapter1: [1-1]
-""")
-        assert 'cannot be defined at the same time' in str(e.value)
-
-    def test_missing_option_and_option_dict(self):
-        with pytest.raises(DefinitionError) as e:
-            parse_arg("""\
-dt: secondary-select
-value: 1-1
-""")
-        assert 'must have "option" or "option_dict" defined' in str(e.value)
-
-    def test_empty_option_dict(self):
-        with pytest.raises(DefinitionError) as e:
-            parse_arg("""\
-dt: secondary-select
-value: 1-1
-option_dict: {}
-""")
-        assert '"option_dict" is empty' in str(e.value)
-
-    def test_default_value_must_be_in_options(self):
-        """The default value is one of the options, no matter the group."""
-        with pytest.raises(DefinitionError) as e:
-            parse_arg("""\
-dt: secondary-select
-value: 2-3
-option_dict:
-  chapter1: [1-1, 1-2]
-  chapter2: [2-1, 2-2]
-""")
-        assert 'Default value "2-3" is not in "option"' in str(e.value)
-
-    def test_duplicate_option_in_groups(self):
-        """An option may only appear once, the value is the option only."""
-        with pytest.raises(DefinitionError) as e:
-            parse_arg("""\
-dt: secondary-select
-value: 1-1
-option_dict:
-  chapter1: [1-1, 1-2]
-  chapter2: [1-1, 2-2]
-""")
-        assert '"option" has duplicate value "1-1"' in str(e.value)
-
-    def test_group_name_can_not_be_an_option(self):
-        """A group name colliding with an option makes the label ambiguous."""
-        with pytest.raises(DefinitionError) as e:
-            parse_arg("""\
-dt: secondary-select
-value: disabled
-option_dict:
-  disabled: [disabled]
-""")
-        assert '"option_dict" group name "disabled" cannot be in "option"' in str(e.value)
-
-    def test_option_dict_must_be_dict_of_list(self):
-        with pytest.raises(DefinitionError) as e:
-            parse_arg("""\
-dt: secondary-select
-value: 1-1
-option_dict: [1-1]
-""")
-        assert 'must be a dict[str, list]' in str(e.value)
-
-    def test_option_dict_items_must_be_literal_items(self):
-        """An unhashable item is reported as an invalid option, not as a bad option_dict."""
-        with pytest.raises(DefinitionError) as e:
-            parse_arg("""\
-dt: secondary-select
-value: 1-2
-option_dict:
-  chapter1: [1-1, 1-2]
-  chapter2: [{key: 1}, 2-2]
-""")
-        assert 'must be None/bool/int/str' in str(e.value)
-
-    @pytest.mark.parametrize('option', ['1.5', '!!binary QQ=='], ids=['float', 'bytes'])
-    def test_non_literal_option_items(self, option):
-        """float and bytes option items are rejected after the groups are flattened."""
-        with pytest.raises(DefinitionError) as e:
-            parse_arg(f"""\
-dt: secondary-select
-value: disabled
-option_dict:
-  group: [{option}, disabled]
-""")
-        assert 'must be None/bool/int/str' in str(e.value)
+        assert arg.option_group == {'chapter1': ['1-1', '1-2'], 'chapter2': []}
+        assert arg.option == ['1-1', '1-2']
 
     def test_bool_options(self):
         arg = parse_arg("""\
 dt: secondary-select
 value: disabled
-option_dict:
+option_group:
   group: [disabled, true]
 """)
-        assert arg.option_dict == {'group': ['disabled', True]}
+        assert arg.option_group == {'group': ['disabled', True]}
+
+
+class TestSecondarySelectValidate:
+    def test_option_is_rejected(self):
+        """The groups are declared in "option_group", a dict "option" is gone."""
+        with pytest.raises(DefinitionError) as e:
+            parse_arg("""\
+dt: secondary-select
+value: 1-1
+option:
+  chapter1: [1-1]
+""")
+        assert e.value.msg == (
+            'datatype "secondary-select" must not have "option" defined, '
+            'declare the groups in "option_group"')
+
+    def test_option_dict_is_rejected(self):
+        with pytest.raises(DefinitionError) as e:
+            parse_arg("""\
+dt: secondary-select
+value: 1-1
+option_dict:
+  chapter1: [1-1]
+""")
+        assert e.value.msg == (
+            'datatype "secondary-select" must not have "option_dict" defined, '
+            'use "option_group"')
+
+    def test_missing_option_group(self):
+        with pytest.raises(DefinitionError) as e:
+            parse_arg("""\
+dt: secondary-select
+value: 1-1
+""")
+        assert e.value.msg == 'datatype "secondary-select" must have "option_group" defined'
+
+    def test_empty_option_group(self):
+        with pytest.raises(DefinitionError) as e:
+            parse_arg("""\
+dt: secondary-select
+value: 1-1
+option_group: {}
+""")
+        assert e.value.msg == '"option_group" is empty'
+
+    def test_option_group_must_be_dict(self):
+        with pytest.raises(DefinitionError) as e:
+            parse_arg("""\
+dt: secondary-select
+value: 1-1
+option_group: [1-1]
+""")
+        assert e.value.msg == '"option_group" must be a dict'
+
+    def test_option_group_key_must_be_a_str(self):
+        with pytest.raises(DefinitionError) as e:
+            parse_arg("""\
+dt: secondary-select
+value: 1-1
+option_group:
+  1: [1-1]
+""")
+        assert e.value.msg == '"option_group" key "1" is not a non-empty str'
+
+    def test_option_group_value_must_be_a_list(self):
+        with pytest.raises(DefinitionError) as e:
+            parse_arg("""\
+dt: secondary-select
+value: 1-1
+option_group:
+  chapter1: 1-1
+""")
+        assert e.value.msg == '"option_group" value of "chapter1" must be a list'
+
+    def test_only_empty_groups(self):
+        with pytest.raises(DefinitionError) as e:
+            parse_arg("""\
+dt: secondary-select
+value: 1-1
+option_group:
+  chapter1: []
+""")
+        assert e.value.msg == '"option_group" has no item'
+
+    def test_default_value_must_be_in_option_group(self):
+        """The default value is one of the items, no matter the group."""
+        with pytest.raises(DefinitionError) as e:
+            parse_arg("""\
+dt: secondary-select
+value: 2-3
+option_group:
+  chapter1: [1-1, 1-2]
+  chapter2: [2-1, 2-2]
+""")
+        assert e.value.msg == 'Default value "2-3" is not in "option_group"'
+
+    def test_duplicate_item_in_groups(self):
+        """An item may only appear once, the value is the item only."""
+        with pytest.raises(DefinitionError) as e:
+            parse_arg("""\
+dt: secondary-select
+value: 1-1
+option_group:
+  chapter1: [1-1, 1-2]
+  chapter2: [1-1, 2-2]
+""")
+        assert e.value.msg == '"option_group" has duplicate item "1-1"'
+
+    def test_group_name_can_not_be_an_item(self):
+        """A group name colliding with an item makes the label ambiguous."""
+        with pytest.raises(DefinitionError) as e:
+            parse_arg("""\
+dt: secondary-select
+value: disabled
+option_group:
+  disabled: [disabled]
+""")
+        assert e.value.msg == '"option_group" group name "disabled" is also an item'
+
+    def test_option_group_items_must_be_literal_items(self):
+        with pytest.raises(DefinitionError) as e:
+            parse_arg("""\
+dt: secondary-select
+value: 1-2
+option_group:
+  chapter1: [1-1, 1-2]
+  chapter2: [{key: 1}, 2-2]
+""")
+        assert 'must be None/bool/int/str' in e.value.msg
+
+    @pytest.mark.parametrize('option', ['1.5', '!!binary QQ=='], ids=['float', 'bytes'])
+    def test_non_literal_items(self, option):
+        """float and bytes items are rejected after the groups are flattened."""
+        with pytest.raises(DefinitionError) as e:
+            parse_arg(f"""\
+dt: secondary-select
+value: disabled
+option_group:
+  group: [{option}, disabled]
+""")
+        assert 'must be None/bool/int/str' in e.value.msg
 
 
 class TestSecondarySelectWidth:
@@ -197,7 +252,7 @@ class TestSecondarySelectWidth:
         arg = parse_arg("""\
 dt: secondary-select
 value: 1-1
-option_dict:
+option_group:
   chapter1: [1-1, 1-2]
 """)
         assert arg.width is UNSET
@@ -215,7 +270,7 @@ option_dict:
         arg = parse_arg(f"""\
 dt: secondary-select
 value: 1-1
-option_dict:
+option_group:
   chapter1: [1-1, 1-2]
 width:
 {lines}
@@ -227,7 +282,7 @@ width:
         arg = parse_arg(f"""\
 dt: secondary-select
 value: 1-1
-option_dict:
+option_group:
   chapter1: [1-1, 1-2]
 width: {width}
 """)
@@ -238,7 +293,7 @@ width: {width}
         arg = parse_arg("""\
 dt: secondary-select
 value: 1-1
-option_dict:
+option_group:
   chapter1: [1-1, 1-2]
 width: 1
 """)
@@ -261,7 +316,7 @@ width: 1
             parse_arg(f"""\
 dt: secondary-select
 value: 1-1
-option_dict:
+option_group:
   chapter1: [1-1, 1-2]
 width: {width}
 """)

@@ -1,6 +1,11 @@
 """
-Widths of the dt="secondary-select" and dt="secondary-select-compact" popup
-columns
+Option groups and popup column widths of the dt="secondary-select" and
+dt="secondary-select-compact" datatypes
+
+The two datatypes are a group - item select: "option_group" maps a display
+group name to the items of the group, the group names only order and label the
+left column of the popup and never enter the value, the items are the options
+of the arg.
 
 The width model is a msgspec Struct, so unknown keys, wrong types and values
 outside 0.05~5 are rejected by msgspec instead of manual checks. A width is
@@ -20,6 +25,58 @@ from msgspec import Struct
 from typing_extensions import Annotated
 
 from alasio.config_dev.parse.base import DefinitionError
+from alasio.config_dev.parse.parse_arg_utils import _literal_key, validate_literal_item
+
+def validate_secondary_select(option_group, value):
+    """
+    Validate "option_group" and the default value of a secondary select
+
+    "option_group" maps a display group name to the items of the group, the two
+    levels of the popup. The group names only order and label the left column
+    and never enter the value, the items are the options of the arg. A group
+    without an item stays as a group of the popup, the arg itself needs at
+    least one item. The group names and the items share the flat
+    "option_i18n" table of the arg, so a group name may not repeat an item.
+
+    Args:
+        option_group (Any): The "option_group" as written in the yaml,
+            {group: [item, ...]}
+        value (Any): Default value of the arg
+
+    Returns:
+        list: The items of every group, in group order and then item order
+
+    Raises:
+        DefinitionError:
+    """
+    if not isinstance(option_group, dict):
+        raise DefinitionError('"option_group" must be a dict')
+    if not option_group:
+        raise DefinitionError('"option_group" is empty')
+    items = []
+    for group, options in option_group.items():
+        if type(group) is not str or not group:
+            raise DefinitionError(f'"option_group" key "{group}" is not a non-empty str')
+        if not isinstance(options, list):
+            raise DefinitionError(f'"option_group" value of "{group}" must be a list')
+        items.extend(options)
+    if not items:
+        raise DefinitionError('"option_group" has no item')
+    seen = {}
+    for item in items:
+        validate_literal_item(item)
+        key = _literal_key(item)
+        if key in seen:
+            raise DefinitionError(f'"option_group" has duplicate item "{item}"')
+        seen[key] = item
+    validate_literal_item(value)
+    if _literal_key(value) not in seen:
+        raise DefinitionError(f'Default value "{value}" is not in "option_group"')
+    for group in option_group:
+        if _literal_key(group) in seen:
+            raise DefinitionError(f'"option_group" group name "{group}" is also an item')
+    return items
+
 
 # Width range in input box widths, 0 is not allowed
 MIN_WIDTH = 0.05

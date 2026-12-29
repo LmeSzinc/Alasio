@@ -1,10 +1,10 @@
 """
 dt="secondary-select-compact": a display variant of dt="secondary-select".
 
-The option_dict rules, the width and the data structure are the same as
+The option_group rules, the width and the data structure are the same as
 dt="secondary-select": the frontend only picks a different input component (a
-single option renders as static, a single group as a normal select, otherwise
-the two column secondary select).
+single item renders as static, a single group as a normal select, otherwise the
+two column secondary select).
 """
 
 import pytest
@@ -15,58 +15,59 @@ from tests.config_dev.parse.parse_args.helpers import parse_arg
 
 
 class TestSecondarySelectCompact:
-    def test_option_dict(self):
+    def test_option_group(self):
         arg = parse_arg("""\
 dt: secondary-select-compact
 value: 1-2
-option_dict:
+option_group:
   chapter1: [1-1, 1-2]
   chapter2: [2-1, 2-2]
 """)
         assert arg.dt == 'secondary-select-compact'
         assert arg.value == '1-2'
-        assert arg.option_dict == {
+        assert arg.option_group == {
             'chapter1': ['1-1', '1-2'],
             'chapter2': ['2-1', '2-2'],
         }
-        assert arg.option is UNSET
+        assert arg.option == ['1-1', '1-2', '2-1', '2-2']
+        assert arg.option_dict is UNSET
 
     def test_single_group_single_option(self):
         """Any shape is accepted, the frontend decides the input component."""
         arg = parse_arg("""\
 dt: secondary-select-compact
 value: 1-1
-option_dict:
+option_group:
   chapter1: [1-1]
 """)
-        assert arg.option_dict == {'chapter1': ['1-1']}
+        assert arg.option_group == {'chapter1': ['1-1']}
 
     def test_single_group_multiple_options(self):
         arg = parse_arg("""\
 dt: secondary-select-compact
 value: 20261221_d2
-option_dict:
+option_group:
   '20261221': [20261221_d1, 20261221_d2, 20261221_d3]
 """)
-        assert arg.option_dict == {'20261221': ['20261221_d1', '20261221_d2', '20261221_d3']}
+        assert arg.option_group == {'20261221': ['20261221_d1', '20261221_d2', '20261221_d3']}
 
     def test_empty_group_is_allowed(self):
         """An empty group is accepted like dt="secondary-select" accepts it."""
         arg = parse_arg("""\
 dt: secondary-select-compact
 value: 1-1
-option_dict:
+option_group:
   chapter1: [1-1, 1-2]
   chapter2: []
 """)
-        assert arg.option_dict == {'chapter1': ['1-1', '1-2'], 'chapter2': []}
+        assert arg.option_group == {'chapter1': ['1-1', '1-2'], 'chapter2': []}
 
     def test_dated_stage_names_with_same_suffix(self):
         """Two activity groups may hold the same stage suffix under different dates."""
         arg = parse_arg("""\
 dt: secondary-select-compact
 value: 20261221_d3
-option_dict:
+option_group:
   '20261221': [20261221_d1, 20261221_d3]
   '20250520': [20250520_d1, 20250520_d3]
 """)
@@ -76,44 +77,34 @@ option_dict:
             '20250520': ['20250520_d1', '20250520_d3'],
         }
 
-    def test_option_dict_keeps_group_order(self):
+    def test_option_group_keeps_group_order(self):
         arg = parse_arg("""\
 dt: secondary-select-compact
 value: jp-0
-option_dict:
+option_group:
   cn_android: [cn_android-0, cn_android-1]
   en: [en-0]
   jp: [jp-0]
 """)
-        assert list(arg.option_dict) == ['cn_android', 'en', 'jp']
+        assert list(arg.option_group) == ['cn_android', 'en', 'jp']
+        assert arg.option == ['cn_android-0', 'cn_android-1', 'en-0', 'jp-0']
 
     def test_literal_groups(self):
         arg = parse_arg("""\
 dt: secondary-select-compact
 value: 1-2
-option_dict:
+option_group:
   chapter1: [1-1, 1-2]
   chapter2: [2-1, 2-2]
 """)
         assert arg.get_literal_groups() == {'chapter1': ['1-1', '1-2'], 'chapter2': ['2-1', '2-2']}
         assert arg.get_literal() == "t.Literal['1-1', '1-2', '2-1', '2-2']"
-        assert arg.get_anno(literal_ref='LITERAL_Campaign_Name') == 'LITERAL_Campaign_Name'
-
-    def test_option_converted_to_option_dict(self):
-        arg = parse_arg("""\
-dt: secondary-select-compact
-value: 1-1
-option:
-  chapter1: [1-1, 1-2]
-""")
-        assert arg.option_dict == {'chapter1': ['1-1', '1-2']}
-        assert arg.option is UNSET
 
     def test_default_width_is_not_stored(self):
         arg = parse_arg("""\
 dt: secondary-select-compact
 value: 1-1
-option_dict:
+option_group:
   chapter1: [1-1, 1-2]
 """)
         assert arg.width is UNSET
@@ -130,7 +121,7 @@ option_dict:
         arg = parse_arg(f"""\
 dt: secondary-select-compact
 value: 1-1
-option_dict:
+option_group:
   chapter1: [1-1, 1-2]
 width:
 {lines}
@@ -141,7 +132,7 @@ width:
         arg = parse_arg("""\
 dt: secondary-select-compact
 value: 1-1
-option_dict:
+option_group:
   chapter1: [1-1, 1-2]
 width: 2
 """)
@@ -153,7 +144,7 @@ width: 2
             parse_arg(f"""\
 dt: secondary-select-compact
 value: 1-1
-option_dict:
+option_group:
   chapter1: [1-1, 1-2]
 width: {width}
 """)
@@ -161,86 +152,98 @@ width: {width}
 
 
 class TestSecondarySelectCompactValidate:
-    def test_option_and_option_dict(self):
+    def test_option_is_rejected(self):
         with pytest.raises(DefinitionError) as e:
             parse_arg("""\
 dt: secondary-select-compact
 value: 1-1
 option:
   chapter1: [1-1]
+""")
+        assert e.value.msg == (
+            'datatype "secondary-select-compact" must not have "option" defined, '
+            'declare the groups in "option_group"')
+
+    def test_option_dict_is_rejected(self):
+        with pytest.raises(DefinitionError) as e:
+            parse_arg("""\
+dt: secondary-select-compact
+value: 1-1
 option_dict:
   chapter1: [1-1]
 """)
-        assert 'cannot be defined at the same time' in str(e.value)
+        assert e.value.msg == (
+            'datatype "secondary-select-compact" must not have "option_dict" defined, '
+            'use "option_group"')
 
-    def test_missing_option_and_option_dict(self):
+    def test_missing_option_group(self):
         with pytest.raises(DefinitionError) as e:
             parse_arg("""\
 dt: secondary-select-compact
 value: 1-1
 """)
-        assert 'dt="secondary-select-compact" must have "option" or "option_dict" defined' in str(e.value)
+        assert e.value.msg == 'datatype "secondary-select-compact" must have "option_group" defined'
 
-    def test_empty_option_dict(self):
+    def test_empty_option_group(self):
         with pytest.raises(DefinitionError) as e:
             parse_arg("""\
 dt: secondary-select-compact
 value: 1-1
-option_dict: {}
+option_group: {}
 """)
-        assert '"option_dict" is empty' in str(e.value)
+        assert e.value.msg == '"option_group" is empty'
 
-    def test_default_value_must_be_in_options(self):
+    def test_default_value_must_be_in_option_group(self):
         with pytest.raises(DefinitionError) as e:
             parse_arg("""\
 dt: secondary-select-compact
 value: 2-3
-option_dict:
+option_group:
   chapter1: [1-1, 1-2]
   chapter2: [2-1, 2-2]
 """)
-        assert 'Default value "2-3" is not in "option"' in str(e.value)
+        assert e.value.msg == 'Default value "2-3" is not in "option_group"'
 
-    def test_duplicate_option_in_groups(self):
+    def test_duplicate_item_in_groups(self):
         with pytest.raises(DefinitionError) as e:
             parse_arg("""\
 dt: secondary-select-compact
 value: 1-1
-option_dict:
+option_group:
   chapter1: [1-1, 1-2]
   chapter2: [1-1, 2-2]
 """)
-        assert '"option" has duplicate value "1-1"' in str(e.value)
+        assert e.value.msg == '"option_group" has duplicate item "1-1"'
 
-    def test_group_name_can_not_be_an_option(self):
+    def test_group_name_can_not_be_an_item(self):
         with pytest.raises(DefinitionError) as e:
             parse_arg("""\
 dt: secondary-select-compact
 value: disabled
-option_dict:
+option_group:
   disabled: [disabled]
 """)
-        assert '"option_dict" group name "disabled" cannot be in "option"' in str(e.value)
+        assert e.value.msg == '"option_group" group name "disabled" is also an item'
 
-    def test_option_dict_must_be_dict_of_list(self):
+    def test_option_group_must_be_dict(self):
         with pytest.raises(DefinitionError) as e:
             parse_arg("""\
 dt: secondary-select-compact
 value: 1-1
-option_dict: [1-1]
+option_group: [1-1]
 """)
-        assert '"option_dict" must be a dict[str, list] if dt="secondary-select-compact"' in str(e.value)
+        assert e.value.msg == '"option_group" must be a dict'
 
-    def test_option_dict_items_must_be_literal_items(self):
+    def test_option_group_items_must_be_literal_items(self):
         with pytest.raises(DefinitionError) as e:
             parse_arg("""\
 dt: secondary-select-compact
 value: 1-2
-option_dict:
+option_group:
   chapter1: [1-1, 1-2]
   chapter2: [{key: 1}, 2-2]
 """)
-        assert 'must be None/bool/int/str' in str(e.value)
+        assert 'must be None/bool/int/str' in e.value.msg
 
     @pytest.mark.parametrize('key', ['ge', 'le', 'gt', 'lt'])
     def test_literal_has_no_range(self, key):
@@ -248,7 +251,7 @@ option_dict:
             parse_arg(f"""\
 dt: secondary-select-compact
 value: 1-1
-option_dict:
+option_group:
   chapter1: [1-1, 1-2]
 {key}: 0
 """)

@@ -124,7 +124,7 @@ describe("TestDashboardFields", () => {
         arg: "Map",
         dt: "secondary-select-compact",
         value: "20261221_d3",
-        option_dict: { "20261221": ["20261221_d3"] },
+        option_group: { "20261221": ["20261221_d3"] },
       }),
     };
 

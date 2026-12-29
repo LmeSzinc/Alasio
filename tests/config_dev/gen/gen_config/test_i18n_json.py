@@ -241,23 +241,24 @@ Group:
             '3': '3',
         }
 
-    def test_option_dict_groups_and_options(self, fs):
-        """A secondary-select translates its groups and its options."""
+    def test_option_group_groups_and_items(self, fs):
+        """A secondary-select translates its groups and its items."""
         gen = make_generator(fs, yaml="""\
 Group:
   args:
     Table:
       dt: secondary-select
       value: 1-1
-      option_dict:
+      option_group:
         chapter1: [1-1, 1-2]
 """, languages=('zh-CN',))
-        assert gen.i18n_data['Group']['Table']['zh-CN']['option_i18n'] == {
-            'chapter1': 'chapter1',
-            '1-1': '1-1',
-            '1-2': '1-2',
-        }
-        assert type(gen.i18n_data['Group']['Table']['zh-CN']['option_i18n']) is not NoIndent
+        option_i18n = gen.i18n_data['Group']['Table']['zh-CN']['option_i18n']
+        assert list(option_i18n.items()) == [
+            ('chapter1', 'chapter1'),
+            ('1-1', '1-1'),
+            ('1-2', '1-2'),
+        ]
+        assert type(option_i18n) is not NoIndent
 
     def test_translated_option_equal_to_default_is_inline(self, fs):
         """A translation that equals the option is not a translation."""
@@ -272,15 +273,15 @@ Group:
         }, languages=('zh-CN',))
         assert type(gen.i18n_data['Group']['Level']['zh-CN']['option_i18n']) is NoIndent
 
-    def test_option_dict_group_translation(self, fs):
-        """The translated name of an option_dict group is kept."""
+    def test_option_group_group_translation(self, fs):
+        """The translated name of an option_group group is kept."""
         gen = make_generator(fs, yaml="""\
 Group:
   args:
     Table:
       dt: secondary-select
       value: 1-1
-      option_dict:
+      option_group:
         chapter1: [1-1, 1-2]
 """, i18n={
             'Group': {'Table': {'zh-CN': {'option_i18n': {'chapter1': 'Chapter 1'}}}},
@@ -316,7 +317,7 @@ Group:
     Table:
       dt: secondary-select-compact
       value: 20261221_d3
-      option_dict:
+      option_group:
         '20261221': [20261221_d1, 20261221_d3]
         '20250520': [20250520_d3]
 """, i18n={
@@ -324,13 +325,38 @@ Group:
                 '20261221': '2026-12-21 活动', '20261221_d3': 'D3', '20250520_d3': 'D3',
             }}}},
         }, languages=('zh-CN',))
-        assert gen.i18n_data['Group']['Table']['zh-CN']['option_i18n'] == {
-            '20261221': '2026-12-21 活动',
-            '20261221_d1': '20261221_d1',
-            '20261221_d3': 'D3',
-            '20250520': '20250520',
-            '20250520_d3': 'D3',
-        }
+        assert list(gen.i18n_data['Group']['Table']['zh-CN']['option_i18n'].items()) == [
+            ('20261221', '2026-12-21 活动'),
+            ('20250520', '20250520'),
+            ('20261221_d1', '20261221_d1'),
+            ('20261221_d3', 'D3'),
+            ('20250520_d3', 'D3'),
+        ]
+
+    def test_secondary_select_keeps_group_item_order(self, fs):
+        """A secondary select is group - item, both keep the declaration order.
+
+        Its two levels are written by hand, so neither the groups nor the items
+        are sorted by name.
+        """
+        gen = make_generator(fs, yaml="""\
+Group:
+  args:
+    Table:
+      dt: secondary-select
+      value: 2-1
+      option_group:
+        chapter2: [2-2, 2-1]
+        chapter1: [1-1]
+""", languages=('zh-CN',))
+        option_i18n = gen.i18n_data['Group']['Table']['zh-CN']['option_i18n']
+        assert list(option_i18n.items()) == [
+            ('chapter2', 'chapter2'),
+            ('chapter1', 'chapter1'),
+            ('2-2', '2-2'),
+            ('2-1', '2-1'),
+            ('1-1', '1-1'),
+        ]
 
     def test_enable_options(self, fs):
         """enable has the "true" and "false" options."""

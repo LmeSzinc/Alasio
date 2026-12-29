@@ -489,8 +489,10 @@ class ConfigGenerator(ParseGroups, ParseTasks):
         the commands keep the declaration order of the yaml, they are written by
         hand. The options are derived from the items and are sorted by their
         text, so the generated file keeps one order whatever the declaration
-        order of the yaml is. A label is listed once, several items or levels
-        may offer it.
+        order of the yaml is. A secondary select declares its groups and its
+        items in "option_group", the flat "option" keeps that order, so neither
+        level is sorted. A label is listed once, several items or levels may
+        offer it.
 
         Args:
             arg (ArgData): The arg
@@ -498,19 +500,18 @@ class ConfigGenerator(ParseGroups, ParseTasks):
         Returns:
             list: The labels to translate, in role order
         """
-        # The display groups of the grouped filter-order datatypes, a name only
-        # orders and labels the unused column of the editor
+        # The display groups: the two levels of a secondary select and the
+        # display grouping of the grouped filter-order datatypes, a group name
+        # only labels a column of the editor
         groups = list(arg.option_group or ())
         # The items, the "option" of a grouped filter-order datatype is its
-        # flattened "option_group"
+        # flattened "option_group", the "option" of a secondary select is too
         items = list(arg.option or ())
-        # The secondary options. A secondary select holds the display groups as
-        # the keys of "option_dict" and its options as the values, and has no
-        # "option" of its own
+        # The secondary options. A two level filter-order holds its primary
+        # items in "option", the keys of "option_dict" are those items and the
+        # values are the secondary options
         options = []
         if arg.option_dict:
-            if arg.dt in ('secondary-select', 'secondary-select-compact'):
-                groups.extend(arg.option_dict.keys())
             options.extend(o for values in arg.option_dict.values() for o in values)
         # A filter-regex has no "option": its candidates live in the level
         # tables, they are translated like the plain options

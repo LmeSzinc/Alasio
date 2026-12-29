@@ -30,14 +30,14 @@ class Generator(IndexGenerator):
     @args_yaml_postprocess('main')
     def main_args_json(cls, data):
         option = deepcopy(CHAPTER_MAP)
-        data = deep_set(data, keys='Campaign.args.Name.option', value=option)
+        data = deep_set(data, keys='Campaign.args.Name.option_group', value=option)
         return data
 
     @args_yaml_postprocess('gems')
     def gems_args_json(cls, data):
         option = deepcopy(CHAPTER_MAP)
         option.pop('chapter1', None)
-        data = deep_set(data, keys='GemsCampaign.args.Name.option', value=option)
+        data = deep_set(data, keys='GemsCampaign.args.Name.option_group', value=option)
         return data
 
 

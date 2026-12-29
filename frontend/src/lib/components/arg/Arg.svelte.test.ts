@@ -180,7 +180,7 @@ describe("TestArgCompactSelect", () => {
         layout: undefined,
         value: "a",
         option: undefined,
-        option_dict: { only: ["a", "b"] },
+        option_group: { only: ["a", "b"] },
       }),
     );
 
@@ -203,7 +203,7 @@ describe("TestArgCompactSelect", () => {
         layout: undefined,
         value: "a",
         option: undefined,
-        option_dict: { g1: ["a", "b"], g2: ["c"] },
+        option_group: { g1: ["a", "b"], g2: ["c"] },
       }),
     );
 
