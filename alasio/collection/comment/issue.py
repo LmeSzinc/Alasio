@@ -10,19 +10,25 @@ token can still collect the attachments of a thread.
 `IssueDownloader` is a `CommentDownloader`: it shares the http client and the
 request limiter of the attachments, and it downloads the attachments of one
 thread in the single nursery of `CommentDownloader.download(texts)`.
+`download_issue()` also writes the raw data of every fetched page (the
+embedded JSON of a page, or its html when it embeds none) into the working
+directory, one file per page.
 """
 import re
 
 import httpx2
 import msgspec
+import trio
 from yarl import URL
 
 from alasio.collection.comment.attachment import MAX_CONCURRENT
 from alasio.collection.comment.downloader import CommentDownloader
 from alasio.collection.comment.issue_html import (
-    GITHUB_HOST, IssueError, IssueThread, extract_embedded_data, parse_issue_payload, parse_pull_page
+    GITHUB_HOST, IssueError, IssuePage, IssueParseError, IssueThread, extract_embedded_data, parse_issue_payload,
+    parse_pull_page
 )
 from alasio.deploy.httpclient.client_async import AsyncHttpClient
+from alasio.ext.path.atomic import atomic_write
 from alasio.logger import logger
 
 # Path segment of a kind of thread
@@ -155,6 +161,29 @@ class IssueRef(msgspec.Struct):
             raise IssueUrlError(f'Issue URL has an invalid number: "{url}"')
         kind = 'issue' if kind_path == 'issues' else 'pull'
         return cls(owner=owner, repo=repo, number=int(number), kind=kind)
+
+
+def _page_payload(html_text, url):
+    """
+    Build the raw data of one fetched page.
+
+    A page that embeds the `react-app.embeddedData` payload is kept as the raw
+    JSON text of the script; a page without it (a `timeline_more_items`
+    fragment of a pull request, which is pure html data without scripts,
+    styles or links) is kept as the raw html.
+
+    Args:
+        html_text (str): Html of the page
+        url (str): Url of the page after its redirects
+
+    Returns:
+        IssuePage: Raw payload of the page
+    """
+    try:
+        data = extract_embedded_data(html_text)
+    except IssueParseError:
+        return IssuePage(url=url, kind='html', content=html_text)
+    return IssuePage(url=url, kind='json', content=data.raw_json)
 
 
 class IssueClient:
@@ -409,6 +438,32 @@ class IssueClient:
             IssueError: If the page layout is not understood, the page is too
                 large, a redirect is refused or the request failed
         """
+        thread, _ = await self.fetch_with_pages(url)
+        return thread
+
+    async def fetch_with_pages(self, url):
+        """
+        Read one Issue or pull request page into a thread, keeping the raw
+        data of every fetched page.
+
+        The redirects of the page decide the final reference (issue and pull
+        request urls redirect to each other, a renamed repository to its new
+        path); the final kind selects the parser of the page.
+
+        Args:
+            url (str): Url of an Issue or pull request
+
+        Returns:
+            tuple[IssueThread, list[IssuePage]]: The texts and the completeness
+                of the thread, and the raw payload of every fetched page in
+                request order
+
+        Raises:
+            IssueUrlError: If the url is not an Issue or pull request url
+            IssueNotFound: If the page answers 404
+            IssueError: If the page layout is not understood, the page is too
+                large, a redirect is refused or the request failed
+        """
         ref = IssueRef.parse(url)
         final_url, body = await self._get(ref.url)
         try:
@@ -420,31 +475,34 @@ class IssueClient:
             ) from e
         html_text = body.decode('utf-8', errors='replace')
         if final_ref.kind == 'issue':
-            thread = self._fetch_issue(html_text, final_ref)
+            thread, pages = self._fetch_issue(html_text, final_ref, str(final_url))
         else:
-            thread = await self._fetch_pull(html_text, final_ref)
+            thread, pages = await self._fetch_pull(html_text, final_ref, str(final_url))
         if thread.incomplete:
             logger.warning(
                 f'Issue thread "{thread.ref.url}" is incomplete '
                 f'({thread.reason or "unknown reason"}): some comments may be missing'
             )
-        return thread
+        return thread, pages
 
-    def _fetch_issue(self, html_text, ref):
+    def _fetch_issue(self, html_text, ref, url):
         """
         Parse the page of an Issue.
 
         Args:
             html_text (str): Html of the page
             ref (IssueRef): Reference of the Issue
+            url (str): Url of the page after its redirects
 
         Returns:
-            IssueThread: The texts and the completeness of the thread
+            tuple[IssueThread, list[IssuePage]]: The texts and the completeness
+                of the thread, and the raw JSON payload of the page
         """
         data = extract_embedded_data(html_text)
-        return parse_issue_payload(data, ref)
+        thread = parse_issue_payload(data, ref)
+        return thread, [IssuePage(url=url, kind='json', content=data.raw_json)]
 
-    async def _fetch_pull(self, html_text, ref):
+    async def _fetch_pull(self, html_text, ref, url):
         """
         Parse the page of a pull request and load its hidden timeline items.
 
@@ -452,30 +510,36 @@ class IssueClient:
         the comments of the page, deduplicated and kept in page order. A
         fragment is requested until no form points to a next one, or until
         `max_timeline_pages` fragments were read; the thread is incomplete in
-        the latter case.
+        the latter case. The raw data of every page is kept: the embedded JSON
+        when the page has one, the html of the page or fragment otherwise.
 
         Args:
             html_text (str): Html of the pull request page
             ref (IssueRef): Reference of the pull request
+            url (str): Url of the page after its redirects
 
         Returns:
-            IssueThread: The texts and the completeness of the thread
+            tuple[IssueThread, list[IssuePage]]: The texts and the completeness
+                of the thread, and the raw payload of every fetched page in
+                request order
         """
         thread, next_url = parse_pull_page(html_text, ref, first_page=True)
+        pages = [_page_payload(html_text, url)]
         comments = list(thread.comments)
         seen = {(comment.created_at, comment.database_id, comment.body) for comment in comments}
         incomplete = False
         reason = ''
-        pages = 0
+        page_count = 0
         while next_url:
-            if pages >= self.max_timeline_pages:
+            if page_count >= self.max_timeline_pages:
                 incomplete = True
                 reason = 'timeline pages limit'
                 break
-            pages += 1
-            _, body = await self._get(next_url)
-            fragment, next_url = parse_pull_page(
-                body.decode('utf-8', errors='replace'), ref, first_page=False)
+            page_count += 1
+            fragment_url, body = await self._get(next_url)
+            fragment_text = body.decode('utf-8', errors='replace')
+            pages.append(_page_payload(fragment_text, str(fragment_url)))
+            fragment, next_url = parse_pull_page(fragment_text, ref, first_page=False)
             for comment in fragment.comments:
                 key = (comment.created_at, comment.database_id, comment.body)
                 if key in seen:
@@ -489,7 +553,7 @@ class IssueClient:
             comments=comments,
             incomplete=incomplete,
             reason=reason,
-        )
+        ), pages
 
 
 class IssueDownloader(CommentDownloader):
@@ -502,7 +566,8 @@ class IssueDownloader(CommentDownloader):
     by `CommentDownloader.download(texts)` in its single trio nursery. Only
     the body and the comments of the human authors are handed to the download
     (`IssueThread.attachment_texts`), a bot comment is kept in the thread but
-    its attachment links are skipped.
+    its attachment links are skipped. `download_issue()` also writes the raw
+    data of every fetched page into the working directory.
 
     Attributes:
         max_page_bytes (int): Limit of one page response in bytes
@@ -556,8 +621,16 @@ class IssueDownloader(CommentDownloader):
 
     async def download_issue(self, url):
         """
-        Read the texts of an Issue or pull request and download its
-        attachments.
+        Read the texts of an Issue or pull request, write the raw data of its
+        pages and download its attachments.
+
+        Every fetched page is written into the working directory before the
+        attachments are downloaded: the embedded `react-app.embeddedData` JSON
+        of a page is kept as `{owner}_{repo}_{kind}{number}_{page}.json`, a
+        page without it (a `timeline_more_items` fragment of a pull request,
+        which holds only data html without scripts or styles) is kept as
+        `{owner}_{repo}_{kind}{number}_{page}.html`. Page numbers start at 1
+        in request order.
 
         The attachment links of the body and of the non-bot comments are
         downloaded through the inherited `CommentDownloader.download(texts)`:
@@ -571,9 +644,36 @@ class IssueDownloader(CommentDownloader):
             list[AttachmentFile]: Downloaded files in link order; empty when
                 the thread holds no attachment link
         """
-        thread = await self.fetch(url)
+        thread, pages = await self.fetcher.fetch_with_pages(url)
+        await self._write_pages(thread.ref, pages)
         texts = thread.attachment_texts
         if not texts:
             logger.info(f'No attachment text found in issue thread "{thread.ref.url}"')
             return []
         return await self.download(texts)
+
+    async def _write_pages(self, ref, pages):
+        """
+        Write the raw data of the fetched pages into the working directory.
+
+        A page file is named by the reference of the thread and the position
+        of the page in request order, e.g. `owner1_repo1_issue1_1.json` or
+        `owner1_repo1_pull1_2.html`. A file is replaced atomically, a failed
+        write leaves neither a half file nor a `.tmp` file behind.
+
+        Args:
+            ref (IssueRef): Reference of the thread after its redirects
+            pages (list[IssuePage]): Raw payload of every fetched page, in
+                request order
+
+        Returns:
+            list[str]: Absolute paths of the written files, in request order
+        """
+        files = []
+        for index, page in enumerate(pages, start=1):
+            name = f'{ref.owner}_{ref.repo}_{ref.kind}{ref.number}_{index}.{page.kind}'
+            file = self.attachments.work_dir.joinpath(name)
+            await trio.to_thread.run_sync(atomic_write, str(file), page.content)
+            logger.info(f'Saved issue page data "{page.url}" to "{file}"')
+            files.append(str(file))
+        return files

@@ -7,6 +7,7 @@ domain: the tests never touch the network. Fixture contents are read when this
 module is imported, before the in-memory filesystem fixture patches `open`.
 """
 import os
+import re
 from hashlib import sha1
 
 import httpx2
@@ -18,10 +19,10 @@ from alasio.collection.comment.downloader import CommentDownloader
 from alasio.collection.comment.issue import (
     IssueClient, IssueDownloader, IssueError, IssueNotFound, IssueRedirectError, IssueRef, IssueTooLarge, IssueUrlError
 )
-from alasio.collection.comment.issue_html import IssueThread
+from alasio.collection.comment.issue_html import IssuePage, IssueParseError, IssueThread, extract_embedded_data
 from alasio.deploy.httpclient.client_async import AsyncHttpClient
 from alasio.ext.path import PathStr
-from alasio.ext.path.atomic import atomic_read_bytes
+from alasio.ext.path.atomic import atomic_read_bytes, atomic_read_text
 from alasio.logger import logger
 from alasio.testing.filesystem import fs  # noqa: F401
 
@@ -275,6 +276,89 @@ INFO | Fetch issue page: "{URL_ISSUE}"
 INFO | Fetch issue page: "{URL_PULL}"
 INFO | Fetch issue page: "{URL_MORE_1}"
 INFO | Fetch issue page: "{URL_MORE_2}"
+"""
+
+    @pytest.mark.trio
+    async def test_fetch_with_pages_issue(self):
+        """An Issue page keeps its raw embedded JSON as its page data"""
+        client, _ = self._client(make_handler({URL_ISSUE: ISSUE_TIMELINE}))
+        with logger.mock_capture_writer() as capture:
+            thread, pages = await client.fetch_with_pages(URL_ISSUE)
+        assert pages == [
+            IssuePage(
+                url=URL_ISSUE,
+                kind='json',
+                content=extract_embedded_data(ISSUE_TIMELINE).raw_json,
+            )
+        ]
+        assert len(thread.comments) == 13
+        assert capture.concat() == f"""\
+INFO | Fetch issue page: "{URL_ISSUE}"
+"""
+
+    @pytest.mark.trio
+    async def test_fetch_with_pages_pull(self):
+        """A pull request page keeps its embedded JSON and every fragment html"""
+        requests = []
+        responses = {
+            URL_PULL: PULL_PAGE,
+            URL_MORE_1: PULL_MORE,
+            URL_MORE_2: PULL_MORE_END,
+        }
+        client, _ = self._client(make_handler(responses, requests))
+        with logger.mock_capture_writer() as capture:
+            thread, pages = await client.fetch_with_pages(URL_PULL)
+        assert [page.url for page in pages] == [URL_PULL, URL_MORE_1, URL_MORE_2]
+        assert [page.kind for page in pages] == ['json', 'html', 'html']
+        assert pages[0].content == extract_embedded_data(PULL_PAGE).raw_json
+        assert pages[1].content == PULL_MORE
+        assert pages[2].content == PULL_MORE_END
+        assert len(thread.comments) == 13
+        assert capture.concat() == f"""\
+INFO | Fetch issue page: "{URL_PULL}"
+INFO | Fetch issue page: "{URL_MORE_1}"
+INFO | Fetch issue page: "{URL_MORE_2}"
+"""
+
+    @pytest.mark.trio
+    async def test_pull_page_without_embedded_json(self):
+        """A pull request page without embedded JSON keeps its raw html"""
+        page = re.sub(
+            r'<script[^>]*data-target="react-app\.embeddedData"[^>]*>.*?</script>',
+            '',
+            PULL_PAGE,
+            flags=re.S,
+        )
+        assert extract_embedded_data(PULL_PAGE).raw_json not in page
+        responses = {
+            URL_PULL: page,
+            URL_MORE_1: PULL_MORE,
+            URL_MORE_2: PULL_MORE_END,
+        }
+        client, _ = self._client(make_handler(responses))
+        with logger.mock_capture_writer() as capture:
+            thread, pages = await client.fetch_with_pages(URL_PULL)
+        assert [page.kind for page in pages] == ['html', 'html', 'html']
+        assert pages[0].content == page
+        assert pages[1].content == PULL_MORE
+        assert pages[2].content == PULL_MORE_END
+        assert thread.title == ''
+        assert len(thread.comments) == 13
+        assert capture.concat() == f"""\
+INFO | Fetch issue page: "{URL_PULL}"
+INFO | Fetch issue page: "{URL_MORE_1}"
+INFO | Fetch issue page: "{URL_MORE_2}"
+"""
+
+    @pytest.mark.trio
+    async def test_issue_without_embedded_json(self):
+        """An Issue page without embedded JSON raises IssueParseError"""
+        client, _ = self._client(make_handler({URL_ISSUE: '<html><body>plain</body></html>'}))
+        with logger.mock_capture_writer() as capture:
+            with pytest.raises(IssueParseError):
+                await client.fetch_with_pages(URL_ISSUE)
+        assert capture.concat() == f"""\
+INFO | Fetch issue page: "{URL_ISSUE}"
 """
 
     @pytest.mark.trio
@@ -740,21 +824,31 @@ class TestIssueDownloader:
         ]
         assert atomic_read_bytes(result[0].file) == ZIP_ONE
         assert atomic_read_bytes(result[1].file) == PNG_ONE
+        page_file = base.joinpath('owner1_repo1_issue1_1.json')
+        assert atomic_read_text(page_file) == extract_embedded_data(ISSUE_TIMELINE).raw_json
         requested = [str(request.url) for request in requests]
+        assert set(os.listdir(base)) == {
+            'owner1_repo1_issue1_1.json',
+            sha1(URL_ASSETS.encode('utf-8')).hexdigest(),
+            sha1(IMG_SHOT.encode('utf-8')).hexdigest(),
+        }
         assert requested == [URL_ISSUE, URL_ASSETS, IMG_SHOT]
         assert URL_BOT not in requested
         assert capture.concat() == f"""\
 INFO | Fetch issue page: "{URL_ISSUE}"
+INFO | Saved issue page data "{URL_ISSUE}" to "{page_file}"
 INFO | Downloaded attachment "{URL_ASSETS}" ({len(ZIP_ONE)} bytes) to "{result[0].file}"
 INFO | Downloaded attachment "{IMG_SHOT}" ({len(PNG_ONE)} bytes) to "{result[1].file}"
 """
 
     @pytest.mark.trio
-    async def test_attachments_download_in_one_nursery(self, fs, work_dir, autojump_clock):
+    async def test_attachments_download_in_one_nursery(self, fs, work_dir):
         """The attachments of the body and of the comments share one nursery"""
         active = 0
         peak = 0
         attachment_urls = {URL_ASSETS, IMG_SHOT}
+        arrived = trio.Event()
+        image_done = trio.Event()
 
         async def handler(request):
             nonlocal active, peak
@@ -763,14 +857,27 @@ INFO | Downloaded attachment "{IMG_SHOT}" ({len(PNG_ONE)} bytes) to "{result[1].
                 return httpx2.Response(200, content=ISSUE_TIMELINE.encode('utf-8'))
             active += 1
             peak = max(peak, active)
+            if active == 2:
+                arrived.set()
+            # Both attachments must be in flight at the same moment
+            await arrived.wait()
             if url == URL_ASSETS:
-                # The first link finishes after the second one so the log
-                # order of the concurrent downloads is deterministic
-                await trio.sleep(0.01)
+                # The first link is answered after the second one is written,
+                # so the log order of the concurrent downloads is deterministic
+                await image_done.wait()
             active -= 1
             return httpx2.Response(200, content=ZIP_ONE if url == URL_ASSETS else PNG_ONE)
 
         downloader = IssueDownloader(work_dir, client=make_client(handler), concurrency=2)
+        download = downloader.attachments.download
+
+        async def download_then_signal(url):
+            file = await download(url)
+            if url == IMG_SHOT:
+                image_done.set()
+            return file
+
+        downloader.attachments.download = download_then_signal
         with logger.mock_capture_writer() as capture:
             result = await downloader.download_issue(URL_ISSUE)
         assert [item.url for item in result] == [URL_ASSETS, IMG_SHOT]
@@ -778,6 +885,7 @@ INFO | Downloaded attachment "{IMG_SHOT}" ({len(PNG_ONE)} bytes) to "{result[1].
         assert peak == 2
         assert capture.concat() == f"""\
 INFO | Fetch issue page: "{URL_ISSUE}"
+INFO | Saved issue page data "{URL_ISSUE}" to "{downloader.attachments.work_dir.joinpath('owner1_repo1_issue1_1.json')}"
 INFO | Downloaded attachment "{IMG_SHOT}" ({len(PNG_ONE)} bytes) to "{result[1].file}"
 INFO | Downloaded attachment "{URL_ASSETS}" ({len(ZIP_ONE)} bytes) to "{result[0].file}"
 """
@@ -792,9 +900,14 @@ INFO | Downloaded attachment "{URL_ASSETS}" ({len(ZIP_ONE)} bytes) to "{result[0
         with logger.mock_capture_writer() as capture:
             result = await downloader.download_issue(URL_ISSUE)
         assert result == []
+        base = downloader.attachments.work_dir
+        page_file = base.joinpath('owner1_repo1_issue1_1.json')
+        assert atomic_read_text(page_file) == extract_embedded_data(PLAIN_ISSUE).raw_json
+        assert os.listdir(base) == ['owner1_repo1_issue1_1.json']
         assert [str(request.url) for request in requests] == [URL_ISSUE]
         assert capture.concat() == f"""\
 INFO | Fetch issue page: "{URL_ISSUE}"
+INFO | Saved issue page data "{URL_ISSUE}" to "{page_file}"
 INFO | No attachment text found in issue thread "{URL_ISSUE}"
 """
 
@@ -817,16 +930,28 @@ INFO | No attachment text found in issue thread "{URL_ISSUE}"
             work_dir, client=make_client(make_handler(responses, requests)), concurrency=1)
         with logger.mock_capture_writer() as capture:
             result = await downloader.download_issue(URL_PULL)
+        base = downloader.attachments.work_dir
         assert [item.url for item in result] == [
             URL_ASSETS, IMG_SHOT, URL_ASSETS2, URL_MORE, IMG_SHOT13,
         ]
         requested = [str(request.url) for request in requests]
         assert URL_CODE_BLOCK not in requested
         assert URL_BOT not in requested
+        page_files = [
+            base.joinpath('owner1_repo1_pull1_1.json'),
+            base.joinpath('owner1_repo1_pull1_2.html'),
+            base.joinpath('owner1_repo1_pull1_3.html'),
+        ]
+        assert atomic_read_text(page_files[0]) == extract_embedded_data(PULL_PAGE).raw_json
+        assert atomic_read_text(page_files[1]) == PULL_MORE
+        assert atomic_read_text(page_files[2]) == PULL_MORE_END
         assert capture.concat() == f"""\
 INFO | Fetch issue page: "{URL_PULL}"
 INFO | Fetch issue page: "{URL_MORE_1}"
 INFO | Fetch issue page: "{URL_MORE_2}"
+INFO | Saved issue page data "{URL_PULL}" to "{page_files[0]}"
+INFO | Saved issue page data "{URL_MORE_1}" to "{page_files[1]}"
+INFO | Saved issue page data "{URL_MORE_2}" to "{page_files[2]}"
 INFO | Downloaded attachment "{URL_ASSETS}" ({len(ZIP_ONE)} bytes) to "{result[0].file}"
 INFO | Downloaded attachment "{IMG_SHOT}" ({len(PNG_ONE)} bytes) to "{result[1].file}"
 INFO | Downloaded attachment "{URL_ASSETS2}" ({len(ZIP_TWO)} bytes) to "{result[2].file}"

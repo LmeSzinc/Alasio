@@ -121,6 +121,10 @@ class TestExtractEmbeddedData:
         assert issue.title == 'Title 1'
         assert issue.body.startswith('Comment 1')
         assert len(issue.timeline_items.edges) > 0
+        # The raw JSON text of the script block is kept on the payload
+        assert data.raw_json.startswith('{"payload":')
+        assert data.raw_json.endswith('}')
+        assert data.raw_json in ISSUE_TIMELINE
 
     @pytest.mark.parametrize('tag', [
         '<script type="application/json" data-target="react-app.embeddedData">',

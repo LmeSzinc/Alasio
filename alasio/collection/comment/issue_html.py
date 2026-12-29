@@ -274,8 +274,11 @@ class EmbeddedData(msgspec.Struct):
 
     Attributes:
         payload (_Payload | None): Payload of the page
+        raw_json (str): Raw JSON text the payload was decoded from, filled by
+            `extract_embedded_data()`
     """
     payload: Optional[_Payload] = None
+    raw_json: str = ''
 
 
 class IssueComment(msgspec.Struct):
@@ -353,6 +356,55 @@ class IssueThread(msgspec.Struct):
             if comment.body and not comment.is_bot
         )
         return texts
+
+
+class IssuePage(msgspec.Struct):
+    """
+    The raw data of one fetched page of a thread.
+
+    Attributes:
+        url (str): Url of the page after its redirects
+        kind (str): 'json' for the embedded `react-app.embeddedData` payload of
+            a page, 'html' for a page without it (a timeline fragment of a pull
+            request, which holds only data html: no scripts, styles or links)
+        content (str): Raw text of the payload as it was served
+    """
+    url: str
+    kind: str
+    content: str
+
+
+def extract_embedded_data(html_text):
+    """
+    Read the JSON payload embedded in a page.
+
+    The page holds the payload in the script block of
+    `data-target="react-app.embeddedData"`, the same data the bare json
+    response of the page carries. The raw JSON text is kept on the returned
+    payload (`EmbeddedData.raw_json`), so a caller can write the page data out
+    without decoding it again.
+
+    Args:
+        html_text (str): Html of the page
+
+    Returns:
+        EmbeddedData: The decoded payload, with its raw JSON text
+
+    Raises:
+        IssueParseError: If the page has no payload or it is not valid JSON
+    """
+    if not isinstance(html_text, str):
+        raise IssueParseError(f'Page text must be a string, got {type(html_text).__name__}')
+    match = EMBEDDED_DATA.search(html_text)
+    if match is None:
+        raise IssueParseError('No react-app.embeddedData script found in the page')
+    raw_json = match.group(1)
+    try:
+        data = msgspec.json.decode(raw_json, type=EmbeddedData)
+    except msgspec.DecodeError as e:
+        raise IssueParseError(f'react-app.embeddedData is not valid JSON: {e}') from None
+    data.raw_json = raw_json
+    return data
 
 
 class _TextBuilder:
@@ -662,34 +714,6 @@ class _PullPageParser(HTMLParser):
             })
         self.builder = None
         self.body_target = None
-
-
-def extract_embedded_data(html_text):
-    """
-    Read the JSON payload embedded in an Issue page.
-
-    The page holds the payload in the script block of
-    `data-target="react-app.embeddedData"`, the same data the bare json
-    response of the page carries.
-
-    Args:
-        html_text (str): Html of the page
-
-    Returns:
-        EmbeddedData: The decoded payload
-
-    Raises:
-        IssueParseError: If the page has no payload or it is not valid JSON
-    """
-    if not isinstance(html_text, str):
-        raise IssueParseError(f'Page text must be a string, got {type(html_text).__name__}')
-    match = EMBEDDED_DATA.search(html_text)
-    if match is None:
-        raise IssueParseError('No react-app.embeddedData script found in the page')
-    try:
-        return msgspec.json.decode(match.group(1), type=EmbeddedData)
-    except msgspec.DecodeError as e:
-        raise IssueParseError(f'react-app.embeddedData is not valid JSON: {e}') from None
 
 
 def _issue_comment_author(author):
