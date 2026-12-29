@@ -241,6 +241,27 @@ class TestBrokenStdout:
 
         mprint('parent process exited')
 
+    def test_mprint_flushes_every_line(self, monkeypatch):
+        # The stdout of a supervisor is block buffered while the host reads it
+        # through a pipe: a line that is only written sits in that buffer until
+        # the interpreter shuts down, and is lost when the process ends
+        # abnormally. Each line has to be pushed out on its own.
+        written = []
+
+        class RecordingStdout:
+            def write(self, text):
+                written.append(text)
+
+            def flush(self):
+                written.append('FLUSH')
+
+        monkeypatch.setattr(sys, 'stdout', RecordingStdout())
+
+        mprint('loop ended')
+
+        assert written[-1] == 'FLUSH'
+        assert 'loop ended' in ''.join(written[:-1])
+
     def test_stdin_eof_flags_shutdown_with_broken_stdout(self, replace_stdin, monkeypatch):
         # Electron dying breaks stdin and stdout together: the EOF branch
         # must still flag the shutdown even though its log line cannot be

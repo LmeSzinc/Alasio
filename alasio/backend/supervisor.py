@@ -32,6 +32,11 @@ def mprint(*args, start=''):
     abort the supervision or shutdown flow, otherwise a dead host can
     leave the supervisor and its backend running as orphans.
 
+    The line is flushed: a supervisor whose host reads its stdout through a
+    pipe has a block buffered stdout, and a line left in that buffer is lost
+    when the process ends abnormally instead of through an interpreter
+    shutdown.
+
     Never call this from a signal handler, see Supervisor.handle_sigint.
 
     Args:
@@ -40,7 +45,7 @@ def mprint(*args, start=''):
     """
     try:
         with PRINT_LOCK:
-            print(f'{start}[Supervisor]', *args)
+            print(f'{start}[Supervisor]', *args, flush=True)
     except (AttributeError, OSError, ValueError):
         # stdout is missing, closed or its pipe is broken: drop the line
         pass
