@@ -8,10 +8,12 @@ groups of alasio/config/alasio/store.args.yaml also provide the Time arg and
 the base Value constraints, so build_group_mro() merges the whole chain.
 """
 
+import pytest
 from msgspec import UNSET
 
 from alasio.config.alasio.group_base import DEFAULT_TIME
 from alasio.config_dev.gen.gen_cross import CrossNavGenerator
+from alasio.config_dev.parse.base import DefinitionError
 from alasio.config_dev.parse.build_mro import build_mro
 from alasio.config_dev.parse.parse_groups import GroupData
 
@@ -132,3 +134,44 @@ class TestDeprecatedDashboardKey:
         assert list(progress.args) == ['Value']
         assert progress.args['Value'].dt == 'input-int'
         assert progress.args['Value'].ge is UNSET
+
+
+class TestDashboardExpand:
+    def test_expand_of_a_dashboard_group_is_kept(self):
+        groups = build_groups(
+            make_group('DashboardBase', {'args': {'Time': DEFAULT_TIME}}),
+            make_group('DashboardAmount', {
+                'parent': 'DashboardBase',
+                'args': {'Value': {'value': 0, 'range': 'x>=0'}},
+            }),
+            make_group('Emotion', {'parent': 'DashboardAmount', 'dashboard_expand': True}),
+        )
+        assert groups['Emotion'].dashboard == 'Amount'
+        assert groups['Emotion'].dashboard_expand is True
+
+    def test_expand_is_not_inherited_by_a_variant(self):
+        """The flag belongs to the group that declares it, like dashboard_color."""
+        groups = build_groups(
+            make_group('DashboardBase', {'args': {'Time': DEFAULT_TIME}}),
+            make_group('DashboardAmount', {
+                'parent': 'DashboardBase',
+                'args': {'Value': {'value': 0, 'range': 'x>=0'}},
+            }),
+            make_group('Emotion', {'parent': 'DashboardAmount', 'dashboard_expand': True}),
+            make_group('Emotion2', {'parent': 'Emotion'}),
+        )
+        assert groups['Emotion2'].dashboard_expand is False
+
+    def test_expand_of_a_plain_group_is_rejected(self):
+        with pytest.raises(DefinitionError) as e:
+            build_groups(
+                make_group('DashboardBase', {'args': {'Time': DEFAULT_TIME}}),
+                make_group('Group', {'dashboard_expand': True, 'args': {'A': 1}}),
+            )
+        assert e.value.msg == (
+            'Group "Group" is not a dashboard group, '
+            '"dashboard_expand" expands the args of a dashboard group'
+        )
+        assert e.value.keys == ['Group', 'dashboard_expand']
+        assert e.value.value is True
+        assert e.value.file == ''

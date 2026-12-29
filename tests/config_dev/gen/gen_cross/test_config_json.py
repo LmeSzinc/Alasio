@@ -758,6 +758,75 @@ OilTask:
   }
 }"""
 
+    def test_dashboard_group_expand_row(self, fs):
+        """A dashboard group expanded into the card keeps the flag on its `_info` row."""
+        gen = make_cross(fs, {
+            'dash': """\
+DashboardBase:
+  args:
+    Time: 2020-01-01 00:00:00
+DashboardAmount:
+  parent: DashboardBase
+Emotion:
+  parent: DashboardAmount
+  dashboard_expand: true
+  args:
+    Value:
+      value: 0
+      range: 0~150
+    Control:
+      value: auto
+      option: [auto, manual]
+""",
+        }, {
+            'dash': """\
+Main:
+  groups:
+    Emotion1: Emotion
+  displays:
+    - [Emotion1]
+""",
+        })
+        assert nav_config_json(gen, 'dash') == """\
+{
+  "card-Main-Emotion1": {
+    "_info": {"group": "Emotion", "arg": "_info", "card": "card-Main-Emotion1"},
+    "Emotion1": {
+      "_info": {"group": "Emotion", "arg": "_info", "dashboard": "Amount", "dashboard_expand": true},
+      "Time": {
+        "task": "Main",
+        "group": "Emotion1",
+        "arg": "Time",
+        "cls": "Emotion",
+        "i18ngroup": "DashboardBase",
+        "dt": "datetime",
+        "value": "2020-01-01T00:00:00Z"
+      },
+      "Value": {
+        "task": "Main",
+        "group": "Emotion1",
+        "arg": "Value",
+        "cls": "Emotion",
+        "i18ngroup": "Emotion",
+        "dt": "input-int",
+        "value": 0,
+        "ge": 0,
+        "le": 150
+      },
+      "Control": {
+        "task": "Main",
+        "group": "Emotion1",
+        "arg": "Control",
+        "cls": "Emotion",
+        "i18ngroup": "Emotion",
+        "dt": "select",
+        "value": "auto",
+        "option": ["auto", "manual"]
+      }
+    }
+  }
+}"""
+
     def test_dashboard_group_alias_uses_model_group(self, fs):
         """A dashboard group displayed under an alias records its model for i18n."""
         gen = make_cross(fs, {

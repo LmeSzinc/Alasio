@@ -14,10 +14,12 @@
     type InfoData,
     type InputProps,
     cardIsFullyAdvanced,
+    dashboardExpandedEntries,
     getAdvancedLevel,
     getDashboardPairText,
     isArgModified,
     isGroupModified,
+    visibleEntries,
   } from "./utils.svelte";
 
   type Props = {
@@ -54,21 +56,31 @@
   let isAdvanced = $state(false);
 
   /**
+   * True when a group holds an arg behind the advanced toggle: the rows of a
+   * normal group, and the rows a dashboard group expands into the card below
+   * its summary row.
+   */
+  function hasAdvancedRow(groupData: Record<string, ArgData>): boolean {
+    return Object.entries(groupData).some(([key, arg]) => !key.startsWith("_") && getAdvancedLevel(arg) > 0);
+  }
+
+  /**
    * True when the card holds an arg behind the advanced toggle: the scheduler
-   * args, the rows of the normal groups and the summary row of a dashboard
-   * group. A group of {nav}.args.yaml declares its level as a shorthand, the
-   * rows already carry the level in the generated config (the summary row of a
-   * dashboard group is the generated `_info` row).
+   * args, the rows of the normal groups, the rows a dashboard group expands
+   * into the card, and the summary row of a dashboard group. A group of
+   * {nav}.args.yaml declares its level as a shorthand, the rows already carry
+   * the level in the generated config (the summary row of a dashboard group is
+   * the generated `_info` row).
    */
   const hasAdvanced = $derived.by(() => {
     for (const groupData of Object.values(Groups)) {
       const info = groupData._info as ArgData | undefined;
       if (info?.dashboard) {
         if (getAdvancedLevel(info) > 0) return true;
+        if (info.dashboard_expand === true && hasAdvancedRow(groupData)) return true;
         continue;
       }
-      if (Object.entries(groupData).some(([key, arg]) => !key.startsWith("_") && getAdvancedLevel(arg) > 0))
-        return true;
+      if (hasAdvancedRow(groupData)) return true;
     }
     return Object.values(SchedulerRest).some((arg) => getAdvancedLevel(arg) > 0);
   });
@@ -87,27 +99,11 @@
   });
 
   /**
-   * Entries of a group as displayed.
-   *
-   * A level 2 row waits for the toggle. A level 1 row is on screen as well while
-   * its value differs from the default: a change the user made must not hide
-   * behind the toggle. The meta rows start with "_" and are no entries.
-   */
-  function visibleEntries(groupData: Record<string, ArgData>) {
-    return Object.entries(groupData).filter(([key, arg]) => {
-      if (key.startsWith("_")) return false;
-      const level = getAdvancedLevel(arg);
-      if (level === 0 || isAdvanced) return true;
-      return level === 1 && isArgModified(arg);
-    });
-  }
-
-  /**
    * Whether the summary row of a dashboard group is on screen. A dashboard
-   * group shows no arg row: its generated `_info` row is its only row and
-   * carries the level of the group. A level 1 summary shows while an arg of
-   * the group differs from its default, the defaults are the ones the rows
-   * carry since the level reached them too.
+   * group keeps its summary row, and expands its args below it while the group
+   * declares `dashboard_expand`. A level 1 summary shows while an arg of the
+   * group differs from its default, the defaults are the ones the rows carry
+   * since the level reached them too.
    */
   function summaryRowVisible(info: ArgData, groupData: Record<string, ArgData>): boolean {
     const level = getAdvancedLevel(info);
@@ -115,7 +111,7 @@
     return level === 1 && isGroupModified(groupData);
   }
 
-  const SchedulerRows = $derived(visibleEntries(SchedulerRest));
+  const SchedulerRows = $derived(visibleEntries(SchedulerRest, isAdvanced));
 </script>
 
 {#if isFolded}
@@ -149,14 +145,24 @@
     {#each Object.entries(Groups) as [groupKey, groupData]}
       {const info = $derived(groupData._info as ArgData | undefined)}
       {const dashboardType = $derived(info?.dashboard ?? "")}
+      <!-- A dashboard group keeps its args in the dialog, unless it declares
+           `dashboard_expand`: the card then expands them below the summary row -->
+      {const expanded = $derived(dashboardType !== "" && info?.dashboard_expand === true)}
       {const pairText = $derived(dashboardType === "Planner" ? getDashboardPairText(groupData) : "")}
       <!-- A group whose rows are all behind the advanced toggle keeps no
            separator of its own while the toggle is closed -->
-      {const rows = $derived(dashboardType ? [] : visibleEntries(groupData))}
+      {const rows = $derived(
+        dashboardType
+          ? expanded
+            ? dashboardExpandedEntries(groupData, isAdvanced)
+            : []
+          : visibleEntries(groupData, isAdvanced),
+      )}
       {#if dashboardType ? summaryRowVisible(info as ArgData, groupData) : rows.length > 0}
         <hr />
         {#if dashboardType}
-          <!-- Dashboard: one summary row, every editable arg lives in the dialog -->
+          <!-- Dashboard: one summary row, every editable arg lives in the dialog
+               of the edit button, and in rows of its own while it is expanded -->
           <LayoutHorizontalLike data={groupData._info as ArgData}>
             {#snippet InputSnippet()}
               <!-- The record editor sits right of the value: its dialog edits every
@@ -177,6 +183,13 @@
               </div>
             {/snippet}
           </LayoutHorizontalLike>
+          {#if expanded && rows.length > 0}
+            <div class="flex flex-col gap-y-1.5">
+              {#each rows as [argKey]}
+                <Arg bind:data={cardData[groupKey][argKey]} {parentWidth} {handleEdit} {handleReset} {isAdvanced} />
+              {/each}
+            </div>
+          {/if}
         {:else}
           <!-- Normal group -->
           <div class="flex flex-col gap-y-1.5">

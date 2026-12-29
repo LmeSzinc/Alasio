@@ -4,6 +4,7 @@ import {
   type CardData,
   type InfoData,
   cardIsFullyAdvanced,
+  dashboardExpandedEntries,
   getAdvancedLevel,
   getArgName,
   getDashboardPairText,
@@ -11,6 +12,7 @@ import {
   i18nTextToOneLine,
   isArgModified,
   isGroupModified,
+  visibleEntries,
 } from "./utils.svelte";
 
 function pairArg(value: any): ArgData {
@@ -195,6 +197,54 @@ describe("TestIsGroupModified", () => {
   it("is false for rows without a default", () => {
     const group = { A: defaultedArg(1, undefined, false) };
     expect(isGroupModified(group)).toBe(false);
+  });
+});
+
+describe("TestVisibleEntries", () => {
+  function group(): Record<string, ArgData> {
+    return {
+      _info: advancedArg(0),
+      Plain: { task: "Task", group: "Group", arg: "Plain", dt: "input", value: 1 },
+      Changed: { ...defaultedArg(2, 1), advanced: 1 },
+      AtDefault: { ...defaultedArg(1, 1), advanced: 1 },
+      Deep: { task: "Task", group: "Group", arg: "Deep", dt: "input", value: 3, advanced: 2 },
+    };
+  }
+
+  function keys(entries: [string, ArgData][]): string[] {
+    return entries.map(([key]) => key);
+  }
+
+  it("skips the meta rows and keeps the plain rows", () => {
+    expect(keys(visibleEntries(group(), false))).toEqual(["Plain", "Changed"]);
+  });
+
+  it("shows every row while the advanced settings are open", () => {
+    expect(keys(visibleEntries(group(), true))).toEqual(["Plain", "Changed", "AtDefault", "Deep"]);
+  });
+});
+
+describe("TestDashboardExpandedEntries", () => {
+  function group(): Record<string, ArgData> {
+    return {
+      _info: advancedArg(0),
+      Time: { task: "Task", group: "Group", arg: "Time", dt: "datetime", value: "2020-01-01T00:00:00Z" },
+      Value: { task: "Task", group: "Group", arg: "Value", dt: "input-int", value: 119 },
+      Control: { task: "Task", group: "Group", arg: "Control", dt: "select", value: "auto" },
+      Deep: { task: "Task", group: "Group", arg: "Deep", dt: "input", value: 3, advanced: 2 },
+    };
+  }
+
+  function keys(entries: [string, ArgData][]): string[] {
+    return entries.map(([key]) => key);
+  }
+
+  it("keeps the args of the group and leaves the record time in the summary row", () => {
+    expect(keys(dashboardExpandedEntries(group(), false))).toEqual(["Value", "Control"]);
+  });
+
+  it("follows the advanced settings of the card", () => {
+    expect(keys(dashboardExpandedEntries(group(), true))).toEqual(["Value", "Control", "Deep"]);
   });
 });
 

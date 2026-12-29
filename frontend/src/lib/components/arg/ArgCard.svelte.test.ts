@@ -407,6 +407,53 @@ describe("TestArgCardDashboardEdit", () => {
   });
 });
 
+describe("TestArgCardDashboardExpand", () => {
+  /** The emotion card of a dashboard group that expands its args into the card */
+  function makeExpandCard(): CardData {
+    const card = makeAmountCard();
+    card.Emotion1._info.dashboard_expand = true;
+    return card;
+  }
+
+  it("expands the args of the group as rows below its summary row", async () => {
+    const target = await mountCard(makeExpandCard());
+
+    // the summary row stays: the value line and its edit action are still there
+    expect(target.textContent).toContain("119");
+    expect(editButton(target)).not.toBeNull();
+    // the args of the group are rows of the card of their own
+    expect(target.textContent).toContain("Emotion1.Value");
+    expect(target.textContent).toContain("Emotion1.Control");
+    expect(target.textContent).toContain("Emotion1.Oath");
+    expect(target.querySelector('[data-slot="checkbox"]')).not.toBeNull();
+    const inputs = [...target.querySelectorAll<HTMLInputElement>("input")];
+    expect(inputs.some((input) => input.value === "119")).toBe(true);
+  });
+
+  it("keeps the record time in the summary row and in the dialog", async () => {
+    const target = await mountCard(makeExpandCard());
+
+    expect(target.textContent).not.toContain("Emotion1.Time");
+    await openDialog(target);
+    expect(dialogArgs()).toEqual(["Value", "Control", "Oath", "Time"]);
+  });
+
+  it("keeps the advanced rows of an expanded group behind the toggle", async () => {
+    const card = makeExpandCard();
+    card.Emotion1.Oath.advanced = 2;
+    const target = await mountCard(card);
+
+    expect(advancedToggle(target)).not.toBeUndefined();
+    expect(target.textContent).toContain("Emotion1.Control");
+    expect(target.textContent).not.toContain("Emotion1.Oath");
+
+    advancedToggle(target)!.click();
+    await settle();
+
+    expect(target.textContent).toContain("Emotion1.Oath");
+  });
+});
+
 describe("TestArgCardAdvanced", () => {
   it("keeps the advanced rows out of the card until the toggle is opened", async () => {
     const target = await mountCard(makeAdvancedCard());

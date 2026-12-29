@@ -35,6 +35,11 @@ export type ArgData = {
    */
   dashboard_color?: string;
   /**
+   * True to expand the args of a dashboard group into the card, below its
+   * summary row, instead of keeping them in the edit dialog only
+   */
+  dashboard_expand?: boolean;
+  /**
    * True to hide arg on UI, but still accessible in runtime config
    */
   hide?: boolean;
@@ -276,6 +281,41 @@ export function isArgModified(arg: ArgData): boolean {
  */
 export function isGroupModified(group: Record<string, ArgData>): boolean {
   return Object.entries(group).some(([key, arg]) => !key.startsWith("_") && isArgModified(arg));
+}
+
+/**
+ * The rows a group shows in its card, in display order.
+ *
+ * A level 2 row waits for the toggle. A level 1 row is on screen as well while
+ * its value differs from the default: a change the user made must not hide
+ * behind the toggle. The meta rows start with "_" and are no entries.
+ *
+ * @param groupData Args of one group
+ * @param isAdvanced True while the advanced settings of the card are open
+ * @returns (tuple): [argKey, arg] pairs of the rows on screen
+ */
+export function visibleEntries(groupData: Record<string, ArgData>, isAdvanced: boolean): [string, ArgData][] {
+  return Object.entries(groupData).filter(([key, arg]) => {
+    if (key.startsWith("_")) return false;
+    const level = getAdvancedLevel(arg);
+    if (level === 0 || isAdvanced) return true;
+    return level === 1 && isArgModified(arg);
+  });
+}
+
+/**
+ * The rows a dashboard group expands into the card below its summary row.
+ *
+ * A dashboard group keeps its summary row, which carries the record time: the
+ * `Time` arg is not a setting row and stays in the summary row and in the edit
+ * dialog. Every other row follows the visibility of a normal group.
+ *
+ * @param groupData Args of one dashboard group
+ * @param isAdvanced True while the advanced settings of the card are open
+ * @returns (tuple): [argKey, arg] pairs of the rows on screen
+ */
+export function dashboardExpandedEntries(groupData: Record<string, ArgData>, isAdvanced: boolean): [string, ArgData][] {
+  return visibleEntries(groupData, isAdvanced).filter(([key]) => key !== "Time");
 }
 
 /**

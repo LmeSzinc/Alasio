@@ -45,6 +45,11 @@ class GroupData(Struct, forbid_unknown_fields=True, dict=True):
     parent: Tuple[str, ...] = msgspec.field(default_factory=tuple)
     # color of the dot on frontend dashboard component, #RGB #RGBA #RRGGBB #RRGGBBAA
     dashboard_color: str = ''
+    # Expand the args of a dashboard group into the card, below its summary row
+    # instead of keeping them in the edit dialog only. Only a dashboard group
+    # (itself or an ancestor is a Dashboard* group) can be expanded, see the
+    # check of build_group_mro()
+    dashboard_expand: bool = False
 
     # MRO inherit chain like python class
     mro: Tuple[str, ...] = msgspec.field(default_factory=tuple)

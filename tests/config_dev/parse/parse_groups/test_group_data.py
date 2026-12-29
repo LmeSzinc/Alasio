@@ -29,6 +29,7 @@ class TestGroupDataDefaults:
         assert group.args == {}
         assert group.parent == ()
         assert group.dashboard_color == ''
+        assert group.dashboard_expand is False
         assert group.parser is None
         assert group.mro == ()
         assert group.override_args == {}
@@ -70,7 +71,7 @@ args:
         group.parser = object()
         assert msgspec.json.encode(group) == (
             b'{"name":"Group","args":{"Enable":{"dt":"checkbox","value":true}},'
-            b'"parent":["Base"],"dashboard_color":"","mro":[],'
+            b'"parent":["Base"],"dashboard_color":"","dashboard_expand":false,"mro":[],'
             b'"override_args":{"Enable":{"dt":"checkbox","value":true}},'
             b'"override_i18n":false,"dashboard":"","advanced":0}'
         )
@@ -93,8 +94,8 @@ args:
         group.parser = object()
         assert msgspec.to_builtins(group) == {
             'name': 'Group', 'args': {}, 'parent': (), 'dashboard_color': '#fff',
-            'mro': (), 'override_args': {}, 'override_i18n': False, 'dashboard': '',
-            'advanced': 0,
+            'dashboard_expand': False, 'mro': (), 'override_args': {}, 'override_i18n': False,
+            'dashboard': '', 'advanced': 0,
         }
 
     def test_parser_is_ignored_on_input(self):
@@ -210,6 +211,22 @@ args:
   A: 1
 """)
         assert group.override_i18n is True
+
+    def test_dashboard_expand(self):
+        group = make_group('Group', """\
+dashboard_expand: true
+parent: DashboardAmount
+args:
+  A: 1
+""")
+        assert group.dashboard_expand is True
+
+    def test_dashboard_expand_defaults_to_false(self):
+        group = make_group('Group', """\
+args:
+  A: 1
+""")
+        assert group.dashboard_expand is False
 
     def test_parser_default_is_none(self):
         group = make_group('Group', """\

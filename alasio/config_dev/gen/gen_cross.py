@@ -216,6 +216,13 @@ class CrossNavGenerator:
                     f'the Scheduler rows render in the card header',
                     file=group.parser.file if group.parser else '',
                     keys=[group.name, 'advanced'], value=group.advanced)
+            # Only a dashboard group has a summary row to expand under
+            if group.dashboard_expand and not dashboard:
+                raise DefinitionError(
+                    f'Group "{group.name}" is not a dashboard group, '
+                    f'"dashboard_expand" expands the args of a dashboard group',
+                    file=group.parser.file if group.parser else '',
+                    keys=[group.name, 'dashboard_expand'], value=group.dashboard_expand)
             # dashboard is assigned after construction, populate its args explicitly
             group.populate_dashboard()
 
@@ -714,6 +721,10 @@ class CrossNavGenerator:
                         info = {'group': ref.model, 'arg': '_info', 'dashboard': group.dashboard}
                         if group.dashboard_color:
                             info['dashboard_color'] = group.dashboard_color
+                        if group.dashboard_expand:
+                            # The card expands the args of the group below its
+                            # summary row, the dialog stays as it is
+                            info['dashboard_expand'] = True
                         if group.advanced != ADVANCED_NONE:
                             # The summary row is the only row a dashboard group
                             # shows: the level of the group is a shorthand that
