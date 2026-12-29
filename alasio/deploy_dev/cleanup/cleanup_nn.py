@@ -1,34 +1,32 @@
 """
 The cleanup rules of the neural network inference libraries.
-
-The release runs a few models for image recognition (OCR, captchas): it loads
-the models through onnxruntime (or mxnet on the older mods) and nothing else
-of the distribution. What is taken out here are the model authoring tools a
-distribution ships next to the runtime:
-
-- onnxruntime: the tools, the transformers and the quantization packages
-  convert, fuse and quantize a model before it is deployed, the runtime loads
-  the C API of capi only
-- mxnet: mxnet/tools holds the profiling and conversion scripts run by hand.
-  mxnet/onnx stays: mxnet/__init__.py imports contrib, contrib/__init__.py
-  imports mxnet.contrib.onnx, and that package imports `mxnet.onnx` since
-  mxnet 1.9.0 and mxnet-alas 0.0.3, removing the folder breaks `import mxnet`.
-  mxnet/notebook and mxnet/test_utils are imported by mxnet/__init__.py too.
-  The rule is registered for the `mxnet` distribution of PyPI and for
-  `mxnet-alas`, the fork that ships the macOS and Linux wheels: both install
-  the `mxnet` package
-
-gluoncv, pponnxcr and cnocr have no rule: the model dictionaries of pponnxcr
-and cnocr are read by the runtime, and the only candidate of gluoncv is the
-top-level `tests/` folder it ships since 0.8.0, not enabled yet
-
-Usage:
-    from alasio.deploy_dev.cleanup import TreeRoot, cleanup_all
-
-    cleanup_all(TreeRoot(tree, name='onnxruntime', version='1.14.1'))
 """
 
 from alasio.deploy_dev.cleanup.registry import cleanup_rule
+
+
+def _version_tuple(version):
+    """
+    Convert the leading parts of a display version to a tuple of integers.
+
+    Args:
+        version (str): Display version, e.g. '0.10.5.post0'
+
+    Returns:
+        tuple[int, ...]: Leading numeric parts, e.g. (0, 10, 5); an empty
+            tuple when the text starts without a number
+    """
+    parts = []
+    for text in version.split('.'):
+        digits = ''
+        for char in text:
+            if not char.isdigit():
+                break
+            digits += char
+        if not digits:
+            break
+        parts.append(int(digits))
+    return tuple(parts)
 
 
 @cleanup_rule('onnxruntime')
@@ -43,9 +41,6 @@ def cleanup_onnxruntime(root, version):
     - 1.4.0 `quantization` ships
     - 1.5.1 `transformers` ships
     - 1.21.0 `print_debug_info()` imports `transformers.machine_info` lazily
-      on CUDA builds: the debug printer of a CUDA build loses the device
-      report, the import of the package and every inference session never
-      reach it
 
     A version without one of the folders is a no-op.
 
@@ -53,13 +48,21 @@ def cleanup_onnxruntime(root, version):
         root (CleanupPath): Root and tree to clean
         version (str): Version of onnxruntime, e.g. '1.14.1'
     """
-    # The model conversion, optimization and quantization tools: the runtime
-    # imports none of them, `onnxruntime/__init__.py` loads capi only. Since
-    # 1.21 the only reference left is the lazy `from .transformers.machine_info
-    # import get_device_info` of `print_debug_info()`, run on CUDA builds only
+    # Model conversion helper scripts (shape inference, mobile helpers): run
+    # by hand, the runtime imports none of them
     (root / 'onnxruntime/tools').folder_rmtree()
+    # HuggingFace transformers optimizer: model authoring, not inference.
+    # Since 1.21 the only reference left is the lazy
+    # `from .transformers.machine_info import get_device_info` inside
+    # `print_debug_info()` on CUDA builds: the debug printer of a CUDA build
+    # loses the device report, importing the package and every inference
+    # session never reach it
     (root / 'onnxruntime/transformers').folder_rmtree()
+    # Quantization tools: convert a model before deployment, a session never
+    # loads them
     (root / 'onnxruntime/quantization').folder_rmtree()
+    # Sample models of the tests and tutorials: the runtime loads the model of
+    # the caller, never these files
     (root / 'onnxruntime/datasets').folder_rmtree()
     # The anchors of the runtime: the package itself and the C API every
     # inference session is built from
@@ -91,15 +94,69 @@ def cleanup_mxnet(root, version):
         root (CleanupPath): Root and tree to clean
         version (str): Version of mxnet, e.g. '1.9.1'
     """
-    # The profiling and model conversion scripts. `mxnet/__init__.py` does not
-    # import the folder, the modules are run by hand
+    # The profiling and conversion scripts (`mxnet/tools`): run by hand,
+    # `mxnet/__init__.py` does not import the folder
     (root / 'mxnet/tools').folder_rmtree()
-    # `mxnet/onnx` stays: `mxnet/contrib/onnx/__init__.py` does
-    # `from ...onnx import export_model` since mxnet 1.9.0 and mxnet-alas
-    # 0.0.3, and `mxnet/__init__.py` imports contrib: removing the folder
-    # breaks `import mxnet`
+    # `mxnet/onnx` stays: `mxnet/__init__.py` imports contrib,
+    # `mxnet/contrib/__init__.py` imports `mxnet.contrib.onnx`, and
+    # `mxnet/contrib/onnx/__init__.py` does `from ...onnx import export_model`
+    # since mxnet 1.9.0 and mxnet-alas 0.0.3: removing the folder breaks
+    # `import mxnet`
+    (root / 'mxnet/__init__.py').must_exist()
     # `mxnet/__init__.py` does `from . import notebook` and
     # `from . import test_utils` when the package is imported: both stay
     (root / 'mxnet/notebook/__init__.py').must_exist()
     (root / 'mxnet/test_utils.py').must_exist()
-    (root / 'mxnet/__init__.py').must_exist()
+
+
+@cleanup_rule('gluoncv')
+def cleanup_gluoncv(root, version):
+    """
+    Remove the tests of gluoncv, keep its package and runtime data.
+
+    Tested versions: 0.3.0 ~ 0.10.5.post0
+
+    - 0.8.0 `tests/` ships with `model_zoo` and `unittests`, no module of the
+      package imports them
+    - 0.9.1 `tests/auto` and `tests/model_zoo_torch` join them
+    - 0.3.0 ~ 0.7.0 ship no `tests/`, the rule returns before the version 0.8.0
+    """
+    # The tests/ folder ships since 0.8.0: an older version returns before
+    # touching the folder, a top-level tests/ of another distribution stays
+    if _version_tuple(version) < (0, 8, 0):
+        return
+    # The test suites of gluoncv under the top-level tests/ folder: no module
+    # of the package imports them
+    tests = root / 'tests'
+    (tests / 'auto').folder_rmtree()
+    (tests / 'model_zoo').folder_rmtree()
+    (tests / 'model_zoo_torch').folder_rmtree()
+    (tests / 'unittests').folder_rmtree()
+    # Drop the tests/ folder itself only when those suites were its only
+    # files: another distribution sharing the folder keeps its own files
+    if tests.exists() and not tests.iter_files(recursive=True):
+        tests.folder_rmtree()
+
+
+@cleanup_rule('pponnxcr')
+def cleanup_pponnxcr(root, version):
+    """
+    Remove nothing of pponnxcr: the models and dictionaries are runtime data.
+
+    Tested versions: 1.0 ~ 2.1
+
+    - 1.0 `model/*.onnx` and `model/*_dict.txt` ship
+    - 2.0 `chinese_cht_dict.txt` and its model join them
+    """
+
+
+@cleanup_rule('cnocr')
+def cleanup_cnocr(root, version):
+    """
+    Remove nothing of cnocr: the label files are the runtime dictionaries.
+
+    Tested versions: 0.1.1 ~ 2.3.3
+
+    - 1.2.2 only `.py` modules, the version the older mods use
+    - 2.1.2.1 `ppocr/utils/*.txt` dictionaries ship next to `label_cn.txt`
+    """

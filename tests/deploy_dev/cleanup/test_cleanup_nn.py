@@ -5,13 +5,17 @@ Tests for the cleanup rules of the neural network inference libraries
 - onnxruntime: the model authoring packages go, the inference runtime stays;
 - mxnet: the development scripts go, what mxnet/__init__.py and its contrib
   package import stays, mxnet/onnx among them.
+- gluoncv: the top-level tests folder goes from 0.8.0; pponnxcr and cnocr:
+  audited, nothing to remove, empty rules.
 """
 import os
 
 import pytest
 
 from alasio.deploy_dev.cleanup import FolderRoot, TreeRoot, cleanup_distribution, rule_of
-from alasio.deploy_dev.cleanup.cleanup_nn import cleanup_mxnet, cleanup_onnxruntime
+from alasio.deploy_dev.cleanup.cleanup_nn import (
+    cleanup_cnocr, cleanup_gluoncv, cleanup_mxnet, cleanup_onnxruntime, cleanup_pponnxcr
+)
 from alasio.testing.filesystem import fs  # noqa: F401
 
 # A release layout of onnxruntime 1.14.1: the runtime and the tools
@@ -153,9 +157,85 @@ class TestCleanupMxnet:
         assert root.missing == []
 
 
-class TestDistributionsWithoutRule:
-    """gluoncv and pponnxcr ship nothing the runtime does not read."""
+GLUONCV_FILES = (
+    'gluoncv/__init__.py',
+    'gluoncv/model_zoo/__init__.py',
+    'gluoncv/model_zoo/quantized/resnet50_v1_int8-symbol.json',
+    'tests/auto/__init__.py',
+    'tests/auto/test_auto_tasks.py',
+    'tests/model_zoo/__init__.py',
+    'tests/model_zoo/test_model_zoo.py',
+    'tests/model_zoo_torch/__init__.py',
+    'tests/model_zoo_torch/test_model_zoo_torch.py',
+    'tests/unittests/__init__.py',
+    'tests/unittests/common.py',
+)
 
-    @pytest.mark.parametrize('name', ['gluoncv', 'pponnxcr', 'cnocr'])
-    def test_no_rule_registered(self, name):
-        assert rule_of(name) is None
+
+class TestCleanupGluoncv:
+    """gluoncv keeps its package and data, the top-level tests folder goes."""
+
+    def test_removes_the_tests_folder(self):
+        tree = make_tree(GLUONCV_FILES)
+        root = cleanup_distribution(TreeRoot(tree), 'gluoncv', '0.10.5.post0')
+        assert sorted(tree) == [
+            'gluoncv/__init__.py',
+            'gluoncv/model_zoo/__init__.py',
+            'gluoncv/model_zoo/quantized/resnet50_v1_int8-symbol.json',
+        ]
+        assert root.missing == []
+
+    @pytest.mark.parametrize('version', ['0.3.0', '0.6.0', '0.7.0', '0.7.9.post1'])
+    def test_older_versions_do_not_touch_the_tests_folder(self, version):
+        """A tests/ folder of another distribution survives an older gluoncv."""
+        tree = make_tree(GLUONCV_FILES)
+        original = sorted(tree)
+        root = cleanup_distribution(TreeRoot(tree), 'gluoncv', version)
+        assert sorted(tree) == original
+        assert root.missing == []
+
+    def test_keeps_the_files_of_another_tests_folder(self, fs):
+        site = f'{fs.root_dir.path}/site'
+        for path in GLUONCV_FILES:
+            fs.create_file(f'{site}/{path}', contents=b'')
+        fs.create_file(f'{site}/tests/other/test_other.py', contents=b'')
+        root = FolderRoot(site)
+        cleanup_distribution(root, 'gluoncv', '0.9.4')
+        for name in ('auto', 'model_zoo', 'model_zoo_torch', 'unittests'):
+            assert not os.path.exists(f'{site}/tests/{name}')
+        assert os.path.exists(f'{site}/tests/other/test_other.py')
+        assert os.path.exists(f'{site}/gluoncv/__init__.py')
+        assert root.missing == []
+
+    def test_cleans_a_folder(self, fs):
+        site = f'{fs.root_dir.path}/site'
+        for path in GLUONCV_FILES:
+            fs.create_file(f'{site}/{path}', contents=b'')
+        root = FolderRoot(site)
+        cleanup_distribution(root, 'gluoncv', '0.9.4')
+        assert not os.path.exists(f'{site}/tests')
+        assert os.path.exists(f'{site}/gluoncv/__init__.py')
+        assert root.missing == []
+
+    def test_the_rule_is_registered(self):
+        assert rule_of('gluoncv') is cleanup_gluoncv
+        assert rule_of('GluonCV') is cleanup_gluoncv
+
+
+class TestEmptyRules:
+    """The audited distributions without removable files keep an empty rule."""
+
+    @pytest.mark.parametrize(
+        'name, rule',
+        [
+            ('pponnxcr', cleanup_pponnxcr),
+            ('cnocr', cleanup_cnocr),
+        ],
+    )
+    def test_rule_is_registered_and_keeps_the_tree(self, name, rule):
+        assert rule_of(name) is rule
+        tree = make_tree([f'{name}/__init__.py', f'{name}/model.bin', 'other/module.py'])
+        original = sorted(tree)
+        root = cleanup_distribution(TreeRoot(tree), name, '1.0')
+        assert sorted(tree) == original
+        assert root.missing == []
