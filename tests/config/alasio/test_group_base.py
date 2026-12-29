@@ -37,6 +37,11 @@ class NoLiteralTestModel(GroupBase):
     count: int = 0
 
 
+class RequiredFieldModel(GroupBase):
+    """Model with a field that declares no default"""
+    value: int
+
+
 # ---- Tests: BaseModel.get_meta ----
 
 class TestBaseModelGetMeta:
@@ -77,26 +82,26 @@ class TestBaseModelGetDefault:
     """Test suite for BaseModel.get_default"""
 
     def test_get_default_int(self):
-        """Test get_default returns member descriptor for msgspec struct field"""
-        default = MetaTestModel.get_default('count')
-        # Note: getattr on msgspec Struct class returns a member_descriptor,
-        # not the actual default value. This is current behavior of group_base.py.
-        assert 'member' in str(type(default))
+        """get_default returns the declared default of the field"""
+        assert MetaTestModel.get_default('count') == 0
 
     def test_get_default_str(self):
-        """Test get_default returns member descriptor for str field"""
-        default = MetaTestModel.get_default('name')
-        assert 'member' in str(type(default))
+        """get_default returns the declared default of a str field"""
+        assert MetaTestModel.get_default('name') == 'default'
 
     def test_get_default_datetime(self):
-        """Test get_default returns member descriptor for datetime field"""
-        default = MetaTestModel.get_default('scheduled')
-        assert 'member' in str(type(default))
+        """get_default returns the declared default of a datetime field"""
+        assert MetaTestModel.get_default('scheduled') == DEFAULT_TIME
 
     def test_get_default_missing_raises(self):
         """Test get_default with nonexistent attribute raises DataInconsistent"""
         with pytest.raises(DataInconsistent, match='Missing default'):
             MetaTestModel.get_default('nonexistent')
+
+    def test_get_default_of_required_field_raises(self):
+        """A field without a default has no value to return"""
+        with pytest.raises(DataInconsistent, match='Missing default'):
+            RequiredFieldModel.get_default('value')
 
 
 # ---- Tests: BaseModel.get_option ----

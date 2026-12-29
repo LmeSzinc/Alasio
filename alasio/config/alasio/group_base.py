@@ -3,7 +3,7 @@ import typing as t
 
 import msgspec as m
 import typing_extensions as e
-from msgspecerror import get_msgspec_annotation
+from msgspecerror import get_field_default, get_msgspec_annotation
 
 from alasio.backport.literal import parse_literal_string
 from alasio.config.alasio.group_proxy import batch_set
@@ -52,13 +52,33 @@ class GroupBase(m.Struct, omit_defaults=True, dict=True, forbid_unknown_fields=T
     @classmethod
     def get_default(cls, attr):
         """
+        Get the default value declared on a field of the model
+
+        The defaults of a Struct are kept in ``__struct_defaults__``: reading the
+        class attribute returns the slot descriptor instead of the default, so the
+        value is read through msgspecerror, which resolves the field name and
+        unwraps a default factory.
+
+        A group model is always an unwrapped Struct class, so the model kind probe
+        and the generic alias unwrap of msgspecerror are skipped.
+
         Args:
-            attr (str):
+            attr (str): Field name of the model
+
+        Returns:
+            Any: The declared default value of the field
+
+        Raises:
+            DataInconsistent: The model has no such field, or the field has no
+                default
         """
         try:
-            return getattr(cls, attr)
+            default = get_field_default(cls, attr, known_struct_type='struct', unwrap=False)
         except AttributeError:
             raise DataInconsistent(f'Missing default for {cls}.{attr}')
+        if default is m.NODEFAULT:
+            raise DataInconsistent(f'Missing default for {cls}.{attr}')
+        return default
 
     @classmethod
     def get_option(cls, attr):
