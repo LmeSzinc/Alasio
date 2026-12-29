@@ -72,6 +72,10 @@ Update:
       tencent: https://mirrors.cloud.tencent.com/pypi/simple
     global:
       pypi: https://pypi.org/simple
+  # Mirrors of the wheel index the update server publishes
+  # Generated from 'mirrors': every 'packrepo' url becomes its sibling 'wheel'
+  # Do not edit it by hand, the generation overwrites it
+  provide_pypi_mirrors: ''
   # Distributions updated from the pack channel instead of pip
   # Any case and separator style, the compare is on the PEP 503 name
   # A distribution not declared here installs with pip

@@ -41,6 +41,8 @@ Update:
   pypi_mirrors:
     cn:
       self: https://pypi.example/simple
+  provide_pypi_mirrors:
+    mirror_self: https://wheel.example/wheel
   pack_deps: [httpx, ruamel.yaml]
   requirements_file: deps/requirements.txt
 """
@@ -142,6 +144,7 @@ class TestFromSource:
         assert model.Scheduler.task_entry_folders == ['module', 'jobs']
         assert model.Update.mirrors == 'https://mirror.example/alas'
         assert model.Update.pypi_mirrors == {'cn': {'self': 'https://pypi.example/simple'}}
+        assert model.Update.provide_pypi_mirrors == {'mirror_self': 'https://wheel.example/wheel'}
         assert model.Update.requirements_file == 'deps/requirements.txt'
         assert model.Update.pack_deps == ('httpx', 'ruamel.yaml')
         assert tuple(parse_filter(model.Scheduler.scheduler_priority)) == ('RestartDevice', 'RestartGame')
@@ -255,6 +258,68 @@ class TestFromSource:
         assert Mirrors.from_input(entry.mirrors).urls == expected
 
 
+class TestProvidePypiMirrors:
+    """The provide_pypi_mirrors view and the provide record name."""
+
+    def test_entry_without_declaration(self):
+        """A mod that declares no provide mirrors has no view and no record."""
+        entry = ModEntry.from_source('Mod:\n  name: m\n')
+
+        assert entry.provide_pypi_mirrors is None
+        assert entry.pypi_record_name_provide == ''
+
+    def test_entry_with_a_single_mirror(self):
+        """A single provide mirror is a mirror structure of one mirror."""
+        entry = ModEntry.from_source(
+            'Mod:\n  name: m\nUpdate:\n'
+            '  provide_pypi_mirrors: https://pack.example/alas/wheel\n'
+        )
+
+        assert entry.provide_pypi_mirrors.urls == {'default': 'https://pack.example/alas/wheel'}
+        assert entry.provide_pypi_mirrors.single == 'default'
+        assert entry.pypi_record_name_provide == 'm.provide'
+
+    def test_entry_with_multiple_mirrors(self):
+        """The nested provide mirrors keep the runtime mirror structure."""
+        entry = ModEntry.from_source(
+            'Mod:\n  name: m\nUpdate:\n  provide_pypi_mirrors:\n'
+            '    cn:\n'
+            '      pack: https://pack.example/alas/wheel\n'
+            '    global:\n'
+            '      mirror: https://mirror.example/alas/wheel\n'
+        )
+
+        assert entry.provide_pypi_mirrors.urls == {
+            'pack': 'https://pack.example/alas/wheel',
+            'mirror': 'https://mirror.example/alas/wheel',
+        }
+        assert entry.pypi_record_name_provide == 'm.provide'
+
+    def test_record_name_never_collides_with_pypi_record_name(self):
+        """The provide record is never the record of pypi_mirrors."""
+        default = ModEntry.from_source(
+            'Mod:\n  name: m\nUpdate:\n  provide_pypi_mirrors: https://pack.example/alas/wheel\n')
+        custom = ModEntry.from_source(
+            'Mod:\n  name: m\nUpdate:\n'
+            '  pypi_mirrors:\n    cn:\n      self: https://self.example/simple\n'
+            '  provide_pypi_mirrors: https://pack.example/alas/wheel\n')
+
+        assert default.pypi_record_name == ''
+        assert default.pypi_record_name_provide == 'm.provide'
+        assert custom.pypi_record_name == 'm'
+        assert custom.pypi_record_name_provide == 'm.provide'
+
+    def test_invalid_declaration_is_read_as_none(self):
+        """A malformed provide declaration is reported and read as no mirrors."""
+        entry = ModEntry.from_source(
+            'Mod:\n  name: m\nUpdate:\n  provide_pypi_mirrors: not-a-url\n')
+
+        with logger.mock_capture_writer() as capture:
+            assert entry.provide_pypi_mirrors is None
+            assert entry.pypi_record_name_provide == ''
+        assert capture.fd.any_contains('Invalid provide pypi mirrors of "m"')
+
+
 class TestViews:
     """The fields in the shape the runtime reads, the repeats dropped."""
 
@@ -295,6 +360,7 @@ class TestViews:
         assert entry.requirements_file == 'deps/requirements.txt'
         # the mirrors are parsed once, the callers read the structure
         assert entry.mirrors.urls == {'default': 'https://mirror.example/alas'}
+        assert entry.provide_pypi_mirrors.urls == {'mirror_self': 'https://wheel.example/wheel'}
 
     def test_iter_asset_lang(self):
         """The shared assets are tried first, then the declared languages."""
@@ -318,6 +384,8 @@ class TestViews:
             'tencent': 'https://mirrors.cloud.tencent.com/pypi/simple',
             'pypi': 'https://pypi.org/simple',
         }
+        assert entry.provide_pypi_mirrors is None
+        assert entry.pypi_record_name_provide == ''
 
     def test_pypi_mirrors_are_a_copy(self):
         """The default pypi mirrors of two entries never share one structure."""

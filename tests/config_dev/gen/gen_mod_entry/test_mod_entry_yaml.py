@@ -16,7 +16,7 @@ import pytest
 
 from alasio.config.entry.mod_entry import MOD_CONFIG, ModEntry, ModEntryModel
 from alasio.config_dev.gen import gen_mod_entry
-from alasio.config_dev.gen.gen_mod_entry import GenModEntry
+from alasio.config_dev.gen.gen_mod_entry import GenModEntry, get_provide_pypi_mirrors
 from alasio.ext.path import PathStr
 from alasio.logger import logger
 from alasio.testing.filesystem import fs  # noqa: F401
@@ -300,3 +300,155 @@ class TestModEntryBlockScalar:
 
         text = open(gen.mod_entry_file, encoding='utf-8').read()
         assert '  scheduler_priority: A > B\n' in text
+
+
+class TestProvideMirrors:
+    """The provide pypi mirrors are derived from the update source mirrors."""
+
+    @pytest.mark.parametrize('mirrors, expected', [
+        # no update source: no provide mirrors
+        ('', ''),
+        # a single url: the wheel index is the sibling of the pack repo
+        (
+            'https://pack.example/alas/LmeSzinc_Alasio_master/packrepo',
+            {'mirror_default': 'https://pack.example/alas/LmeSzinc_Alasio_master/wheel'},
+        ),
+        # trailing slashes are tolerated
+        (
+            'https://pack.example/alas/packrepo///',
+            {'mirror_default': 'https://pack.example/alas/wheel'},
+        ),
+        # a url without the packrepo segment has no sibling wheel index
+        ('https://pypi.example/simple', ''),
+        # flat mirrors: name to url, each mirror is a group of its own
+        (
+            {'cn': 'https://cn.example/alas/packrepo', 'global': 'https://global.example/alas/packrepo'},
+            {'mirror_cn': 'https://cn.example/alas/wheel', 'mirror_global': 'https://global.example/alas/wheel'},
+        ),
+        # nested mirrors: only the members whose url ends with packrepo derive
+        (
+            {'cn': {'tsinghua': 'https://tsinghua.example/alas/packrepo',
+                    'aliyun': 'https://aliyun.example/simple'},
+             'global': {'pypi': 'https://pypi.example/alas/packrepo'}},
+            {'mirror_tsinghua': 'https://tsinghua.example/alas/wheel',
+             'mirror_pypi': 'https://pypi.example/alas/wheel'},
+        ),
+        # the flat and nested forms mixed per group
+        (
+            {'cn': {'self': 'https://self.example/alas/packrepo'},
+             'global': 'https://global.example/alas/packrepo'},
+            {'mirror_self': 'https://self.example/alas/wheel',
+             'mirror_global': 'https://global.example/alas/wheel'},
+        ),
+        # every url lacks the packrepo segment: no provide mirrors
+        (
+            {'cn': {'a': 'https://a.example/simple'}, 'global': 'https://b.example/simple'},
+            '',
+        ),
+        # a malformed source derives nothing instead of stopping the generation
+        ('not-a-url', ''),
+    ])
+    def test_derivation(self, mirrors, expected):
+        """The wheel index mirrors are derived from the update source mirrors."""
+        assert get_provide_pypi_mirrors(mirrors) == expected
+
+    def test_declared_order_is_kept(self):
+        """The derived mirrors keep the group and member order of the source."""
+        derived = get_provide_pypi_mirrors({
+            'cn': {
+                'tsinghua': 'https://tsinghua.example/alas/packrepo',
+                'aliyun': 'https://aliyun.example/alas/packrepo',
+            },
+            'global': {'pypi': 'https://pypi.example/alas/packrepo'},
+        })
+
+        assert list(derived) == ['mirror_tsinghua', 'mirror_aliyun', 'mirror_pypi']
+
+    def test_derived_from_the_mirrors(self, fs):
+        """Every packrepo mirror of the source derives its sibling wheel index."""
+        entry = ModEntry(
+            fs.root_dir.path,
+            data=ModEntryModel.build(
+                name='test',
+                mirrors={'cn': {'self': 'https://cn.example/alas/packrepo'},
+                         'global': 'https://global.example/alas/packrepo'},
+            ),
+        )
+        gen = build(fs, entry)
+
+        write_entry(gen)
+
+        written = ModEntry(fs.root_dir.path)
+        assert written.data.Update.provide_pypi_mirrors == {
+            'mirror_self': 'https://cn.example/alas/wheel',
+            'mirror_global': 'https://global.example/alas/wheel',
+        }
+        assert written.provide_pypi_mirrors.urls == {
+            'mirror_self': 'https://cn.example/alas/wheel',
+            'mirror_global': 'https://global.example/alas/wheel',
+        }
+        assert written.pypi_record_name_provide == 'test.provide'
+
+    def test_single_url_derives_mirror_default(self, fs):
+        """A single update source derives the wheel index named mirror_default."""
+        entry = ModEntry(
+            fs.root_dir.path,
+            data=ModEntryModel.build(name='test', mirrors='https://pack.example/alas/packrepo'),
+        )
+        gen = build(fs, entry)
+
+        write_entry(gen)
+
+        text = open(gen.mod_entry_file, encoding='utf-8').read()
+        assert '  provide_pypi_mirrors:\n    mirror_default: https://pack.example/alas/wheel\n' in text
+        assert ModEntry(fs.root_dir.path).provide_pypi_mirrors.urls == {
+            'mirror_default': 'https://pack.example/alas/wheel',
+        }
+
+    def test_empty_mirrors_writes_empty(self, fs):
+        """A mod without an update source declares no provide mirrors."""
+        gen = build(fs)
+
+        write_entry(gen)
+
+        text = open(gen.mod_entry_file, encoding='utf-8').read()
+        assert "  provide_pypi_mirrors: ''\n" in text
+        written = ModEntry(fs.root_dir.path)
+        assert written.data.Update.provide_pypi_mirrors == ''
+        assert written.provide_pypi_mirrors is None
+        assert written.pypi_record_name_provide == ''
+
+    def test_non_packrepo_source_writes_empty(self, fs):
+        """A source whose urls have no packrepo segment has no wheel index."""
+        entry = ModEntry(
+            fs.root_dir.path,
+            data=ModEntryModel.build(name='test', mirrors='https://example.com/alas/simple'),
+        )
+        gen = build(fs, entry)
+
+        write_entry(gen)
+
+        assert ModEntry(fs.root_dir.path).data.Update.provide_pypi_mirrors == ''
+
+    def test_hand_edit_is_overwritten(self, fs):
+        """The generated field is overwritten at every run: a hand edit does not survive."""
+        gen = build(fs, ModEntry(
+            fs.root_dir.path,
+            data=ModEntryModel.build(name='test', mirrors='https://pack.example/alas/packrepo'),
+        ))
+        write_entry(gen)
+        text = open(gen.mod_entry_file, encoding='utf-8').read()
+        with open(gen.mod_entry_file, 'w', encoding='utf-8') as file:
+            file.write(text.replace('https://pack.example/alas/wheel', 'https://stale.example/wheel'))
+
+        gen = GenModEntry(ModEntry(fs.root_dir.path))
+        with logger.mock_capture_writer() as capture:
+            assert gen.generate_mod_entry() is True
+        assert capture.concat() == f"""\
+INFO | Write config {gen.mod_entry_file}
+INFO | Write file {gen.mod_entry_file}
+"""
+        assert 'https://stale.example/wheel' not in open(gen.mod_entry_file, encoding='utf-8').read()
+        assert ModEntry(fs.root_dir.path).data.Update.provide_pypi_mirrors == {
+            'mirror_default': 'https://pack.example/alas/wheel',
+        }

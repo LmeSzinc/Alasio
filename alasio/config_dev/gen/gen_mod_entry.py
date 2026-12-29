@@ -43,9 +43,50 @@ from alasio.codegen.python import CodeGen
 from alasio.config.entry.mod_entry import ALASIO_CONFIG, MOD_CONFIG, MOD_ENTRY_NAME
 from alasio.config_dev.gen.gen_cross import CrossNavGenerator
 from alasio.config_dev.migrate.discover import MIGRATE_FOLDER, discover_versions
+from alasio.deploy.httpclient.probe_mirrors import Mirrors
 from alasio.ext import env
 from alasio.ext.cache import cached_property
 from alasio.logger import logger
+
+
+def get_provide_pypi_mirrors(mirrors):
+    """
+    Derive the wheel index mirrors of an update source.
+
+    Every mirror url of the update source whose last path segment is `packrepo`
+    has a sibling `wheel` index (the pack server publishes the wheels there,
+    see alasio.deploy_dev.pack_server.repo_wheel): the url is kept with the
+    last segment replaced by `wheel`, named `mirror_{mirror name}`. Mirrors
+    without a `packrepo` segment have no wheel index and are left out; a
+    declaration whose urls all lack one derives '' (no provide mirrors).
+
+    The input takes the forms of Mirrors.from_input(): a single url, name to
+    url, group to mirrors or the flat/nested mix; the group and member order
+    of the source is kept in the result. A declaration that cannot be parsed
+    derives '': the field is generated, a malformed source of a mod must not
+    stop the generation, the entry reports the malformed mirrors itself.
+
+    Args:
+        mirrors (ModMirrorInput): The declared update source mirrors
+
+    Returns:
+        dict[str, str] | str: {mirror name: wheel url}, or '' when the source
+            derives no wheel index
+    """
+    if not mirrors:
+        return ''
+    try:
+        source = Mirrors.from_input(mirrors)
+    except (ValueError, TypeError):
+        return ''
+    provided = {}
+    for members in source.groups.values():
+        for name, url in members.items():
+            base, sep, segment = url.rpartition('/')
+            if not sep or segment != 'packrepo':
+                continue
+            provided[f'mirror_{name}'] = f'{base}/wheel'
+    return provided or ''
 
 
 class GenModEntry(CrossNavGenerator):
@@ -77,7 +118,9 @@ class GenModEntry(CrossNavGenerator):
 
         The versions of the config data are written into the declaration before
         it is written: they are facts of the version files, and the runtime
-        reads them from the declaration instead of scanning the folders.
+        reads them from the declaration instead of scanning the folders. The
+        provide pypi mirrors are written before it too: they are derived from
+        the update source mirrors at every run, a hand edit does not survive.
 
         Args:
             gitadd (GitAdd | None): Stage the files that changed. Defaults to
@@ -87,6 +130,7 @@ class GenModEntry(CrossNavGenerator):
             bool: if any file was written
         """
         self.write_config_versions()
+        self.write_provide_mirrors()
         written = self.entry.write(gitadd=gitadd)
         if self.entry.path_config != MOD_CONFIG:
             return written
@@ -111,6 +155,18 @@ class GenModEntry(CrossNavGenerator):
         config.version = discover_versions(self.path_config.joinpath(MIGRATE_FOLDER))[0]
         config.alasio_version = discover_versions(
             env.ALASIO_ROOT.joinpath(f'{ALASIO_CONFIG}/{MIGRATE_FOLDER}'))[0]
+
+    def write_provide_mirrors(self):
+        """
+        Write the wheel index mirrors derived from the update source mirrors.
+
+        The provide mirrors are a fact of the update source: every mirror url
+        of `Update.mirrors` whose last path segment is `packrepo` points at its
+        sibling `wheel` index, see get_provide_pypi_mirrors(). The value is
+        overwritten at every run, a hand edit does not survive.
+        """
+        update = self.entry.data.Update
+        update.provide_pypi_mirrors = get_provide_pypi_mirrors(update.mirrors)
 
     def generate_mod_entry_py(self, gitadd=None):
         """

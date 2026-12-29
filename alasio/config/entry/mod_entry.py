@@ -223,6 +223,11 @@ class UpdateModel(Struct):
         "Mirrors of the PyPI simple index the distributions are downloaded from",
         "The same forms as 'mirrors'; remove the key to use the default mirrors",
     ]})] = field(default_factory=lambda: deepcopy(DEFAULT_PYPI_MIRRORS))
+    provide_pypi_mirrors: Annotated[ModMirrorInput, Meta(extra={"help": [
+        "Mirrors of the wheel index the update server publishes",
+        "Generated from 'mirrors': every 'packrepo' url becomes its sibling 'wheel'",
+        "Do not edit it by hand, the generation overwrites it",
+    ]})] = ''
     pack_deps: Annotated[Tuple[str, ...], Meta(extra={"help": [
         "Distributions updated from the pack channel instead of pip",
         "Any case and separator style, the compare is on the PEP 503 name",
@@ -541,6 +546,24 @@ class ModEntry:
         """
         return self._read_mirrors(self.data.Update.pypi_mirrors, 'pypi mirrors')
 
+    @cached_property
+    def provide_pypi_mirrors(self):
+        """
+        The mirrors of the wheel index the mod's update server publishes.
+
+        The field is generated from the update source mirrors (see
+        GenModEntry.write_provide_mirrors), the pack server publishes the
+        wheels of every distribution under its `wheel/` index: the
+        distributions that are not updated by pack install from it, see
+        PipPypi. A declaration that cannot be parsed is reported and read as
+        no provide mirrors: the distributions fall back to pypi_mirrors.
+
+        Returns:
+            Mirrors | None: The mirror structure, None when the mod declares
+                none or when the declaration cannot be parsed
+        """
+        return self._read_mirrors(self.data.Update.provide_pypi_mirrors, 'provide pypi mirrors')
+
     def _read_mirrors(self, value, label):
         """
         Parse a mirror declaration of the entry.
@@ -834,3 +857,23 @@ class ModEntry:
         if mirrors.digest == default.digest:
             return ''
         return self.name
+
+    @cached_property
+    def pypi_record_name_provide(self):
+        """
+        The name of this mod in the record of the provide pypi mirror probes
+        (alasio.deploy.httpclient.probe_db).
+
+        The provide mirrors point at the pack server of each mod: they share
+        no record with another mod and none with pypi_mirrors, the record name
+        is `{mod name}.provide`. A mod that declares no provide mirrors has no
+        record, the name is ''. Cached: the mirrors of an entry are fixed at
+        creation.
+
+        Returns:
+            str: '' when the mod declares no provide mirrors, the provide
+                record name otherwise
+        """
+        if self.provide_pypi_mirrors is None:
+            return ''
+        return f'{self.name}.provide'
