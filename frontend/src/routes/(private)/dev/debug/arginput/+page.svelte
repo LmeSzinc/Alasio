@@ -151,6 +151,76 @@
         }),
       },
     }),
+    // dt=input-*-optional: a base input gated by the enable flag of the value.
+    // The switch sits in the field next to the text and shares its underline
+    // and its focus ring; the inner input keeps its value and stays editable
+    // while the arg is disabled (see OptionalToggle and OptionalInput).
+    Optional: makeCard(
+      info("Optional", "Optional", "dt=input*-optional · switch and text share one underline and one focus ring"),
+      {
+        Optional: {
+          Enabled: arg(
+            "Optional",
+            "Enabled",
+            "input-int-optional",
+            { enable: true, value: 30 },
+            {
+              name: "input-int-optional (enabled)",
+              help: "Enabled: the switch and the text share the theme underline, focus the text to see the ring around both",
+              ge: 0,
+              le: 999,
+            },
+          ),
+          Disabled: arg(
+            "Optional",
+            "Disabled",
+            "input-int-optional",
+            { enable: false, value: 30 },
+            {
+              name: "input-int-optional (disabled)",
+              help: "Disabled keeps the value; hover or focus the field to see its gray underline",
+              ge: 0,
+              le: 999,
+            },
+          ),
+          Text: arg(
+            "Optional",
+            "Text",
+            "input-optional",
+            { enable: false, value: "free text" },
+            {
+              name: "input-optional",
+              help: "Text switch: the inner input is a dt=input row",
+            },
+          ),
+          Float: arg(
+            "Optional",
+            "Float",
+            "input-float-optional",
+            { enable: true, value: 0.25 },
+            {
+              name: "input-float-optional",
+              ge: 0,
+              le: 1,
+            },
+          ),
+          Filter: arg(
+            "Optional",
+            "Filter",
+            "input-line-optional",
+            { enable: false, value: "S9-E-315" },
+            {
+              name: "input-line-optional",
+              help: "The backend gives it the vertical layout, the box of dt=input-line wraps the switch and the text",
+              layout: "vert",
+            },
+          ),
+          Plain: arg("Optional", "Plain", "input", "plain row", {
+            name: "input (plain row: the inputs line up with the optional rows)",
+          }),
+        },
+      },
+    ),
     // dt=select shows option_i18n labels, options can be any literal type
     Select: makeCard(
       info("Select", "Select", "dt=select · dt=secondary-select · compact variants · labels from option_i18n"),

@@ -267,3 +267,61 @@ describe("TestSelectCompactDemo", () => {
     ]);
   });
 });
+
+describe("TestOptionalDemo", () => {
+  /** The row of one arg of a card, by the title it shows */
+  function row(cardElement: HTMLElement, title: string): HTMLElement {
+    const titleEl = [...cardElement.querySelectorAll<HTMLElement>("p")].find((el) => el.textContent?.trim() === title);
+    expect(titleEl, `no row titled "${title}"`).toBeDefined();
+    // p -> I18nText -> name group -> top row -> LayoutHorizontal root
+    return titleEl!.parentElement!.parentElement!.parentElement!.parentElement!;
+  }
+
+  it("shows the state switch of the optional rows with its state", async () => {
+    const target = await mountPage();
+    const optional = card(target, "Optional");
+
+    const enabled = row(optional, "input-int-optional (enabled)");
+    expect(enabled.querySelector("button[aria-pressed]")!.getAttribute("aria-pressed")).toBe("true");
+    expect(enabled.querySelector("input")!.value).toBe("30");
+
+    const disabled = row(optional, "input-int-optional (disabled)");
+    expect(disabled.querySelector("button[aria-pressed]")!.getAttribute("aria-pressed")).toBe("false");
+    expect(disabled.querySelector("input")!.value).toBe("30");
+
+    const line = row(optional, "input-line-optional");
+    expect(line.querySelector("button[aria-pressed]")!.getAttribute("aria-pressed")).toBe("false");
+    expect(line.querySelector("input")!.value).toBe("S9-E-315");
+  });
+
+  it("keeps the inner value when the switch of the card is clicked", async () => {
+    const target = await mountPage();
+    const disabled = row(card(target, "Optional"), "input-int-optional (disabled)");
+    const toggle = disabled.querySelector<HTMLButtonElement>("button[aria-pressed]")!;
+
+    toggle.click();
+    await settle();
+
+    expect(toggle.getAttribute("aria-pressed")).toBe("true");
+    expect(disabled.querySelector("input")!.value).toBe("30");
+  });
+
+  it("keeps the plain input row for the alignment comparison", async () => {
+    const target = await mountPage();
+    const plain = row(card(target, "Optional"), "input (plain row: the inputs line up with the optional rows)");
+    const optional = row(card(target, "Optional"), "input-int-optional (disabled)");
+
+    expect(plain.querySelector("button[aria-pressed]")).toBeNull();
+    // the switch of an optional row is part of its input column: both rows
+    // keep the same column box, the switch sits left of the inner input
+    const column = (element: HTMLElement) =>
+      [...element.querySelectorAll<HTMLElement>("div")].find((div) => div.classList.contains("w-9/20"))!;
+    expect([...column(optional).classList].sort()).toEqual([...column(plain).classList].sort());
+    expect(column(plain).querySelector("button[aria-pressed]")).toBeNull();
+    const toggle = column(optional).querySelector("button[aria-pressed]")!;
+    expect(toggle).not.toBeNull();
+    expect(
+      toggle.compareDocumentPosition(column(optional).querySelector("input")!) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+  });
+});

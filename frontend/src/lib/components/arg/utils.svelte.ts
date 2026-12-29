@@ -1,4 +1,4 @@
-import type { Component } from "svelte";
+import type { Component, Snippet } from "svelte";
 import { t } from "$lib/i18n";
 
 export const DEFAULT_TIME = "2020-01-01T00:00:00Z";
@@ -180,12 +180,28 @@ export type InputProps = {
   handleReset?: (data: ArgData) => void;
   isDesc?: boolean;
   /**
+   * True for the inner input of a dt="input-*-optional" arg whose switch is
+   * off (see OptionalInput.svelte): the row is weakened (muted text, no
+   * underline or box border until it is hovered or focused), it stays
+   * editable because the value is kept while the arg is disabled. Every other
+   * caller of Input leaves it false and keeps the plain look.
+   */
+  inactive?: boolean;
+  /**
    * Called with the validity of the field: true while the text it shows is not
    * accepted. Such a text is kept inside the input and never committed to
    * `data.value`, so this is the only way for a form around the input to know
    * that a field is refusing what was typed.
    */
   onInvalidChange?: (invalid: boolean) => void;
+  /**
+   * Leading control of the field, the state switch of a dt="input-*-optional"
+   * arg (see OptionalInput.svelte). The field row then draws the underline (or
+   * the box) and the focus ring around the control and the text together, so
+   * the switch and the text are one control. A field without one keeps drawing
+   * them itself and is unchanged.
+   */
+  toggle?: Snippet;
 };
 
 export type LayoutProps = InputProps & {

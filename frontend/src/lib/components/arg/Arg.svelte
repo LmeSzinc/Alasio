@@ -3,6 +3,7 @@
   import Checkbox from "../arginput/Checkbox.svelte";
   import Enable from "../arginput/Enable.svelte";
   import Input from "../arginput/Input.svelte";
+  import OptionalInput from "../arginput/OptionalInput.svelte";
   import SecondarySelect from "../arginput/SecondarySelect.svelte";
   import SecondarySelectCompact from "../arginput/SecondarySelectCompact.svelte";
   import Select from "../arginput/Select.svelte";
@@ -11,6 +12,7 @@
   import Textarea from "../arginput/Textarea.svelte";
   import FilterOrder from "../arginput/filter-order/FilterOrder.svelte";
   import FilterOrderAction from "../arginput/filter-order/FilterOrderAction.svelte";
+  import { OPTIONAL_INNER_DT } from "../arginput/optionalInput";
   import LayoutDescription from "./LayoutDescription.svelte";
   import LayoutHorizontal from "./LayoutHorizontal.svelte";
   import LayoutVertical from "./LayoutVertical.svelte";
@@ -38,6 +40,9 @@
     "filter-order-pair": FilterOrder,
     "filter-order-group": FilterOrder,
     "filter-regex": FilterOrder,
+    // dt="input-*-optional": the inner input of the base datatype, the state
+    // switch is part of the field it renders (see OptionalInput.svelte)
+    ...Object.fromEntries(Object.keys(OPTIONAL_INNER_DT).map((dt) => [dt, OptionalInput])),
   };
   // Row actions are rendered by the layout next to the name, e.g. the edit
   // button of the ordered filter datatypes (see FilterOrderAction.svelte)

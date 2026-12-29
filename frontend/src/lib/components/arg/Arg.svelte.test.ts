@@ -221,3 +221,119 @@ describe("TestArgCompactSelect", () => {
     ]);
   });
 });
+
+describe("TestArgOptional", () => {
+  /** The fixed input column of the title row: w-9/20 of the row, capped at max-w-50 */
+  function inputColumn(target: HTMLElement): HTMLElement | null {
+    return [...target.querySelectorAll<HTMLElement>("div")].find((div) => div.classList.contains("w-9/20")) ?? null;
+  }
+
+  it("maps the four optional datatypes to the field of the base datatype", async () => {
+    const cases: [string, any][] = [
+      ["input-optional", { enable: true, value: "text" }],
+      ["input-line-optional", { enable: true, value: "text" }],
+      ["input-int-optional", { enable: true, value: 30 }],
+      ["input-float-optional", { enable: true, value: 0.5 }],
+    ];
+    for (const [dt, value] of cases) {
+      const { target } = await mountArg(makeArg({ dt, layout: undefined, value }));
+
+      expect(textInput(target).value, dt).toBe(String(value.value));
+      expect(target.querySelector("button[aria-pressed]"), dt).not.toBeNull();
+    }
+  });
+
+  it("keeps the width of the input column of a plain row", async () => {
+    const plain = await mountArg(makeArg({ dt: "input-int", layout: undefined, value: 30 }));
+    const optional = await mountArg(
+      makeArg({ dt: "input-int-optional", layout: undefined, value: { enable: false, value: 30 } }),
+    );
+
+    const plainColumn = inputColumn(plain.target)!;
+    const optionalColumn = inputColumn(optional.target)!;
+    expect([...optionalColumn.classList].sort()).toEqual([...plainColumn.classList].sort());
+    expect(optionalColumn.classList.contains("w-9/20")).toBe(true);
+    expect(optionalColumn.classList.contains("max-w-50")).toBe(true);
+  });
+
+  it("holds the switch inside the input column, left of the inner input", async () => {
+    const { target } = await mountArg(
+      makeArg({ dt: "input-int-optional", layout: undefined, value: { enable: false, value: 30 } }),
+    );
+
+    const column = inputColumn(target)!;
+    const toggle = target.querySelector("button[aria-pressed]")!;
+    const input = textInput(target);
+    expect(column.contains(toggle)).toBe(true);
+    expect(column.contains(input)).toBe(true);
+    // the switch comes first, the input takes the rest of the column
+    expect(toggle.compareDocumentPosition(input) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("keeps the input column the last cell of the title row", async () => {
+    const { target } = await mountArg(
+      makeArg({ dt: "input-int-optional", layout: undefined, value: { enable: false, value: 30 }, name: "RunCount" }),
+    );
+    const row = target.querySelector(".min-h-7")!;
+    const children = [...row.children];
+
+    expect(children[0].textContent).toContain("RunCount");
+    expect(children[1].classList.contains("w-9/20")).toBe(true);
+    expect(children[1].querySelector("button[aria-pressed]")).not.toBeNull();
+    expect(children.length).toBe(2);
+  });
+
+  it("toggles the flag of the arg from the switch", async () => {
+    const { arg, target, handleEdit } = await mountArg(
+      makeArg({ dt: "input-int-optional", layout: undefined, value: { enable: false, value: 30 } }),
+    );
+
+    target.querySelector<HTMLButtonElement>("button[aria-pressed]")!.click();
+    await flushEffects();
+
+    expect(arg.value).toEqual({ enable: true, value: 30 });
+    expect(handleEdit).toHaveBeenCalledTimes(1);
+  });
+
+  it("puts the switch of the vertical layout in the input row, not in the title row", async () => {
+    const { target } = await mountArg(
+      makeArg({
+        dt: "input-line-optional",
+        layout: "vert",
+        value: { enable: false, value: "S9-E-315" },
+        name: "Filter",
+      }),
+    );
+    // the box of dt=input-line renders an <input>, the box style is kept
+    const input = textInput(target);
+    const toggle = target.querySelector("button[aria-pressed]")!;
+    const field = toggle.parentElement!;
+    expect(field.classList.contains("bg-muted/30")).toBe(true);
+    const rows = target.querySelector("div.flex.flex-col")!.children;
+    const titleRow = rows[0];
+    // the arg has no help, so the input row is the last row of the layout
+    const inputRow = rows[rows.length - 1];
+
+    expect(titleRow.contains(toggle)).toBe(false);
+    expect(inputRow.contains(toggle)).toBe(true);
+    expect(inputRow.contains(field)).toBe(true);
+    expect(toggle.compareDocumentPosition(input) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("draws the underline of the field across the switch and the text", async () => {
+    const { target } = await mountArg(
+      makeArg({ dt: "input-int-optional", layout: undefined, value: { enable: true, value: 30 } }),
+    );
+
+    const column = inputColumn(target)!;
+    const toggle = target.querySelector("button[aria-pressed]")!;
+    const field = toggle.parentElement!;
+    const line = column.querySelector(".border-b-2")!;
+
+    expect(line.parentElement).toBe(field);
+    expect(field.contains(toggle)).toBe(true);
+    expect(field.contains(textInput(target))).toBe(true);
+    expect(line.classList.contains("border-primary")).toBe(true);
+    expect(field.classList.contains("has-[:focus-visible]:ring-2")).toBe(true);
+  });
+});

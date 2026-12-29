@@ -111,6 +111,27 @@
     "zh-TW": "長度必須最多為 {value}",
     "es-ES": "La longitud debe ser como máximo {value}"
   },
+  "OptionalEnable": {
+    "en-US": "Enable {name}",
+    "zh-CN": "启用 {name}",
+    "ja-JP": "{name} を有効にする",
+    "zh-TW": "啟用 {name}",
+    "es-ES": "Activar {name}"
+  },
+  "OptionalEnabled": {
+    "en-US": "Enabled",
+    "zh-CN": "已启用",
+    "ja-JP": "有効",
+    "zh-TW": "已啟用",
+    "es-ES": "Activado"
+  },
+  "OptionalDisabled": {
+    "en-US": "Disabled",
+    "zh-CN": "已禁用",
+    "ja-JP": "無効",
+    "zh-TW": "已停用",
+    "es-ES": "Desactivado"
+  },
   "FilterOrderDrag": {
     "en-US": "Drag to reorder",
     "zh-CN": "拖动排序",
