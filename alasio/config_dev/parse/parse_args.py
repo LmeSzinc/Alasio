@@ -8,7 +8,9 @@ from alasio.backport import to_literal
 from alasio.codegen.python import ReprWrapper
 from alasio.config_dev.parse.base import DefinitionError
 from alasio.config_dev.parse.parse_advanced_utils import ADVANCED_NONE, convert_advanced
-from alasio.config_dev.parse.parse_arg_utils import TYPE_ARG_LITERAL, validate_option, validate_range_default
+from alasio.config_dev.parse.parse_arg_utils import (
+    TYPE_ARG_LITERAL, TYPE_ARG_OPTIONAL, validate_option, validate_range_default
+)
 from alasio.config_dev.parse.parse_filter_utils import (
     TYPE_ARG_FILTER_ORDER, TYPE_ARG_FILTER_REGEX, expand_filter_order_group_items, expand_filter_order_items,
     filter_item_pattern, validate_filter_order, validate_filter_order_group, validate_filter_order_pair,
@@ -53,6 +55,13 @@ TYPE_DT_TO_PYTHON = {
     'input-line': 'str',
     'input-int': 'int',
     'input-float': 'float',
+    # optional inputs: a base input datatype plus an "enable" flag, the value is
+    # {"enable": bool, "value": inner}, see TYPE_ARG_OPTIONAL. The annotation
+    # carries the constraints of the inner value, see get_anno()
+    'input-optional': 'a.OptionalValue[str]',
+    'input-line-optional': 'a.OptionalValue[str]',
+    'input-int-optional': 'a.OptionalValue[int]',
+    'input-float-optional': 'a.OptionalValue[float]',
     'textarea': 'str',
     # checkbox
     'checkbox': 'bool',
@@ -117,6 +126,9 @@ TYPE_ARG_TUPLE = set()
 for _dt, _anno in TYPE_DT_TO_PYTHON.items():
     if 't.Tuple' in _anno:
         TYPE_ARG_TUPLE.add(_dt)
+
+# The optional "dt" of each base input datatype, the inverse of TYPE_ARG_OPTIONAL
+OPTIONAL_DT_BY_INNER = {inner: optional for optional, inner in TYPE_ARG_OPTIONAL.items()}
 
 
 def populate_arg(value) -> dict:
@@ -186,6 +198,50 @@ def populate_input(dt: str, value):
     return dt, value
 
 
+def populate_optional(dt: str, value):
+    """
+    Validate and normalize the value of an optional input datatype
+
+    The value is always the full {"enable": bool, "value": inner} object, both
+    keys are required: a bare value is rejected instead of being guessed, it can
+    not be told apart from the inner value of an older non optional arg. The
+    inner value is parsed by the base datatype, e.g. an "input-int" inner value
+    written as a string is converted to int.
+
+    Args:
+        dt (str): Datatype of the arg, one of TYPE_ARG_OPTIONAL
+        value (Any): Value of the arg
+
+    Returns:
+        tuple[str, dict]: (dt, value) normalized. The datatype is redirected to
+            the optional form of the base datatype it was redirected to, e.g.
+            dt="input-optional" with an int inner value is input-int-optional
+
+    Raises:
+        DefinitionError:
+    """
+    if type(value) is not dict:
+        raise DefinitionError(f'Value of "{dt}" datatype must be a dict of "enable" and "value"')
+    if 'enable' not in value:
+        raise DefinitionError(f'Value of "{dt}" datatype is missing "enable"')
+    if 'value' not in value:
+        raise DefinitionError(f'Value of "{dt}" datatype is missing "value"')
+    for key in value:
+        if key not in ('enable', 'value'):
+            raise DefinitionError(f'Value of "{dt}" datatype has unknown key "{key}"')
+    enable = value['enable']
+    if type(enable) is not bool:
+        raise DefinitionError(f'"enable" of "{dt}" datatype must be a bool, got {enable!r}')
+    # The inner value keeps the semantics of the base datatype
+    inner_dt = TYPE_ARG_OPTIONAL[dt]
+    parsed_dt, inner = populate_input(inner_dt, value['value'])
+    if parsed_dt != inner_dt:
+        # the base datatype itself was redirected, dt="input" with an int value
+        # is dt="input-int", the optional arg follows the same rule
+        dt = OPTIONAL_DT_BY_INNER[parsed_dt]
+    return dt, {'enable': enable, 'value': inner}
+
+
 def preprocess_arg(arg: dict) -> dict:
     """
     Additional pre-process before validating as ArgData
@@ -232,6 +288,16 @@ def preprocess_arg(arg: dict) -> dict:
     dt, value = populate_input(dt, value)
     arg['dt'] = dt
     arg['value'] = value
+
+    # An optional input wraps the value of a base input datatype, the inner
+    # value is validated and normalized by that base datatype
+    if dt in TYPE_ARG_OPTIONAL:
+        for key in ('option', 'option_dict', 'option_group', 'option_command', 'levels'):
+            if key in arg:
+                raise DefinitionError(f'datatype "{dt}" must not have "{key}" defined')
+        dt, value = populate_optional(dt, value)
+        arg['dt'] = dt
+        arg['value'] = value
 
     # dt="static" must have option
     if dt == 'static':
@@ -430,7 +496,7 @@ def preprocess_arg(arg: dict) -> dict:
         arg['value'] = value = tuple(s.strip() for s in value.split('>'))
     # textarea-like inputs take the whole width, they are default to vert layout
     if 'layout' not in arg:
-        if dt in ['input-line', 'textarea', 'filter', 'filter-order',
+        if dt in ['input-line', 'input-line-optional', 'textarea', 'filter', 'filter-order',
                   'filter-order-select', 'filter-order-select-group',
                   'filter-order-pair', 'filter-order-group', 'filter-regex']:
             arg['layout'] = 'vert'
@@ -729,6 +795,15 @@ class ArgData(Struct, omit_defaults=True, forbid_unknown_fields=True):
             Annotated[int, Meta(ge=256, le=8192)]
             t.Tuple[LITERAL_Group_Arg, ...]
         """
+        # The constraints of an optional input belong to its inner value: the Meta
+        # goes inside the generic parameter, a Meta on the OptionalValue itself
+        # would be compared with the struct instead of the value
+        if self.dt in TYPE_ARG_OPTIONAL:
+            inner = TYPE_DT_TO_PYTHON[TYPE_ARG_OPTIONAL[self.dt]]
+            meta = self.get_meta()
+            if meta:
+                inner = f'e.Annotated[{inner}, {meta}]'
+            return f'a.OptionalValue[{inner}]'
         python_type = self.get_python_type(literal_ref, pattern_ref)
         meta = self.get_meta()
         if meta:
@@ -758,5 +833,9 @@ class ArgData(Struct, omit_defaults=True, forbid_unknown_fields=True):
             # value = value.replace('datetime.datetime', 'd.datetime')
             # value = value.replace('datetime.timezone', 'd.timezone')
             # return ReprWrapper(value)
+        if self.dt in TYPE_ARG_OPTIONAL:
+            # the default pair is a constructor call instead of a dict literal
+            enable, inner = self.value['enable'], self.value['value']
+            return ReprWrapper(f'a.OptionalValue(enable={enable!r}, value={inner!r})')
         # others
         return self.value

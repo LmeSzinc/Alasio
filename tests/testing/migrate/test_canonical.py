@@ -116,13 +116,13 @@ class TestStorableRun:
             1: step('migrate_limit', {'Main_StopCondition': ('Main', 'StopCondition')},
                     "Main_StopCondition['OilLimit'] = 2000"),
             2: step('migrate_runs', {'Main_StopCondition': ('Main', 'StopCondition')},
-                    "Main_StopCondition['RunCount'] = 3"),
+                    "Main_StopCondition['RunCount'] = {'enable': True, 'value': 3}"),
         })
 
         report = synthetic.run()
 
         assert report.get_version() == 2
-        assert report.value('Main', 'StopCondition') == {'OilLimit': 2000, 'RunCount': 3}
+        assert report.value('Main', 'StopCondition') == {'OilLimit': 2000, 'RunCount': {'enable': True, 'value': 3}}
 
     def test_old_data_of_the_seed_is_not_blamed_on_a_step(self, synthetic, monkeypatch):
         # 'calculate' is the default of the field: the seeded row is not in the

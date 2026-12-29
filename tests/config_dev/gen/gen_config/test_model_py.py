@@ -19,7 +19,7 @@ import msgspec
 import pytest
 
 from alasio.codegen.python.obj_base import GatherItems
-from alasio.config.alasio.group_base import DEFAULT_TIME
+from alasio.config.alasio.group_base import DEFAULT_TIME, OptionalValue
 from alasio.config_dev.parse import parse_groups
 from alasio.config_dev.parse.base import DefinitionError
 from alasio.logger import logger
@@ -1572,6 +1572,90 @@ class Group(a.GroupBase):
     Shown: int = 1
     Hidden: LITERAL_Group_Hidden = 'x'
 """
+
+
+class TestOptionalValueArg:
+    """dt="input-*-optional": a.OptionalValue[inner], the constraints are the inner ones."""
+
+    def test_optional_int(self, fs):
+        gen = make_generator(fs, yaml="""\
+G:
+  args:
+    Limit:
+      dt: input-int-optional
+      value:
+        enable: false
+        value: 10000
+""")
+        assert definitions(model_code(gen)) == """\
+class G(a.GroupBase):
+    Limit: a.OptionalValue[int] = a.OptionalValue(enable=False, value=10000)
+"""
+
+    def test_optional_int_with_range(self, fs):
+        """The constraint goes inside the generic parameter of the annotation."""
+        gen = make_generator(fs, yaml="""\
+G:
+  args:
+    Limit:
+      dt: input-int-optional
+      value:
+        enable: false
+        value: 10000
+      range: 0~100000
+""")
+        assert definitions(model_code(gen)) == """\
+class G(a.GroupBase):
+    Limit: a.OptionalValue[e.Annotated[int, m.Meta(ge=0, le=100000)]] = a.OptionalValue(enable=False, value=10000)
+"""
+
+    def test_optional_text_and_float(self, fs):
+        gen = make_generator(fs, yaml="""\
+G:
+  args:
+    Filter:
+      dt: input-line-optional
+      value:
+        enable: false
+        value: S9-E-315
+    Ratio:
+      dt: input-float-optional
+      value:
+        enable: true
+        value: 0.5
+""")
+        assert definitions(model_code(gen)) == """\
+class G(a.GroupBase):
+    Filter: a.OptionalValue[str] = a.OptionalValue(enable=False, value='S9-E-315')
+    Ratio: a.OptionalValue[float] = a.OptionalValue(enable=True, value=0.5)
+"""
+
+    def test_the_generated_model_validates_the_inner_value(self, fs):
+        gen = make_generator(fs, yaml="""\
+G:
+  args:
+    Limit:
+      dt: input-int-optional
+      value:
+        enable: false
+        value: 10000
+      range: 0~100000
+""")
+        namespace = {}
+        exec(compile(model_code(gen), 'testnav_model.py', 'exec'), namespace)
+        group = namespace['G']
+
+        assert group().Limit == OptionalValue(enable=False, value=10000)
+        assert msgspec.convert({'Limit': {'enable': True, 'value': 500}}, group).Limit == (
+            OptionalValue(enable=True, value=500))
+        for bad in (
+            {'Limit': {'enable': True, 'value': 100001}},
+            {'Limit': {'enable': True}},
+            {'Limit': {'enable': 1, 'value': 5}},
+            {'Limit': 10000},
+        ):
+            with pytest.raises(msgspec.ValidationError):
+                msgspec.convert(bad, group)
 
 
 MODEL_WITH_METHODS = '''\

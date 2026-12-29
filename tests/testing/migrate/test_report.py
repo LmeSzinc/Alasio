@@ -4,6 +4,7 @@ Reading a report: the version record, rows, stored values and effective values.
 import msgspec
 import pytest
 
+from alasio.config.alasio.group_base import OptionalValue
 from alasio.config.table.config import ConfigRow
 from alasio.testing.migrate import MigrateFailure, MigrateReport
 
@@ -93,7 +94,7 @@ class TestEffective:
         assert report.effective('Main', 'Emotion') == {'Mode': 'calculate'}
         assert report.effective('Main', 'StopCondition') == {
             'OilLimit': 1000,
-            'RunCount': 0,
+            'RunCount': OptionalValue(enable=False, value=10),
             'MapAchievement': 'non_stop',
             'StageIncrease': False,
             'GetNewShip': False,

@@ -11,6 +11,7 @@ in the form the model writes reaches the next version in two shapes.
 """
 import pytest
 
+from alasio.config.alasio.group_base import OptionalValue
 from alasio.testing.migrate import MigrateFailure
 from tests.config.migrate.helpers import step, use_chain
 
@@ -26,14 +27,14 @@ class TestSamePath:
     def test_both_paths_end_with_the_same_settings(self, synthetic, monkeypatch):
         use_chain(monkeypatch, synthetic.mod, {
             1: step('migrate_limit', STOP, "Main_StopCondition['OilLimit'] = 2000"),
-            2: step('migrate_runs', STOP, "Main_StopCondition['RunCount'] = 3"),
+            2: step('migrate_runs', STOP, "Main_StopCondition['RunCount'] = {'enable': True, 'value': 3}"),
         })
 
         report = synthetic.run()
 
         assert report.get_version() == 2
         assert report.effective('Main', 'StopCondition')['OilLimit'] == 2000
-        assert report.effective('Main', 'StopCondition')['RunCount'] == 3
+        assert report.effective('Main', 'StopCondition')['RunCount'] == OptionalValue(enable=True, value=3)
         # one version per stage, then the whole chain once
         assert [(stage.version.from_version, stage.version.to_version) for stage in report.stages] == [
             (0, 1), (1, 2), (0, 2)]
@@ -46,7 +47,7 @@ class TestSamePath:
             2: (
                 "def migrate_runs(Main_StopCondition: dict) -> None:\n"
                 "    seen.append(dict(Main_StopCondition))\n"
-                "    Main_StopCondition['RunCount'] = 3\n",
+                "    Main_StopCondition['RunCount'] = {'enable': True, 'value': 3}\n",
                 [('migrate_runs', STOP)],
             ),
         }, context={'seen': seen})

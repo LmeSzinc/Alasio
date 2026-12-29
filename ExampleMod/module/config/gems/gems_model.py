@@ -73,7 +73,7 @@ LITERAL_GemsStopCondition_MapAchievement = t.Literal['non_stop']
 
 
 class GemsStopCondition(StopCondition):
-    RunCount: e.Annotated[int, m.Meta(ge=0, le=999)] = 0
+    RunCount: a.OptionalValue[e.Annotated[int, m.Meta(ge=0, le=999)]] = a.OptionalValue(enable=False, value=10)
     MapAchievement: LITERAL_GemsStopCondition_MapAchievement = 'non_stop'
 
 

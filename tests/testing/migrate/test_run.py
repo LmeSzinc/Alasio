@@ -7,6 +7,7 @@ declare it in memory, see ``tests.config.migrate.helpers.use_chain()``.
 import pytest
 
 import alasio.testing.migrate as migrate_module
+from alasio.config.alasio.group_base import OptionalValue
 from alasio.config.entry.mod import Mod
 from alasio.config.entry.mod_entry import ModEntry
 from alasio.config.entry.model import MigrateFileRef
@@ -49,7 +50,7 @@ INFO | [ConfigMigration] ":memory:" example_mod v0 -> v3
         assert report.get_alasio_version() == migrate.mod.alasio_config_version
         assert report.effective('Main', 'Emotion') == {'Mode': 'calculate_ignore'}
         assert report.effective('OpsiGeneral', 'OpsiGeneral')['OilLimit'] == 500
-        assert report.effective('Main', 'StopCondition')['RunCount'] == 0
+        assert report.effective('Main', 'StopCondition')['RunCount'] == OptionalValue(enable=False, value=10)
         assert report.effective('Main', 'Submarine')['DistanceToBoss'] == '1_grid_to_boss'
         assert report.value('Main', 'EnemyPriority') == {}
 

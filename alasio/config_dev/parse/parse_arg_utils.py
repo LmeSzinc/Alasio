@@ -31,6 +31,19 @@ TYPE_ARG_LITERAL = frozenset((
     'filter-order-pair', 'filter-order-group',
 ))
 
+# Define which "dt" is an optional input: a base input datatype plus an "enable"
+# flag. The stored value is {"enable": bool, "value": inner} and the inner value
+# keeps the semantics of the base datatype: the range / length / pattern
+# constraints of the arg apply to it, and it is validated even while the arg is
+# disabled, because it is stored and can be enabled again.
+# key: optional dt, value: the base dt whose value it wraps
+TYPE_ARG_OPTIONAL = {
+    'input-optional': 'input',
+    'input-line-optional': 'input-line',
+    'input-int-optional': 'input-int',
+    'input-float-optional': 'input-float',
+}
+
 # Msgspec range constraints of an arg, in the order they are reported
 # key: constraint key of ArgData, value: whether the boundary value itself is allowed
 RANGE_CONSTRAINT = (
@@ -170,7 +183,9 @@ def validate_range_default(arg):
             f'datatype "{arg.dt}" is a literal, it must not have range constraint "{key}"')
     # Range constraints are numeric, a str / bool / tuple / datetime value can
     # not be compared with a bound
-    value = arg.value
+    # The range constraints of an optional input bound its inner value, the
+    # enable flag is a bool and is never compared with a bound
+    value = arg.value['value'] if arg.dt in TYPE_ARG_OPTIONAL else arg.value
     if type(value) not in (int, float):
         key = constraints[0][0]
         raise DefinitionError(

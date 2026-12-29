@@ -32,7 +32,12 @@ CampaignHard:
 StopCondition:
   args:
     OilLimit: 1000
-    RunCount: 0
+    RunCount:
+      dt: input-int-optional
+      value:
+        enable: false
+        value: 10
+      range: 0~999
     MapAchievement:
       value: non_stop
       option: [ non_stop, 100_percent_clear, map_3_stars, threat_safe, threat_safe_without_3_stars ]

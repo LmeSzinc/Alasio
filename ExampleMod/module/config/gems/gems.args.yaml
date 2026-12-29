@@ -37,7 +37,10 @@ GemsStopCondition:
   override_i18n: true
   args:
     RunCount:
-      value: 0
+      dt: input-int-optional
+      value:
+        enable: false
+        value: 10
       range: 0~999
     MapAchievement:
       dt: static

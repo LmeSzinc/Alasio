@@ -229,6 +229,46 @@ Task:
   }
 }"""
 
+    def test_optional_payload(self, fs):
+        """An optional input carries the whole {"enable", "value"} pair and the range of its inner value."""
+        gen = make_cross(fs, {
+            'main': """\
+Group:
+  args:
+    Limit:
+      dt: input-int-optional
+      value:
+        enable: false
+        value: 10000
+      range: 0~100000
+""",
+        }, {
+            'main': """\
+Task:
+  groups:
+    Group:
+  displays:
+    - [{info: Group}, Group]
+""",
+        })
+        assert nav_config_json(gen, 'main') == """\
+{
+  "card-Task-Group": {
+    "_info": {"group": "Group", "arg": "_info", "card": "card-Task-Group"},
+    "Group": {
+      "Limit": {
+        "task": "Task",
+        "group": "Group",
+        "arg": "Limit",
+        "dt": "input-int-optional",
+        "value": {"enable": false, "value": 10000},
+        "ge": 0,
+        "le": 100000
+      }
+    }
+  }
+}"""
+
     def test_secondary_select_default_width_is_not_in_payload(self, fs):
         """An unset width is not written, the frontend applies the default columns."""
         gen = make_cross(fs, {

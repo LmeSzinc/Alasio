@@ -17,6 +17,33 @@ T_DATETIME = e.Annotated[d.datetime, m.Meta(tz=True)]
 T_INT_GE0 = e.Annotated[int, m.Meta(ge=0)]
 T_TUPLE_STR = t.Tuple[str, ...]
 
+# The type parameter of OptionalValue, underscored so the generated
+# group_export (which re-exports every public name of this module) skips it
+_T = t.TypeVar('_T')
+
+
+class OptionalValue(m.Struct, t.Generic[_T], frozen=True, forbid_unknown_fields=True):
+    """
+    A value gated by an enable flag.
+
+    Both fields are required: a partial object is rejected instead of being
+    silently filled with zeroes, and a broken stored value falls back to the
+    default pair of the arg. The struct is frozen so it can be the static
+    default of a model field, and so ``arg.enable = True`` can not change a
+    config without going through the save mechanism of GroupProxy.
+    """
+    enable: bool
+    value: _T
+
+    def __bool__(self):
+        return self.enable
+
+    def get(self, default=None):
+        """
+        Return the value when enabled, or the default when disabled.
+        """
+        return self.value if self.enable else default
+
 
 class GroupBase(m.Struct, omit_defaults=True, dict=True, forbid_unknown_fields=True):
     """

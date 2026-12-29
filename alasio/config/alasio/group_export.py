@@ -19,6 +19,7 @@ from alasio.config.alasio.group_base import (
     DEFAULT_TIME,
     DataInconsistent,
     GroupBase,
+    OptionalValue,
     T_DATETIME,
     T_INT_GE0,
     T_TUPLE_STR,

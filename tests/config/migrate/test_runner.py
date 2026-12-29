@@ -229,7 +229,7 @@ class TestChainIndex:
     def test_a_version_missing_from_the_index_is_skipped(self, monkeypatch, mod):
         write_mod()
         write_row('Main', 'Emotion', {'Mode': 'ignore'})
-        write_row('Main', 'StopCondition', {'RunCount': 5})
+        write_row('Main', 'StopCondition', {'RunCount': {'enable': True, 'value': 5}})
         use_chain(monkeypatch, mod, {
             1: step('migrate_mode', {'Main_Emotion': ('Main', 'Emotion')},
                     "Main_Emotion['Mode'] = 'calculate_ignore'"),
@@ -249,7 +249,7 @@ INFO | [ConfigMigration] ":memory:" example_mod v0 -> v3
         assert result.version.runs == (1, 3)
         assert result.version.to_version == 3
         assert row_value('Main', 'Emotion') == {'Mode': 'calculate_ignore'}
-        assert row_value('Main', 'StopCondition') == {'OilLimit': 2000, 'RunCount': 5}
+        assert row_value('Main', 'StopCondition') == {'OilLimit': 2000, 'RunCount': {'enable': True, 'value': 5}}
 
     def test_a_version_file_that_cannot_load_is_skipped(self, monkeypatch, mod):
         write_mod()
@@ -454,7 +454,7 @@ INFO | [ConfigMigration] ":memory:" example_mod v0 -> v1
 
     def test_pop_removes_one_arg(self, monkeypatch, mod):
         write_mod()
-        write_row('Main', 'StopCondition', {'OilLimit': 2000, 'RunCount': 5})
+        write_row('Main', 'StopCondition', {'OilLimit': 2000, 'RunCount': {'enable': True, 'value': 5}})
         use_chain(monkeypatch, mod, {
             1: step('migrate_pop', {'Main_StopCondition': ('Main', 'StopCondition')},
                     "Main_StopCondition.pop('RunCount', None)"),
@@ -927,7 +927,7 @@ INFO | [ConfigMigration] ":memory:" example_mod v0 -> v2
                     "Main_StopCondition['OilLimit'] = 2000"),
             2: (
                 "def migrate_two(Main_StopCondition: dict) -> None:\n"
-                "    Main_StopCondition['RunCount'] = 5\n"
+                "    Main_StopCondition['ReachLevel'] = 5\n"
                 "    raise ValueError('boom')\n",
                 [('migrate_two', {'Main_StopCondition': ('Main', 'StopCondition')})],
             ),
@@ -939,7 +939,7 @@ INFO | [ConfigMigration] ":memory:" example_mod v0 -> v2
         assert capture.concat() == """\
 INFO | [ConfigMigration] ":memory:" example_mod v1 migrate_one: set Main.StopCondition.OilLimit=2000
 WARNING | _migrate/v2.py: migrate_two() raised: ValueError: boom
-INFO | [ConfigMigration] ":memory:" example_mod v2 migrate_two: add Main.StopCondition.RunCount=5
+INFO | [ConfigMigration] ":memory:" example_mod v2 migrate_two: add Main.StopCondition.ReachLevel=5
 WARNING | [ConfigMigration] ":memory:" example_mod v2: failed
 INFO | [ConfigMigration] ":memory:" example_mod v0 -> v2
 """
@@ -948,7 +948,7 @@ INFO | [ConfigMigration] ":memory:" example_mod v0 -> v2
         assert read_version().version == 2
         # a version that fails hands its partial change on: the rows are written
         # once, at the end of the chain, and the failed version is not retried
-        assert row_value('Main', 'StopCondition') == {'OilLimit': 2000, 'RunCount': 5}
+        assert row_value('Main', 'StopCondition') == {'OilLimit': 2000, 'ReachLevel': 5}
 
     def test_a_version_whose_function_is_missing_still_stamps_the_target(self, monkeypatch, mod):
         write_mod()
@@ -1271,7 +1271,7 @@ INFO | [ConfigMigration] ":memory:" example_mod v0 -> v1
 
     def test_an_invalid_stored_value_is_normalized(self, monkeypatch, mod):
         write_mod()
-        write_row('Main', 'StopCondition', {'RunCount': 'many'})
+        write_row('Main', 'StopCondition', {'OilLimit': 'many'})
         use_chain(monkeypatch, mod, {
             1: step('migrate_nothing', {'Main_StopCondition': ('Main', 'StopCondition')}),
         })
@@ -1280,7 +1280,7 @@ INFO | [ConfigMigration] ":memory:" example_mod v0 -> v1
             result = migrate(mod)
 
         assert capture.concat() == """\
-WARNING | Config data inconsistent at ":memory:" Main.StopCondition: Expected `int`, got `str` - at `$.RunCount`
+WARNING | Config data inconsistent at ":memory:" Main.StopCondition: Expected `int`, got `str` - at `$.OilLimit`
 INFO | [ConfigMigration] ":memory:" example_mod v0 -> v1
 """
         assert result.status == 'migrated'

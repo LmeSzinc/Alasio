@@ -154,8 +154,8 @@
         "arg": "RunCount",
         "cls": "GemsStopCondition",
         "i18ngroup": "GemsStopCondition",
-        "dt": "input-int",
-        "value": 0,
+        "dt": "input-int-optional",
+        "value": {"enable": false, "value": 10},
         "ge": 0,
         "le": 999
       },

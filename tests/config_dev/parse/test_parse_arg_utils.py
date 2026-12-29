@@ -287,3 +287,67 @@ class TestValidateRangeDefault:
             validate_range_default, make_arg(dt='input', value='text', ge=5, le=-1),
             message='Range constraint "ge" requires a numeric default value, got \'text\'',
         )
+
+
+class TestValidateRangeDefaultOptional:
+    """
+    The range constraints of an optional input bound its inner value.
+
+    The enable flag is a bool, it is never compared with a bound, and the inner
+    value is validated while the arg is disabled too, because it is stored and
+    can be enabled again.
+    """
+
+    @staticmethod
+    def make_optional(dt='input-int-optional', inner=5, enable=True, **kwargs):
+        """
+        Build an ArgData of an optional dt with the given inner value.
+
+        Args:
+            dt (str): Optional datatype
+            inner (Any): Inner value
+            enable (bool): Enable flag of the pair
+            **kwargs: Additional ArgData fields, e.g. the range constraints
+
+        Returns:
+            ArgData:
+        """
+        return ArgData(dt=dt, value={'enable': enable, 'value': inner}, **kwargs)
+
+    @pytest.mark.parametrize('kwargs', [
+        {'inner': 5, 'ge': 0, 'le': 10},
+        {'inner': 0, 'ge': 0},
+        {'inner': 5, 'gt': 0, 'lt': 10},
+        {'inner': True, 'enable': False},
+        {'inner': 0.5, 'dt': 'input-float-optional', 'ge': 0.0, 'le': 1.0},
+    ], ids=['inside', 'boundary', 'exclusive', 'no-constraint', 'float'])
+    def test_valid_inner_value(self, kwargs):
+        inner = kwargs.pop('inner')
+        assert validate_range_default(self.make_optional(inner=inner, **kwargs)) is None
+
+    @pytest.mark.parametrize('dt, inner, kwargs, message', [
+        ('input-int-optional', 4, {'ge': 5}, 'Default value 4 violates ge=5'),
+        ('input-int-optional', 11, {'le': 10}, 'Default value 11 violates le=10'),
+        ('input-float-optional', 1.5, {'le': 1.0}, 'Default value 1.5 violates le=1.0'),
+    ], ids=['ge', 'le', 'float'])
+    def test_out_of_range_inner_value(self, dt, inner, kwargs, message):
+        arg = self.make_optional(dt=dt, inner=inner, **kwargs)
+        _assert_error(validate_range_default, arg, message=message)
+
+    def test_the_disabled_value_is_validated_too(self):
+        """A disabled inner value is stored and can be enabled again."""
+        arg = self.make_optional(inner=11, enable=False, le=10)
+        _assert_error(validate_range_default, arg, message='Default value 11 violates le=10')
+
+    @pytest.mark.parametrize('dt', ['input-optional', 'input-line-optional'])
+    def test_text_inner_value_has_no_range(self, dt):
+        """The inner value of a text optional input is a str, a bound is meaningless."""
+        arg = self.make_optional(dt=dt, inner='text', ge=0)
+        _assert_error(
+            validate_range_default, arg,
+            message='Range constraint "ge" requires a numeric default value, got \'text\'',
+        )
+
+    def test_empty_range(self):
+        arg = self.make_optional(inner=0, ge=5, le=-1)
+        _assert_error(validate_range_default, arg, message='Range is empty: ge=5 and le=-1')
