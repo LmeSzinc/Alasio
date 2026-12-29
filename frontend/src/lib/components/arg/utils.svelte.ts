@@ -304,18 +304,88 @@ export function visibleEntries(groupData: Record<string, ArgData>, isAdvanced: b
 }
 
 /**
+ * Name prefix of one side of a Value/Total pair.
+ *
+ * A pair is a `{prefix}Value` arg and its `{prefix}Total` arg: "GreenValue" and
+ * "GreenTotal" share the prefix "Green", the plain "Value"/"Total" pair of a
+ * record has an empty one.
+ *
+ * @param argKey Arg name
+ * @returns (str | undefined): The prefix, undefined when the arg is no side of a pair
+ */
+function dashboardPairPrefix(argKey: string): string | undefined {
+  if (argKey.endsWith("Value")) return argKey.slice(0, -"Value".length);
+  if (argKey.endsWith("Total")) return argKey.slice(0, -"Total".length);
+  return undefined;
+}
+
+/**
+ * The Total arg that goes with a Value arg.
+ *
+ * @param valueKey Name of an arg ending with "Value"
+ * @returns (str): Name of the matching Total arg
+ */
+function dashboardPairTotalKey(valueKey: string): string {
+  return `${valueKey.slice(0, -"Value".length)}Total`;
+}
+
+/**
+ * True when arg is one side of a complete Value/Total pair.
+ *
+ * @param argKey Arg name
+ * @param groupData Args of one dashboard group
+ * @returns (bool): True for both the Value and the Total of a complete pair
+ */
+export function isDashboardPairArg(argKey: string, groupData: Record<string, ArgData>): boolean {
+  const prefix = dashboardPairPrefix(argKey);
+  if (prefix === undefined) return false;
+  if (argKey.endsWith("Value")) return `${prefix}Total` in groupData;
+  return `${prefix}Value` in groupData;
+}
+
+/**
+ * Args of a dashboard group its summary row renders itself.
+ *
+ * The value line prints the record Value of a record, or the Progress and Eta
+ * of a planner; a record with a dynamic or soft total prints its Total as well;
+ * the record time sits under them. They stay out of the rows a card expands, so
+ * the same number is not shown twice.
+ *
+ * @param argKey Arg name
+ * @param dashboardType Dashboard type from `_info.dashboard`, e.g. "Planner"
+ * @returns (bool): True when the summary row of the type shows the arg
+ */
+export function isDashboardInternalArg(argKey: string, dashboardType: string): boolean {
+  if (argKey === "_info") return true;
+  if (argKey === "Time" || argKey === "ServerUpdate") return true;
+  // Value is the built-in dashboard value of every type except Planner, where
+  // it is a regular arg and may be used as a Value/Total pair.
+  if (argKey === "Value" && dashboardType !== "Planner") return true;
+  if ((dashboardType === "DynamicTotal" || dashboardType === "SoftTotal") && argKey === "Total") return true;
+  if (dashboardType === "Planner" && (argKey === "Progress" || argKey === "Eta")) return true;
+  return false;
+}
+
+/**
  * The rows a dashboard group expands into the card below its summary row.
  *
- * A dashboard group keeps its summary row, which carries the record time: the
- * `Time` arg is not a setting row and stays in the summary row and in the edit
- * dialog. Every other row follows the visibility of a normal group.
+ * Only the settings of the group become rows: an arg its summary row renders
+ * itself stays in the summary row and the edit dialog (see
+ * isDashboardInternalArg), and a planner prints its complete Value/Total pairs
+ * under the progress line (see isDashboardPairArg). The rows follow the
+ * visibility of a normal group.
  *
  * @param groupData Args of one dashboard group
  * @param isAdvanced True while the advanced settings of the card are open
  * @returns (tuple): [argKey, arg] pairs of the rows on screen
  */
 export function dashboardExpandedEntries(groupData: Record<string, ArgData>, isAdvanced: boolean): [string, ArgData][] {
-  return visibleEntries(groupData, isAdvanced).filter(([key]) => key !== "Time");
+  const dashboardType = (groupData._info as ArgData | undefined)?.dashboard ?? "";
+  return visibleEntries(groupData, isAdvanced).filter(([key]) => {
+    if (isDashboardInternalArg(key, dashboardType)) return false;
+    if (dashboardType === "Planner" && isDashboardPairArg(key, groupData)) return false;
+    return true;
+  });
 }
 
 /**
@@ -472,9 +542,8 @@ export function getDashboardPairText(groupData: Record<string, ArgData>): string
   const values: string[] = [];
   const totals: string[] = [];
   for (const [argKey, arg] of Object.entries(groupData)) {
-    if (!argKey.endsWith("Value")) continue;
-    const total = groupData[`${argKey.slice(0, -"Value".length)}Total`];
-    if (!total) continue;
+    if (!argKey.endsWith("Value") || !isDashboardPairArg(argKey, groupData)) continue;
+    const total = groupData[dashboardPairTotalKey(argKey)];
     values.push(String(arg.value ?? "NaN"));
     totals.push(String(total.value ?? "NaN"));
   }

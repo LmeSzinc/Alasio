@@ -11,6 +11,8 @@ import {
   i18nTextToLines,
   i18nTextToOneLine,
   isArgModified,
+  isDashboardInternalArg,
+  isDashboardPairArg,
   isGroupModified,
   visibleEntries,
 } from "./utils.svelte";
@@ -224,10 +226,74 @@ describe("TestVisibleEntries", () => {
   });
 });
 
+/** The `_info` row of a dashboard group of the given type */
+function dashboardInfo(dashboard: string): ArgData {
+  return {
+    task: "Task",
+    group: "Group",
+    arg: "_info",
+    dt: `dashboard-${dashboard.toLowerCase()}`,
+    value: "",
+    dashboard,
+  };
+}
+
+describe("TestDashboardInternalArg", () => {
+  it("hides the record value of every type but a planner", () => {
+    expect(isDashboardInternalArg("Value", "Amount")).toBe(true);
+    expect(isDashboardInternalArg("Value", "SoftTotal")).toBe(true);
+    expect(isDashboardInternalArg("Value", "Planner")).toBe(false);
+  });
+
+  it("hides the Total of a dynamic or soft total only", () => {
+    expect(isDashboardInternalArg("Total", "DynamicTotal")).toBe(true);
+    expect(isDashboardInternalArg("Total", "SoftTotal")).toBe(true);
+    expect(isDashboardInternalArg("Total", "Amount")).toBe(false);
+    expect(isDashboardInternalArg("Total", "Planner")).toBe(false);
+  });
+
+  it("hides the progress and eta of a planner only", () => {
+    expect(isDashboardInternalArg("Progress", "Planner")).toBe(true);
+    expect(isDashboardInternalArg("Eta", "Planner")).toBe(true);
+    expect(isDashboardInternalArg("Progress", "Amount")).toBe(false);
+    expect(isDashboardInternalArg("Eta", "SoftTotal")).toBe(false);
+  });
+
+  it("hides the meta rows and the record time of every type", () => {
+    expect(isDashboardInternalArg("_info", "Amount")).toBe(true);
+    expect(isDashboardInternalArg("Time", "Amount")).toBe(true);
+    expect(isDashboardInternalArg("ServerUpdate", "Amount")).toBe(true);
+    expect(isDashboardInternalArg("Control", "Amount")).toBe(false);
+  });
+});
+
+describe("TestDashboardPairArg", () => {
+  function pairArgs(): Record<string, ArgData> {
+    return {
+      Value: { task: "Task", group: "Group", arg: "Value", dt: "input-int", value: 8 },
+      GreenValue: { task: "Task", group: "Group", arg: "GreenValue", dt: "input-int", value: 8 },
+      GreenTotal: { task: "Task", group: "Group", arg: "GreenTotal", dt: "input-int", value: 10 },
+      BlueValue: { task: "Task", group: "Group", arg: "BlueValue", dt: "input-int", value: 8 },
+      Custom: { task: "Task", group: "Group", arg: "Custom", dt: "input", value: "x" },
+    };
+  }
+
+  it("matches both sides of a complete pair", () => {
+    expect(isDashboardPairArg("GreenValue", pairArgs())).toBe(true);
+    expect(isDashboardPairArg("GreenTotal", pairArgs())).toBe(true);
+  });
+
+  it("leaves an unpaired arg and an arg outside a pair alone", () => {
+    expect(isDashboardPairArg("BlueValue", pairArgs())).toBe(false);
+    expect(isDashboardPairArg("Value", pairArgs())).toBe(false);
+    expect(isDashboardPairArg("Custom", pairArgs())).toBe(false);
+  });
+});
+
 describe("TestDashboardExpandedEntries", () => {
   function group(): Record<string, ArgData> {
     return {
-      _info: advancedArg(0),
+      _info: dashboardInfo("Amount"),
       Time: { task: "Task", group: "Group", arg: "Time", dt: "datetime", value: "2020-01-01T00:00:00Z" },
       Value: { task: "Task", group: "Group", arg: "Value", dt: "input-int", value: 119 },
       Control: { task: "Task", group: "Group", arg: "Control", dt: "select", value: "auto" },
@@ -239,12 +305,45 @@ describe("TestDashboardExpandedEntries", () => {
     return entries.map(([key]) => key);
   }
 
-  it("keeps the args of the group and leaves the record time in the summary row", () => {
-    expect(keys(dashboardExpandedEntries(group(), false))).toEqual(["Value", "Control"]);
+  it("expands the settings of the group, not the record its summary row shows", () => {
+    expect(keys(dashboardExpandedEntries(group(), false))).toEqual(["Control"]);
   });
 
   it("follows the advanced settings of the card", () => {
-    expect(keys(dashboardExpandedEntries(group(), true))).toEqual(["Value", "Control", "Deep"]);
+    expect(keys(dashboardExpandedEntries(group(), true))).toEqual(["Control", "Deep"]);
+  });
+
+  it("leaves the Total of a record to the summary row", () => {
+    const softTotal = {
+      _info: dashboardInfo("SoftTotal"),
+      Value: { task: "Task", group: "Group", arg: "Value", dt: "input-int", value: 100 },
+      Total: { task: "Task", group: "Group", arg: "Total", dt: "input-int", value: 150 },
+      Control: { task: "Task", group: "Group", arg: "Control", dt: "select", value: "auto" },
+    };
+    expect(keys(dashboardExpandedEntries(softTotal, false))).toEqual(["Control"]);
+  });
+
+  it("leaves the progress, eta and pairs of a planner to the summary row", () => {
+    const planner = {
+      _info: dashboardInfo("Planner"),
+      Progress: { task: "Task", group: "Group", arg: "Progress", dt: "input-int", value: 80 },
+      Eta: { task: "Task", group: "Group", arg: "Eta", dt: "input", value: "5d" },
+      GreenValue: { task: "Task", group: "Group", arg: "GreenValue", dt: "input-int", value: 8 },
+      GreenTotal: { task: "Task", group: "Group", arg: "GreenTotal", dt: "input-int", value: 10 },
+      Custom: { task: "Task", group: "Group", arg: "Custom", dt: "input", value: "hidden" },
+    };
+    expect(keys(dashboardExpandedEntries(planner, false))).toEqual(["Custom"]);
+  });
+
+  it("expands a pair of a type that prints no pair line", () => {
+    // only a planner prints its Value/Total pairs in the summary row
+    const amount = {
+      _info: dashboardInfo("Amount"),
+      Value: { task: "Task", group: "Group", arg: "Value", dt: "input-int", value: 119 },
+      DamageValue: { task: "Task", group: "Group", arg: "DamageValue", dt: "input-int", value: 8 },
+      DamageTotal: { task: "Task", group: "Group", arg: "DamageTotal", dt: "input-int", value: 10 },
+    };
+    expect(keys(dashboardExpandedEntries(amount, false))).toEqual(["DamageValue", "DamageTotal"]);
   });
 });
 

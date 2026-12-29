@@ -146,7 +146,7 @@
       {const info = $derived(groupData._info as ArgData | undefined)}
       {const dashboardType = $derived(info?.dashboard ?? "")}
       <!-- A dashboard group keeps its args in the dialog, unless it declares
-           `dashboard_expand`: the card then expands them below the summary row -->
+           `dashboard_expand`: the card then shows its settings below the summary row -->
       {const expanded = $derived(dashboardType !== "" && info?.dashboard_expand === true)}
       {const pairText = $derived(dashboardType === "Planner" ? getDashboardPairText(groupData) : "")}
       <!-- A group whose rows are all behind the advanced toggle keeps no
@@ -162,7 +162,7 @@
         <hr />
         {#if dashboardType}
           <!-- Dashboard: one summary row, every editable arg lives in the dialog
-               of the edit button, and in rows of its own while it is expanded -->
+               of the edit button, the settings also in rows while it is expanded -->
           <LayoutHorizontalLike data={groupData._info as ArgData}>
             {#snippet InputSnippet()}
               <!-- The record editor sits right of the value: its dialog edits every

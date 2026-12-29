@@ -415,24 +415,26 @@ describe("TestArgCardDashboardExpand", () => {
     return card;
   }
 
-  it("expands the args of the group as rows below its summary row", async () => {
+  it("expands the settings of the group as rows below its summary row", async () => {
     const target = await mountCard(makeExpandCard());
 
     // the summary row stays: the value line and its edit action are still there
     expect(target.textContent).toContain("119");
     expect(editButton(target)).not.toBeNull();
-    // the args of the group are rows of the card of their own
-    expect(target.textContent).toContain("Emotion1.Value");
+    // the settings of the group are rows of the card of their own
     expect(target.textContent).toContain("Emotion1.Control");
     expect(target.textContent).toContain("Emotion1.Oath");
     expect(target.querySelector('[data-slot="checkbox"]')).not.toBeNull();
-    const inputs = [...target.querySelectorAll<HTMLInputElement>("input")];
-    expect(inputs.some((input) => input.value === "119")).toBe(true);
   });
 
-  it("keeps the record time in the summary row and in the dialog", async () => {
+  it("shows the record value and time once, in the summary row and the dialog", async () => {
     const target = await mountCard(makeExpandCard());
 
+    // the value is the dashboard display of the summary row, not a row as well
+    expect(target.textContent).toContain("119");
+    expect(target.textContent).not.toContain("Emotion1.Value");
+    const inputs = [...target.querySelectorAll<HTMLInputElement>("input")];
+    expect(inputs.some((input) => input.value === "119")).toBe(false);
     expect(target.textContent).not.toContain("Emotion1.Time");
     await openDialog(target);
     expect(dialogArgs()).toEqual(["Value", "Control", "Oath", "Time"]);
