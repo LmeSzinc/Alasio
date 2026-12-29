@@ -18,9 +18,10 @@ the index parsed by the ported pip helpers (`_link`, `_wheel`, `_utils`):
 The index page is probe-driven, like the pack server: `get_package_index()`
 and `download()` serve the page path through `AsyncProbe.fetch()` and pass the
 work of the path as a function of their own, so the mirror is resolved by the
-record of the machine or by a probe of the page, and a failure the domain
-declares (`WheelNotFoundError`) makes the engine probe the path again without
-the failed mirror and retry it once:
+record of the machine or by a probe of the page; a failure the domain declares
+(`WheelNotFoundError`) or an HTTP error leaves that mirror out of the path and
+falls back to the other candidates, one chain per group (see
+AsyncProbe.fallback):
 
 - `get_package_index(name)` requests `{mirror}/{dist-key}/` and returns the
   page: the links parsed from it, the body as the mirror served it and the url
@@ -47,13 +48,18 @@ the failed mirror and retry it once:
 is fetched and filtered by `select_wheels()`, then the selected wheels are
 downloaded by `get_wheel()`. `current` answers the one wheel its interpreter
 installs and transfers only that file; `py3-any` and `all` transfer every
-selected wheel. The selection runs inside the work of the page, so
-a page that has no wheel of the version counts as a failure of that mirror:
-the probe layer reselects a mirror without it and retries the page once (the
-same rule the pack client uses for a pack that does not validate). A candidate
-whose file is already in the folder and matches the hash of its link is
-skipped, a downloaded file is checked against the hash of its link before it is
-put at the final path (a mismatch raises WheelHashError and no file is written).
+selected wheel. The selection runs inside the work of the page, so a page that
+has no wheel of the version, or a wheel download rejected with an HTTP status
+error (the mirror links files it does not serve), counts as a failure of that
+mirror: the probe layer leaves the mirror out of the path and falls back to
+the other candidates; the mirror that serves the path is committed as the
+selection, and the failure that triggered the fallback is raised when no
+candidate serves the path. Two chains of the fallback may download the same
+wheel into the same file: the lock of the destination file makes the second
+one wait and find the file by its hash. A candidate whose file is already in
+the folder and matches the hash of its link is skipped, a downloaded file is
+checked against the hash of its link before it is put at the final path (a
+mismatch raises WheelHashError and no file is written).
 
 `get_metadata(url)` fetches the PEP 658 metadata file of one wheel, the
 `METADATA` the index serves next to it: a caller that only needs the headers of
@@ -423,11 +429,12 @@ class PypiFile(AsyncHttpProbe):
     download() serve the page path through fetch(), so the mirror is resolved by
     the record of the machine or by a probe of the page, and a failure of the
     page the domain declares (it does not parse, or it has no wheel of the
-    version) makes the engine probe the path again without that mirror and
-    retry it once. The probe of a path is the default HEAD: the page of a big
-    distribution is large (the page of numpy is a few MB), so a probe of it
-    must not transfer the page. The page is fetched by the work of the flow,
-    once, on the selected mirror.
+    version) or an HTTP error leaves that mirror out of the path and falls back
+    to the other candidates, one chain per group (see AsyncProbe.fallback). The
+    probe of a path is the default HEAD: the page of a big distribution is
+    large (the page of numpy is a few MB), so a probe of it must not transfer
+    the page. The page is fetched by the work of the flow, once, on the
+    selected mirror.
 
     The page is requested at the folder of the distribution. A caller that
     reads the published output of the pack server on a static file service
@@ -479,31 +486,31 @@ class PypiFile(AsyncHttpProbe):
         self.dest = PathStr.new(dest)
         self.target = target if target is not None else TargetPython()
         self.html = html
+        # {filename: trio.Lock}: the locks of the destination files, see
+        # _file_lock (the chains of a fallback may fetch one wheel at once)
+        self._locks = {}
 
-    def _exclude(self, failure, name):
+    def _file_lock(self, file):
         """
-        The mirrors to skip when a failed path is probed again.
+        The lock that serializes the work on one destination file.
 
-        A content failure (the domain's own) and an HTTP status failure are
-        failures of the mirror: the mirror answered with a status error (e.g.
-        a wheel download rejected with 403 or 404), so the next attempt asks
-        another candidate instead of asking the same mirror again. Unlike the
-        base rule, status errors are excluded too: a mirror that rejects the
-        files its own page links cannot serve the flow, and a continuous
-        status error is not a blip. A transport failure stays a candidate: a
-        timeout or a reset connection may be a blip.
+        The fallback of a request (AsyncProbe.fallback) runs one chain per
+        group at once, and two chains can download the same wheel of the
+        version into the same destination file: the lock makes the second
+        chain wait and then find the file by its hash instead of transferring
+        the bytes a second time and writing over it.
 
         Args:
-            failure (Exception): The failure of the request
-            name (str): Mirror the request failed on
+            file (PathStr): Path of the destination file
 
         Returns:
-            tuple[str, ...]: Names to skip in the probe
+            trio.Lock: The lock of the file, created on the first use
         """
-        import httpx2
-        if isinstance(failure, httpx2.HTTPStatusError):
-            return (name,)
-        return super()._exclude(failure, name)
+        key = str(file)
+        lock = self._locks.get(key)
+        if lock is None:
+            lock = self._locks[key] = trio.Lock()
+        return lock
 
     async def probe_function(self, name, url, path):
         """
@@ -563,10 +570,11 @@ class PypiFile(AsyncHttpProbe):
         probed path, so every failure of the work is a failure of the mirror:
         a page that has no wheel of the version (WheelNotFoundError, see
         FAILURES) and a wheel download rejected with an HTTP status error (the
-        mirror links files it does not serve) reselect a mirror without the
-        failed one and retry the whole work on the winner once (see
-        AsyncProbe.fetch and _exclude). The winner is recorded by the probe,
-        so the next flow starts from the mirror that served the wheel.
+        mirror links files it does not serve) leave that mirror out of the
+        path and fall back to the other candidates, one chain per group (see
+        AsyncProbe.fetch and AsyncProbe.fallback); the mirror that serves the
+        wheels is committed as the selection, and the failure that triggered
+        the fallback is raised when no candidate serves the path.
 
         Args:
             name (str): Distribution name, e.g. 'numpy', any case and
@@ -663,15 +671,16 @@ class PypiFile(AsyncHttpProbe):
             select (Callable, optional): The step of a flow that asks a
                 question about the page, `select(index)`, run inside the probe:
                 its answer is the answer of this call, and a failure of it is a
-                failure of the mirror, so the flow moves to another one and
-                retries once. Defaults to None, the page itself
+                failure of the mirror, so the mirror is left out of the path
+                and the fallback tries the other candidates. Defaults to None,
+                the page itself
 
         Returns:
             PackageIndex | Any: The page, or the answer of select()
 
         Raises:
             WheelNotFoundError: If the served page does not parse (the mirror
-                is reselected and the page is fetched again once)
+                is left out of the path and the fallback tries the others)
             httpx2.HTTPError: If the request fails (a 404 is the answer of the
                 mirror for a distribution it has no index of)
             AllMirrorsFailedError: If no mirror is usable
@@ -733,6 +742,26 @@ class PypiFile(AsyncHttpProbe):
         """
         link = Link(url)
         file = self.dest.joinpath(link.filename)
+        async with self._file_lock(file):
+            return await self._download_wheel(link, file)
+
+    async def _download_wheel(self, link, file):
+        """
+        Download one wheel into its destination file, the body of get_wheel()
+        under the lock of the file.
+
+        Args:
+            link (Link): Link of the wheel on the index page
+            file (PathStr): Path of the destination file
+
+        Returns:
+            WheelInfo: The wheel at the file and the digests of its bytes
+
+        Raises:
+            WheelHashError: If the downloaded bytes do not match the hash of
+                the link, no file is put at the final path
+            httpx2.HTTPError: If the request fails
+        """
         sha_name, sha_value = _expected_hash(link)
         names = ('sha256',) if sha_name in ('', 'sha256') else ('sha256', sha_name)
         hashes = await trio.to_thread.run_sync(_file_digests, file, names)

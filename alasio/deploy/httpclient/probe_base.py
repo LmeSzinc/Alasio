@@ -17,33 +17,73 @@ instance) and the domain declares what a candidate must answer to serve it
 the transfer and the concurrency are the flavor (probe_async for trio callers,
 probe_sync for synchronous ones).
 
-The flow of one request of a flow (the flavors implement it, the docstrings of
-their resolve() reference this list):
+The flow of one request of a flow (the flavors implement it in probe_async and
+probe_sync):
 
 - a usable record (probe_db.load_result) is the answer: the request goes to
   the recorded mirror, no probe runs;
-- without a record the probe of the path runs first, under the flavor's
-  probe_lock and with a second record read inside the lock (another flow of
-  the process may just have probed and recorded). The winner is recorded
-  (probe_db.save_result) and reused by every later request of the instance;
-  the payload of the probe is handed over to the work of the flow when the
-  probe was the request itself (see probe_function);
-- a failed request (the failure types the domain declares) makes the instance
-  probe the same path once - the mirror that failed stays a candidate, a
-  transport failure may be a blip - and retry the request on the winner
-  exactly once. The re-probe runs whether the mirror came from the record or
-  from the probe of this very request: a probe only proves that a candidate
-  serves the path (the default HEAD), not that its content is usable, see
-  AsyncProbe.fetch(). A path an earlier request of this instance probed stays
-  as it is (one probe per path per instance) and the failure is raised as the
-  answer. No candidate that can serve the path: the original failure is raised
-  as-is, the caller keeps its own fallback (see DeployJob.update()).
+- without a record the selection race of the path runs first, under the
+  flavor's probe_lock and with a second record read inside the lock (another
+  flow of the process may just have probed and recorded). The race selects a
+  candidate; the winner is committed (probe_db.save_result, the mirror of the
+  instance and the [Mirror] log) only when it serves the request: the probe
+  that was the request itself commits inside probe(), the work of the flow
+  commits a HEAD winner once the work succeeds. A selection winner whose work
+  fails is not committed and nothing is logged for it; the payload of the
+  probe is handed over to the work of the flow when the probe was the request
+  itself (see probe_function);
+- a failed request (the failure types the domain declares) leaves the mirror
+  out of the path and falls back to the remaining candidates; the work failure
+  is logged with its reason (stringify_event) like a failed probe. The
+  selection race and the fallback are two applications of one engine
+  (chains()): one chain per group, the chains run together, the members of a
+  chain are tried in the declared order, the first candidate that serves the
+  path wins and the other chains are cancelled. The fallback leaves out the
+  candidate that failed the work and the candidates whose probe already failed
+  in this request; it probes a candidate and then works on it, and a failed
+  work of a candidate is logged with its reason too. The mirror that finally
+  serves the path is committed as the selection of the instance (see
+  probe_db.save_result and the [Mirror] log), whether it came from the
+  selection race or from the fallback. When no candidate is left or every
+  chain fails, the fallback raises the failure that triggered it (the work
+  failure of the resolved mirror). The outcome of the fallback is always
+  logged: success logs `Mirror "x" served "{path}"` and the [Mirror] of the
+  commit, a total failure logs `Failed to fetch ...: no mirror is usable`, a
+  bug of the flow logs `Failed to fetch ...: <stringify_event(e)>` and
+  propagates as-is;
+- the candidate probe failures of one request are shared by its selection
+  race and its fallback (the probe_failures table of fetch()): a candidate is
+  probed at most once per request, a failure the selection race learned is
+  reused by the fallback instead of probing the candidate again;
+- a path an earlier request of this instance probed or fell back on is not
+  tried again: the failure of the work is raised as the answer (one probe and
+  one fallback per path per instance).
 
 Every entry of the flow is best effort about the record: the database is a
 hint, a failure of it only makes the next probe run (probe_db).
 """
 from alasio.deploy.httpclient import probe_db
 from alasio.deploy.httpclient.probe_mirrors import Mirrors
+
+
+class CandidateUnusable(Exception):
+    """
+    Internal signal of the chain engine: the candidate cannot serve the path of
+    the request, the chain moves on to its next member.
+
+    The failure of the candidate is carried by the exception chain
+    (`raise CandidateUnusable(e) from e`), the engine only needs the signal.
+    """
+
+
+class ChainsExhausted(Exception):
+    """
+    Internal signal of the chain engine: every chain of the request failed.
+
+    The engine carries no failure records out: the selection race summarizes
+    the failed candidates from the probe_failures table of the request, the
+    fallback keeps the failure that triggered it.
+    """
 
 
 class ProbeBase:
@@ -146,25 +186,27 @@ class ProbeBase:
 
     def was_probed(self, path):
         """
-        Whether this instance already probed a path (the probe of the
-        first request, or the re-probe of a failed one). A path is probed
-        at most once per instance: a later failure of it is raised as-is
-        instead of racing again (the network environment does not change
-        between the requests of one flow).
+        Whether this instance already probed or fell back on a path (the probe
+        of the first request, or the fallback of a failed one). A path is
+        tried at most once per instance: a later failure of it is raised
+        as-is instead of probing or falling back again (the network
+        environment does not change between the requests of one flow).
 
         Args:
             path (str): Path of a request
 
         Returns:
-            bool: True when the path was probed by this instance
+            bool: True when the path was probed or fell back on by this
+                instance
         """
         return path in self._probed
 
     def mark_probed(self, path):
         """
-        Remember that this instance probed a path (the probe of the first
-        request and the re-probe of a failure call this before their race, so
-        a failure inside the race cannot probe it again).
+        Remember that this instance probed or fell back on a path (the probe
+        of the first request and the fallback of a failure call this before
+        their work, so a failure inside the race or the fallback cannot try
+        the path again).
 
         Args:
             path (str): Path of a request
@@ -175,14 +217,20 @@ class ProbeBase:
     # The hooks of a flavor and of the domain
     # ------------------------------------------------------------------
 
-    async def run(self, path):
+    async def run(self, path, probes=None):
         """
-        Race the candidates of every group for one path and return the
-        first usable one. A flavor method: the async one runs the groups in
-        a trio nursery, the sync one in a thread pool.
+        Race the candidates of every group for one path and return the first
+        usable one: the selection phase of a request, an application of the
+        chains engine of the flavor whose attempt of a candidate is its probe.
+        A flavor method: the async one runs the chains in a trio nursery, the
+        sync one in a thread pool. The fallback of a failed request is the
+        second application of the same engine.
 
         Args:
             path (str): Path of the request the candidates are probed for
+            probes (dict, optional): Outcome table of the candidate probes of
+                the request, shared with the fallback, see the flavor's fetch().
+                Defaults to None, a table of the race itself
 
         Returns:
             tuple[str, Any]: Name and payload of the winner. The payload

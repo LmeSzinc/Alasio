@@ -21,7 +21,7 @@ from time import perf_counter
 import trio
 
 from alasio.deploy.httpclient.client_async import AsyncHttpClient
-from alasio.deploy.httpclient.probe_base import ProbeBase
+from alasio.deploy.httpclient.probe_base import CandidateUnusable, ChainsExhausted, ProbeBase
 from alasio.deploy.httpclient.probe_mirrors import AllMirrorsFailedError, RangeUnsupportedError
 from alasio.logger import logger
 from alasio.logger.utils import stringify_event
@@ -93,9 +93,9 @@ class AsyncProbe(ProbeBase):
         The failure types classified by this flavour: the HTTP failures of the
         deploy domain and the FAILURES of the domain.
 
-        A failure of one of them makes the instance probe the path once and
-        retry the request on the winner; every other exception (a coding error)
-        propagates as-is.
+        A failure of one of them leaves the mirror out of the path and falls
+        back to the remaining candidates (see AsyncProbe.fetch()); every other
+        exception (a coding error) propagates as-is.
 
         Returns:
             tuple[type, ...]: The exception types of a mirror failure
@@ -106,31 +106,37 @@ class AsyncProbe(ProbeBase):
     async def fetch(self, path, work=None):
         """
         Serve one path: resolve the mirror, run the work of the flow on it,
-        and re-probe the path once when the mirror cannot serve it.
+        and fall back to the other candidates when the mirror cannot serve it.
 
-        The payload of the probe is the answer of the flow when the probe was
-        the request itself (a small path, see probe_function): the probe
-        fetched and validated it, the flow consumes it and makes no request of
-        its own. When the probe fetched nothing (a HEAD), the work of the flow
-        runs: the caller's own, or the plain request of the flavour. When the
-        work fails, the instance probes the same path once and runs the work
-        once more on the winner - or takes the payload of the new probe when it
-        was the request itself again; a second failure is raised as-is.
+        The resolved mirror (the record of the machine, the only mirror of a
+        single mirror set, or the winner of the selection race of the path)
+        runs the work of the flow: the caller's own, or the plain request of
+        the flavour. The payload of the probe is the answer of the flow when
+        the probe was the request itself (a small path, see probe_function):
+        the probe fetched and validated it, the flow consumes it and makes no
+        request of its own.
 
-        The re-probe happens both when the record selected the mirror and when
-        the probe of this very call did: a probe only proves that a candidate
-        serves the path (the default HEAD), it does not validate the content
-        the work reads, so a content failure of the work is a failure of the
-        mirror either way, and another one may serve a usable copy (see
-        ServerFile.get_index_pack, whose checksum is only known after the
-        download). The one exception is a path an earlier request of this
-        instance probed: the candidates already answered for it and the failure
-        is the answer (one probe per path per instance, at most one re-probe).
+        The mirror of the instance and the record are committed when a mirror
+        serves the request (see _commit()): a probe that was the request itself
+        commits its winner inside probe(), the work of a selection winner
+        commits it when the work succeeds, and the fallback commits the
+        candidate that finally served the path. A candidate whose work fails is
+        not committed and nothing is logged for it as the selection: the
+        [Mirror] log and the record always name a mirror that served a request.
+        A failed work is logged with its failure (stringify_event), like a
+        failed probe.
 
-        With no candidate able to serve the path, the original failure is
-        raised as-is, so the caller keeps its own fallback (see
-        DeployJob.update()); the failed probe itself is logged with an ERROR
-        (see run()), the fallback would otherwise hide it.
+        A work that fails with one of the failure types of the domain leaves
+        the mirror out of the path and falls back to the remaining candidates
+        (see fallback()): the selection race and the fallback are two
+        applications of one engine (chains()), and they share the candidate
+        probe failures of the request (probe_failures), so a candidate the
+        selection race probed and failed is not probed again by the fallback
+        and not offered to it as a candidate.
+
+        A path probed or fallen back on by an earlier request of this instance
+        is not tried again: the failure of the work is the answer (one probe
+        and one fallback per path per instance).
 
         Args:
             path (str): Path of the request
@@ -138,49 +144,206 @@ class AsyncProbe(ProbeBase):
                 mirror, `await work(name, url)`. Defaults to None, the plain
                 request of the flavour (request()); a flow that needs more than
                 it (the ranges of the index pack, the validation of a file
-                record) passes its own work, so the reselection and the retry
-                cover it too (see ServerFile.get_index_pack).
+                record) passes its own work, so the fallback covers it too
+                (see ServerFile.get_index_pack).
 
         Returns:
             Any: The payload of the flow: the payload of the probe when it was
                 the request itself, the payload of the work otherwise
 
         Raises:
-            Exception: The failure of the work when no other mirror serves the
-                path, or the failure of the retry
+            Exception: The failure of the work when no other candidate
+                serves the path
             AllMirrorsFailedError: If the probe of a record-less instance finds
                 no usable candidate, before any request of the flow had a
                 chance to run
         """
         # whether an earlier request of this instance probed the path: such a
-        # probe already knows what the candidates answer, the failure below is
-        # the answer (the probe of this call, by contrast, only proves that a
-        # candidate serves the path, see the docstring)
+        # request already tried every candidate, the failure below is the
+        # answer
         probed = self.was_probed(path)
-        name, payload = await self.resolve(path)
+        # the candidate probes that failed in this request, shared by the
+        # selection race and the fallback, see _probe()
+        probe_failures = {}
+        name, payload = await self.resolve(path, probe_failures)
         if payload is not None:
             # the probe was the request itself: its payload is the answer of
             # the flow, no request of its own is made
             return payload
         try:
-            return await self.work(name, path, work)
+            result = await self.work(name, path, work)
         except self.failures() as e:
             failure = e
+        else:
+            # the mirror served the request: it becomes the selection of the
+            # instance (a record that selected the mirror is committed already)
+            await self._commit(name)
+            return result
         if self.mirrors.single or probed:
             # nothing to select from, or the path was probed by an earlier
             # request of this instance: the failure is the answer
             raise failure
-        try:
-            async with probe_lock(self.SCENE, self.name):
-                name, payload = await self.probe(path, exclude=self._exclude(failure, name))
-        except AllMirrorsFailedError:
-            # no candidate can serve the path: the original failure is the
-            # answer, the caller keeps its own fallback
+        logger.warning(f'Mirror "{name}" is not usable: {stringify_event(failure)}')
+        return await self.fallback(name, path, work, failure, probe_failures)
+
+    async def fallback(self, failed, path, work, failure, probe_failures=None):
+        """
+        Serve the path on the candidates that are left after a mirror failed.
+
+        The remaining candidates are split into one chain per group, in the
+        declaration order of the groups and of their members; the candidate that
+        failed the work and the candidates whose probe already failed in this
+        request (probe_failures) are left out: a candidate known unusable is
+        not offered again, and when no candidate is left the failure that
+        triggered the fallback is raised without probing anything. The chains
+        race through chains(): a candidate is probed once (probe_function) and
+        then worked on. A candidate whose work fails is logged with its failure
+        (stringify_event), like a failed probe. The first chain that serves the
+        path wins and cancels the other chains, and its mirror is named in the
+        log as the one that served the path and committed as the selection of
+        the instance (see _commit()). When every chain fails, the failure that
+        triggered the fallback (the work failure of the resolved mirror) is the
+        answer of the path. The outcome is always logged: success logs
+        `Mirror "x" served "{path}"` and the [Mirror] of _commit(), a total
+        failure logs `Failed to fetch ...: no mirror is usable`, and a bug of
+        the flow logs `Failed to fetch ...: <stringify_event(e)>` and
+        propagates as-is.
+
+        Args:
+            failed (str): Mirror the work failed on, left out of the chains
+            path (str): Path of the request
+            work (Callable, optional): The async work of the flow on one
+                mirror, `await work(name, url)`
+            failure (Exception): Failure of the resolved mirror, the answer
+                of the path when every chain fails
+            probe_failures (dict, optional): Failures of the candidate probes
+                of the request, see fetch(). Defaults to None, a table of the
+                fallback itself
+
+        Returns:
+            Any: The payload of the chain that served the path
+
+        Raises:
+            Exception: The failure of the resolved mirror when every chain
+                fails
+        """
+        probe_failures = {} if probe_failures is None else probe_failures
+        # a path is fallen back on once per instance
+        self.mark_probed(path)
+        chains = [
+            [
+                name
+                for name in members
+                if name != failed and name not in probe_failures
+            ]
+            for members in self.mirrors.groups.values()
+        ]
+        chains = [chain for chain in chains if chain]
+        if not chains:
+            logger.error(f'Failed to fetch {self.key} for "{path}": no mirror is usable')
             raise failure
-        if payload is not None:
-            # the probe was the request itself again: its payload is the retry
-            return payload
-        return await self.work(name, path, work)
+        names = [name for chain in chains for name in chain]
+        logger.info(
+            f'Probing {self.key} for "{path}" without "{failed}": {", ".join(names)}')
+
+        async def serve(name):
+            payload = await self._probe(name, path, probe_failures)
+            if payload is not None:
+                return payload
+            try:
+                return await self.work(name, path, work)
+            except self.failures() as e:
+                logger.warning(f'Mirror "{name}" is not usable: {stringify_event(e)}')
+                raise CandidateUnusable(e) from e
+
+        try:
+            name, payload = await self.chains(chains, serve)
+        except ChainsExhausted:
+            # every alternative failed: the failure that triggered the
+            # fallback is the answer of the path, the outcome is logged
+            logger.error(f'Failed to fetch {self.key} for "{path}": no mirror is usable')
+            raise failure from None
+        except Exception as e:
+            # a bug of the flow: the outcome is logged, the error propagates
+            logger.error(f'Failed to fetch {self.key} for "{path}": {stringify_event(e)}')
+            raise
+        logger.info(f'Mirror "{name}" served "{path}"')
+        await self._commit(name)
+        return payload
+
+    async def chains(self, chains, serve):
+        """
+        Race the chains of candidates of one request: one chain per group, the
+        chains run at once (a trio task per chain), the members of a chain are
+        tried in the declared order.
+
+        serve(name) is the attempt of one candidate: it returns the payload of
+        the candidate, or raises CandidateUnusable and the chain moves on to
+        its next member. Any other exception is a bug of the flow, not an
+        answer of the candidate: it cancels the other chains and is raised
+        as-is.
+
+        The first candidate that yields a payload wins and the other chains are
+        cancelled, they do not run to their timeouts. When every chain is
+        exhausted, ChainsExhausted signals it: the engine carries no failure
+        records, the caller knows the outcomes of its serve() itself (the
+        selection race summarizes the probe_failures table of the request, the
+        fallback keeps the failure that triggered it).
+
+        The engine is the one of the selection race (run()) and of the fallback
+        (fallback()): the difference between the two is the serve() they pass.
+
+        Args:
+            chains (list[list[str]]): Candidate names per chain, in the
+                declared order
+            serve (Callable): `await serve(name)` -> payload, raises
+                CandidateUnusable when the candidate cannot serve the path
+
+        Returns:
+            tuple[str, Any]: Name and payload of the first candidate that
+                served the path
+
+        Raises:
+            ChainsExhausted: If every chain is exhausted
+        """
+        winner = []
+        exhausted = 0
+        errors = []
+        decided = trio.Event()
+
+        async def run_chain(chain):
+            nonlocal exhausted
+            for name in chain:
+                try:
+                    payload = await serve(name)
+                except CandidateUnusable:
+                    continue
+                winner.append((name, payload))
+                decided.set()
+                return
+            exhausted += 1
+            if exhausted == len(chains):
+                decided.set()
+
+        async def guard(chain):
+            # a failure outside the failure types of the domain is a bug of
+            # the flow, not an answer of the candidate: it is raised as-is
+            try:
+                await run_chain(chain)
+            except Exception as e:
+                errors.append(e)
+                decided.set()
+
+        async with trio.open_nursery() as nursery:
+            for chain in chains:
+                nursery.start_soon(guard, chain)
+            await decided.wait()
+            nursery.cancel_scope.cancel()
+        if errors:
+            raise errors[0]
+        if not winner:
+            raise ChainsExhausted()
+        return winner[0]
 
     async def work(self, name, path, work=None):
         """
@@ -200,45 +363,85 @@ class AsyncProbe(ProbeBase):
             return await self.request(name, self.mirrors.url_of(name), path)
         return await work(name, self.mirrors.url_of(name))
 
-    def _exclude(self, failure, name):
+    async def _probe(self, name, path, probe_failures):
         """
-        The mirrors to skip when a failed path is probed again.
+        Probe one candidate for one path, once per request.
 
-        A content failure (the domain's own: the bytes are not usable) does
-        not get better by asking the same mirror again, so the mirror that
-        failed is excluded and the probe makes progress (every retry tries
-        another candidate). A transport or status failure may be a blip: the
-        mirror stays a candidate.
+        A candidate whose probe failed earlier in this request is not probed
+        again: the failure is kept in probe_failures, the table of the request
+        shared by the selection race and the fallback. A failed probe is
+        logged once, when it happens.
 
         Args:
-            failure (Exception): The failure of the request
-            name (str): Mirror the request failed on
+            name (str): Candidate name to probe
+            path (str): Path of the request
+            probe_failures (dict): {name: failure} of the probes that failed
+                in this request
 
         Returns:
-            tuple[str, ...]: Names to skip in the probe
-        """
-        import httpx2
-        if isinstance(failure, httpx2.HTTPError):
-            return ()
-        return (name,)
+            Any: The payload of probe_function()
 
-    async def resolve(self, path):
+        Raises:
+            CandidateUnusable: The candidate cannot serve the path, the chain
+                moves on to its next member
+        """
+        failure = probe_failures.get(name)
+        if failure is not None:
+            raise CandidateUnusable(failure)
+        start = perf_counter()
+        try:
+            payload = await self.probe_function(name, self.mirrors.url_of(name), path)
+        except Exception as e:
+            # one candidate must never hang the probe: every failure (http
+            # error, malformed payload, anything a broken candidate raises)
+            # makes it unusable and the chain moves on. trio.Cancelled is a
+            # BaseException, it is never caught here and always propagates
+            logger.warning(f'Mirror "{name}" is not usable: {stringify_event(e)}')
+            probe_failures[name] = e
+            raise CandidateUnusable(e) from e
+        logger.info(f'Mirror "{name}" responded in {(perf_counter() - start) * 1000:.0f}ms')
+        return payload
+
+    async def _commit(self, name):
+        """
+        Commit the mirror that served the request: record it for the machine,
+        make it the mirror of this instance and log it as the selection.
+
+        A mirror the instance already resolved (a record hit or a single mirror
+        set) is committed already: nothing is written and nothing is logged. A
+        selection winner is committed only when it served the request (the
+        probe was the request, or the work of the flow succeeded on it).
+
+        Args:
+            name (str): Name of the mirror that served the request
+        """
+        if self._mirror == name:
+            return
+        await trio.to_thread.run_sync(self.save_record, name)
+        self._mirror = name
+        logger.attr(f'Mirror {self.key}', name)
+
+    async def resolve(self, path, probe_failures=None):
         """
         Resolve the mirror of this instance for one path, probing only when
         needed.
 
         The order: the mirror already resolved by this instance, the only
         mirror of a single mirror set (no selection to make, the record is
-        skipped), the record of the machine (probe_db), and only then a probe
-        of the path itself. The probe runs under probe_lock (one probe per
-        key in this process) and reads the record again inside the lock: a flow
-        that waited for the lock reuses the winner the other one just recorded.
-        The winner is recorded and every later request of the instance goes to
-        it (optimistic reuse), see the docstring of the class.
+        skipped), the record of the machine (probe_db), and only then the
+        selection race of the path (probe()). The race runs under probe_lock
+        (one probe per key in this process) and reads the record again inside
+        the lock: a flow that waited for the lock reuses the winner the other
+        one just recorded. The winner is recorded and every later request of
+        the instance goes to it (optimistic reuse), see the docstring of the
+        class.
 
         Args:
             path (str): Path of the first request of the flow; the probe
                 proves that a candidate can serve it
+            probe_failures (dict, optional): Failures of the candidate probes
+                of the request, see fetch(); the selection race fills the
+                failures the fallback of the request reuses
 
         Returns:
             tuple[str, Any]: The mirror name, and the payload of the probe
@@ -265,22 +468,27 @@ class AsyncProbe(ProbeBase):
             if name:
                 self._mirror = name
                 return name, None
-            return await self.probe(path)
+            return await self.probe(path, probe_failures)
 
-    async def probe(self, path, exclude=()):
+    async def probe(self, path, probe_failures=None):
         """
-        Probe one path: race the candidates of every group, record the winner
-        and mark the path probed (one probe per path per instance).
+        Probe one path: race the chains of the candidates, commit the winner
+        when the probe was the request itself and mark the path probed (one
+        probe per path per instance).
 
-        The caller brings the path to the probe: the candidates are probed
-        with it (the real request for a small path, its HEAD otherwise, see
+        The caller brings the path to the race: the candidates are probed with
+        it (the real request for a small path, its HEAD otherwise, see
         probe_function), so a mirror is only selected when it can serve what
         the flow needs.
 
+        A probe that fetched nothing (a HEAD) only selects a candidate: the
+        winner is committed by fetch() once the work of the flow succeeds on it
+        (see _commit()), a winner whose work fails is not recorded.
+
         Args:
             path (str): Path of the request to probe
-            exclude (Iterable[str]): Candidates to skip (the mirror whose
-                content failed is excluded, see _exclude). Defaults to ()
+            probe_failures (dict, optional): Failures of the candidate probes
+                of the request, see fetch()
 
         Returns:
             tuple[str, Any]: Name and payload of the winner; the payload is
@@ -290,32 +498,43 @@ class AsyncProbe(ProbeBase):
             AllMirrorsFailedError: If no candidate of any group is usable
         """
         self.mark_probed(path)
-        name, payload = await self.run(path, exclude=exclude)
-        await trio.to_thread.run_sync(self.save_record, name)
-        self._mirror = name
+        name, payload = await self.run(path, probe_failures)
+        if payload is not None:
+            # the probe was the request itself: the winner served the request
+            # and is the selection of the instance (this runs under the probe
+            # lock inside resolve())
+            await self._commit(name)
         return name, payload
 
-    async def run(self, path, exclude=()):
+    async def run(self, path, probe_failures=None):
         """
         Race the candidates of every group for one path and return the first
-        usable one (the concurrency skeleton, see ProbeBase.probe_function()).
+        usable one: the selection phase of a request, an application of
+        chains() whose attempt of a candidate is its probe (see _probe()).
 
-        Groups are connectivity paths and run in parallel (one task per group
-        in a trio nursery): the earliest group with a usable member wins, the
-        fastest reachable path is selected. The members of a group are probed
-        in their declared order, the first usable one wins: the order is a
-        preference (e.g. a free mirror before a metered one), a failed member
-        falls through to the next one. Losing groups are cancelled as soon as a
+        Groups are connectivity paths and run in parallel (one chain per
+        group): the earliest group with a usable member wins, the fastest
+        reachable path is selected. The members of a group are probed in their
+        declared order, the first usable one wins: the order is a preference
+        (e.g. a free mirror before a metered one), a failed member falls
+        through to the next one. Losing chains are cancelled as soon as a
         winner is found, instead of running to their timeouts.
 
-        Result collection is plain lists, no channel or queue: every task runs
-        on the thread of the nursery, only await points switch tasks, and the
-        synchronous code between them has no race (the single thread invariant
-        of async code).
+        The failures of the probes are kept in probe_failures, the table of the
+        request shared with the fallback (see fetch()): a candidate probed
+        here is not probed again when the winner's work fails and the fallback
+        of the request runs.
+
+        The race selects a candidate only: nothing is committed or logged as
+        the [Mirror] of the set here. The probe itself commits the winner when
+        the probe was the request (probe()), fetch() commits it when the work
+        of the flow succeeds on it (see _commit()).
 
         Args:
             path (str): Path of the request the candidates are probed for
-            exclude (Iterable[str]): Candidate names to skip. Defaults to ()
+            probe_failures (dict, optional): Failures of the candidate probes
+                of the request, see fetch(). Defaults to None, a table of the
+                race itself
 
         Returns:
             tuple[str, Any]: Name and payload of the winner
@@ -325,79 +544,27 @@ class AsyncProbe(ProbeBase):
                 message carries every failure; the failure is logged with an
                 ERROR too (the caller may swallow the exception, see fetch())
         """
-        names = [name for members in self.mirrors.groups.values() for name in members]
+        probe_failures = {} if probe_failures is None else probe_failures
+        chains = [[*members] for members in self.mirrors.groups.values()]
+        names = [name for chain in chains for name in chain]
         logger.info(f'Probing {self.key} for "{path}": {", ".join(names)}')
-        exclude = set(exclude)
-        winner = []
-        failures = []
-        decided = trio.Event()
-        async with trio.open_nursery() as nursery:
-            for members in self.mirrors.groups.values():
-                nursery.start_soon(
-                    self._probe_group, members, path, exclude, winner, failures, decided)
-            # wait for the verdict of a group: a winner or the last exhausted
-            # group; every other exit is a cancellation
-            await decided.wait()
-            if winner:
-                # the losing groups are cancelled instead of running to their
-                # timeouts, their results are dropped
-                nursery.cancel_scope.cancel()
-        if not winner:
+
+        async def serve(name):
+            return await self._probe(name, path, probe_failures)
+
+        try:
+            name, payload = await self.chains(chains, serve)
+        except ChainsExhausted:
             # no candidate of any group is usable: the per-candidate warnings
             # above carry the reasons, this line marks the failed probe (the
             # caller may swallow the exception, see fetch())
             logger.error(f'Failed to probe {self.key} for "{path}": no mirror is usable')
-            raise AllMirrorsFailedError('; '.join(failures))
-        name, payload = winner[0]
-        logger.attr(f'Mirror {self.key}', name)
+            reasons = [
+                f'{name}: {stringify_event(probe_failures[name])}'
+                for chain in chains for name in chain
+            ]
+            raise AllMirrorsFailedError('; '.join(reasons)) from None
         return name, payload
-
-    async def _probe_group(self, members, path, exclude, winner, failures, decided):
-        """
-        Probe the members of one group in order and record the outcome of the
-        group.
-
-        The outcome goes into the shared lists directly: the tasks run on one
-        thread, only await points switch them, so no channel or lock is needed.
-
-        Args:
-            members (dict[str, str]): {name: url} of the group in the declared
-                order
-            path (str): Path of the request the members are probed for
-            exclude (set[str]): Candidate names to skip
-            winner (list): Appended with (name, payload) when a member is
-                usable, the first append wins the race
-            failures (list): Appended with the failure summary of the group when
-                every member is exhausted
-            decided (trio.Event): Set when the probe has a verdict: a winner was
-                recorded, or every group was exhausted
-        """
-        reasons = []
-        for name, url in members.items():
-            if name in exclude:
-                # excluded by the caller: the content of this mirror did not
-                # serve the flow, asking it again would not help
-                reasons.append(f'{name}: excluded')
-                continue
-            start = perf_counter()
-            try:
-                payload = await self.probe_function(name, url, path)
-            except Exception as e:
-                # one candidate must never hang the probe: every failure (http
-                # error, malformed payload, anything a broken candidate raises)
-                # makes it unusable and the group moves on. trio.Cancelled is a
-                # BaseException, it is never caught here and always propagates
-                logger.warning(f'Mirror "{name}" is not usable: {stringify_event(e)}')
-                reasons.append(f'{name}: {stringify_event(e)}')
-                continue
-            logger.info(f'Mirror "{name}" responded in {(perf_counter() - start) * 1000:.0f}ms')
-            winner.append((name, payload))
-            decided.set()
-            return
-        failures.append('; '.join(reasons))
-        if len(failures) == len(self.mirrors.groups):
-            # every group is exhausted, no usable candidate
-            decided.set()
 
 
 class AsyncHttpProbe(AsyncProbe):

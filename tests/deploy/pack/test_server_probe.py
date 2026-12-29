@@ -142,9 +142,11 @@ INFO | [Mirror `repo`] a
 INFO | Probing `repo` for "/latest.pack": a, b
 INFO | Mirror "a" responded in 0ms
 INFO | [Mirror `repo`] a
-INFO | Probing `repo` for "/v1/full.pack": a, b
+WARNING | Mirror "a" is not usable: PackDecodeError: Failed to decode index section length: [decode_vint] Data truncated: empty input
+INFO | Probing `repo` for "/v1/full.pack" without "a": b
 INFO | Mirror "b" responded in 0ms
-INFO | [Mirror `repo`] b
+WARNING | Mirror "b" is not usable: PackDecodeError: Failed to decode index section length: [decode_vint] Data truncated: empty input
+ERROR | Failed to fetch `repo` for "/v1/full.pack": no mirror is usable
 """
         assert requests.count('http://a/latest.pack') == 1
         assert requests[1] == 'http://a/v1/full.pack'
@@ -173,18 +175,18 @@ INFO | [Mirror `repo`] b
         assert requests == [
             ('HEAD', 'http://a/new/update_old.pack'),
             ('GET', 'http://a/new/update_old.pack'),
-            # the pack of a does not decode: the path is probed again without
-            # it and the pack is downloaded from b
+            # the pack of a does not decode: the fallback tries b
             ('HEAD', 'http://b/new/update_old.pack'),
             ('GET', 'http://b/new/update_old.pack'),
         ]
         assert capture.concat() == """\
 INFO | Probing `repo` for "/new/update_old.pack": a, b
 INFO | Mirror "a" responded in 0ms
-INFO | [Mirror `repo`] a
-INFO | Probing `repo` for "/new/update_old.pack": a, b
+WARNING | Mirror "a" is not usable: PackDecodeError: Failed to decode header: not a pack file: b'upda'
+INFO | Probing `repo` for "/new/update_old.pack" without "a": b
 INFO | Mirror "b" responded in 0ms
-INFO | [Mirror `repo`] b
+WARNING | Mirror "b" is not usable: PackDecodeError: Failed to decode header: not a pack file: b'upda'
+ERROR | Failed to fetch `repo` for "/new/update_old.pack": no mirror is usable
 """
 
     @pytest.mark.trio
@@ -210,8 +212,8 @@ INFO | [Mirror `repo`] b
             ('HEAD', '/new/update_old.pack', ''),
             ('GET', '/new/update_old.pack', 'bytes=0-0'),
             ('GET', '/new/update_old.pack', ''),
-            # the pack of a does not decode: the path is probed again without
-            # it, and its fallback range GET is the probe of b
+            # the pack of a does not decode: the fallback probes b with its
+            # HEAD and the range GET of its 405 fallback
             ('HEAD', '/new/update_old.pack', ''),
             ('GET', '/new/update_old.pack', 'bytes=0-0'),
             ('GET', '/new/update_old.pack', ''),
@@ -220,17 +222,19 @@ INFO | [Mirror `repo`] b
 INFO | Probing `repo` for "/new/update_old.pack": a, b
 WARNING | Request to "http://a/new/update_old.pack" failed (attempt 1/3): HTTPStatusError: Client error '405 Method Not Allowed' for url 'http://a/new/update_old.pack'
 INFO | Mirror "a" responded in 0ms
-INFO | [Mirror `repo`] a
-INFO | Probing `repo` for "/new/update_old.pack": a, b
+WARNING | Mirror "a" is not usable: PackDecodeError: Failed to decode header: not a pack file: b'\\x81'
+INFO | Probing `repo` for "/new/update_old.pack" without "a": b
 WARNING | Request to "http://b/new/update_old.pack" failed (attempt 1/3): HTTPStatusError: Client error '405 Method Not Allowed' for url 'http://b/new/update_old.pack'
 INFO | Mirror "b" responded in 0ms
-INFO | [Mirror `repo`] b
+WARNING | Mirror "b" is not usable: PackDecodeError: Failed to decode header: not a pack file: b'\\x81'
+ERROR | Failed to fetch `repo` for "/new/update_old.pack": no mirror is usable
 """
 
     @pytest.mark.trio
     async def test_head_unsupported_and_fallback_failed_moves_on(self, fake_clock):
         """A fallback probe that fails makes the candidate unusable: the race
-        moves on to the next member."""
+        moves on to the next member. The fallback of the request reuses the
+        failure the race learned instead of probing the candidate again."""
         requests = []
 
         def handler(request):
@@ -253,11 +257,6 @@ INFO | [Mirror `repo`] b
             ('GET', 'a'),
             ('HEAD', 'b'),
             ('GET', 'b'),
-            # the pack of b does not decode: b is excluded from the re-probe,
-            # a cannot serve the target either and no candidate is left, so the
-            # failure of the work is the answer
-            ('HEAD', 'a'),
-            ('GET', 'a'),
         ]
         assert capture.concat() == """\
 INFO | Probing `repo` for "/new/update_old.pack": a, b
@@ -265,12 +264,8 @@ WARNING | Request to "http://a/new/update_old.pack" failed (attempt 1/3): HTTPSt
 WARNING | Request to "http://a/new/update_old.pack" failed (attempt 1/3): HTTPStatusError: Client error '404 Not Found' for url 'http://a/new/update_old.pack'
 WARNING | Mirror "a" is not usable: HTTPStatusError: Client error '404 Not Found' for url 'http://a/new/update_old.pack'
 INFO | Mirror "b" responded in 0ms
-INFO | [Mirror `repo`] b
-INFO | Probing `repo` for "/new/update_old.pack": a, b
-WARNING | Request to "http://a/new/update_old.pack" failed (attempt 1/3): HTTPStatusError: Client error '405 Method Not Allowed' for url 'http://a/new/update_old.pack'
-WARNING | Request to "http://a/new/update_old.pack" failed (attempt 1/3): HTTPStatusError: Client error '404 Not Found' for url 'http://a/new/update_old.pack'
-WARNING | Mirror "a" is not usable: HTTPStatusError: Client error '404 Not Found' for url 'http://a/new/update_old.pack'
-ERROR | Failed to probe `repo` for "/new/update_old.pack": no mirror is usable
+WARNING | Mirror "b" is not usable: PackDecodeError: Failed to decode header: not a pack file: b'upda'
+ERROR | Failed to fetch `repo` for "/new/update_old.pack": no mirror is usable
 """
 
     @pytest.mark.trio
@@ -309,16 +304,16 @@ INFO | [Mirror `repo`] a
 
 
 class TestReselection:
-    """A failed request probes the target once and retries once on the
-    winner; with no winner the original failure is raised (the caller keeps
-    its own fallback)."""
+    """A failed request leaves the mirror out and falls back to the remaining
+    candidates, one chain per group; with no candidate left the failure that
+    triggered the fallback is raised (the caller keeps its own fallback)."""
 
     MIRRORS = {'g': {'a': 'http://a', 'b': 'http://b'}}
 
     @pytest.mark.trio
-    async def test_transport_failure_reselects_and_retries(self, fake_clock):
-        """A 500 of the recorded mirror: the target is probed again (the
-        failed mirror stays a candidate) and the request is retried once."""
+    async def test_transport_failure_falls_back(self, fake_clock):
+        """A 500 of the recorded mirror leaves it out of the path: the
+        fallback tries the remaining candidates and serves the request."""
         requests = []
 
         def handler(request):
@@ -335,24 +330,24 @@ class TestReselection:
         assert info.version == 'b'
         assert requests == [
             'http://a/latest.pack',  # the recorded mirror fails
-            'http://a/latest.pack',  # the probe retries it (may be a blip)
-            'http://b/latest.pack',  # the winner, its payload is the retry
+            'http://b/latest.pack',  # the fallback probe is the request
         ]
         assert capture.concat() == """\
 WARNING | Request to "http://a/latest.pack" failed (attempt 1/3): HTTPStatusError: Server error '500 Internal Server Error' for url 'http://a/latest.pack'
-INFO | Probing `repo` for "/latest.pack": a, b
-WARNING | Request to "http://a/latest.pack" failed (attempt 1/3): HTTPStatusError: Server error '500 Internal Server Error' for url 'http://a/latest.pack'
 WARNING | Mirror "a" is not usable: HTTPStatusError: Server error '500 Internal Server Error' for url 'http://a/latest.pack'
+INFO | Probing `repo` for "/latest.pack" without "a": b
 INFO | Mirror "b" responded in 0ms
+INFO | Mirror "b" served "/latest.pack"
 INFO | [Mirror `repo`] b
 """
+        # the fallback mirror served the request and is committed
         assert table.select_one(scene='repo', name='').result == 'b'
 
     @pytest.mark.trio
-    async def test_exhausted_timeouts_reselect_and_retry(self, fake_clock, autojump_clock):
+    @pytest.mark.trio
+    async def test_exhausted_timeouts_fall_back(self, fake_clock, autojump_clock):
         """Every attempt of the request times out: the exhausted transport
-        error makes the flow probe the target again, and the winner serves
-        the retry."""
+        error leaves the mirror out of the path and the fallback serves it."""
         requests = []
 
         def handler(request):
@@ -371,22 +366,17 @@ INFO | [Mirror `repo`] b
             'http://a/latest.pack',  # attempt 1 of the request
             'http://a/latest.pack',  # attempt 2
             'http://a/latest.pack',  # attempt 3: the request is exhausted
-            'http://a/latest.pack',  # the probe of the path: a timeout may be a blip
-            'http://a/latest.pack',  # attempt 2 of the probe
-            'http://a/latest.pack',  # attempt 3: the candidate is unusable
-            'http://b/latest.pack',  # the winner, its payload is the retry
+            'http://b/latest.pack',  # the fallback probe is the request
         ]
         assert table.select_one(scene='repo', name='').result == 'b'
         assert capture.concat() == """\
 WARNING | Request to "http://a/latest.pack" failed (attempt 1/3): ReadTimeout: read timed out
 WARNING | Request to "http://a/latest.pack" failed (attempt 2/3): ReadTimeout: read timed out
 WARNING | Request to "http://a/latest.pack" failed (attempt 3/3): ReadTimeout: read timed out
-INFO | Probing `repo` for "/latest.pack": a, b
-WARNING | Request to "http://a/latest.pack" failed (attempt 1/3): ReadTimeout: read timed out
-WARNING | Request to "http://a/latest.pack" failed (attempt 2/3): ReadTimeout: read timed out
-WARNING | Request to "http://a/latest.pack" failed (attempt 3/3): ReadTimeout: read timed out
 WARNING | Mirror "a" is not usable: ReadTimeout: read timed out
+INFO | Probing `repo` for "/latest.pack" without "a": b
 INFO | Mirror "b" responded in 0ms
+INFO | Mirror "b" served "/latest.pack"
 INFO | [Mirror `repo`] b
 """
 
@@ -407,22 +397,22 @@ INFO | [Mirror `repo`] b
         with logger.mock_capture_writer() as capture:
             with pytest.raises(httpx2.HTTPStatusError):
                 await server.get_update_pack('old', 'new')
-        assert requests == ['http://a/new/update_old.pack', 'http://a/new/update_old.pack', 'http://b/new/update_old.pack']
+        assert requests == ['http://a/new/update_old.pack', 'http://b/new/update_old.pack']
         assert capture.concat() == """\
 WARNING | Request to "http://a/new/update_old.pack" failed (attempt 1/3): HTTPStatusError: Client error '404 Not Found' for url 'http://a/new/update_old.pack'
-INFO | Probing `repo` for "/new/update_old.pack": a, b
-WARNING | Request to "http://a/new/update_old.pack" failed (attempt 1/3): HTTPStatusError: Client error '404 Not Found' for url 'http://a/new/update_old.pack'
 WARNING | Mirror "a" is not usable: HTTPStatusError: Client error '404 Not Found' for url 'http://a/new/update_old.pack'
+INFO | Probing `repo` for "/new/update_old.pack" without "a": b
 WARNING | Request to "http://b/new/update_old.pack" failed (attempt 1/3): HTTPStatusError: Client error '404 Not Found' for url 'http://b/new/update_old.pack'
 WARNING | Mirror "b" is not usable: HTTPStatusError: Client error '404 Not Found' for url 'http://b/new/update_old.pack'
-ERROR | Failed to probe `repo` for "/new/update_old.pack": no mirror is usable
+ERROR | Failed to fetch `repo` for "/new/update_old.pack": no mirror is usable
 """
         assert table.select_one(scene='repo', name='').result == 'a'
 
     @pytest.mark.trio
-    async def test_range_unsupported_reselects(self, fake_clock):
+    @pytest.mark.trio
+    async def test_range_unsupported_falls_back(self, fake_clock):
         """A mirror that ignores a range request is not usable: the content
-        failure excludes it from the re-probe, another mirror serves the
+        failure leaves it out of the path and another mirror serves the
         index pack."""
         from tests.deploy_dev.pack.conftest import WEBSITE_FULL_PACK, WEBSITE_INDEX_PACK
 
@@ -446,16 +436,19 @@ ERROR | Failed to probe `repo` for "/new/update_old.pack": no mirror is usable
         with logger.mock_capture_writer() as capture:
             decoder = await server.get_index_pack('v1')
         assert decoder.data.tobytes() == WEBSITE_INDEX_PACK
-        # a: the header range ignored; the probe of the path skips a (the
-        # content failure) and takes b; the index pack is fetched from b
+        # a: the header range ignored; the fallback leaves a out of the path
+        # and b serves the index pack
         assert requests[0] == 'http://a/v1/full.pack'
         assert 'http://b/v1/full.pack' in requests
         assert capture.concat() == """\
 WARNING | Request to "http://a/v1/full.pack" failed (attempt 1/3): RangeUnsupportedError: The mirror does not support range requests: http://a/v1/full.pack
-INFO | Probing `repo` for "/v1/full.pack": a, b
+WARNING | Mirror "a" is not usable: RangeUnsupportedError: The mirror does not support range requests: http://a/v1/full.pack
+INFO | Probing `repo` for "/v1/full.pack" without "a": b
 INFO | Mirror "b" responded in 0ms
+INFO | Mirror "b" served "/v1/full.pack"
 INFO | [Mirror `repo`] b
 """
+        # the fallback mirror served the request and is committed
         assert table.select_one(scene='repo', name='').result == 'b'
 
     @pytest.mark.trio

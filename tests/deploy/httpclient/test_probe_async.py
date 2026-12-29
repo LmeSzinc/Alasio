@@ -115,7 +115,6 @@ class TestRace:
 INFO | Probing `probe` for "{PATH}": down, up
 WARNING | Mirror "down" is not usable: ValueError: boom
 INFO | Mirror "up" responded in 0ms
-INFO | [Mirror `probe`] up
 """
 
     @pytest.mark.trio
@@ -131,7 +130,6 @@ INFO | [Mirror `probe`] up
         assert capture.concat() == f"""\
 INFO | Probing `probe` for "{PATH}": preferred, fallback
 INFO | Mirror "preferred" responded in 0ms
-INFO | [Mirror `probe`] preferred
 """
 
     @pytest.mark.trio
@@ -160,7 +158,6 @@ INFO | [Mirror `probe`] preferred
         assert capture.concat() == f"""\
 INFO | Probing `probe` for "{PATH}": slow, fast
 INFO | Mirror "fast" responded in 0ms
-INFO | [Mirror `probe`] fast
 """
 
     @pytest.mark.trio
@@ -196,7 +193,6 @@ INFO | [Mirror `probe`] fast
         assert capture.concat() == f"""\
 INFO | Probing `probe` for "{PATH}": a
 INFO | Mirror "a" responded in 0ms
-INFO | [Mirror `probe`] a
 """
 
     @pytest.mark.trio
@@ -211,7 +207,6 @@ INFO | [Mirror `probe`] a
         assert capture.concat() == f"""\
 INFO | Probing `probe` for "{PATH}": a
 INFO | Mirror "a" responded in 0ms
-INFO | [Mirror `probe`] a
 """
 
     @pytest.mark.trio
@@ -400,19 +395,17 @@ INFO | [Mirror `probe`] a
 
 
 class TestFailure:
-    """A failed request re-probes the path once and retries once."""
+    """A failed request leaves the mirror out and falls back to the others."""
 
     MIRRORS = {'g': {'a': 'http://a', 'b': 'http://b'}}
 
     @pytest.mark.trio
-    async def test_content_failure_of_the_first_request_reselects(self, fake_clock):
+    async def test_content_failure_falls_back(self, fake_clock):
         """The probe of the first request only proves that a candidate serves
-        the path (a HEAD): a content failure of the work right after it makes
-        the instance probe the path again without that candidate, exactly like
-        a failure on a mirror that came from the record."""
+        the path (a HEAD): a content failure of the work right after it leaves
+        that candidate out and the fallback tries the remaining ones."""
         table = FakeMirrorTable()
         probe = StubProbe(self.MIRRORS, table=table)
-        # no record: the probe of the path selects a, its request fails
         probe.results = {'a': None, 'b': None}
         probe.requests = {'a': RangeUnsupportedError('no ranges'), 'b': 'PAY'}
         with logger.mock_capture_writer() as capture:
@@ -420,22 +413,23 @@ class TestFailure:
         assert capture.concat() == f"""\
 INFO | Probing `probe` for "{PATH}": a, b
 INFO | Mirror "a" responded in 0ms
-INFO | [Mirror `probe`] a
-INFO | Probing `probe` for "{PATH}": a, b
+WARNING | Mirror "a" is not usable: RangeUnsupportedError: no ranges
+INFO | Probing `probe` for "{PATH}" without "a": b
 INFO | Mirror "b" responded in 0ms
+INFO | Mirror "b" served "{PATH}"
 INFO | [Mirror `probe`] b
 """
-        # the failed candidate is excluded from the re-probe, the other one wins
         assert probe.probed == [('a', 'http://a', PATH), ('b', 'http://b', PATH)]
         assert probe.called == [('a', 'http://a', PATH), ('b', 'http://b', PATH)]
+        # the fallback mirror served the request and is committed: the record
+        # and the mirror of the instance name it
         assert table.select_one(scene='probe', name='').result == 'b'
+        assert probe._mirror == 'b'
 
     @pytest.mark.trio
-    async def test_content_failure_excludes_the_mirror(self, fake_clock):
-        """A content failure (the domain's own: the bytes are not usable) does
-        not get better by asking the same mirror again: the mirror that failed
-        is excluded from the re-probe, another candidate wins and the retry
-        succeeds."""
+    async def test_fallback_of_a_recorded_mirror(self, fake_clock):
+        """A recorded mirror whose work fails is left out: the other members of
+        its group are tried, the mirror that serves the path is committed."""
         table = FakeMirrorTable()
         probe = StubProbe(self.MIRRORS, table=table)
         table.seed(scene='probe', name='', digest=probe.mirrors.digest, result='a')
@@ -443,66 +437,68 @@ INFO | [Mirror `probe`] b
         probe.requests = {'a': RangeUnsupportedError('no ranges'), 'b': 'PAY'}
         with logger.mock_capture_writer() as capture:
             assert await probe.fetch(PATH) == 'PAY'
-        # the re-probe of the failed path: a is skipped, b wins
         assert capture.concat() == f"""\
-INFO | Probing `probe` for "{PATH}": a, b
+WARNING | Mirror "a" is not usable: RangeUnsupportedError: no ranges
+INFO | Probing `probe` for "{PATH}" without "a": b
 INFO | Mirror "b" responded in 0ms
+INFO | Mirror "b" served "{PATH}"
 INFO | [Mirror `probe`] b
 """
-        # the failed mirror is not probed again, the winner is the other one
         assert probe.probed == [('b', 'http://b', PATH)]
         assert probe.called == [('a', 'http://a', PATH), ('b', 'http://b', PATH)]
         assert table.select_one(scene='probe', name='').result == 'b'
+        assert probe._mirror == 'b'
 
     @pytest.mark.trio
-    async def test_transport_failure_keeps_the_mirror_a_candidate(self, fake_clock):
-        """A transport failure may be a blip: the mirror stays a candidate and
-        can win the re-probe again (the retry on it is the new attempt)."""
+    async def test_transport_failure_moves_to_another_mirror(self, fake_clock):
+        """A transport failure leaves the mirror out as well: the fallback
+        tries the other candidates instead of asking the same mirror again."""
         import httpx2
 
         table = FakeMirrorTable()
         probe = StubProbe(self.MIRRORS, table=table)
         table.seed(scene='probe', name='', digest=probe.mirrors.digest, result='a')
-        probe.results = {'a': None}
-        probe.requests = {'a': httpx2.ReadTimeout('slow')}
+        probe.results = {'a': None, 'b': None}
+        probe.requests = {'a': httpx2.ReadTimeout('slow'), 'b': 'PAY'}
         with logger.mock_capture_writer() as capture:
-            with pytest.raises(httpx2.ReadTimeout):
-                await probe.fetch(PATH)
-        # the re-probe of the failed path: a is a candidate again and wins
+            assert await probe.fetch(PATH) == 'PAY'
         assert capture.concat() == f"""\
-INFO | Probing `probe` for "{PATH}": a, b
-INFO | Mirror "a" responded in 0ms
-INFO | [Mirror `probe`] a
+WARNING | Mirror "a" is not usable: ReadTimeout: slow
+INFO | Probing `probe` for "{PATH}" without "a": b
+INFO | Mirror "b" responded in 0ms
+INFO | Mirror "b" served "{PATH}"
+INFO | [Mirror `probe`] b
 """
-        # a is probed again and wins: the retry (its request) fails again
-        assert probe.probed == [('a', 'http://a', PATH)]
-        assert probe.called == [('a', 'http://a', PATH), ('a', 'http://a', PATH)]
+        assert probe.probed == [('b', 'http://b', PATH)]
+        assert probe.called == [('a', 'http://a', PATH), ('b', 'http://b', PATH)]
 
     @pytest.mark.trio
-    async def test_the_payload_of_the_reprobe_serves_the_retry(self, fake_clock):
-        """A re-probe that was the request itself serves the retry: the flow
-        consumes its payload instead of repeating the request that failed."""
+    async def test_the_payload_of_the_fallback_probe_serves_the_request(self, fake_clock):
+        """A fallback probe that was the request itself serves the path: the
+        work of the flow does not run on it a second time."""
         import httpx2
 
         table = FakeMirrorTable()
         probe = StubProbe(self.MIRRORS, table=table)
         table.seed(scene='probe', name='', digest=probe.mirrors.digest, result='a')
-        probe.results = {'a': 'BODY'}
+        probe.results = {'b': 'BODY'}
         probe.requests = {'a': httpx2.ReadTimeout('slow')}
         with logger.mock_capture_writer() as capture:
             assert await probe.fetch(PATH) == 'BODY'
         assert capture.concat() == f"""\
-INFO | Probing `probe` for "{PATH}": a, b
-INFO | Mirror "a" responded in 0ms
-INFO | [Mirror `probe`] a
+WARNING | Mirror "a" is not usable: ReadTimeout: slow
+INFO | Probing `probe` for "{PATH}" without "a": b
+INFO | Mirror "b" responded in 0ms
+INFO | Mirror "b" served "{PATH}"
+INFO | [Mirror `probe`] b
 """
-        assert probe.probed == [('a', 'http://a', PATH)]
+        assert probe.probed == [('b', 'http://b', PATH)]
         assert probe.called == [('a', 'http://a', PATH)]
 
     @pytest.mark.trio
-    async def test_retry_failure_is_raised(self, fake_clock):
-        """The request is retried exactly once: a failure of the retry is
-        raised as-is, no second probe."""
+    async def test_every_candidate_fails(self, fake_clock):
+        """Every candidate fails: the failure that triggered the fallback is
+        raised and the fallback is not repeated for the path."""
         table = FakeMirrorTable()
         probe = StubProbe(self.MIRRORS, table=table)
         table.seed(scene='probe', name='', digest=probe.mirrors.digest, result='a')
@@ -510,20 +506,23 @@ INFO | [Mirror `probe`] a
         probe.requests = {
             'a': RangeUnsupportedError('boom'), 'b': RangeUnsupportedError('boom again')}
         with logger.mock_capture_writer() as capture:
-            with pytest.raises(RangeUnsupportedError, match='boom again'):
+            with pytest.raises(RangeUnsupportedError, match='boom'):
                 await probe.fetch(PATH)
         assert capture.concat() == f"""\
-INFO | Probing `probe` for "{PATH}": a, b
+WARNING | Mirror "a" is not usable: RangeUnsupportedError: boom
+INFO | Probing `probe` for "{PATH}" without "a": b
 INFO | Mirror "b" responded in 0ms
-INFO | [Mirror `probe`] b
+WARNING | Mirror "b" is not usable: RangeUnsupportedError: boom again
+ERROR | Failed to fetch `probe` for "{PATH}": no mirror is usable
 """
         assert probe.probed == [('b', 'http://b', PATH)]
         assert probe.called == [('a', 'http://a', PATH), ('b', 'http://b', PATH)]
+        assert table.select_one(scene='probe', name='').result == 'a'
 
     @pytest.mark.trio
     async def test_a_probed_path_failure_is_raised(self, fake_clock):
         """A path of this instance was already probed (the first request): a
-        later failure is the answer, probing again is meaningless."""
+        later failure is the answer, the fallback does not run again."""
         table = FakeMirrorTable()
         probe = StubProbe(self.MIRRORS, results={'a': None}, requests={'a': 'PAY'}, table=table)
         with logger.mock_capture_writer() as capture:
@@ -531,8 +530,6 @@ INFO | [Mirror `probe`] b
             probe.requests['a'] = RangeUnsupportedError('no ranges')
             with pytest.raises(RangeUnsupportedError, match='no ranges'):
                 await probe.fetch(PATH)
-        # the second fetch failed on a path this instance probed: no re-probe,
-        # the log is the one of the first probe
         assert capture.concat() == f"""\
 INFO | Probing `probe` for "{PATH}": a, b
 INFO | Mirror "a" responded in 0ms
@@ -541,30 +538,173 @@ INFO | [Mirror `probe`] a
         assert len(probe.probed) == 1
 
     @pytest.mark.trio
-    async def test_no_winner_raises_the_original_failure(self):
-        """No candidate can serve the path: the original failure is raised
-        as-is (the caller keeps its own fallback), the record keeps the name."""
+    async def test_probe_failure_of_the_fallback_raises_the_trigger(self):
+        """A candidate whose probe fails in the fallback is not usable: when no
+        member serves the path, the failure that triggered the fallback is the
+        answer."""
         table = FakeMirrorTable()
         probe = StubProbe(self.MIRRORS, table=table)
         table.seed(scene='probe', name='', digest=probe.mirrors.digest, result='a')
         probe.requests = {'a': RangeUnsupportedError('boom')}
-        probe.results = {'a': ValueError('down'), 'b': ValueError('gone')}
+        probe.results = {'b': ValueError('down')}
         with logger.mock_capture_writer() as capture:
             with pytest.raises(RangeUnsupportedError, match='boom'):
                 await probe.fetch(PATH)
-        # the re-probe had no winner: a is excluded, the members of its group
-        # failed
         assert capture.concat() == f"""\
-INFO | Probing `probe` for "{PATH}": a, b
-WARNING | Mirror "b" is not usable: ValueError: gone
-ERROR | Failed to probe `probe` for "{PATH}": no mirror is usable
+WARNING | Mirror "a" is not usable: RangeUnsupportedError: boom
+INFO | Probing `probe` for "{PATH}" without "a": b
+WARNING | Mirror "b" is not usable: ValueError: down
+ERROR | Failed to fetch `probe` for "{PATH}": no mirror is usable
 """
+        assert probe.probed == [('b', 'http://b', PATH)]
         assert table.select_one(scene='probe', name='').result == 'a'
 
     @pytest.mark.trio
+    async def test_the_fallback_reuses_the_probe_of_the_race(self, fake_clock):
+        """A candidate the selection race probed and failed is not probed
+        again by the fallback; when every chain fails, the failure that
+        triggered the fallback is the answer."""
+        table = FakeMirrorTable()
+        probe = StubProbe(self.MIRRORS, table=table)
+        probe.results = {'a': ValueError('down'), 'b': None}
+        probe.requests = {'b': RangeUnsupportedError('boom')}
+        with logger.mock_capture_writer() as capture:
+            with pytest.raises(RangeUnsupportedError, match='boom'):
+                await probe.fetch(PATH)
+        assert capture.concat() == f"""\
+INFO | Probing `probe` for "{PATH}": a, b
+WARNING | Mirror "a" is not usable: ValueError: down
+INFO | Mirror "b" responded in 0ms
+WARNING | Mirror "b" is not usable: RangeUnsupportedError: boom
+ERROR | Failed to fetch `probe` for "{PATH}": no mirror is usable
+"""
+        # a is probed once: the race learned its failure, the fallback reuses it
+        assert probe.probed == [('a', 'http://a', PATH), ('b', 'http://b', PATH)]
+        # the work runs on the winner only: the fallback never works on a
+        assert probe.called == [('b', 'http://b', PATH)]
+        assert table.select_one(scene='probe', name='') is None
+
+    @pytest.mark.trio
+    async def test_a_bug_of_the_work_is_raised(self):
+        """A failure outside the failure types of the domain is a bug of the
+        flow, not an answer of the mirror: it is raised as-is."""
+        table = FakeMirrorTable()
+        probe = StubProbe(
+            self.MIRRORS, table=table,
+            results={'b': None},
+            requests={'a': RangeUnsupportedError('boom'), 'b': KeyError('bug')})
+        table.seed(scene='probe', name='', digest=probe.mirrors.digest, result='a')
+        with logger.mock_capture_writer() as capture:
+            with pytest.raises(KeyError, match='bug'):
+                await probe.fetch(PATH)
+        assert capture.concat() == f"""\
+WARNING | Mirror "a" is not usable: RangeUnsupportedError: boom
+INFO | Probing `probe` for "{PATH}" without "a": b
+INFO | Mirror "b" responded in 0ms
+ERROR | Failed to fetch `probe` for "{PATH}": KeyError: 'bug'
+"""
+
+    @pytest.mark.trio
+    async def test_steps_of_the_group_in_declared_order(self, fake_clock):
+        """The members of a chain are tried in the declared order: a member
+        that fails falls through to the next one of the same group."""
+        table = FakeMirrorTable()
+        mirrors = {'g': {'a': 'http://a', 'b': 'http://b', 'c': 'http://c'}}
+        probe = StubProbe(mirrors, table=table)
+        table.seed(scene='probe', name='', digest=probe.mirrors.digest, result='a')
+        probe.results = {'b': None, 'c': None}
+        probe.requests = {
+            'a': RangeUnsupportedError('boom'),
+            'b': RangeUnsupportedError('boom again'),
+            'c': 'PAY',
+        }
+        with logger.mock_capture_writer() as capture:
+            assert await probe.fetch(PATH) == 'PAY'
+        assert capture.concat() == f"""\
+WARNING | Mirror "a" is not usable: RangeUnsupportedError: boom
+INFO | Probing `probe` for "{PATH}" without "a": b, c
+INFO | Mirror "b" responded in 0ms
+WARNING | Mirror "b" is not usable: RangeUnsupportedError: boom again
+INFO | Mirror "c" responded in 0ms
+INFO | Mirror "c" served "{PATH}"
+INFO | [Mirror `probe`] c
+"""
+        assert probe.probed == [('b', 'http://b', PATH), ('c', 'http://c', PATH)]
+        assert probe.called == [
+            ('a', 'http://a', PATH), ('b', 'http://b', PATH), ('c', 'http://c', PATH)]
+        assert table.select_one(scene='probe', name='').result == 'c'
+
+    @pytest.mark.trio
+    async def test_parallel_chains_of_the_fallback(self, fake_clock):
+        """The fallback runs one chain per group at once: the first chain that
+        serves the path wins and cancels the other one."""
+        table = FakeMirrorTable()
+        mirrors = {'cn': {'a': 'http://a', 'b': 'http://b'}, 'global': {'c': 'http://c'}}
+        started = []
+        both = trio.Event()
+
+        class Controlled(StubProbe):
+            async def probe_function(self, name, url, path):
+                started.append(name)
+                if len(started) == 2:
+                    both.set()
+                if name == 'b':
+                    # the winning chain waits until the other chain started
+                    await both.wait()
+                else:
+                    # the losing chain is cancelled while its probe waits
+                    await trio.sleep_forever()
+                return await super().probe_function(name, url, path)
+
+        probe = Controlled(
+            mirrors, table=table, results={'b': None, 'c': None},
+            requests={'a': RangeUnsupportedError('boom'), 'b': 'PAY'})
+        table.seed(scene='probe', name='', digest=probe.mirrors.digest, result='a')
+        result = []
+
+        async def run():
+            result.append(await probe.fetch(PATH))
+
+        with logger.mock_capture_writer() as capture:
+            async with trio.open_nursery() as nursery:
+                nursery.start_soon(run)
+                await both.wait()
+        assert result == ['PAY']
+        # both chains entered their probe at once
+        assert sorted(started) == ['b', 'c']
+        assert capture.concat() == f"""\
+WARNING | Mirror "a" is not usable: RangeUnsupportedError: boom
+INFO | Probing `probe` for "{PATH}" without "a": b, c
+INFO | Mirror "b" responded in 0ms
+INFO | Mirror "b" served "{PATH}"
+INFO | [Mirror `probe`] b
+"""
+        # the losing chain was cancelled before its work ran
+        assert ('c', 'http://c', PATH) not in probe.called
+        assert table.select_one(scene='probe', name='').result == 'b'
+
+    @pytest.mark.trio
+    async def test_the_fallback_is_per_path(self):
+        """The candidates left out by a failure of one path are not left out of
+        the next path: its request starts from the resolved mirror again."""
+        table = FakeMirrorTable()
+        probe = StubProbe(self.MIRRORS, table=table)
+        table.seed(scene='probe', name='', digest=probe.mirrors.digest, result='a')
+        probe.results = {'a': None, 'b': None}
+        probe.requests = {'a': 'PAY', 'b': 'PAY'}
+        with logger.mock_capture_writer():
+            assert await probe.fetch(PATH) == 'PAY'
+            probe.requests['a'] = RangeUnsupportedError('boom')
+            assert await probe.fetch('/other.pack') == 'PAY'
+        assert probe.called == [
+            ('a', 'http://a', PATH),
+            ('a', 'http://a', '/other.pack'),
+            ('b', 'http://b', '/other.pack'),
+        ]
+
+    @pytest.mark.trio
     async def test_single_mirror_failure_is_raised(self):
-        """A single mirror set has nothing to reselect: the failure is
-        raised as-is."""
+        """A single mirror set has no fallback: the failure is raised as-is."""
         probe = StubProbe('http://only', requests={'default': RuntimeError('boom')})
         with logger.mock_capture_writer() as capture:
             with pytest.raises(RuntimeError, match='boom'):

@@ -22,9 +22,9 @@ The server layout follows the draft in PackEncodeBase:
 
 The public methods return the business types of the pack format and validate
 what they return (see each method): a payload the flow cannot use is a failure
-of the mirror - another mirror may serve a better copy - so the mirror is
-reselect and the request is retried once (see AsyncProbe.fetch()), and the
-callers (the deploy jobs) never parse the same bytes a second time. A pack file
+of the mirror - another mirror may serve a better copy - so the mirror is left
+out of the path and the other candidates are tried (see AsyncProbe.fallback()),
+and the callers (the deploy jobs) never parse the same bytes a second time. A pack file
 is fetched with range requests: a mirror that does not support ranges is not
 usable (RangeUnsupportedError, see probe_mirrors), the whole pack would be
 transferred for every file of it.
@@ -92,8 +92,8 @@ class ServerFile(AsyncHttpProbe):
     """
     Async HTTP client of the update server: the pack API of one mirror set.
 
-    The mirror selection (the record, the probe of a path, the reselection
-    after a failure) is the probe layer (probe_base / probe_async); this class
+    The mirror selection (the record, the probe of a path, the fallback after
+    a failure) is the probe layer (probe_base / probe_async); this class
     owns the pack format: the paths of the flow, the range requests and the
     validation of what the server serves.
 
@@ -106,8 +106,8 @@ class ServerFile(AsyncHttpProbe):
     # the usage domain of the pack channels in the record of the machine
     SCENE = 'repo'
     # a payload that does not decode or does not validate is a failure of the
-    # mirror, not of the flow: the mirror is reselected and the request is
-    # retried once
+    # mirror, not of the flow: the mirror is left out of the path and the
+    # other candidates are tried
     FAILURES = (PackDecodeError,)
 
     # the path of the latest.pack file: the only path whose probe is the
@@ -214,7 +214,7 @@ class ServerFile(AsyncHttpProbe):
 
         Raises:
             PackDecodeError: If the response does not parse (the mirror is
-                reselected and the request is retried once)
+                left out of the path and the other candidates are tried)
             httpx2.HTTPError: If the request fails
             AllMirrorsFailedError: If no mirror is usable
         """
@@ -241,9 +241,9 @@ class ServerFile(AsyncHttpProbe):
         The returned decoder is validated (validate_index()) and, when a
         checksum is given, its index checksum must match it (the checksum
         latest.pack advertised): a mirror that serves an index pack its own
-        latest.pack does not advertise cannot be used, it is reselected and the
-        download is retried once on the winner. When no mirror has a good
-        copy the failure is raised as-is (the flow cannot converge, see
+        latest.pack does not advertise cannot be used, it is left out of the
+        path and another candidate serves the download. When no mirror has a
+        good copy the failure is raised as-is (the flow cannot converge, see
         DeployJob.update()).
 
         Args:
@@ -315,12 +315,12 @@ class ServerFile(AsyncHttpProbe):
         the range requests of the per-file path would fetch the very same bytes
         record by record. The pack is validated before it is returned
         (validate(), the checksums of both sections): a mirror that serves a
-        broken pack is dropped and the download is retried once on another one,
-        see the class docstring. When a checksum is given, the index checksum
-        of the pack (the trailing digest of its front part) must match it, the
-        checksum latest.pack advertised for the version: a mirror that serves
-        another pack under the same path cannot be used, it is reselected and
-        the download is retried once.
+        broken pack is left out of the path and another candidate tries the
+        download, see the class docstring. When a checksum is given, the index
+        checksum of the pack (the trailing digest of its front part) must match
+        it, the checksum latest.pack advertised for the version: a mirror that
+        serves another pack under the same path cannot be used, it is left out
+        of the path and another candidate serves it.
 
         Args:
             version (str): Version to query
@@ -361,9 +361,10 @@ class ServerFile(AsyncHttpProbe):
         recorded inside the pack must be the requested one - the path names the
         pair, a pack of another pair can be self-consistent but cannot update
         these files. A mirror that serves a broken or foreign update pack is
-        dropped and the download is retried once on another one - the flow
-        applies the validity of the pack next, it must not decode it a second
-        time. A missing update pack (a 404) is the answer of the server and is
+        left out of the path and another candidate tries the download - the
+        flow applies the validity of the pack next, it must not decode it a
+        second time. A missing update pack (a 404) is the answer of the server
+        and is
         raised as-is: another mirror would answer the same, the caller falls
         back to a rebuild (see DeployJob.update()).
 
@@ -445,8 +446,8 @@ class ServerFile(AsyncHttpProbe):
         content is decompressed, checked against the record and converted to the
         checkout line ending, so the caller writes the working tree bytes as
         they are. A content that does not match the record is a failure of the
-        mirror: the mirror is reselected and the download is retried once;
-        when no mirror serves a good copy the failure is raised as-is and the
+        mirror: the mirror is left out of the path and the other candidates are
+        tried; when no mirror serves a good copy the failure is raised as-is and the
         caller keeps the record in error (see ResetJob.download()). The call is
         for the records of a full pack (a reset / rebuild and the leftover files
         of an update); the records of an update pack are applied from the pack

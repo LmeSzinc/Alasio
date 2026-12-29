@@ -14,6 +14,7 @@ import urllib.parse
 
 import httpx2
 import pytest
+import trio
 
 from alasio.deploy.httpclient import probe_async
 from alasio.deploy.httpclient.probe_mirrors import Mirrors
@@ -484,9 +485,9 @@ class TestUserAgent:
         assert capture.concat() == f"""\
 INFO | Probing `pypi` for "/httpx/": a, b
 INFO | Mirror "a" responded in 0ms
-INFO | [Mirror `pypi`] a
 INFO | Download index page: "https://a.example/simple/httpx/"
 INFO | Download wheel: "https://a.example/simple/httpx/httpx-0.28.1-py3-none-any.whl" -> "{dest}/httpx-0.28.1-py3-none-any.whl"
+INFO | [Mirror `pypi`] a
 """
         assert first.user_agents == [
             ('HEAD', PIP_USER_AGENT),
@@ -660,9 +661,9 @@ class TestMirrors:
         assert capture.concat() == f"""\
 INFO | Probing `pypi` for "/httpx/": a, b
 INFO | Mirror "a" responded in 0ms
-INFO | [Mirror `pypi`] a
 INFO | Download index page: "https://a.example/simple/httpx/"
 INFO | Download wheel: "https://a.example/simple/httpx/httpx-0.28.1-py3-none-any.whl" -> "{dest}/httpx-0.28.1-py3-none-any.whl"
+INFO | [Mirror `pypi`] a
 """
         assert [file.name for file in files] == ['httpx-0.28.1-py3-none-any.whl']
         assert first.requests == [
@@ -689,7 +690,6 @@ INFO | Download wheel: "https://a.example/simple/httpx/httpx-0.28.1-py3-none-any
         assert capture.concat() == f"""\
 INFO | Probing `pypi` for "/httpx/": a, b
 INFO | Mirror "a" responded in 0ms
-INFO | [Mirror `pypi`] a
 INFO | Download index page: "https://a.example/simple/httpx/"
 INFO | Download wheel: "https://a.example/simple/httpx/httpx-0.28.1-py3-none-any.whl" -> "{dest}/httpx-0.28.1-py3-none-any.whl"
 WARNING | Request to "https://a.example/simple/httpx/httpx-0.28.1-py3-none-any.whl" failed (attempt 1/3): WheelHashError: Hash of "https://a.example/simple/httpx/httpx-0.28.1-py3-none-any.whl" does not match the index: {hashlib.sha256(b'corrupted').hexdigest()} != {'c' * 64}
@@ -703,16 +703,16 @@ WARNING | Request to "https://a.example/simple/httpx/httpx-0.28.1-py3-none-any.w
         assert second.file_requests() == []
 
     @pytest.mark.trio
-    async def test_broken_page_moves_to_another_mirror(self, record_table, two_mirrors, dest):
-        """A page that does not parse is a failure of the mirror: the path is
-        probed again without that mirror and the download runs on the winner."""
+    async def test_broken_page_falls_back_to_another_mirror(self, record_table, two_mirrors, dest):
+        """A page that does not parse is a failure of the mirror: the mirror is
+        left out and the fallback runs the download on another candidate."""
         first, second = two_mirrors
         first.register('httpx', '0.28.1')
         first.break_page('httpx')
         content = second.register('httpx', '0.28.1')
         mirrors = {'cn': {'a': first.base, 'b': second.base}}
         # the record serves 'a' without a probe: the failure of the page is
-        # answered by a probe of the path, which excludes the failed mirror
+        # answered by the fallback, which tries the remaining candidates
         record_table.seed(
             scene=PypiFile.SCENE, name='', digest=Mirrors.from_input(mirrors).digest, result='a')
         pypi = PypiFile(mirrors, dest, client=make_client(first, second), target=PY38_WIN)
@@ -720,27 +720,33 @@ WARNING | Request to "https://a.example/simple/httpx/httpx-0.28.1-py3-none-any.w
             files = await pypi.download('httpx', '0.28.1', 'py3-any')
         assert capture.concat() == f"""\
 INFO | Download index page: "https://a.example/simple/httpx/"
-INFO | Probing `pypi` for "/httpx/": a, b
+WARNING | Mirror "a" is not usable: WheelNotFoundError: The index page of "https://a.example/simple/httpx/" does not parse: Expecting value: line 1 column 12 (char 11)
+INFO | Probing `pypi` for "/httpx/" without "a": b
 INFO | Mirror "b" responded in 0ms
-INFO | [Mirror `pypi`] b
 INFO | Download index page: "https://b.example/simple/httpx/"
 INFO | Download wheel: "https://b.example/simple/httpx/httpx-0.28.1-py3-none-any.whl" -> "{dest}/httpx-0.28.1-py3-none-any.whl"
+INFO | Mirror "b" served "/httpx/"
+INFO | [Mirror `pypi`] b
 """
         assert len(files) == 1
         assert files[0].atomic_read_bytes() == content
         # the recorded mirror is asked once, the file of its page never
         assert first.requests == [('GET', first.page_url('httpx'))]
-        # the winner is probed with a HEAD, then its page is fetched once
+        # the fallback candidate is probed with a HEAD, then its page is
+        # fetched once
         assert second.requests == [
             ('HEAD', second.page_url('httpx')),
             ('GET', second.page_url('httpx')),
             ('GET', second.file_url('httpx', 'httpx-0.28.1-py3-none-any.whl')),
         ]
+        # the fallback mirror served the request and is committed: the record
+        # names it
+        assert record_table.select_one(scene=PypiFile.SCENE, name='').result == 'b'
 
     @pytest.mark.trio
-    async def test_first_request_moves_to_another_mirror(self, record_table, two_mirrors, dest):
-        """No record yet: the probe of the page selects a mirror, and a page
-        of it without the version makes the instance probe again without it."""
+    async def test_first_request_falls_back_to_another_mirror(self, record_table, two_mirrors, dest):
+        """No record yet: the probe of the page selects a mirror, and a page of
+        it without the version leaves it out of the path and falls back."""
         first, second = two_mirrors
         # the index of a is behind: it only lists the previous version
         first.register('httpx', '0.28.0')
@@ -752,13 +758,14 @@ INFO | Download wheel: "https://b.example/simple/httpx/httpx-0.28.1-py3-none-any
         assert capture.concat() == f"""\
 INFO | Probing `pypi` for "/httpx/": a, b
 INFO | Mirror "a" responded in 0ms
-INFO | [Mirror `pypi`] a
 INFO | Download index page: "https://a.example/simple/httpx/"
-INFO | Probing `pypi` for "/httpx/": a, b
+WARNING | Mirror "a" is not usable: WheelNotFoundError: No wheel of "httpx==0.28.1" in the index
+INFO | Probing `pypi` for "/httpx/" without "a": b
 INFO | Mirror "b" responded in 0ms
-INFO | [Mirror `pypi`] b
 INFO | Download index page: "https://b.example/simple/httpx/"
 INFO | Download wheel: "https://b.example/simple/httpx/httpx-0.28.1-py3-none-any.whl" -> "{dest}/httpx-0.28.1-py3-none-any.whl"
+INFO | Mirror "b" served "/httpx/"
+INFO | [Mirror `pypi`] b
 """
         assert len(files) == 1
         assert files[0].atomic_read_bytes() == content
@@ -767,16 +774,19 @@ INFO | Download wheel: "https://b.example/simple/httpx/httpx-0.28.1-py3-none-any
             ('HEAD', first.page_url('httpx')),
             ('GET', first.page_url('httpx')),
         ]
-        # the page is probed again without a, the winner serves the wheel
+        # the fallback tries b, which serves the wheel
         assert second.requests == [
             ('HEAD', second.page_url('httpx')),
             ('GET', second.page_url('httpx')),
             ('GET', second.file_url('httpx', 'httpx-0.28.1-py3-none-any.whl')),
         ]
+        # the selection failed its work and the fallback served the request:
+        # the mirror that served is committed to the record
         assert record_table.select_one(scene=PypiFile.SCENE, name='').result == 'b'
 
     @pytest.mark.trio
-    async def test_missing_wheel_moves_to_another_mirror(self, record_table, two_mirrors, dest):
+    async def test_missing_wheel_falls_back_to_another_mirror(
+            self, record_table, two_mirrors, dest):
         """A page without a wheel of the version is a failure of the mirror:
         the download continues on a mirror whose page has it."""
         first, second = two_mirrors
@@ -791,30 +801,32 @@ INFO | Download wheel: "https://b.example/simple/httpx/httpx-0.28.1-py3-none-any
             files = await pypi.download('httpx', '0.28.1', 'py3-any')
         assert capture.concat() == f"""\
 INFO | Download index page: "https://a.example/simple/httpx/"
-INFO | Probing `pypi` for "/httpx/": a, b
+WARNING | Mirror "a" is not usable: WheelNotFoundError: No wheel of "httpx==0.28.1" in the index
+INFO | Probing `pypi` for "/httpx/" without "a": b
 INFO | Mirror "b" responded in 0ms
-INFO | [Mirror `pypi`] b
 INFO | Download index page: "https://b.example/simple/httpx/"
 INFO | Download wheel: "https://b.example/simple/httpx/httpx-0.28.1-py3-none-any.whl" -> "{dest}/httpx-0.28.1-py3-none-any.whl"
+INFO | Mirror "b" served "/httpx/"
+INFO | [Mirror `pypi`] b
 """
         assert len(files) == 1
         assert files[0].atomic_read_bytes() == content
         # the recorded mirror serves its page once and has no file to give
         assert first.requests == [('GET', first.page_url('httpx'))]
-        # the path is probed again without it, the page of the winner is
-        # fetched once and the wheel comes from it
+        # the fallback tries b, whose page is fetched once and serves the wheel
         assert second.requests == [
             ('HEAD', second.page_url('httpx')),
             ('GET', second.page_url('httpx')),
             ('GET', second.file_url('httpx', 'httpx-0.28.1-py3-none-any.whl')),
         ]
-        # the record now points at the mirror that served the version
+        # the fallback mirror served the request and is committed: the record
+        # names it
         assert record_table.select_one(scene=PypiFile.SCENE, name='').result == 'b'
 
     @pytest.mark.trio
     async def test_every_page_without_the_wheel(self, record_table, two_mirrors, dest):
-        """No mirror has the version: the failure of the last attempt is the
-        answer, and the failed pages are the only requests made."""
+        """No mirror has the version: the failure that triggered the fallback is
+        the answer, and the failed pages are the only requests made."""
         first, second = two_mirrors
         first.register('httpx', '0.28.0')
         second.register('httpx', '0.28.0')
@@ -827,10 +839,12 @@ INFO | Download wheel: "https://b.example/simple/httpx/httpx-0.28.1-py3-none-any
                 await pypi.download('httpx', '0.28.1', 'py3-any')
         assert capture.concat() == """\
 INFO | Download index page: "https://a.example/simple/httpx/"
-INFO | Probing `pypi` for "/httpx/": a, b
+WARNING | Mirror "a" is not usable: WheelNotFoundError: No wheel of "httpx==0.28.1" in the index
+INFO | Probing `pypi` for "/httpx/" without "a": b
 INFO | Mirror "b" responded in 0ms
-INFO | [Mirror `pypi`] b
 INFO | Download index page: "https://b.example/simple/httpx/"
+WARNING | Mirror "b" is not usable: WheelNotFoundError: No wheel of "httpx==0.28.1" in the index
+ERROR | Failed to fetch `pypi` for "/httpx/": no mirror is usable
 """
         assert str(e.value) == 'No wheel of "httpx==0.28.1" in the index'
         assert first.file_requests() == []
@@ -841,15 +855,15 @@ INFO | Download index page: "https://b.example/simple/httpx/"
             ('HEAD', second.page_url('httpx')),
             ('GET', second.page_url('httpx')),
         ]
+        assert record_table.select_one(scene=PypiFile.SCENE, name='').result == 'a'
 
     @pytest.mark.trio
     @pytest.mark.parametrize('status', [403, 404])
-    async def test_wheel_status_error_moves_to_another_mirror(
+    async def test_wheel_status_error_falls_back_to_another_mirror(
             self, record_table, two_mirrors, dest, status):
         """A wheel download rejected with an HTTP status error is a failure of
-        the mirror: the mirror is skipped, the page is fetched again from the
-        next candidate and the wheel is downloaded from it. The record moves
-        to the mirror that served the wheel."""
+        the mirror: the mirror is left out, the next candidate serves the page
+        and the wheel. The mirror that serves the path is committed."""
         first, second = two_mirrors
         content = first.register('httpx', '0.28.1')
         first.refuse_files('httpx', status)
@@ -865,11 +879,13 @@ INFO | Download index page: "https://b.example/simple/httpx/"
 INFO | Download index page: "https://a.example/simple/httpx/"
 INFO | Download wheel: "https://a.example/simple/httpx/httpx-0.28.1-py3-none-any.whl" -> "{dest}/httpx-0.28.1-py3-none-any.whl"
 WARNING | Request to "https://a.example/simple/httpx/httpx-0.28.1-py3-none-any.whl" failed (attempt 1/3): HTTPStatusError: {reason} for url 'https://a.example/simple/httpx/httpx-0.28.1-py3-none-any.whl'
-INFO | Probing `pypi` for "/httpx/": a, b
+WARNING | Mirror "a" is not usable: HTTPStatusError: {reason} for url 'https://a.example/simple/httpx/httpx-0.28.1-py3-none-any.whl'
+INFO | Probing `pypi` for "/httpx/" without "a": b
 INFO | Mirror "b" responded in 0ms
-INFO | [Mirror `pypi`] b
 INFO | Download index page: "https://b.example/simple/httpx/"
 INFO | Download wheel: "https://b.example/simple/httpx/httpx-0.28.1-py3-none-any.whl" -> "{dest}/httpx-0.28.1-py3-none-any.whl"
+INFO | Mirror "b" served "/httpx/"
+INFO | [Mirror `pypi`] b
 """
         assert len(files) == 1
         assert files[0].atomic_read_bytes() == content
@@ -878,8 +894,7 @@ INFO | Download wheel: "https://b.example/simple/httpx/httpx-0.28.1-py3-none-any
             ('GET', first.page_url('httpx')),
             ('GET', first.file_url('httpx', 'httpx-0.28.1-py3-none-any.whl')),
         ]
-        # the path is probed again without a, the page and the wheel of the
-        # winner are fetched
+        # the fallback tries b: its page and wheel are fetched
         assert second.requests == [
             ('HEAD', second.page_url('httpx')),
             ('GET', second.page_url('httpx')),
@@ -888,11 +903,11 @@ INFO | Download wheel: "https://b.example/simple/httpx/httpx-0.28.1-py3-none-any
         assert record_table.select_one(scene=PypiFile.SCENE, name='').result == 'b'
 
     @pytest.mark.trio
-    async def test_no_record_wheel_status_error_moves_to_another_mirror(
+    async def test_no_record_wheel_status_error_falls_back_to_another_mirror(
             self, record_table, two_mirrors, dest):
         """The probe of the first request selects a mirror, and a wheel
-        download of it rejected with an HTTP status makes the instance probe
-        again without it, exactly like a content failure of the work."""
+        download of it rejected with an HTTP status leaves it out of the path
+        and falls back to the other candidates."""
         first, second = two_mirrors
         content = first.register('httpx', '0.28.1')
         first.refuse_files('httpx', 403)
@@ -904,18 +919,59 @@ INFO | Download wheel: "https://b.example/simple/httpx/httpx-0.28.1-py3-none-any
         assert capture.concat() == f"""\
 INFO | Probing `pypi` for "/httpx/": a, b
 INFO | Mirror "a" responded in 0ms
-INFO | [Mirror `pypi`] a
 INFO | Download index page: "https://a.example/simple/httpx/"
 INFO | Download wheel: "https://a.example/simple/httpx/httpx-0.28.1-py3-none-any.whl" -> "{dest}/httpx-0.28.1-py3-none-any.whl"
 WARNING | Request to "https://a.example/simple/httpx/httpx-0.28.1-py3-none-any.whl" failed (attempt 1/3): HTTPStatusError: Client error '403 Forbidden' for url 'https://a.example/simple/httpx/httpx-0.28.1-py3-none-any.whl'
-INFO | Probing `pypi` for "/httpx/": a, b
+WARNING | Mirror "a" is not usable: HTTPStatusError: Client error '403 Forbidden' for url 'https://a.example/simple/httpx/httpx-0.28.1-py3-none-any.whl'
+INFO | Probing `pypi` for "/httpx/" without "a": b
 INFO | Mirror "b" responded in 0ms
-INFO | [Mirror `pypi`] b
 INFO | Download index page: "https://b.example/simple/httpx/"
 INFO | Download wheel: "https://b.example/simple/httpx/httpx-0.28.1-py3-none-any.whl" -> "{dest}/httpx-0.28.1-py3-none-any.whl"
+INFO | Mirror "b" served "/httpx/"
+INFO | [Mirror `pypi`] b
 """
         assert len(files) == 1
         assert files[0].atomic_read_bytes() == content
+        assert record_table.select_one(scene=PypiFile.SCENE, name='').result == 'b'
+
+    @pytest.mark.trio
+    async def test_fallback_serves_from_another_group(self, record_table, dest):
+        """The recorded mirror of the first group does not have the version:
+        the fallback leaves it out and the chain of the second group serves
+        the path."""
+        first = MockIndex('https://a.example/simple')
+        second = MockIndex('https://b.example/simple')
+        first.register('httpx', '0.28.0')
+        content = second.register('httpx', '0.28.1')
+        mirrors = {'cn': {'a': first.base}, 'global': {'b': second.base}}
+        record_table.seed(
+            scene=PypiFile.SCENE, name='', digest=Mirrors.from_input(mirrors).digest, result='a')
+        pypi = PypiFile(mirrors, dest, client=make_client(first, second), target=PY38_WIN)
+        with logger.mock_capture_writer() as capture:
+            files = await pypi.download('httpx', '0.28.1', 'py3-any')
+        assert capture.concat() == f"""\
+INFO | Download index page: "https://a.example/simple/httpx/"
+WARNING | Mirror "a" is not usable: WheelNotFoundError: No wheel of "httpx==0.28.1" in the index
+INFO | Probing `pypi` for "/httpx/" without "a": b
+INFO | Mirror "b" responded in 0ms
+INFO | Download index page: "https://b.example/simple/httpx/"
+INFO | Download wheel: "https://b.example/simple/httpx/httpx-0.28.1-py3-none-any.whl" -> "{dest}/httpx-0.28.1-py3-none-any.whl"
+INFO | Mirror "b" served "/httpx/"
+INFO | [Mirror `pypi`] b
+"""
+        assert len(files) == 1
+        assert files[0].atomic_read_bytes() == content
+        # the recorded mirror serves its page once and has no such version
+        assert first.requests == [('GET', first.page_url('httpx'))]
+        # the fallback tries the mirror of the other group, its page is
+        # fetched once and serves the wheel
+        assert second.requests == [
+            ('HEAD', second.page_url('httpx')),
+            ('GET', second.page_url('httpx')),
+            ('GET', second.file_url('httpx', 'httpx-0.28.1-py3-none-any.whl')),
+        ]
+        # the fallback mirror served the request and is committed: the record
+        # names it
         assert record_table.select_one(scene=PypiFile.SCENE, name='').result == 'b'
 
 
@@ -1088,9 +1144,9 @@ INFO | Download wheel: "https://a.example/simple/httpx/httpx-0.28.1-py3-none-any
         assert capture.concat() == f"""\
 INFO | Probing `pypi` for "/httpx/index.html": a, b
 INFO | Mirror "a" responded in 0ms
-INFO | [Mirror `pypi`] a
 INFO | Download index page: "https://a.example/simple/httpx/index.html"
 INFO | Download wheel: "https://a.example/simple/httpx/httpx-0.28.1-py3-none-any.whl" -> "{dest}/httpx-0.28.1-py3-none-any.whl"
+INFO | [Mirror `pypi`] a
 """
         assert [file.name for file in files] == ['httpx-0.28.1-py3-none-any.whl']
         assert first.requests == [
@@ -1143,3 +1199,39 @@ INFO | Download index page: "{index.page_url('httpx')}"
 INFO | Download index page: "https://a.example/simple/httpx/"
 WARNING | Request to "https://a.example/simple/httpx/" failed (attempt 1/3): HTTPStatusError: Client error '404 Not Found' for url 'https://a.example/simple/httpx/'
 """
+
+
+class TestWheelFileLock:
+    """The lock of a destination file serializes the transfers of one wheel."""
+
+    @pytest.mark.trio
+    async def test_the_lock_is_per_file(self, index, dest):
+        """One lock per destination file, created on the first use and free
+        until a transfer takes it."""
+        pypi = make_pypi(index, dest)
+        wheel = dest.joinpath('httpx-0.28.1-py3-none-any.whl')
+        other = dest.joinpath('httpcore-1.0.7-py3-none-any.whl')
+        lock = pypi._file_lock(wheel)
+        assert pypi._file_lock(wheel) is lock
+        assert pypi._file_lock(other) is not lock
+        assert not lock.locked()
+
+    @pytest.mark.trio
+    async def test_two_downloads_of_one_wheel_transfer_it_once(self, index, dest):
+        """Two requests of the same wheel at once transfer it once: the second
+        waits on the lock of the file, then finds the file by its hash."""
+        content = index.register('httpx', '0.28.1')
+        pypi = make_pypi(index, dest)
+        digest = hashlib.sha256(content).hexdigest()
+        file = dest.joinpath('httpx-0.28.1-py3-none-any.whl')
+        url = f'{index.file_url("httpx", file.name)}#sha256={digest}'
+        with logger.mock_capture_writer() as capture:
+            async with trio.open_nursery() as nursery:
+                for _ in range(2):
+                    nursery.start_soon(pypi.get_wheel, url)
+        assert index.file_requests() == [index.file_url('httpx', file.name)]
+        log = capture.concat()
+        assert log.count('INFO | Download wheel:') == 1
+        assert log.count(f'INFO | Wheel exists, skipped: "{file}"\n') == 1
+        assert file.atomic_read_bytes() == content
+        assert not pypi._file_lock(file).locked()
