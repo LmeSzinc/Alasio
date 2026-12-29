@@ -2,10 +2,12 @@
   import { untrack } from "svelte";
   import {
     type CardData,
+    type ConfigViewData,
     type I18nTextData,
-    cardIsFullyAdvanced,
+    cardIsFolded,
     i18nTextToLines,
     i18nTextToOneLine,
+    viewCard,
   } from "$lib/components/arg/utils.svelte";
   import SafeBold from "$lib/components/aside/SafeBold.svelte";
   import {
@@ -41,9 +43,10 @@
   // that can be enabled in the scheduler
   const topicClient = useTopic<Record<string, Record<string, ConfigNavCard>>>("ConfigNav");
 
-  // ConfigArg topic data of the displayed nav: {card_name: {group_name: {arg_name: ArgData}}}
-  // Same data as the arg page, so the enable state of a task can be read from it
-  const argClient = useTopic<Record<string, CardData>>("ConfigArg");
+  // ConfigArg topic data of the displayed nav, keyed {card_name}.{group_name}.{arg_name},
+  // carrying `_info.nav`: the same data the arg page renders, read here for the
+  // enable state of a task and for the fold state of a card
+  const argClient = useTopic<ConfigViewData>("ConfigArg");
 
   // --- Data Types ---
   // The i18n text of a nav or a card may have multiple lines, the row of the
@@ -53,7 +56,8 @@
     key: string;
     name: I18nTextData;
     scheduler: boolean | undefined;
-    advanced: boolean;
+    // folded away while it is not the selected card, see cardIsFolded()
+    folded: boolean;
   };
   type NavItem = { key: string; name: I18nTextData; cards: CardItem[] };
   /**
@@ -81,38 +85,43 @@
     return typeof value === "boolean" ? value : undefined;
   }
 
+  // The ConfigArg snapshot describes the nav it names (`_info.nav`). While a nav
+  // switch is in flight the topic still holds the previous nav's data, which
+  // must not be read as the cards of the opened nav: card keys repeat across
+  // navs (e.g. "停止条件" exists in main/gems/coalition)
+  const liveView = $derived.by(() => {
+    const argData = argClient.data;
+    if (!argData || argData._info?.nav !== ui.nav_name) return undefined;
+    return argData;
+  });
+
   // Derived state to transform raw topic data into a structured array for the UI.
   const navItems = $derived.by(() => {
     const navData = topicClient.data;
-    const argData = argClient.data;
 
     if (!navData) return [] as NavItem[];
 
     return Object.entries(navData).map(([navKey, navEntry]) => {
       // a nav without a translation falls back to its name
       const navLines = i18nTextToLines(navEntry._info?.i18n);
+      // only the displayed nav has live data, the others read the static marks
+      const view = ui.nav_name === navKey ? liveView : undefined;
       return {
         key: navKey,
         name: navLines.length ? navLines : navKey,
         cards: Object.entries(navEntry)
           .filter(([cardKey]) => cardKey !== "_info")
-          .map(([cardKey, card]) => {
-            const argCard = argData?.[cardKey];
-            return {
-              key: cardKey,
-              name: card.i18n,
-              scheduler: getSchedulerState(card.scheduler === true, argCard),
-              // A card whose settings are all advanced is weakened in the
-              // sidebar. The generated index gives the static state; for the
-              // displayed nav the live arg data overrides it, so a changed
-              // level 1 row brings the card back.
-              advanced: argCard ? cardIsFullyAdvanced(argCard) : card.advanced === true,
-            };
-          }),
+          .map(([cardKey, card]) => ({
+            key: cardKey,
+            name: card.i18n,
+            scheduler: getSchedulerState(card.scheduler === true, viewCard(view, cardKey)),
+            // A card whose settings are all behind the advanced toggle is folded
+            // away in the sidebar: a changed level 1 row brings it back
+            folded: cardIsFolded(view, navKey, cardKey, card.advanced === true),
+          })),
       };
     });
   });
-
   // --- Event Handlers ---
   function handleCardClick(clickedNavKey: string, clickedCardKey: string) {
     // Call the external callback with details.
@@ -135,8 +144,12 @@
 
         // Only auto-select if the indicator is not on the opened nav
         if (!indicatorInNav) {
+          // A folded card is not listed, so the first card in sight is selected;
+          // a nav of folded cards only still selects its first one, which stays
+          // on screen as the selected card
+          const first = openedNavItem.cards.find((card) => !card.folded) ?? openedNavItem.cards[0];
           untrack(() => {
-            handleCardClick(openedNavItem.key, openedNavItem.cards[0].key);
+            handleCardClick(openedNavItem.key, first.key);
           });
         }
       }
@@ -238,14 +251,18 @@
               <div class="flex flex-col">
                 {#each nav.cards as card (card.key)}
                   {const active = $derived(card.key === ui.card_indicate && nav.key === ui.nav_name)}
-                  <NavButton
-                    name={card.name}
-                    {active}
-                    scheduler={card.scheduler}
-                    advanced={card.advanced}
-                    onclick={() => handleCardClick(nav.key, card.key)}
-                    ondblclick={() => ui.triggerFlash(card.key)}
-                  />
+                  <!-- A card whose settings are all behind the advanced toggle is
+                       folded away while it is not the selected one -->
+                  {#if !card.folded || active}
+                    <NavButton
+                      name={card.name}
+                      {active}
+                      scheduler={card.scheduler}
+                      advanced={card.folded}
+                      onclick={() => handleCardClick(nav.key, card.key)}
+                      ondblclick={() => ui.triggerFlash(card.key)}
+                    />
+                  {/if}
                 {/each}
               </div>
             </SidebarAccordionContent>

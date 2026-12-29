@@ -187,3 +187,93 @@ describe("TestNavSidebarDemo", () => {
     expect(activePlain.querySelector('[data-slot="nav-advanced-cog"]')).toBeNull();
   });
 });
+
+/**
+ * The linkage demo: the navigation hides a card whose settings are all behind
+ * the advanced toggle (the rule that folds the card into a bar on the page), the
+ * same mock feeding both sides. Only a snapshot naming the displayed nav drives
+ * the fold, the selected card keeps its row.
+ */
+describe("TestNavCardFoldLinkage", () => {
+  /** The text a reader sees: the measuring layer of SafeBold is aria-hidden */
+  function visibleText(element: HTMLElement): string {
+    const clone = element.cloneNode(true) as HTMLElement;
+    for (const hidden of clone.querySelectorAll('[aria-hidden="true"]')) {
+      hidden.remove();
+    }
+    return clone.textContent?.trim() ?? "";
+  }
+
+  /** The row of one card of the mock fold linkage navigation, by its label */
+  function linkageRow(target: HTMLElement, name: string): HTMLButtonElement | null {
+    const nav = target.querySelector<HTMLElement>('nav[aria-label="Mock fold linkage navigation"]');
+    const rows = [...(nav?.querySelectorAll<HTMLButtonElement>("button") ?? [])];
+    return (
+      rows.find((button) => {
+        const label = button.querySelector<HTMLElement>('[data-slot="sidebar-label"]');
+        return label ? visibleText(label) === name : false;
+      }) ?? null
+    );
+  }
+  /** Expands the folded card and ticks its level 1 row, which brings the card back */
+  async function bringBackFoldedCard(target: HTMLElement) {
+    const bar = target.querySelector<HTMLButtonElement>(
+      '[data-slot="advanced-card-bar"][aria-controls="card-LinkageFold"]',
+    );
+    expect(bar).not.toBeNull();
+    bar!.click();
+    await settle();
+
+    const card = target.querySelector<HTMLElement>("#card-LinkageFold")!;
+    expect(card.textContent).toContain("level 1 row (default false)");
+    card.querySelector<HTMLElement>('[data-slot="checkbox"]')!.click();
+    await settle();
+  }
+
+  it("hides the row of the folded card and shows it once its level 1 row is changed", async () => {
+    const target = await mountPage();
+
+    expect(linkageRow(target, "Linkage · plain card")).not.toBeNull();
+    expect(linkageRow(target, "Linkage · folded card")).toBeNull();
+    // not rendered at all: the mock navigation holds no trace of the card
+    const nav = target.querySelector<HTMLElement>('nav[aria-label="Mock fold linkage navigation"]')!;
+    expect(nav.textContent).not.toContain("Linkage · folded card");
+
+    // the card unfolds on the page and its row comes back in the navigation
+    await bringBackFoldedCard(target);
+
+    expect(linkageRow(target, "Linkage · folded card")).not.toBeNull();
+  });
+
+  it("falls back to the static mark for a snapshot of another nav", async () => {
+    const target = await mountPage();
+    await bringBackFoldedCard(target);
+    expect(linkageRow(target, "Linkage · folded card")).not.toBeNull();
+
+    // the snapshot no longer names the displayed nav: the static mark (advanced)
+    // hides the row again
+    target.querySelector<HTMLInputElement>('input[data-slot="linkage-nav-matches"]')!.click();
+    await settle();
+
+    expect(linkageRow(target, "Linkage · folded card")).toBeNull();
+  });
+
+  it("keeps the row of the selected card while it folds again", async () => {
+    const target = await mountPage();
+    await bringBackFoldedCard(target);
+
+    linkageRow(target, "Linkage · folded card")!.click();
+    await settle();
+    // back at its default: the card folds, its row stays as the selected one
+    target
+      .querySelector<HTMLElement>("#card-LinkageFold")!
+      .querySelector<HTMLElement>('[data-slot="checkbox"]')!
+      .click();
+    await settle();
+
+    const row = linkageRow(target, "Linkage · folded card");
+    expect(row).not.toBeNull();
+    expect(row!.classList.contains("font-semibold")).toBe(true);
+    expect(row!.querySelector('[data-slot="nav-advanced-cog"]')).not.toBeNull();
+  });
+});

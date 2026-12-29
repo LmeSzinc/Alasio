@@ -363,6 +363,64 @@ export function cardIsFullyAdvanced(cardData: CardData | undefined): boolean {
 }
 
 /**
+ * The view of a configuration nav as the ConfigArg topic sends it.
+ *
+ * `_info.nav` names the nav the rows of the view belong to. The topic keeps the
+ * previous snapshot while a nav switch is in flight, so a snapshot may only
+ * describe the state of the nav it names: card keys repeat across navs. The
+ * metadata key is not a card, see viewCard().
+ */
+export type ConfigViewData = {
+  /** Nav the rows of the view belong to, written by the backend */
+  _info?: { nav?: string };
+  [cardName: string]: CardData | { nav?: string } | undefined;
+};
+
+/**
+ * One card of a nav view.
+ *
+ * @param view: Snapshot of the ConfigArg topic
+ * @param cardKey: Key of the card
+ * @returns The card data, undefined when the nav has no such card
+ */
+export function viewCard(view: ConfigViewData | undefined, cardKey: string): CardData | undefined {
+  if (!view || cardKey === "_info") return undefined;
+  const card = view[cardKey];
+  return card && "_info" in card ? (card as CardData) : undefined;
+}
+
+/**
+ * Whether a card is folded away in the navigation.
+ *
+ * A card folds away while its settings are all behind the advanced toggle, the
+ * same rule that folds it into a bar on the page (see cardIsFullyAdvanced()).
+ * Only a snapshot naming the displayed nav decides; every other snapshot (of
+ * another nav, or none yet) falls back to the static `advanced` mark of the
+ * generated nav index. The mark is the conservative upper bound of the live
+ * rule: a card the index marks advanced may come back when the user changes a
+ * level 1 row, never the other way round.
+ *
+ * Args:
+ *   view: Snapshot of the ConfigArg topic, carrying `_info.nav`
+ *   navName: Nav the navigation is showing
+ *   cardKey: Key of the card
+ *   staticAdvanced: `advanced` mark of the nav index
+ *
+ * Returns:
+ *   True when the card is folded away while it is not the selected card
+ */
+export function cardIsFolded(
+  view: ConfigViewData | undefined,
+  navName: string,
+  cardKey: string,
+  staticAdvanced: boolean,
+): boolean {
+  if (!view || view._info?.nav !== navName) return staticAdvanced;
+  const card = viewCard(view, cardKey);
+  return card ? cardIsFullyAdvanced(card) : staticAdvanced;
+}
+
+/**
  * The rows of a translated text, as one entry per line.
  *
  * A caller that lays out each line itself (a row of the navigation, a label

@@ -1,7 +1,14 @@
 <script lang="ts">
   // !!![svelte-drop-dev-page]!!!
   import ArgCard from "$lib/components/arg/ArgCard.svelte";
-  import { type ArgData, type CardData, type InfoData, cardIsFullyAdvanced } from "$lib/components/arg/utils.svelte";
+  import {
+    type ArgData,
+    type CardData,
+    type ConfigViewData,
+    type InfoData,
+    cardIsFolded,
+    cardIsFullyAdvanced,
+  } from "$lib/components/arg/utils.svelte";
   import { sidebarRowClass } from "$lib/components/sidebar-accordion";
   import { ScrollAreaOnBackground } from "$lib/components/ui/scroll-area";
   import { cardWidth } from "$lib/use/cardWidth.svelte";
@@ -221,6 +228,55 @@
       },
     ];
   });
+
+  // --- 6. Nav × card fold linkage ---
+  // The navigation hides a card whose settings are all behind the advanced
+  // toggle (cardIsFolded(), the rule that folds the card into a bar on the
+  // page), except the selected one. Both sides read one mock: the cards are the
+  // ConfigArg view of the nav, whose row names the nav at `_info.nav`, and the
+  // rows carry the static `advanced` mark of the generated nav index. Editing
+  // the level 1 row of the folded card brings the card back on the page and in
+  // the navigation at once; a snapshot of another nav (the switch) may not
+  // drive the fold at all and falls back to the static mark.
+  const linkageCards = $state<CardData[]>([
+    makeCard(info("LinkagePlain", "Linkage · plain card"), {
+      Plain: {
+        Mode: arg("Plain", "Mode", "select", "normal", { name: "plain row", option: ["normal", "hard"] }),
+      },
+    }),
+    makeCard(
+      info("LinkageFold", "Linkage · folded card", "every row is advanced · the nav hides it while it is folded"),
+      {
+        FoldGroup: {
+          Toggle: arg("FoldGroup", "Toggle", "checkbox", false, {
+            name: "level 1 row (default false)",
+            help: "Tick it to bring the card back, on the page and in the navigation",
+            default: false,
+            advanced: 1,
+          }),
+          Deep: arg("FoldGroup", "Deep", "input-int", 2, { name: "level 2 row", advanced: 2 }),
+        },
+      },
+    ),
+  ]);
+  /** The `advanced` marks of nav.index.json for the two cards of the mock nav */
+  const linkageMarks: Record<string, boolean> = { "card-LinkagePlain": false, "card-LinkageFold": true };
+  let linkageSelected = $state("card-LinkagePlain");
+  /** Whether the snapshot names the displayed nav (`_info.nav`) */
+  let linkageNavMatches = $state(true);
+  const linkageView = $derived.by((): ConfigViewData => ({
+    _info: { nav: linkageNavMatches ? "main" : "another" },
+    "card-LinkagePlain": linkageCards[0],
+    "card-LinkageFold": linkageCards[1],
+  }));
+  const linkageRows = $derived(
+    ["card-LinkagePlain", "card-LinkageFold"].map((cardKey) => ({
+      key: cardKey,
+      name: cardKey === "card-LinkagePlain" ? "Linkage · plain card" : "Linkage · folded card",
+      active: linkageSelected === cardKey,
+      folded: cardIsFolded(linkageView, "main", cardKey, linkageMarks[cardKey]),
+    })),
+  );
 </script>
 
 <ScrollAreaOnBackground>
@@ -339,6 +395,60 @@
             </div>
           </div>
         </nav>
+      </div>
+    </section>
+
+    <!-- 6. Nav × card fold linkage -->
+    <section class="space-y-3">
+      <h2 class="text-xl font-semibold">6. Nav × Card Fold Linkage</h2>
+      <p class="text-sm text-muted-foreground">
+        The row of a card that folds into a bar on the page is hidden in the navigation (<code
+          class="rounded bg-muted px-1"
+        >
+          cardIsFolded()
+        </code>), except the selected one. The fold state is read from the
+        <code class="rounded bg-muted px-1">ConfigArg</code>
+        snapshot while its
+        <code class="rounded bg-muted px-1">_info.nav</code> names the displayed nav, and from the static
+        <code class="rounded bg-muted px-1">advanced</code> mark of the nav index otherwise. Tick the level 1 row of the folded
+        card to bring the card back on the page and in the navigation at once; untick the snapshot switch to see the static
+        mark take over (a snapshot of another nav may not drive the fold).
+      </p>
+      <label class="flex items-center gap-2 text-sm">
+        <input type="checkbox" bind:checked={linkageNavMatches} data-slot="linkage-nav-matches" />
+        snapshot of the displayed nav (<code class="rounded bg-muted px-1">_info.nav</code> matches)
+      </label>
+      <!-- The column mirrors the configuration sidebar, see section 5 -->
+      <div class="w-60 overflow-hidden rounded-md border border-border bg-card">
+        <nav class="flex flex-col" aria-label="Mock fold linkage navigation">
+          <div class={cn(sidebarRowClass, "py-2 text-sm font-medium text-foreground/80")}>Main</div>
+          <div class="border-y border-border bg-accent py-2">
+            <div class="flex flex-col">
+              {#each linkageRows as row (row.key)}
+                <!-- A folded card renders no row at all, the same as the configuration navigation -->
+                {#if !row.folded || row.active}
+                  <NavButton
+                    name={row.name}
+                    active={row.active}
+                    advanced={row.folded}
+                    onclick={() => (linkageSelected = row.key)}
+                  />
+                {/if}
+              {/each}
+            </div>
+          </div>
+        </nav>
+      </div>
+      <div class="space-y-4">
+        {#each linkageCards as _, i (i)}
+          <ArgCard
+            bind:cardData={linkageCards[i]}
+            parentWidth={containerSize.width}
+            handleEdit={noop}
+            handleReset={noop}
+            class={cardClass}
+          />
+        {/each}
       </div>
     </section>
   </div>

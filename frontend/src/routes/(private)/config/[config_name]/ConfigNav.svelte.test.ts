@@ -20,6 +20,7 @@ import { flushEffects } from "$lib/test-utils/flush-effects";
 import { websocketClient } from "$lib/ws";
 import { routeState } from "$lib/ws/route-state.svelte";
 import ConfigNav from "./ConfigNav.svelte";
+import { uiState as ui } from "./state.svelte";
 
 vi.stubGlobal("WebSocket", FakeWebSocket);
 
@@ -91,10 +92,10 @@ function labelLines(row: HTMLElement): (string | undefined)[] {
 let mounted: any[] = [];
 
 /** Mounts ConfigNav on an open connection and returns its target. */
-async function mountNav(): Promise<HTMLElement> {
+async function mountNav(props: Record<string, any> = {}): Promise<HTMLElement> {
   const target = document.createElement("div");
   document.body.appendChild(target);
-  mounted.push(mount(ConfigNav, { target }));
+  mounted.push(mount(ConfigNav, { target, props }));
   await flushEffects();
   FakeWebSocket.last!.serverOpen();
   await flushEffects();
@@ -105,6 +106,7 @@ beforeEach(() => {
   vi.useFakeTimers();
   FakeWebSocket.reset();
   routeState.public = false;
+  ui.setOverview();
   // Fresh session per test (see the overview Dashboard.svelte.test.ts): the
   // singleton client keeps its connection generation, and a stale one would
   // make the next serverOpen look like a reconnect.
@@ -188,5 +190,138 @@ describe("TestConfigNavMultilineName", () => {
     // ... each line keeps its own row, so nothing is joined into one
     expect(target.textContent).not.toContain("Main nav");
     expect(target.textContent).not.toContain("Task one");
+  });
+});
+
+/**
+ * The navigation hides a card whose settings are all behind the advanced toggle
+ * (cardIsFolded()). The static `advanced` mark of the generated index is the
+ * fallback; the live snapshot of the displayed nav decides once it is here.
+ */
+function deliverFoldNav() {
+  FakeWebSocket.last!.serverMessage(
+    JSON.stringify({
+      t: "ConfigNav",
+      o: "full",
+      v: {
+        main: {
+          _info: { i18n: "main" },
+          "card-Plain": { i18n: "Plain" },
+          "card-Adv": { i18n: "Advanced", advanced: true },
+        },
+      },
+    }),
+  );
+}
+
+/** A ConfigArg snapshot: the cards of one nav, named by `_info.nav` */
+function deliverArgs(nav: string, cards: Record<string, unknown>) {
+  FakeWebSocket.last!.serverMessage(JSON.stringify({ t: "ConfigArg", o: "full", v: { _info: { nav }, ...cards } }));
+}
+
+/**
+ * A card whose only row is a level 1 advanced row: folded while the row is at
+ * its default, back on screen once its value differs from the default.
+ */
+function foldCard(value: boolean) {
+  return {
+    _info: { group: "Fold", arg: "_info", card: "card-Adv" },
+    Fold: {
+      Row: { task: "T", group: "Fold", arg: "Row", dt: "checkbox", value, default: false, advanced: 1 },
+    },
+  };
+}
+
+/** The text a reader sees: the measuring layer of SafeBold is aria-hidden */
+function visibleText(element: HTMLElement): string {
+  const clone = element.cloneNode(true) as HTMLElement;
+  for (const hidden of clone.querySelectorAll('[aria-hidden="true"]')) {
+    hidden.remove();
+  }
+  return clone.textContent?.trim() ?? "";
+}
+
+/** The card rows of the navigation, found by the label of their button */
+function navCard(target: HTMLElement, name: string): HTMLButtonElement | undefined {
+  return [...target.querySelectorAll<HTMLButtonElement>("button")].find((button) => {
+    const label = button.querySelector<HTMLElement>('[data-slot="sidebar-label"]');
+    return label ? visibleText(label) === name : false;
+  });
+}
+
+describe("TestConfigNavAdvancedFold", () => {
+  it("hides the row of a card whose settings are all advanced", async () => {
+    const target = await mountNav();
+    deliverFoldNav();
+    ui.setNav("main", "card-Plain");
+    await flushEffects();
+
+    expect(navCard(target, "Plain")).toBeDefined();
+    expect(navCard(target, "Advanced")).toBeUndefined();
+  });
+
+  it("reveals the card on the live snapshot of the displayed nav", async () => {
+    const target = await mountNav();
+    deliverFoldNav();
+    ui.setNav("main", "card-Plain");
+    await flushEffects();
+    expect(navCard(target, "Advanced")).toBeUndefined();
+
+    // the level 1 row is changed away from its default: the card is no longer
+    // folded and its row comes back
+    deliverArgs("main", { "card-Adv": foldCard(true) });
+    await flushEffects();
+
+    expect(navCard(target, "Advanced")).toBeDefined();
+  });
+
+  it("ignores the snapshot of another nav", async () => {
+    const target = await mountNav();
+    deliverFoldNav();
+    ui.setNav("main", "card-Plain");
+    await flushEffects();
+
+    // a snapshot of another nav carries a card of the same key: it may not
+    // drive the fold state of this nav
+    deliverArgs("other", { "card-Adv": foldCard(true) });
+    await flushEffects();
+
+    expect(navCard(target, "Advanced")).toBeUndefined();
+  });
+
+  it("keeps the row of the selected card while it is folded", async () => {
+    const target = await mountNav();
+    deliverFoldNav();
+    ui.setNav("main", "card-Adv");
+    await flushEffects();
+
+    const row = navCard(target, "Advanced");
+    expect(row).toBeDefined();
+    // the folded card keeps its cog as the mark of the card
+    expect(row!.querySelector('[data-slot="nav-advanced-cog"]')).not.toBeNull();
+  });
+
+  it("auto-selects the first card that is not folded", async () => {
+    const onCardClick = vi.fn();
+    const target = await mountNav({ onCardClick });
+    // the folded card is listed first: opening the nav selects the plain card
+    FakeWebSocket.last!.serverMessage(
+      JSON.stringify({
+        t: "ConfigNav",
+        o: "full",
+        v: {
+          main: {
+            _info: { i18n: "main" },
+            "card-Adv": { i18n: "Advanced", advanced: true },
+            "card-Plain": { i18n: "Plain" },
+          },
+        },
+      }),
+    );
+    await flushEffects();
+    ui.opened_nav = "main";
+    await flushEffects();
+
+    expect(onCardClick).toHaveBeenCalledWith("main", "card-Plain");
   });
 });
