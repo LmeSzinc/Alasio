@@ -66,13 +66,13 @@ try:
 except NameError:  # python 3.8 / 3.9
     from exceptiongroup import BaseExceptionGroup
 
-from alasio.deploy.pip_download._version import InvalidVersion, Version
 from alasio.deploy.pip_download.pypi_file import WheelNotFoundError
 from alasio.deploy_dev.compile.candidates import sdist_versions_of, versions_of
 from alasio.deploy_dev.compile.errors import CompileError
 from alasio.deploy_dev.compile.markers import Forks, conjoin_markers, disjoin_markers, marker_forks
 from alasio.deploy_dev.compile.requirement import dependencies_of
 from alasio.deploy_dev.metadata import MetadataError, readable_wheels
+from alasio.ext.version import InvalidVersion, Version
 from alasio.logger import logger
 
 __all__ = [

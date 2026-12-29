@@ -32,7 +32,7 @@ import re
 
 from msgspec import Struct
 
-from alasio.deploy.pip_download._version import InvalidVersion, Version
+from alasio.ext.version import InvalidVersion, Version
 
 __all__ = [
     'WheelLink',
@@ -91,9 +91,9 @@ def version_key(version):
     """
     Sort key of a version: the PEP 440 order, the one pip picks a candidate by.
 
-    The implementation is the one the deploy domain vendored from packaging
-    (alasio.deploy.pip_download._version), so the pages order versions with the
-    same rules pip does instead of a rule of their own.
+    The implementation is the one shared by every domain of the project
+    (alasio.ext.version), so the pages order versions with the same rules pip
+    does instead of a rule of their own.
 
     The obvious key (split the digits and compare them as numbers) gets the
     common cases right and the interesting ones wrong: it puts '2.0.0rc1' after

@@ -15,8 +15,8 @@
 from contextlib import contextmanager
 
 # The modules the channel must not load when there is nothing to install: the
-# download layer of the index as a whole (its wheel selection and its PEP 440
-# parser), the channel itself, the installer, the pack channel of the same
+# download layer of the index (its wheel selection), the PEP 440 parser it
+# uses, the channel itself, the installer, the pack channel of the same
 # folder (which drags csv in through the deploy job), the http client and the
 # two archive formats a wheel install handles
 WATCHED = (
@@ -24,6 +24,7 @@ WATCHED = (
     'zipfile',
     'httpx2',
     'alasio.deploy.pip_download',
+    'alasio.ext.version',
     'alasio.deploy.simple_pip.pip_install',
     'alasio.deploy.simple_pip.pip_pack',
     'alasio.deploy.simple_pip.pip_pypi',
@@ -144,7 +145,7 @@ def assert_no_watched_module(step):
     Fail when the child holds a watched module or one of its submodules.
 
     A watched name is a package: every module below it counts as the package
-    loaded, e.g. 'alasio.deploy.pip_download._version' is reported under
+    loaded, e.g. 'alasio.deploy.pip_download.pypi_file' is reported under
     'alasio.deploy.pip_download'. A module already loaded is never reported as
     an addition of the flow, so the child checks the module table itself rather
     than comparing it with a baseline of its own: a contaminated child then

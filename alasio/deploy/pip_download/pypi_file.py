@@ -89,10 +89,10 @@ from alasio.deploy.pip_download._link import Link, parse_links
 from alasio.deploy.pip_download._specifiers import InvalidSpecifier
 from alasio.deploy.pip_download._target_python import TargetPython
 from alasio.deploy.pip_download._utils import InvalidWheelFilename, canonicalize_name, check_requires_python
-from alasio.deploy.pip_download._version import InvalidVersion, Version
 from alasio.deploy.pip_download._wheel import Wheel, is_pure_wheel
 from alasio.ext.path import PathStr
 from alasio.ext.path.atomic import atomic_read_bytes_stream
+from alasio.ext.version import InvalidVersion, Version
 from alasio.logger import logger
 
 __all__ = [

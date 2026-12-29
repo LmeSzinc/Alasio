@@ -2,9 +2,10 @@
 Name and filename helpers of the PyPI index.
 
 Ported from `packaging/utils.py` (packaging, Apache-2.0 OR BSD-2-Clause):
-`canonicalize_name`, `canonicalize_version`, `parse_wheel_filename` and the
-name/build/tag patterns. `check_requires_python` is ported from
-`pip/_internal/utils/packaging.py` (pip, MIT).
+`canonicalize_name`, `parse_wheel_filename` and the name/build/tag patterns.
+`canonicalize_version` belongs to `alasio.ext.version` and is re-exported here,
+so the module keeps the API of the source. `check_requires_python` is ported
+from `pip/_internal/utils/packaging.py` (pip, MIT).
 
 Usage:
     from alasio.deploy.pip_download._utils import canonicalize_name, parse_wheel_filename
@@ -16,7 +17,7 @@ Usage:
 import re
 
 from alasio.deploy.pip_download._tags import parse_tag
-from alasio.deploy.pip_download._version import InvalidVersion, Version, _TrimmedRelease
+from alasio.ext.version import InvalidVersion, Version, canonicalize_version
 
 __all__ = [
     'InvalidName',
@@ -80,30 +81,6 @@ def canonicalize_name(name, validate=False):
     while '--' in value:
         value = value.replace('--', '-')
     return value
-
-
-def canonicalize_version(version, strip_trailing_zero=True):
-    """
-    The canonical form of a version string.
-
-    Ported from packaging/utils.py: the release segment loses its trailing
-    zeros (one zero is kept), the other segments are the normalized form of
-    the version. An invalid version is returned unaltered.
-
-    Args:
-        version (Version | str): Version to canonicalize
-        strip_trailing_zero (bool): Strip the trailing zeros of the release
-            segment. Defaults to True, the form PEP 625 writes
-
-    Returns:
-        str: The canonical version, e.g. '1.4' for '1.4.0.0.0'
-    """
-    if isinstance(version, str):
-        try:
-            version = Version(version)
-        except InvalidVersion:
-            return version
-    return str(_TrimmedRelease(version) if strip_trailing_zero else version)
 
 
 def parse_wheel_filename(filename, validate_order=False):

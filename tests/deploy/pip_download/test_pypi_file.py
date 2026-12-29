@@ -19,9 +19,9 @@ import trio
 from alasio.deploy.httpclient import probe_async
 from alasio.deploy.httpclient.probe_mirrors import Mirrors
 from alasio.deploy.pip_download._target_python import TargetPython
-from alasio.deploy.pip_download._version import Version
 from alasio.deploy.pip_download.pypi_file import PIP_USER_AGENT, PypiFile, WheelHashError, WheelNotFoundError
 from alasio.ext.path import PathStr
+from alasio.ext.version import Version
 from alasio.logger import logger
 from alasio.testing.filesystem import fs  # noqa: F401
 from tests.deploy_dev.pack.conftest import FakeMirrorTable

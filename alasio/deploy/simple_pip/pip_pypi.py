@@ -118,7 +118,7 @@ def parse_version(text):
         Version | None: The version, None when the text is not a PEP 440
             version (e.g. a broken METADATA of an installation)
     """
-    from alasio.deploy.pip_download._version import InvalidVersion, Version
+    from alasio.ext.version import InvalidVersion, Version
 
     try:
         return Version(text)

@@ -18,8 +18,7 @@ Usage:
 import itertools
 import re
 
-from alasio.deploy.pip_download._utils import canonicalize_version
-from alasio.deploy.pip_download._version import InvalidVersion, Version
+from alasio.ext.version import InvalidVersion, Version, canonicalize_version
 
 __all__ = ['InvalidSpecifier', 'Specifier', 'SpecifierSet']
 

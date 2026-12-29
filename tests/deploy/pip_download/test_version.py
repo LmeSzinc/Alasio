@@ -1,5 +1,5 @@
 """
-Tests for the PEP 440 version port (packaging/version.py).
+Tests for the PEP 440 version port (packaging/version.py, packaging/utils.py).
 
 The expectations are the normalized strings and the order of packaging itself,
 the cases cover the segments a version of an index page or a pin carries:
@@ -7,8 +7,7 @@ epoch, release, pre, post, dev and local.
 """
 import pytest
 
-from alasio.deploy.pip_download._utils import canonicalize_version
-from alasio.deploy.pip_download._version import InvalidVersion, Version, parse
+from alasio.ext.version import InvalidVersion, Version, canonicalize_version, parse
 
 
 class TestVersionParse:

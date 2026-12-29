@@ -1,25 +1,27 @@
 """
-PEP 440 version parsing and ordering.
+PEP 440 version parsing, canonicalization and ordering.
 
 Ported from `packaging/version.py` (packaging, Apache-2.0 OR BSD-2-Clause):
 the `Version` class, the parsing of the version string and the comparison key
 are the source implementation, the parts we do not use (pickle support,
 `Version.from_parts`, `__replace__`, the deprecated aliases) are not copied.
+`canonicalize_version` is ported from `packaging/utils.py`.
 
 The version of the source file was packaging 26.3; the version pattern is the
 non-possessive variant, because this project still runs on python 3.8 where
 possessive quantifiers are not supported by `re`.
 
 Usage:
-    from alasio.deploy.pip_download._version import Version
+    from alasio.ext.version import Version, canonicalize_version
 
     Version('1.0') == Version('1.0.0')   # True
     Version('1.0a1') < Version('1.0')    # True
+    canonicalize_version('1.4.0.0.0')    # '1.4'
 """
 
 import re
 
-__all__ = ['VERSION_PATTERN', 'InvalidVersion', 'Version', 'parse']
+__all__ = ['VERSION_PATTERN', 'InvalidVersion', 'Version', 'canonicalize_version', 'parse']
 
 # Letters that are alternate spellings of a pre/post release marker, the
 # preferred spelling is the value
@@ -355,6 +357,34 @@ class _TrimmedRelease(Version):
         while i > 1 and release[i - 1] == 0:
             i -= 1
         return release if i == len(release) else release[:i]
+
+
+def canonicalize_version(version, *, strip_trailing_zero=True):
+    """
+    The canonical form of a version string.
+
+    Ported from packaging/utils.py: the release segment loses its trailing
+    zeros unless strip_trailing_zero is False, the other segments are the
+    normalized form of the version, and a text that is not a PEP 440 version
+    is returned unaltered.
+
+    Args:
+        version (Version | str): Version to canonicalize
+        strip_trailing_zero (bool): Strip the trailing zeros of the release
+            segment. Defaults to True, the form PEP 625 writes
+
+    Returns:
+        str: The canonical version, e.g. '1.4' for '1.4.0.0.0'
+    """
+    if isinstance(version, str):
+        try:
+            parsed = Version(version)
+        except InvalidVersion:
+            # a text that is not a PEP 440 version has no normalized form
+            return version
+    else:
+        parsed = version
+    return str(_TrimmedRelease(parsed) if strip_trailing_zero else parsed)
 
 
 def _parse_letter_version(letter, number):

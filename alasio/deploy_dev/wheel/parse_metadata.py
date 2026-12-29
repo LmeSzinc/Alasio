@@ -1,14 +1,13 @@
 from pathlib import Path
 from threading import Lock
 
-from packaging.utils import canonicalize_name
-from packaging.version import Version
-
+from alasio.deploy.pip_download._utils import canonicalize_name
 from alasio.deploy_dev.wheel.get_version import get_attr_from_source, get_version_from_source
 from alasio.deploy_dev.wheel.repo_path import RepoPath
 from alasio.ext.cache import cached_property
 from alasio.ext.deep import deep_get
 from alasio.ext.file.tomlfile import toml_loads
+from alasio.ext.version import Version
 
 # pyproject_metadata calls the module level getters while from_pyproject()
 # runs. The patch is global to the module, so metadata builds are serialized.

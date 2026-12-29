@@ -44,10 +44,10 @@ from packaging.utils import canonicalize_name
 
 from alasio.deploy.pip_download._specifiers import InvalidSpecifier
 from alasio.deploy.pip_download._utils import check_requires_python
-from alasio.deploy.pip_download._version import InvalidVersion, Version
 from alasio.deploy.pip_download._wheel import InvalidWheelFilename, Wheel, is_pure_wheel
 from alasio.deploy_dev.metadata.sdist import is_sdist, sdist_name_of
 from alasio.ext.cache import cached_property
+from alasio.ext.version import InvalidVersion, Version
 from alasio.logger import logger
 
 __all__ = ['Candidate', 'Index', 'versions_of']
