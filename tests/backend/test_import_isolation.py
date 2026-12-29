@@ -63,6 +63,11 @@ SUPERVISOR_BLACKLIST = {
     'alasio.backend.worker',
     'msgspec',
     'alasio.logger',
+    # The hashing stack is an extension module (OpenSSL) the supervisor only
+    # needs with an electron host: tokens are generated there, secrets is
+    # imported lazily for it. This process owns the exit code of the whole
+    # chain, so it keeps no native teardown it does not need.
+    'secrets', 'hmac', 'hashlib', '_hashlib',
     # the platform process probe lives with the updater; only the backend reads
     # it (to learn the start marker of the host), the supervisor publishes the
     # bare pid and stops there

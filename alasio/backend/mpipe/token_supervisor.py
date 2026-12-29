@@ -1,5 +1,4 @@
 import collections
-import secrets
 import threading
 import time
 
@@ -22,6 +21,22 @@ ACK_TIMEOUT = 2.0
 # re-entrant lock would let it through and the second write would raise
 # "reentrant call inside <_io.BufferedWriter>", replacing the KeyboardInterrupt.
 PRINT_LOCK = threading.Lock()
+
+
+def _token_hex():
+    """
+    Generate a token of 32 random bytes as 64 hex characters
+
+    secrets is imported here instead of at module level: it imports hmac and
+    hashlib, which load the OpenSSL extension into the supervisor process,
+    while only an electron host ever needs a token. A supervisor started by
+    hand (a developer shell, the test suite) stays a stdlib-only process.
+
+    Returns:
+        str: 64 hex character token
+    """
+    import secrets
+    return secrets.token_hex(32)
 
 
 class SupervisorTokenManager:
@@ -66,7 +81,7 @@ class SupervisorTokenManager:
         in electron mode (a host pid in the environment) and would swallow
         the announcement.
         """
-        token = secrets.token_hex(32)
+        token = _token_hex()
         self._window.append(token)
         with PRINT_LOCK:
             # flush: the announcement must reach Electron immediately even
@@ -107,7 +122,7 @@ class SupervisorTokenManager:
         the old token. The next round or a backend restart (args carry the
         old window) converges naturally.
         """
-        token = secrets.token_hex(32)
+        token = _token_hex()
         ack = threading.Event()
         with self._pending_lock:
             self._pending_token = token
