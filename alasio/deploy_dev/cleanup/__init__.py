@@ -18,6 +18,9 @@ The package holds:
 - cleanup_stdlib.py: the rules of the bundled standard library and tcl runtime
 - cleanup_*.py: the rules of the distributions, by domain
 
+The rule functions are internal: importing the modules fills the registry and
+the callers use cleanup_distribution() and cleanup_all().
+
 Usage:
     from alasio.deploy_dev.cleanup import FolderRoot, cleanup_all
 
@@ -28,11 +31,9 @@ Usage:
 """
 
 from alasio.deploy.simple_pip.pip_list import normalize_name
-from alasio.deploy_dev.cleanup import cleanup_stdlib
-from alasio.deploy_dev.cleanup.cleanup_stdlib import cleanup_python_lib, cleanup_tcl
-from alasio.deploy_dev.cleanup.generic import (
-    CYTHON_EXT, DOC_NAME_PREFIX, KEEP_EXT, cleanup_generic, is_cython_source, is_doc_file
-)
+# Importing the rule modules fills the registry
+from alasio.deploy_dev.cleanup import cleanup_nn, cleanup_stdlib  # noqa: F401
+from alasio.deploy_dev.cleanup.generic import cleanup_generic as _cleanup_generic
 from alasio.deploy_dev.cleanup.path import (
     CleanupPath, CleanupRoot, FolderRoot, TreeRoot, installed_distributions, rm, rmtree
 )
@@ -55,7 +56,7 @@ def cleanup_distribution(root, distribution, version):
     Returns:
         CleanupRoot: The root, its removed and missing entries filled
     """
-    cleanup_generic(root.path)
+    _cleanup_generic(root.path)
     rule = rule_of(distribution)
     if rule is not None:
         rule(root.path, version)
@@ -77,7 +78,7 @@ def cleanup_all(root):
     Returns:
         CleanupRoot: The root, its removed and missing entries filled
     """
-    cleanup_generic(root.path)
+    _cleanup_generic(root.path)
     # one rule may be registered under several names (the variants of a
     # distribution): it runs once per tree
     seen = set()
@@ -91,24 +92,15 @@ def cleanup_all(root):
 
 
 __all__ = [
-    'CYTHON_EXT',
     'CleanupPath',
     'CleanupRoot',
-    'DOC_NAME_PREFIX',
     'FolderRoot',
-    'KEEP_EXT',
     'RULES',
     'TreeRoot',
     'cleanup_all',
     'cleanup_distribution',
-    'cleanup_generic',
-    'cleanup_python_lib',
     'cleanup_rule',
-    'cleanup_stdlib',
-    'cleanup_tcl',
     'installed_distributions',
-    'is_cython_source',
-    'is_doc_file',
     'normalize_name',
     'rm',
     'rmtree',
