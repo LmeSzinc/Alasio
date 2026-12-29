@@ -78,6 +78,7 @@ Emotion:
 
 EmotionRecord:
   parent: DashboardAmount
+  dashboard_expand: true
   args:
     Value:
       value: 119
