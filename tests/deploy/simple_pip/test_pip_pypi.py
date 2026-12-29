@@ -18,12 +18,17 @@ and the versions compare by their text, the PEP 440 rule deciding only when
 the two texts differ.
 """
 import os
+from time import time
 from types import SimpleNamespace
 
+import httpx2
 import pytest
 
 from alasio.config.entry.mod_entry import ModEntry, ModEntryModel
+from alasio.deploy.httpclient.probe_db import EXHAUSTED_RESULT, load_result, save_exhausted
+from alasio.deploy.httpclient.probe_mirrors import AllMirrorsFailedError, Mirrors
 from alasio.deploy.pip_download import pypi_file
+from alasio.deploy.pip_download.pypi_file import PypiFile
 from alasio.deploy.simple_pip import pip_pypi
 from alasio.deploy.simple_pip.pip_pypi import PipPypi
 from alasio.ext.cache import AsyncCacheOperation
@@ -35,6 +40,7 @@ from tests.deploy.pip_download.test_pypi_file import MockIndex, make_client
 from tests.deploy.simple_pip.conftest import (
     abs_path, build_wheel, create_dist, list_dist_infos, list_folders, site_packages
 )
+from tests.deploy_dev.pack.conftest import FakeMirrorTable
 
 pytestmark = [
     pytest.mark.parallel,
@@ -43,44 +49,61 @@ pytestmark = [
 # The mirrors of the fake mod: the PyPI simple index of a deployment
 INDEX = 'https://pypi.example.com/simple'
 
+# The wheel index the update server of the mod publishes: the page of a
+# distribution is the static file index.html of the pack server
+PROVIDE = 'https://pack.example.com/alas/LmeSzinc_Alasio_master/wheel'
+
+# A public mirror set of two mirrors in one group: the set keeps a record in
+# probe_db (a single mirror set keeps none, see probe_db)
+PUBLIC_A = 'https://a.pypi.example.com/simple'
+PUBLIC_B = 'https://b.pypi.example.com/simple'
+PUBLIC = {'public': {'a': PUBLIC_A, 'b': PUBLIC_B}}
+
 
 class FakeMod:
     """
-    Mod stand-in: a name, a root and an entry declaring an index.
+    Mod stand-in: a name, a root and an entry declaring the index sets.
 
     The entry is the real ModEntry, so the derived reads of PipPypi
-    (pypi_mirrors and pypi_record_name) are the ones of a mounted mod.
+    (pypi_mirrors, provide_pypi_mirrors and their record names) are the ones
+    of a mounted mod.
     """
 
-    def __init__(self, root, name='alas', mirrors=INDEX):
+    def __init__(self, root, name='alas', mirrors=INDEX, provide_mirrors=''):
         """
         Args:
             root (str): Root of the mod, an absolute path
             name (str): Name of the mod
-            mirrors (str): The declared index
+            mirrors (str | dict): The declared public pypi mirrors
+            provide_mirrors (str | dict): The declared provide pypi mirrors
         """
         self.name = name
         self.root = PathStr.new(root)
         self.entry = ModEntry(
             root=root,
-            data=ModEntryModel.build(name=name, pypi_mirrors=mirrors),
+            data=ModEntryModel.build(
+                name=name, pypi_mirrors=mirrors,
+                provide_pypi_mirrors=provide_mirrors),
         )
 
 
-def make_mod(fake, mirrors=INDEX, name='alas', root='/mod'):
+def make_mod(fake, mirrors=INDEX, provide_mirrors='', name='alas', root='/mod'):
     """
     A FakeMod on the fake filesystem.
 
     Args:
         fake (FakeFilesystem): The active fake filesystem
-        mirrors (str): The declared index
+        mirrors (str | dict): The declared public pypi mirrors
+        provide_mirrors (str | dict): The declared provide pypi mirrors
         name (str): Name of the mod
         root (str): Root of the mod, a path of the fake filesystem
 
     Returns:
         FakeMod: The mod, with an absolute root path of the fake filesystem
     """
-    return FakeMod(abs_path(fake, root), name=name, mirrors=mirrors)
+    return FakeMod(
+        abs_path(fake, root), name=name, mirrors=mirrors,
+        provide_mirrors=provide_mirrors)
 
 
 def make_probe(site):
@@ -119,6 +142,21 @@ def probe(fs, monkeypatch):
     fake = make_probe(site)
     monkeypatch.setattr(pip_pypi, 'probe_current', lambda: fake)
     return fake
+
+
+@pytest.fixture(autouse=True)
+def record_table():
+    """
+    The in-memory record table of the probes, restored after the test.
+
+    A single mirror set keeps no record anyway (probe_db); the sets with a
+    record of their own read this table, so no test touches the gui.db of
+    the machine.
+    """
+    original = PypiFile.RECORD_TABLE
+    PypiFile.RECORD_TABLE = FakeMirrorTable()
+    yield PypiFile.RECORD_TABLE
+    PypiFile.RECORD_TABLE = original
 
 
 class TestPipPypiWhenEnvironment:
@@ -554,3 +592,302 @@ class TestPipPypiWhenInvalid:
         with pytest.raises(ValueError):
             await pypi.install('httpx', '')
         assert index.requests == []
+
+
+class TestPipPypiWhenProvide:
+    """The provide wheel index published by the update server of the mod."""
+
+    @pytest.mark.trio
+    async def test_a_provide_pin_requests_the_html_page(self, fs, probe, fake_compile):
+        """provide=True requests the page as the index.html file of the
+        provide index and installs the wheel; the public mirrors stay
+        untouched."""
+        site = probe.site_packages
+        fs.create_dir(site)
+        public = MockIndex(INDEX)
+        provide = MockIndex(PROVIDE, relative=True)
+        wheel = build_wheel('/w/httpx-0.28.1-py3-none-any.whl', name='httpx', version='0.28.1')
+        provide.register('httpx', '0.28.1', content=file_read_bytes(wheel))
+        public.register('httpx', '0.28.1', content=file_read_bytes(wheel))
+
+        pypi = PipPypi(
+            make_mod(fs, mirrors=INDEX, provide_mirrors=PROVIDE),
+            client=make_client(public, provide))
+        assert await pypi.install('httpx', '0.28.1', provide=True) is True
+        assert provide.requests == [
+            ('GET', f'{PROVIDE}/httpx/index.html'),
+            ('GET', f'{PROVIDE}/httpx/httpx-0.28.1-py3-none-any.whl'),
+        ]
+        assert public.requests == []
+        assert 'httpx-0.28.1.dist-info' in list_folders(site)
+
+    @pytest.mark.trio
+    async def test_a_failed_provide_pin_falls_back_to_the_public_mirrors(
+            self, fs, probe, fake_compile):
+        """A provide index without the distribution falls back to the public
+        mirrors: the warning names the failed set and the pin installs."""
+        site = probe.site_packages
+        fs.create_dir(site)
+        public = MockIndex(INDEX)
+        provide = MockIndex(PROVIDE, relative=True)
+        wheel = build_wheel('/w/httpx-0.28.1-py3-none-any.whl', name='httpx', version='0.28.1')
+        public.register('httpx', '0.28.1', content=file_read_bytes(wheel))
+
+        pypi = PipPypi(
+            make_mod(fs, mirrors=INDEX, provide_mirrors=PROVIDE),
+            client=make_client(public, provide))
+        with logger.mock_capture_writer() as capture:
+            assert await pypi.install('httpx', '0.28.1', provide=True) is True
+        assert ('GET', f'{PROVIDE}/httpx/index.html') in provide.requests
+        assert public.page_requests() == [f'{INDEX}/httpx/']
+        assert capture.fd.any_contains(
+            '"httpx==0.28.1" is not served by the provide mirrors')
+        assert 'httpx-0.28.1.dist-info' in list_folders(site)
+
+    @pytest.mark.trio
+    async def test_a_failed_public_pin_falls_back_to_the_provide_index(
+            self, fs, probe, fake_compile):
+        """A pin without a source tries the public mirrors first and falls back
+        to the provide index when the public mirrors do not serve it."""
+        site = probe.site_packages
+        fs.create_dir(site)
+        public = MockIndex(INDEX)
+        provide = MockIndex(PROVIDE, relative=True)
+        wheel = build_wheel('/w/numpy-2.1.0-py3-none-any.whl', name='numpy', version='2.1.0')
+        provide.register('numpy', '2.1.0', content=file_read_bytes(wheel))
+
+        pypi = PipPypi(
+            make_mod(fs, mirrors=INDEX, provide_mirrors=PROVIDE),
+            client=make_client(public, provide))
+        with logger.mock_capture_writer() as capture:
+            assert await pypi.install('numpy', '2.1.0') is True
+        assert public.page_requests() == [f'{INDEX}/numpy/']
+        assert ('GET', f'{PROVIDE}/numpy/index.html') in provide.requests
+        assert capture.fd.any_contains(
+            '"numpy==2.1.0" is not served by the pypi mirrors')
+        assert 'numpy-2.1.0.dist-info' in list_folders(site)
+
+    @pytest.mark.trio
+    async def test_both_sets_failing_raises_the_preferred_failure(self, fs, probe):
+        """Both sets fail: the exception of the preferred set is the answer and
+        the switch is logged."""
+        site = probe.site_packages
+        fs.create_dir(site)
+        public = MockIndex(INDEX)
+        provide = MockIndex(PROVIDE, relative=True)
+
+        pypi = PipPypi(
+            make_mod(fs, mirrors=INDEX, provide_mirrors=PROVIDE),
+            client=make_client(public, provide))
+        with logger.mock_capture_writer() as capture:
+            with pytest.raises(httpx2.HTTPStatusError) as excinfo:
+                await pypi.install('httpx', '0.28.1', provide=True)
+        assert PROVIDE in str(excinfo.value)
+        assert ('GET', f'{PROVIDE}/httpx/index.html') in provide.requests
+        assert public.page_requests() == [f'{INDEX}/httpx/']
+        assert capture.fd.any_contains(
+            '"httpx==0.28.1" is not served by the provide mirrors')
+        assert list_folders(site) == []
+
+    @pytest.mark.trio
+    async def test_provide_only_installs(self, fs, probe, fake_compile):
+        """A mod that declares only provide mirrors installs the pins of both
+        sources from them."""
+        site = probe.site_packages
+        fs.create_dir(site)
+        provide = MockIndex(PROVIDE, relative=True)
+        for name in ('one', 'two'):
+            wheel = build_wheel(f'/w/{name}-1.0-py3-none-any.whl', name=name, version='1.0')
+            provide.register(name, '1.0', content=file_read_bytes(wheel))
+
+        pypi = PipPypi(
+            make_mod(fs, mirrors='', provide_mirrors=PROVIDE),
+            client=make_client(provide))
+        assert pypi.mirrors is None
+        assert await pypi.install('one', '1.0') is True
+        assert await pypi.install('two', '1.0', provide=True) is True
+        assert ('GET', f'{PROVIDE}/one/index.html') in provide.requests
+        assert ('GET', f'{PROVIDE}/two/index.html') in provide.requests
+        assert list_dist_infos(site) == ['one-1.0.dist-info', 'two-1.0.dist-info']
+
+
+class TestPipPypiWhenExhausted:
+    """The EXHAUSTED sentinel of the public mirror record."""
+
+    @staticmethod
+    def make_indexes():
+        """
+        Returns:
+            tuple[MockIndex, MockIndex, MockIndex]: The two public mirrors
+                and the provide index
+        """
+        return (
+            MockIndex(PUBLIC_A),
+            MockIndex(PUBLIC_B),
+            MockIndex(PROVIDE, relative=True),
+        )
+
+    @pytest.mark.trio
+    async def test_a_network_failure_of_the_public_set_is_recorded(
+            self, fs, probe, record_table, fake_compile):
+        """A public set failing at the network level is recorded as EXHAUSTED
+        and the pin is served by the provide index; the next pin without a
+        source requests the provide index directly."""
+        site = probe.site_packages
+        fs.create_dir(site)
+        first, second, provide = self.make_indexes()
+        for name in ('one', 'two'):
+            wheel = build_wheel(f'/w/{name}-1.0-py3-none-any.whl', name=name, version='1.0')
+            provide.register(name, '1.0', content=file_read_bytes(wheel))
+        mod = make_mod(fs, mirrors=PUBLIC, provide_mirrors=PROVIDE)
+        pypi = PipPypi(mod, client=make_client(first, second, provide))
+
+        assert await pypi.install('one', '1.0') is True
+        row = record_table.select_one(scene='pypi', name=mod.entry.pypi_record_name)
+        assert row is not None
+        assert row.result == EXHAUSTED_RESULT
+        assert row.digest == Mirrors.from_input(PUBLIC).digest
+
+        first.requests.clear()
+        second.requests.clear()
+        provide.requests.clear()
+        assert await pypi.install('two', '1.0') is True
+        assert first.requests == []
+        assert second.requests == []
+        assert ('GET', f'{PROVIDE}/two/index.html') in provide.requests
+        assert list_dist_infos(site) == ['one-1.0.dist-info', 'two-1.0.dist-info']
+
+    @pytest.mark.trio
+    async def test_a_served_public_mirror_clears_the_sentinel(
+            self, fs, probe, record_table, fake_compile):
+        """A pin the provide index does not have still falls back to the
+        public mirrors while the sentinel is set; the public mirror that
+        serves it is recorded over the sentinel."""
+        site = probe.site_packages
+        fs.create_dir(site)
+        first, second, provide = self.make_indexes()
+        wheel = build_wheel(
+            '/w/two-1.0-py3-none-any.whl', name='two', version='1.0')
+        first.register('two', '1.0', content=file_read_bytes(wheel))
+        mod = make_mod(fs, mirrors=PUBLIC, provide_mirrors=PROVIDE)
+        mirrors = Mirrors.from_input(PUBLIC)
+        table = record_table
+        save_exhausted('pypi', mod.entry.pypi_record_name, mirrors, table=table)
+
+        pypi = PipPypi(mod, client=make_client(first, second, provide))
+        assert await pypi.install('two', '1.0') is True
+        assert ('GET', f'{PROVIDE}/two/index.html') in provide.requests
+        assert ('GET', f'{PUBLIC_A}/two/') in first.requests
+        assert second.requests == []
+        assert load_result('pypi', mod.entry.pypi_record_name, mirrors, table=table) == 'a'
+        assert 'two-1.0.dist-info' in list_folders(site)
+
+    @pytest.mark.trio
+    async def test_a_wheel_not_found_does_not_mark_the_set(
+            self, fs, probe, record_table, fake_compile):
+        """A public mirror that answers the page but has no wheel of the pin
+        is no exhaustion of the set: no sentinel is written and the provide
+        index still serves the pin."""
+        site = probe.site_packages
+        fs.create_dir(site)
+        first, second, provide = self.make_indexes()
+        first.register('one', '9.9.9')
+        second.register('one', '9.9.9')
+        wheel = build_wheel('/w/one-1.0-py3-none-any.whl', name='one', version='1.0')
+        provide.register('one', '1.0', content=file_read_bytes(wheel))
+        mod = make_mod(fs, mirrors=PUBLIC, provide_mirrors=PROVIDE)
+        table = record_table
+        pypi = PipPypi(mod, client=make_client(first, second, provide))
+
+        assert await pypi.install('one', '1.0') is True
+        assert table.select_one(scene='pypi', name=mod.entry.pypi_record_name) is None
+        assert ('GET', f'{PROVIDE}/one/index.html') in provide.requests
+        assert 'one-1.0.dist-info' in list_folders(site)
+
+    @pytest.mark.trio
+    async def test_no_provide_set_writes_no_sentinel(self, fs, probe, record_table):
+        """Without provide mirrors there is nothing to fall back to: the
+        public exhaustion is not recorded."""
+        fs.create_dir(probe.site_packages)
+        first, second, _ = self.make_indexes()
+        mod = make_mod(fs, mirrors=PUBLIC, provide_mirrors='')
+        table = record_table
+        pypi = PipPypi(mod, client=make_client(first, second))
+        with pytest.raises(AllMirrorsFailedError):
+            await pypi.install('one', '1.0')
+        assert table.select_one(scene='pypi', name=mod.entry.pypi_record_name) is None
+
+    @pytest.mark.trio
+    async def test_an_expired_sentinel_follows_the_source_again(
+            self, fs, probe, record_table, fake_compile):
+        """An expired sentinel is no hint: a pin without a source requests the
+        public mirrors first and the served mirror is recorded over it."""
+        site = probe.site_packages
+        fs.create_dir(site)
+        first, second, provide = self.make_indexes()
+        wheel = build_wheel('/w/one-1.0-py3-none-any.whl', name='one', version='1.0')
+        first.register('one', '1.0', content=file_read_bytes(wheel))
+        provide.register('one', '1.0', content=file_read_bytes(wheel))
+        mod = make_mod(fs, mirrors=PUBLIC, provide_mirrors=PROVIDE)
+        mirrors = Mirrors.from_input(PUBLIC)
+        table = record_table
+        table.seed(
+            scene='pypi', name=mod.entry.pypi_record_name, digest=mirrors.digest,
+            result=EXHAUSTED_RESULT, expire=int(time()) - 1)
+        pypi = PipPypi(mod, client=make_client(first, second, provide))
+
+        assert await pypi.install('one', '1.0') is True
+        assert ('GET', f'{PUBLIC_A}/one/') in first.requests
+        assert provide.requests == []
+        assert load_result('pypi', mod.entry.pypi_record_name, mirrors, table=table) == 'a'
+
+    @pytest.mark.trio
+    async def test_a_sentinel_of_another_mirror_structure_is_ignored(
+            self, fs, probe, record_table, fake_compile):
+        """A sentinel written for another mirror structure is no hint: the
+        pin follows its source again."""
+        site = probe.site_packages
+        fs.create_dir(site)
+        first, second, provide = self.make_indexes()
+        wheel = build_wheel('/w/one-1.0-py3-none-any.whl', name='one', version='1.0')
+        first.register('one', '1.0', content=file_read_bytes(wheel))
+        provide.register('one', '1.0', content=file_read_bytes(wheel))
+        mod = make_mod(fs, mirrors=PUBLIC, provide_mirrors=PROVIDE)
+        table = record_table
+        table.seed(
+            scene='pypi', name=mod.entry.pypi_record_name, digest='stale',
+            result=EXHAUSTED_RESULT)
+        pypi = PipPypi(mod, client=make_client(first, second, provide))
+
+        assert await pypi.install('one', '1.0') is True
+        assert ('GET', f'{PUBLIC_A}/one/') in first.requests
+        assert provide.requests == []
+
+    @pytest.mark.trio
+    async def test_a_sentinel_in_the_provide_record_is_ignored(
+            self, fs, probe, record_table, fake_compile):
+        """A sentinel in the record of the provide index is no selection for
+        the provide fetcher: it probes as usual and records the mirror that
+        served the pin, so a consumer that does not know the sentinel keeps
+        working."""
+        site = probe.site_packages
+        fs.create_dir(site)
+        first = MockIndex('https://a.pack.example.com/alas/wheel')
+        second = MockIndex('https://b.pack.example.com/alas/wheel')
+        wheel = build_wheel('/w/httpx-0.28.1-py3-none-any.whl', name='httpx', version='0.28.1')
+        first.register('httpx', '0.28.1', content=file_read_bytes(wheel))
+        provide_mirrors = {'pack': {'a': first.base, 'b': second.base}}
+        public = MockIndex(INDEX)
+        mod = make_mod(fs, mirrors=INDEX, provide_mirrors=provide_mirrors)
+        mirrors = Mirrors.from_input(provide_mirrors)
+        table = record_table
+        table.seed(
+            scene='pypi', name=mod.entry.pypi_record_name_provide,
+            digest=mirrors.digest, result=EXHAUSTED_RESULT)
+        pypi = PipPypi(mod, client=make_client(public, first, second))
+
+        assert await pypi.install('httpx', '0.28.1', provide=True) is True
+        assert ('GET', f'{first.base}/httpx/index.html') in first.requests
+        assert load_result(
+            'pypi', mod.entry.pypi_record_name_provide, mirrors, table=table) == 'a'
+        assert public.requests == []

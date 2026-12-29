@@ -5,9 +5,10 @@ from the PyPI simple index of a mod.
 The pip channel is the sibling of the pack channel (alasio.deploy.simple_pip.
 pip_pack): a mod pins its whole environment in a requirements file, the pins it
 declares for pack updates install from its own channel (PipPack), and every
-other pin installs from the index the mod declares for pip (ModEntry.
-pypi_mirrors). The two classes share one shape, install(name, version), so a
-caller reconciles the two halves of the file the same way.
+other pin installs from the index sets the mod declares for pip
+(ModEntry.pypi_mirrors and ModEntry.provide_pypi_mirrors). The two classes
+share one shape, install(name, version, ...), so a caller reconciles the two
+halves of the file the same way.
 
 The environment is the one of the interpreter running this process, read by
 PythonProbe.from_current(): the backend and its workers are processes of one
@@ -42,6 +43,19 @@ the machine (probe_db) is reused, and a mirror whose page has no wheel of the
 version is left to the next candidate. The record is scoped by
 ModEntry.pypi_record_name, so the mods that keep the default mirrors share one
 selection.
+
+A mod declares two index sets: pypi_mirrors (the public PyPI mirrors) and
+provide_pypi_mirrors (the wheel index its update server publishes, generated
+from its update source). A pin whose requirements source is not the official
+PyPI tries the provide set first and falls back to the public mirrors, a pin
+without a source tries the public mirrors first and falls back to the provide
+set. The two sets are separate fetchers (the public mirrors serve the folder
+of a distribution, the pack server serves its index.html), each with the
+record name of its set (entry.pypi_record_name and
+entry.pypi_record_name_provide). When both sets exist and the public mirrors
+were exhausted at the network level, the record of pypi_mirrors carries the
+probe_db.EXHAUSTED sentinel: the provide set is tried first for every pin
+until the record expires or the mirror structure changes.
 """
 
 
@@ -115,33 +129,38 @@ def parse_version(text):
 class PipPypi:
     """
     The pip install of one mod: install the distributions of this process from
-    the PyPI simple index the mod declares.
+    the PyPI simple index sets the mod declares.
 
     One instance serves every install of the run, and every read the installs
     share is made once and kept: the mirrors are read in __init__, the
     environment is probed on the first install that needs it (probe), the
     folder is listed once (installed), the installer is built from that one
-    probe (installer), and the fetcher of the index is built once (fetcher).
-    A mod with many pins therefore reads the interpreter and the folder once,
-    not once per distribution. The caller closes the instance with aclose()
-    when the pins are done, see install_base.install_pip().
+    probe (installer), and the fetcher of each index set is built once
+    (fetcher, fetcher_provide). A mod with many pins therefore reads the
+    interpreter and the folder once, not once per distribution. The caller
+    closes the instance with aclose() when the pins are done, see
+    install_base.install_pip().
 
     Attributes:
-        mod (Mod): The mounted mod, its entry carries the index
-            (entry.pypi_mirrors and entry.pypi_record_name are read)
+        mod (Mod): The mounted mod, its entry carries the index sets
+            (entry.pypi_mirrors, entry.provide_pypi_mirrors and their record
+            names are read)
         client (httpx2.AsyncClient | AsyncHttpClient | None): Client the
-            requests are sent with, None to create one for the fetcher
-        mirrors (Mirrors): The PyPI simple indexes of the mod
+            requests are sent with, None to create one per fetcher
+        mirrors (Mirrors | None): The public PyPI simple indexes of the mod,
+            None when the mod declares none
+        mirrors_provide (Mirrors | None): The wheel indexes the update server
+            of the mod publishes, None when the mod declares none
     """
 
     def __init__(self, mod, client=None):
         """
         Args:
-            mod (Mod): The mounted mod whose entry declares the indexes
+            mod (Mod): The mounted mod whose entry declares the index sets
             client (httpx2.AsyncClient | AsyncHttpClient, optional): Client to
                 send the requests with, e.g. the process client of the caller.
                 Its lifetime belongs to the caller, aclose() never closes it.
-                Defaults to None, the fetcher creates a client of its own on
+                Defaults to None, each fetcher creates a client of its own on
                 the first request and aclose() closes it
 
         Raises:
@@ -150,9 +169,11 @@ class PipPypi:
         self.mod = mod
         self.client = client
         mirrors = mod.entry.pypi_mirrors
-        if not mirrors:
+        mirrors_provide = mod.entry.provide_pypi_mirrors
+        if not mirrors and not mirrors_provide:
             raise ValueError(f'The mod declares no usable pypi mirrors: "{mod.name}"')
         self.mirrors = mirrors
+        self.mirrors_provide = mirrors_provide
 
     @cached_property
     def probe(self):
@@ -252,7 +273,8 @@ class PipPypi:
     @cached_property
     def fetcher(self):
         """
-        The fetcher of the index of the mod, built on the first read.
+        The fetcher of the public PyPI index of the mod, built on the first
+        read.
 
         One fetcher serves every distribution of the run: the mirror record of
         the machine is resolved once rather than once per distribution, and the
@@ -260,7 +282,7 @@ class PipPypi:
         path_wheels, the one wheel area of the environment.
 
         Returns:
-            PypiFile: The fetcher of the pypi area of the environment
+            PypiFile: The fetcher of the public pypi mirrors of the mod
         """
         from alasio.deploy.pip_download.pypi_file import PypiFile
 
@@ -272,19 +294,45 @@ class PipPypi:
             client=self.client,
         )
 
+    @cached_property
+    def fetcher_provide(self):
+        """
+        The fetcher of the wheel index the update server of the mod publishes,
+        built on the first read.
+
+        The pages of the update server are static files
+        (`{mirror}/{dist}/index.html`), so the fetcher turns on `html` and
+        does not rely on a folder redirect. The record is named after the mod
+        (ModEntry.pypi_record_name_provide): it shares no record with the
+        public mirrors. The wheels land in the one wheel area of the
+        environment, like the public fetcher.
+
+        Returns:
+            PypiFile: The fetcher of the provide index of the mod
+        """
+        from alasio.deploy.pip_download.pypi_file import PypiFile
+
+        return PypiFile(
+            self.mirrors_provide, self.path_wheels,
+            name=self.mod.entry.pypi_record_name_provide,
+            client=self.client,
+            html=True,
+        )
+
     async def aclose(self):
         """
-        Close the http client the fetcher created for itself.
+        Close the http clients the fetchers created for themselves.
 
         An injected client belongs to the caller and is never closed, see
-        PypiFile.aclose(). An instance that fetched nothing holds no client, so
+        PypiFile.aclose(). A fetcher that was never built holds no client, so
         the close is safe on any instance.
         """
-        fetcher = InstanceCacheOperation.get(self, 'fetcher')
-        if fetcher is not None:
-            await fetcher.aclose()
+        for attr in ('fetcher', 'fetcher_provide'):
+            fetcher = InstanceCacheOperation.get(self, attr)
+            if fetcher is not None:
+                await fetcher.aclose()
 
-    async def install(self, name, version):
+    async def install(self, name, version, provide=False):
         """
         Install a distribution at a version into the site-packages folder.
 
@@ -296,12 +344,12 @@ class PipPypi:
         different texts need the PEP 440 parser (see parse_version), which is
         imported on that path: a pin of '1.0' is still satisfied by an
         installation whose METADATA records '1.0.0'. Otherwise the index page
-        of the distribution is fetched on a mirror with the fetcher of the
-        instance, the most preferred wheel of the version for the running
-        interpreter is downloaded, and the wheel is installed with SimplePip,
-        which replaces the files of a previous version of the same
-        distribution. A successful install records its pin in the listing, so a
-        second install of the same pin is answered from it.
+        of the distribution is fetched on a mirror of the preferred index set
+        of the pin (see _download()), the most preferred wheel of the version
+        for the running interpreter is downloaded, and the wheel is installed
+        with SimplePip, which replaces the files of a previous version of the
+        same distribution. A successful install records its pin in the
+        listing, so a second install of the same pin is answered from it.
 
         The pin itself is what installs: no dependency of the distribution is
         resolved, so a requirements file that does not pin its whole closure
@@ -312,6 +360,10 @@ class PipPypi:
                 'ruamel.yaml', any case and separator style (the PEP 503
                 normalized name is the folder of the index page)
             version (str): Version to install, e.g. '0.28.1'
+            provide (bool): True when the source of the pin is not the
+                official PyPI: the provide index of the mod is tried first,
+                the public mirrors are the fallback (see _download()).
+                Defaults to False, the public mirrors first
 
         Returns:
             bool: True when the distribution is at the version after the call
@@ -337,7 +389,7 @@ class PipPypi:
             logger.info(f'The dependency "{name}=={version}" is already installed')
             return True
 
-        wheel = await self._download(dist_key, version)
+        wheel = await self._download(dist_key, version, provide=provide)
         logger.info(f'Installing "{name}=={version}" to "{self.site_packages}"')
         # the install compiles and writes the files of the wheel: blocking IO
         # and a subprocess of the target interpreter, never the event loop
@@ -389,23 +441,42 @@ class PipPypi:
                 f'The version of "{name}" is not a PEP 440 version: {version!r}')
         return parse_version(current) == pinned
 
-    async def _download(self, dist_key, version):
+    async def _download(self, dist_key, version, provide=False):
         """
         Download the wheel of one version into the wheel folder.
 
-        The download is the one of the fetcher (PypiFile.download): the index
+        The download is the one of the fetchers (PypiFile.download): the index
         page is the probed path, a mirror whose page has no wheel of the
         version is a failure of that mirror and the layer moves to the next
         candidate, and the fetcher answers the one wheel the running
         interpreter installs, the most preferred of the compatible wheels of
         the version (the others name the same installation and are not
-        transferred). The fetcher is the one of the instance (fetcher), so the
-        mirror record is resolved once for the whole run; its client outlives
-        this call and is closed by aclose().
+        transferred). The fetchers are the ones of the instance (fetcher and
+        fetcher_provide), so the mirror records are resolved once for the
+        whole run; their clients outlive this call and are closed by aclose().
+
+        The source of the pin chooses the preferred set: the provide index of
+        the update server when the source is not the official PyPI, the public
+        mirrors otherwise. A set the mod does not declare is left out, and
+        the other set is the fallback with a warning when the preferred one
+        fails. When both sets exist and the record of the public mirrors is the
+        falsy EXHAUSTED sentinel (probe_db), the provide index is preferred
+        whatever the source of the pin. A network-level failure
+        of the public mirrors (AllMirrorsFailedError, httpx2.HTTPError) marks
+        the public set exhausted, so the later pins try the provide index
+        first until the record expires or the mirror structure changes. A
+        WheelNotFoundError marks nothing: the mirrors answered, they just
+        have no wheel of the pin, which is no exhaustion of the set. A
+        WheelHashError is an integrity failure of the pin, not of the set,
+        and propagates as it is. The failure of the preferred set is the
+        exception of the call when both sets fail.
 
         Args:
             dist_key (str): PEP 503 normalized distribution name
             version (str): Version to download, e.g. '0.28.1'
+            provide (bool): True when the source of the pin is not the
+                official PyPI: the provide index is tried first. Defaults to
+                False, the public mirrors first
 
         Returns:
             PathStr: Path of the wheel
@@ -417,8 +488,57 @@ class PipPypi:
             httpx2.HTTPError: If a request fails
             AllMirrorsFailedError: If no mirror of the index is usable
         """
-        from alasio.deploy.pip_download.pypi_file import DOWNLOAD_MODE_CURRENT
+        import httpx2
 
-        wheels = await self.fetcher.download(dist_key, version, DOWNLOAD_MODE_CURRENT)
-        # the mode answers the one wheel the interpreter installs
-        return wheels[0]
+        from alasio.deploy.httpclient.probe_db import EXHAUSTED
+        from alasio.deploy.httpclient.probe_mirrors import AllMirrorsFailedError
+        from alasio.deploy.pip_download.pypi_file import DOWNLOAD_MODE_CURRENT, WheelNotFoundError
+        errors = (WheelNotFoundError, AllMirrorsFailedError, httpx2.HTTPError)
+
+        async def download(fetcher):
+            """The wheel of the pin from one index set."""
+            wheels = await fetcher.download(dist_key, version, DOWNLOAD_MODE_CURRENT)
+            # the mode answers the one wheel the interpreter installs
+            return wheels[0]
+
+        # The sets the mod declares, by their label: the source of the pin
+        # chooses the preferred one, an exhausted public set moves the provide
+        # index in front
+        provide_set = (self.fetcher_provide, 'provide') if self.mirrors_provide else None
+        pypi_set = (self.fetcher, 'pypi') if self.mirrors else None
+        exhausted = False
+        if not provide and provide_set is not None and pypi_set is not None:
+            record = await trio.to_thread.run_sync(self.fetcher.load_record)
+            exhausted = record is EXHAUSTED
+        if provide or exhausted:
+            first, second = provide_set, pypi_set
+        else:
+            first, second = pypi_set, provide_set
+        if first is None:
+            # the mod declares only the other set: nothing to fall back to
+            first, second = second, None
+
+        fetcher, label = first
+        try:
+            return await download(fetcher)
+        except errors as e:
+            failure = e
+        if second is None:
+            # one set only: no fallback and nothing to record as exhausted
+            raise failure
+        if label == 'pypi' and not isinstance(failure, WheelNotFoundError):
+            # the whole public set is unusable at the network level: the
+            # later pins try the provide index first
+            await trio.to_thread.run_sync(fetcher.mark_exhausted)
+        second_fetcher, second_label = second
+        logger.warning(
+            f'"{dist_key}=={version}" is not served by the {label} mirrors: '
+            f'{failure}, trying the next one')
+        try:
+            return await download(second_fetcher)
+        except errors as e:
+            second_failure = e
+        if second_label == 'pypi' and not isinstance(second_failure, WheelNotFoundError):
+            await trio.to_thread.run_sync(second_fetcher.mark_exhausted)
+        # the failure of the preferred set is the answer of the pin
+        raise failure

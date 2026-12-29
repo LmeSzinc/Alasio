@@ -18,15 +18,17 @@ the packdep snapshot of the packed tree: a declared dependency without a
 usable snapshot entry is refused, and the dependency channel latest.pack is
 never requested.
 
-install_pip() installs the pins install_pack() does not own, from the PyPI
-simple index of the mod (entry.pypi_mirrors). The two channels are the two
-siblings of the deploy layer, PipPack and PipPypi, and one call of either
-reconciles one distribution: install_pack() hands a declared pin to its pack
-channel, install_pip() hands the other pins to PipPypi, which downloads the
-wheel from the index and installs it with SimplePip. The folder is listed
-before the pip channel is imported: a pin whose installation records its
-version as text is answered by that listing, so a mod that is already at its
-dependencies never imports the channel.
+install_pip() installs the pins install_pack() does not own, from the index
+sets of the mod (entry.pypi_mirrors and entry.provide_pypi_mirrors; the
+source of a pin decides which set is tried first and the other is its
+fallback). The two channels are the two siblings of the deploy layer,
+PipPack and PipPypi, and one call of either reconciles one distribution:
+install_pack() hands a declared pin to its pack channel, install_pip() hands
+the other pins to PipPypi, which downloads the wheel from the index and
+installs it with SimplePip. The folder is listed before the pip channel is
+imported: a pin whose installation records its version as text is answered
+by that listing, so a mod that is already at its dependencies never imports
+the channel.
 
 Usage:
     install = InstallBase(mod, site_packages)
@@ -52,8 +54,9 @@ class InstallBase:
     The dependency install of one mod.
 
     One instance is one read of the environment: its cached properties
-    (_requirements_deps, _dict_update, _dict_pip and _packdep, see
-    cached_property_async) read the requirements file of the mod, the
+    (_requirements_pins, _requirements_deps, _dict_update, _dict_pip and
+    _packdep, see cached_property_async) read the requirements file of the
+    mod, the
     declared pins, the other pins of the file and the dependency snapshot of
     its packed tree once and cache the result, so the instance has to be
     created after the tree of the mod is at the version whose pins are
@@ -108,10 +111,10 @@ class InstallBase:
         return self.mod.root.joinpath(self.mod.entry.requirements_file)
 
     @cached_property_async
-    async def _requirements_deps(self):
+    async def _requirements_pins(self):
         """
-        The pins of the requirements file of the mod, read on the first await
-        and cached on the instance.
+        The pins of the requirements file of the mod and the index each came
+        from, read on the first await and cached on the instance.
 
         The file is the whole input of the dependency reads of the instance
         (the intersection of _dict_update and the pins install_pack()
@@ -120,11 +123,16 @@ class InstallBase:
         see the class docstring. The file read is blocking file IO and runs
         on a worker thread, the parse of the content is cheap and runs in
         place. The pins are filtered by the system marker of the requirements
-        (dict_deps_for): a pin of another system is not a package this machine
-        installs, while an unknown marker still applies.
+        (dict_pins_for): a pin of another system is not a package this machine
+        installs, while an unknown marker still applies. The source of a pin
+        is the normalized index its '# from' annotation names, '' for the
+        pins of the official PyPI or of no annotation: install_pip() chooses
+        the first index set of the mod by it.
 
         Returns:
-            dict[str, str]: PEP 503 normalized name -> pinned version
+            dict[str, DepInfo]: PEP 503 normalized name -> exact version and
+                source of the pin, e.g.
+                {'httpx': DepInfo('httpx', '0.28.1', '')}
 
         Raises:
             ValueError: If two requirements pin two different versions of
@@ -136,7 +144,29 @@ class InstallBase:
         except FileNotFoundError:
             logger.warning(f'The mod "{self.mod.name}" has no requirements file: "{path}"')
             return {}
-        return Requirements(content).dict_deps_for()
+        return Requirements(content).dict_pins_for()
+
+    @cached_property_async
+    async def _requirements_deps(self):
+        """
+        The versions of the pins of the requirements file of the mod, read on
+        the first await and cached on the instance.
+
+        The version view of _requirements_pins: the same pins, keyed by the
+        PEP 503 normalized name to the pinned version. The reads of the two
+        channels use this mapping (the intersection of _dict_update,
+        _dict_pip and the pins cleanup_dist_info() reconciles), the source of
+        a pin is read from _requirements_pins where it decides an index.
+
+        Returns:
+            dict[str, str]: PEP 503 normalized name -> pinned version
+
+        Raises:
+            ValueError: If two requirements pin two different versions of
+                the same name (Requirements)
+        """
+        pins = await self._requirements_pins
+        return {name: pin.version for name, pin in pins.items()}
 
     @cached_property_async
     async def _packdep(self):
@@ -237,6 +267,12 @@ class InstallBase:
         is reported True by PipPypi from that listing, under the PEP 440 rule,
         without a request.
 
+        The index set a pin is tried on first follows the source of its pin
+        in the requirements file: a pin annotated with another index than the
+        official PyPI (e.g. py38deps) tries the provide pypi mirrors first, a
+        pin without a source tries the public pypi mirrors first; a pin of
+        either kind falls back to the other set (see PipPypi).
+
         The version of a pin is installed as it is pinned: nothing is
         resolved, no dependency of a pin is read, so a requirements file that
         does not pin its whole closure leaves the missing names to the
@@ -290,10 +326,13 @@ class InstallBase:
         versions = {name: dist.metadata_version for name, dist in listing.items()}
         pypi = PipPypi(self.mod, client=self.client)
         AsyncCacheOperation.set(pypi, 'installed', versions)
+        pins = await self._requirements_pins
         try:
             for name, version in pending.items():
                 try:
-                    ok = await pypi.install(name, version)
+                    # the source of the pin decides which index set of the mod
+                    # is tried first, see PipPypi
+                    ok = await pypi.install(name, version, provide=bool(pins[name].source))
                 except install_errors() as e:
                     # a failure of one distribution must not stop the others
                     logger.warning(f'Failed to install "{name}=={version}": {e}')

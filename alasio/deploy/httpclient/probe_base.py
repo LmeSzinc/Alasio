@@ -61,6 +61,15 @@ probe_sync):
 
 Every entry of the flow is best effort about the record: the database is a
 hint, a failure of it only makes the next probe run (probe_db).
+
+The record of a set also carries the exhaustion sentinel (probe_db.EXHAUSTED):
+a flow that knows every mirror of the set failed at the network level marks it
+with mark_exhausted(). load_record() answers the falsy EXHAUSTED object for the
+record: the flows of this module test the name for truth, so they probe the
+set as usual and overwrite the record when a mirror serves a request; a
+consumer that has an alternative source recognises the object by identity and
+skips the set while the record is usable. The sentinel is the same record (same
+key, digest and lifetime) and names no mirror.
 """
 from alasio.deploy.httpclient import probe_db
 from alasio.deploy.httpclient.probe_mirrors import Mirrors
@@ -160,11 +169,20 @@ class ProbeBase:
 
     def load_record(self):
         """
-        The mirror this candidate set last selected, '' when there is
-        no usable record.
+        The mirror this candidate set last selected, '' when there is no
+        usable record, or the falsy probe_db.EXHAUSTED sentinel when the set
+        is recorded as exhausted.
+
+        The sentinel is falsy, so a caller that only tests the result for
+        truth (`if name:`) treats the set as unselected and probes as usual;
+        a caller that knows the sentinel (`record is probe_db.EXHAUSTED`)
+        recognises the exhaustion. The read is blocking sqlite IO, the async
+        flavor calls it through a worker thread.
 
         Returns:
-            str: The recorded mirror name, '' when a probe is needed
+            str | Exhausted: The recorded mirror name, '' when a probe is
+                needed, probe_db.EXHAUSTED when the set is recorded as
+                exhausted
         """
         return probe_db.load_result(self.SCENE, self.name, self.mirrors, table=self.RECORD_TABLE)
 
@@ -179,6 +197,19 @@ class ProbeBase:
             ValueError: If the name is not a mirror of the structure
         """
         probe_db.save_result(self.SCENE, self.name, self.mirrors, result, table=self.RECORD_TABLE)
+
+    def mark_exhausted(self):
+        """
+        Record that every mirror of this candidate set failed at the network
+        level (probe_db.save_exhausted).
+
+        While the record is usable load_record() answers the falsy EXHAUSTED
+        sentinel: the flows of this module probe the set as usual, a consumer
+        that has an alternative source skips the set. A single mirror set has
+        no record to write and does nothing. The write is blocking sqlite IO,
+        the async flavor calls it through a worker thread.
+        """
+        probe_db.save_exhausted(self.SCENE, self.name, self.mirrors, table=self.RECORD_TABLE)
 
     # ------------------------------------------------------------------
     # The per-path bookkeeping (one probe per path per instance)

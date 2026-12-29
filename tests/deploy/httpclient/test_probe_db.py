@@ -13,7 +13,10 @@ from time import time
 import pytest
 
 from alasio.db.conn import SQLITE_POOL
-from alasio.deploy.httpclient.probe_db import RECORD_TTL, MirrorRecord, MirrorRecordTable, load_result, save_result
+from alasio.deploy.httpclient.probe_base import ProbeBase
+from alasio.deploy.httpclient.probe_db import (
+    EXHAUSTED, EXHAUSTED_RESULT, RECORD_TTL, MirrorRecord, MirrorRecordTable, load_result, save_exhausted, save_result
+)
 from alasio.deploy.httpclient.probe_mirrors import Mirrors
 from alasio.ext import env
 from alasio.logger import logger
@@ -268,3 +271,158 @@ INFO | Mirror record of `repo/alas` is expired, selecting again: tencent
         )
         assert real_table.select_one(scene='repo', name='a').digest == 'k1'
         assert real_table.select_one(scene='repo', name='b').digest == 'k2'
+
+
+class TestExhaustedRecord:
+    """save_exhausted(): the network-level exhaustion marker and its sentinel."""
+
+    def test_save_exhausted_writes_the_marker(self):
+        """The marker is written as the result of the set record, with the
+        digest of the structure and a random expiration of 1~1.5 days."""
+        table = FakeMirrorTable()
+        ttl_min, ttl_max = RECORD_TTL
+        start = int(time())
+        save_exhausted('repo', 'alas', MIRRORS, table=table)
+        end = int(time())
+        row = table.select_one(scene='repo', name='alas')
+        assert row.result == EXHAUSTED_RESULT
+        assert row.digest == MIRRORS.digest
+        assert row.expire - start >= ttl_min
+        assert row.expire - end <= ttl_max
+        assert table.upserts == 1
+
+    def test_load_result_returns_the_falsy_sentinel(self):
+        """The marker is read as the EXHAUSTED sentinel, which is falsy: a
+        caller that tests the name for truth treats the set as unselected and
+        probes as usual."""
+        table = FakeMirrorTable()
+        assert load_result('repo', 'alas', MIRRORS, table=table) == ''
+        save_exhausted('repo', 'alas', MIRRORS, table=table)
+        with logger.mock_capture_writer() as capture:
+            record = load_result('repo', 'alas', MIRRORS, table=table)
+        assert capture.concat() == ''
+        assert record is EXHAUSTED
+        assert bool(record) is False
+        assert repr(record) == 'EXHAUSTED'
+
+    def test_a_stale_digest_is_not_the_sentinel(self):
+        """A marker of another mirror structure is ignored: the read reports
+        the stale record and answers ''."""
+        table = FakeMirrorTable()
+        table.seed(scene='repo', name='alas', digest='stale', result=EXHAUSTED_RESULT)
+        with logger.mock_capture_writer() as capture:
+            assert load_result('repo', 'alas', MIRRORS, table=table) == ''
+        assert capture.concat() == """\
+INFO | Mirror record of `repo/alas` is of another mirror structure, selecting again: !
+"""
+
+    def test_an_expired_marker_is_not_the_sentinel(self):
+        """A marker past its expiration is ignored: the set is tried by its
+        source again."""
+        table = FakeMirrorTable()
+        table.seed(
+            scene='repo', name='alas', digest=MIRRORS.digest, result=EXHAUSTED_RESULT,
+            expire=int(time()) - 1)
+        with logger.mock_capture_writer() as capture:
+            assert load_result('repo', 'alas', MIRRORS, table=table) == ''
+        assert capture.concat() == """\
+INFO | Mirror record of `repo/alas` is expired, selecting again: !
+"""
+
+    def test_a_marker_expiring_too_far_is_not_the_sentinel(self):
+        """A marker expiring further than the max of RECORD_TTL cannot be
+        written by this code and is ignored like a tampered record."""
+        table = FakeMirrorTable()
+        expire = int(time()) + RECORD_TTL[1] + 1
+        table.seed(
+            scene='repo', name='alas', digest=MIRRORS.digest, result=EXHAUSTED_RESULT,
+            expire=expire)
+        with logger.mock_capture_writer() as capture:
+            assert load_result('repo', 'alas', MIRRORS, table=table) == ''
+        assert capture.concat() == f"""\
+WARNING | Mirror record of `repo/alas` expires too far in the future, ignored: !, expire {expire}
+"""
+
+    def test_a_record_of_a_mirror_is_not_the_sentinel(self):
+        """A record that selects a mirror is a selection, not exhaustion."""
+        table = FakeMirrorTable()
+        save_result('repo', 'alas', MIRRORS, 'tencent', table=table)
+        assert load_result('repo', 'alas', MIRRORS, table=table) == 'tencent'
+
+    def test_a_selection_clears_the_marker(self):
+        """A selection written over the marker names the mirror again: the set
+        is no longer exhausted."""
+        table = FakeMirrorTable()
+        save_exhausted('repo', 'alas', MIRRORS, table=table)
+        save_result('repo', 'alas', MIRRORS, 'tencent', table=table)
+        record = load_result('repo', 'alas', MIRRORS, table=table)
+        assert record is not EXHAUSTED
+        assert record == 'tencent'
+
+    def test_scope_isolates_the_records(self):
+        """The marker is keyed by (scene, name) like a selection."""
+        table = FakeMirrorTable()
+        save_exhausted('repo', 'alas', MIRRORS, table=table)
+        assert load_result('repo', 'alas', MIRRORS, table=table) is EXHAUSTED
+        assert load_result('repo', 'other', MIRRORS, table=table) == ''
+        assert load_result('pypi', 'alas', MIRRORS, table=table) == ''
+
+    def test_single_mirror_never_touches_the_table(self):
+        """A single mirror set has no record: neither the write nor the read
+        touches the database."""
+        save_exhausted('repo', '', Mirrors('http://only'), table=BrokenMirrorTable())
+        assert load_result('repo', '', Mirrors('http://only'), table=BrokenMirrorTable()) == ''
+
+    def test_broken_table_degrades(self):
+        """A broken database only warns: the write is lost and the read
+        answers ''."""
+        with logger.mock_capture_writer() as capture:
+            save_exhausted('repo', 'alas', MIRRORS, table=BrokenMirrorTable())
+        assert capture.concat() == """\
+WARNING | Failed to record the exhausted mirrors of `repo/alas`: unable to open database file
+"""
+        with logger.mock_capture_writer() as capture:
+            assert load_result('repo', 'alas', MIRRORS, table=BrokenMirrorTable()) == ''
+        assert capture.concat() == """\
+WARNING | Failed to read the mirror record of `repo/alas`: unable to open database file
+"""
+
+
+class FakeProbe(ProbeBase):
+    """A probe of one scene, the record table of the test on the instance."""
+    SCENE = 'pypi'
+
+
+class TestProbeExhausted:
+    """ProbeBase.mark_exhausted(): the sentinel load_record() answers."""
+
+    def test_mark_uses_the_identity_of_the_instance(self):
+        """The marker is written and read under the SCENE, name, mirrors and
+        RECORD_TABLE of the instance."""
+        table = FakeMirrorTable()
+        probe = FakeProbe(MIRRORS, name='alas')
+        probe.RECORD_TABLE = table
+        assert probe.load_record() == ''
+        probe.mark_exhausted()
+        assert probe.load_record() is EXHAUSTED
+        row = table.select_one(scene='pypi', name='alas')
+        assert (row.digest, row.result) == (MIRRORS.digest, EXHAUSTED_RESULT)
+        assert table.upserts == 1
+
+    def test_the_record_is_scoped_by_the_set_identity(self):
+        """Another set of the same scene is not exhausted by this one."""
+        table = FakeMirrorTable()
+        probe = FakeProbe(MIRRORS, name='alas')
+        probe.RECORD_TABLE = table
+        probe.mark_exhausted()
+        other = FakeProbe(MIRRORS, name='other')
+        other.RECORD_TABLE = table
+        assert other.load_record() == ''
+
+    def test_a_single_mirror_set_keeps_no_record(self):
+        """A single mirror set has no selection to keep: the mark is a no-op
+        and the read is '' without touching the table."""
+        probe = FakeProbe(Mirrors('http://only'), name='alas')
+        probe.RECORD_TABLE = BrokenMirrorTable()
+        probe.mark_exhausted()
+        assert probe.load_record() == ''

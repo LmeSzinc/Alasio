@@ -26,10 +26,12 @@ import httpx2
 import pytest
 
 from alasio.config.entry.mod_entry import ModEntry, ModEntryModel
+from alasio.deploy.httpclient.probe_db import EXHAUSTED_RESULT
 from alasio.deploy.pack.decode_base import PackDecodeBase
 from alasio.deploy.pack.job_unpack import UnpackJob
 from alasio.deploy.pack.packdep import PackDep
 from alasio.deploy.pack.server_file import LatestInfo
+from alasio.deploy.pip_download.pypi_file import PypiFile
 from alasio.deploy.simple_pip import install_base, parse_req, pip_pack, pip_pypi
 from alasio.deploy.simple_pip.install_base import InstallBase
 from alasio.deploy_dev.pack.pack_wheel import PackWheel
@@ -42,7 +44,7 @@ from tests.deploy.pip_download.test_pypi_file import MockIndex, make_client
 from tests.deploy.simple_pip.conftest import (
     abs_path, build_wheel, create_dist, list_dist_infos, list_files, list_folders, site_packages
 )
-from tests.deploy_dev.pack.conftest import MockServerFile, app_folder  # noqa: F401
+from tests.deploy_dev.pack.conftest import FakeMirrorTable, MockServerFile, app_folder  # noqa: F401
 
 pytestmark = [
     pytest.mark.parallel,
@@ -135,7 +137,7 @@ class FakeMod:
 
     def __init__(self, name='alas', mirrors=MIRROR, root='/mod',
                  requirements_file='requirements.txt', pack_deps=(),
-                 pypi_mirrors=None):
+                 pypi_mirrors=None, provide_pypi_mirrors=None):
         self.name = name
         self.root = PathStr.new(root)
         self.entry = ModEntry(
@@ -146,6 +148,8 @@ class FakeMod:
                 requirements_file=requirements_file,
                 pack_deps=tuple(pack_deps),
                 **({} if pypi_mirrors is None else {'pypi_mirrors': pypi_mirrors}),
+                **({} if provide_pypi_mirrors is None
+                   else {'provide_pypi_mirrors': provide_pypi_mirrors}),
             ),
         )
 
@@ -169,6 +173,17 @@ def make_mod(fake, content=None, root='/mod', **kwargs):
     if content is not None:
         fake.create_file(f'{root}/{mod.entry.requirements_file}', contents=content)
     return mod
+
+
+@pytest.fixture
+def record_table():
+    """
+    The in-memory record table of the probes, restored after the test.
+    """
+    original = PypiFile.RECORD_TABLE
+    PypiFile.RECORD_TABLE = FakeMirrorTable()
+    yield PypiFile.RECORD_TABLE
+    PypiFile.RECORD_TABLE = original
 
 
 def snapshot(version, index):
@@ -362,6 +377,33 @@ pyyaml==6.0.5 ; python_full_version >= '3.10'
         install = InstallBase(make_mod(fs, content=content), site)
         with pytest.raises(ValueError, match='Conflicting versions'):
             await install._dict_pip
+
+
+class TestRequirementsPins:
+    """The pins of the requirements file with the index each came from."""
+
+    @pytest.mark.trio
+    async def test_the_source_of_each_pin_comes_with_it(self, fs):
+        """_requirements_pins carries the source of the pin annotation;
+        _requirements_deps and _dict_pip stay the version views."""
+        site = site_packages(fs)
+        mod = make_mod(fs, content="""\
+httpx==0.28.1
+    # from https://py38deps.github.io/py38deps/simple/
+other==1.0
+    # from https://pypi.org/simple
+demo==2.0
+""", pack_deps=['demo'])
+        install = InstallBase(mod, site)
+        assert await install._requirements_pins == {
+            'httpx': parse_req.DepInfo(
+                'httpx', '0.28.1', 'https://py38deps.github.io/py38deps/simple'),
+            'other': parse_req.DepInfo('other', '1.0', ''),
+            'demo': parse_req.DepInfo('demo', '2.0', ''),
+        }
+        assert await install._requirements_deps == {
+            'httpx': '0.28.1', 'other': '1.0', 'demo': '2.0'}
+        assert await install._dict_pip == {'httpx': '0.28.1', 'other': '1.0'}
 
 
 class TestInstallPack:
@@ -967,6 +1009,110 @@ class TestInstallPip:
         assert mod.entry.pypi_mirrors is None
         with pytest.raises(ValueError, match='declares no usable pypi mirrors'):
             await InstallBase(mod, site).install_pip()
+
+    @pytest.mark.trio
+    async def test_a_pin_with_a_source_installs_from_the_provide_index(
+            self, fs, fake_compile):
+        """A pin annotated with another index than the official PyPI tries the
+        provide index of the mod first; the public mirrors are not requested."""
+        site = site_packages(fs)
+        fs.create_dir(site)
+        public = MockIndex('https://a.example/simple')
+        provide = MockIndex('https://pack.example/alas/wheel', relative=True)
+        wheel = build_wheel('/w/httpx-0.28.1-py3-none-any.whl', name='httpx', version='0.28.1')
+        provide.register('httpx', '0.28.1', content=file_read_bytes(wheel))
+        public.register('httpx', '0.28.1', content=file_read_bytes(wheel))
+        mod = make_mod(
+            fs,
+            content='httpx==0.28.1\n'
+                    '    # from https://py38deps.github.io/py38deps/simple/\n',
+            pypi_mirrors=public.base,
+            provide_pypi_mirrors=provide.base,
+        )
+        install = InstallBase(mod, site, client=make_client(public, provide))
+        assert await install.install_pip() == {'httpx': True}
+        assert ('GET', f'{provide.base}/httpx/index.html') in provide.requests
+        assert public.requests == []
+        assert list_dist_infos(site) == ['httpx-0.28.1.dist-info']
+
+    @pytest.mark.trio
+    async def test_a_pin_without_a_source_tries_the_public_index_first(
+            self, fs, fake_compile):
+        """A pin with no source tries the public mirrors first: the provide
+        index is not requested when they serve it."""
+        site = site_packages(fs)
+        fs.create_dir(site)
+        public = MockIndex('https://a.example/simple')
+        provide = MockIndex('https://pack.example/alas/wheel', relative=True)
+        wheel = build_wheel('/w/httpx-0.28.1-py3-none-any.whl', name='httpx', version='0.28.1')
+        public.register('httpx', '0.28.1', content=file_read_bytes(wheel))
+        provide.register('httpx', '0.28.1', content=file_read_bytes(wheel))
+        mod = make_mod(
+            fs, content='httpx==0.28.1\n',
+            pypi_mirrors=public.base, provide_pypi_mirrors=provide.base)
+        install = InstallBase(mod, site, client=make_client(public, provide))
+        assert await install.install_pip() == {'httpx': True}
+        assert public.page_requests() == [f'{public.base}/httpx/']
+        assert provide.requests == []
+        assert list_dist_infos(site) == ['httpx-0.28.1.dist-info']
+
+    @pytest.mark.trio
+    async def test_a_pin_without_a_source_falls_back_to_the_provide_index(
+            self, fs, fake_compile):
+        """A pin without a source the public mirrors do not serve falls back to
+        the provide index of the mod."""
+        site = site_packages(fs)
+        fs.create_dir(site)
+        public = MockIndex('https://a.example/simple')
+        provide = MockIndex('https://pack.example/alas/wheel', relative=True)
+        wheel = build_wheel('/w/httpx-0.28.1-py3-none-any.whl', name='httpx', version='0.28.1')
+        provide.register('httpx', '0.28.1', content=file_read_bytes(wheel))
+        mod = make_mod(
+            fs, content='httpx==0.28.1\n',
+            pypi_mirrors=public.base, provide_pypi_mirrors=provide.base)
+        install = InstallBase(mod, site, client=make_client(public, provide))
+        with logger.mock_capture_writer() as capture:
+            assert await install.install_pip() == {'httpx': True}
+        assert public.page_requests() == [f'{public.base}/httpx/']
+        assert ('GET', f'{provide.base}/httpx/index.html') in provide.requests
+        assert capture.fd.any_contains(
+            '"httpx==0.28.1" is not served by the pypi mirrors')
+        assert list_dist_infos(site) == ['httpx-0.28.1.dist-info']
+
+    @pytest.mark.trio
+    async def test_the_public_exhaustion_moves_the_later_pins_to_the_provide_index(
+            self, fs, record_table, fake_compile):
+        """A pin without a source exhausts the public mirrors and is served by
+        the provide index; the next pin requests the provide index first."""
+        site = site_packages(fs)
+        fs.create_dir(site)
+        first = MockIndex('https://a.example/simple')
+        second = MockIndex('https://b.example/simple')
+        provide = MockIndex('https://pack.example/alas/wheel', relative=True)
+        for name in ('one', 'two'):
+            wheel = build_wheel(
+                f'/w/{name}-1.0-py3-none-any.whl', name=name, version='1.0')
+            provide.register(name, '1.0', content=file_read_bytes(wheel))
+        mirrors = {'public': {'a': first.base, 'b': second.base}}
+        mod = make_mod(
+            fs, content='one==1.0\ntwo==1.0\n',
+            pypi_mirrors=mirrors, provide_pypi_mirrors=provide.base)
+        install = InstallBase(
+            mod, site, client=make_client(first, second, provide))
+        with logger.mock_capture_writer() as capture:
+            assert await install.install_pip() == {'one': True, 'two': True}
+        row = record_table.select_one(scene='pypi', name=mod.entry.pypi_record_name)
+        assert row is not None
+        assert row.result == EXHAUSTED_RESULT
+        assert capture.fd.any_contains('"one==1.0" is not served by the pypi mirrors')
+        # the second pin went straight to the provide index
+        assert ('GET', f'{provide.base}/two/index.html') in provide.requests
+        assert not [
+            url
+            for method, url in first.requests + second.requests
+            if '/two/' in url
+        ]
+        assert list_dist_infos(site) == ['one-1.0.dist-info', 'two-1.0.dist-info']
 
 
 class TestCleanupDistInfo:
