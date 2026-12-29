@@ -22,8 +22,8 @@ skipped, so one dead link does not hide the other attachments.
 """
 import trio
 
-from alasio.collection.comment.attachment import MAX_CONCURRENT, AttachmentDownloader, AttachmentError
-from alasio.collection.comment.declaration import AttachmentLinks
+from alasio.collection.issue.attachment import MAX_CONCURRENT, AttachmentDownloader, AttachmentError
+from alasio.collection.issue.declaration import AttachmentLinks
 from alasio.logger import logger
 
 

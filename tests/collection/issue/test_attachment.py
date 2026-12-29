@@ -1,5 +1,5 @@
 """
-Tests for alasio.collection.comment.attachment.
+Tests for alasio.collection.issue.attachment.
 
 The requests are served by an httpx2.MockTransport handler over the
 AsyncHttpClient of the deploy domain, the tests never touch the network.
@@ -15,7 +15,7 @@ import httpx2
 import pytest
 import trio
 
-from alasio.collection.comment.attachment import (
+from alasio.collection.issue.attachment import (
     MAX_REDIRECTS, AttachmentDownloader, AttachmentError, AttachmentFile, AttachmentNotFound, AttachmentTooLarge
 )
 from alasio.deploy.httpclient.client_async import AsyncHttpClient

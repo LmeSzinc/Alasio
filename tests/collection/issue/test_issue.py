@@ -1,7 +1,7 @@
 """
-Tests for alasio.collection.comment.issue.
+Tests for alasio.collection.issue.issue.
 
-The pages are the sanitized html fixtures of tests/collection/comment/fixtures,
+The pages are the sanitized html fixtures of tests/collection/issue/fixtures,
 served by an httpx2.MockTransport over the AsyncHttpClient of the deploy
 domain: the tests never touch the network. Fixture contents are read when this
 module is imported, before the in-memory filesystem fixture patches `open`.
@@ -14,12 +14,12 @@ import httpx2
 import pytest
 import trio
 
-from alasio.collection.comment.attachment import AttachmentFile
-from alasio.collection.comment.downloader import CommentDownloader
-from alasio.collection.comment.issue import (
+from alasio.collection.issue.attachment import AttachmentFile
+from alasio.collection.issue.downloader import CommentDownloader
+from alasio.collection.issue.issue import (
     IssueClient, IssueDownloader, IssueError, IssueNotFound, IssueRedirectError, IssueRef, IssueTooLarge, IssueUrlError
 )
-from alasio.collection.comment.issue_html import IssuePage, IssueParseError, IssueThread, extract_embedded_data
+from alasio.collection.issue.issue_html import IssuePage, IssueParseError, IssueThread, extract_embedded_data
 from alasio.deploy.httpclient.client_async import AsyncHttpClient
 from alasio.ext.path import PathStr
 from alasio.ext.path.atomic import atomic_read_bytes, atomic_read_text

@@ -1,9 +1,9 @@
 """
-Tests for alasio.collection.comment.declaration.
+Tests for alasio.collection.issue.declaration.
 """
 import pytest
 
-from alasio.collection.comment.declaration import AttachmentLinks, DeclarationError
+from alasio.collection.issue.declaration import AttachmentLinks, DeclarationError
 
 pytestmark = [
     pytest.mark.parallel,

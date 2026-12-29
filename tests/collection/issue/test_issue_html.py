@@ -1,7 +1,7 @@
 """
-Tests for alasio.collection.comment.issue_html.
+Tests for alasio.collection.issue.issue_html.
 
-The pages are the sanitized html fixtures of tests/collection/comment/fixtures.
+The pages are the sanitized html fixtures of tests/collection/issue/fixtures.
 Fixture contents are read when this module is imported, before the in-memory
 filesystem fixture patches `open`. The tests never touch the network.
 """
@@ -9,8 +9,8 @@ import os
 
 import pytest
 
-from alasio.collection.comment.issue import IssueRef
-from alasio.collection.comment.issue_html import (
+from alasio.collection.issue.issue import IssueRef
+from alasio.collection.issue.issue_html import (
     IssueParseError, extract_embedded_data, html_to_text, is_bot_login, parse_issue_payload, parse_pull_page
 )
 

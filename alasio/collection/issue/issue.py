@@ -21,9 +21,9 @@ import msgspec
 import trio
 from yarl import URL
 
-from alasio.collection.comment.attachment import MAX_CONCURRENT
-from alasio.collection.comment.downloader import CommentDownloader
-from alasio.collection.comment.issue_html import (
+from alasio.collection.issue.attachment import MAX_CONCURRENT
+from alasio.collection.issue.downloader import CommentDownloader
+from alasio.collection.issue.issue_html import (
     GITHUB_HOST, IssueError, IssuePage, IssueParseError, IssueThread, extract_embedded_data, parse_issue_payload,
     parse_pull_page
 )

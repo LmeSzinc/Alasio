@@ -1,5 +1,5 @@
 """
-Tests for alasio.collection.comment.downloader.
+Tests for alasio.collection.issue.downloader.
 
 The requests are served by an httpx2.MockTransport handler over the
 AsyncHttpClient of the deploy domain, the tests never touch the network. The
@@ -14,9 +14,9 @@ import httpx2
 import pytest
 import trio
 
-from alasio.collection.comment.attachment import MAX_CONCURRENT, AttachmentFile
-from alasio.collection.comment.declaration import DeclarationError
-from alasio.collection.comment.downloader import CommentDownloader
+from alasio.collection.issue.attachment import MAX_CONCURRENT, AttachmentFile
+from alasio.collection.issue.declaration import DeclarationError
+from alasio.collection.issue.downloader import CommentDownloader
 from alasio.deploy.httpclient.client_async import AsyncHttpClient
 from alasio.ext.path import PathStr
 from alasio.ext.path.atomic import atomic_read_bytes
