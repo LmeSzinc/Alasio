@@ -133,12 +133,21 @@ INFO | Mirror "preferred" responded in 0ms
         """Groups run in parallel, the fastest one wins. The losing group is
         not cancelled (a blocking request cannot be interrupted from outside):
         it finishes in its own time and its result is dropped."""
+        entered = threading.Event()
+
         class SlowProbe(StubProbe):
             def probe_function(self, name, url, path):
                 if name == 'slow':
                     # the loser keeps running on its pool thread, the probe
                     # does not wait for it
+                    entered.set()
                     time.sleep(0.3)
+                elif not entered.wait(2):
+                    # the race skips a chain that has not started yet: the
+                    # fast group waits until the slow one is in flight, so the
+                    # loser is a request that is running, not a chain the race
+                    # never reached
+                    raise AssertionError('the slow group did not enter its probe')
                 return super().probe_function(name, url, path)
 
         probe = SlowProbe(
@@ -152,7 +161,7 @@ INFO | Mirror "preferred" responded in 0ms
             # is over. Wait for it here, a line landing after the test would
             # pollute the capture of the next one
             deadline = time.monotonic() + 5
-            while len(capture.concat().splitlines()) < 4 and time.monotonic() < deadline:
+            while capture.count() < 3 and time.monotonic() < deadline:
                 time.sleep(0.01)
         assert (name, payload) == ('fast', 'F')
         # the slow group (0.3s) did not hold the race
