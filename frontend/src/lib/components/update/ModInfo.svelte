@@ -201,8 +201,10 @@
            content would otherwise split the two and push the first commit far
            below the header. The columns live in one variable the header and
            the rows share: the metadata columns give way as the card narrows,
-           the commit title keeps a floor and never collapses -->
-      <div style="--commit-cols: minmax(60px, 9%) minmax(56px, 11%) minmax(0, 17%) minmax(96px, 1fr) 28px">
+           the commit title keeps a floor and never collapses. The last column
+           holds the expand button, a row without it gives the column back to
+           the title -->
+      <div style="--commit-cols: minmax(60px, 9%) minmax(56px, 11%) minmax(0, 17%) minmax(96px, 1fr) 32px">
         <div
           class="grid grid-cols-[var(--commit-cols)] items-center gap-x-2 border-b pb-1 text-xs text-muted-foreground"
         >

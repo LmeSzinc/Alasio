@@ -26,15 +26,26 @@ vi.stubGlobal("WebSocket", FakeWebSocket);
 class ResizeObserverStub {
   static instances: ResizeObserverStub[] = [];
   #callback: ResizeObserverCallback;
+  #targets = new Set<Element>();
 
   constructor(callback: ResizeObserverCallback) {
     this.#callback = callback;
     ResizeObserverStub.instances.push(this);
   }
 
-  observe() {}
+  observe(target: Element) {
+    this.#targets.add(target);
+  }
+
   unobserve() {}
   disconnect() {}
+
+  /** The observer that watches the given element: the page holds several. */
+  static of(node: Element): ResizeObserverStub {
+    const observer = ResizeObserverStub.instances.find((item) => item.#targets.has(node));
+    if (!observer) throw new Error("no ResizeObserver watches the element");
+    return observer;
+  }
 
   /** Reports the width of the container, as the browser does after a resize. */
   resize(width: number) {
@@ -267,6 +278,37 @@ describe("TestModManagerHistory", () => {
     await flushEffects();
 
     expect(text(card)).toContain("The message body of the commit.");
+    expect(tooltipButton(card, t.Mod.CollapseDetail())).not.toBeNull();
+  });
+
+  it("offers the button to a title the column cuts with an ellipsis", async () => {
+    const longTitle = "Add: a commit title that does not fit the column of a card";
+    const target = await mountManager({
+      mods: [MODS[0]],
+      history: { alasio: { data: [commit(sha(0), longTitle)] } },
+      update: {},
+    });
+
+    const card = cards(target)[0];
+    const title = card.querySelector<HTMLElement>(`[title="${longTitle}"]`)!;
+    // the column spans the button, the hidden copy of the title measures the
+    // line the text needs
+    const box = title.parentElement!;
+    const probe = box.querySelector<HTMLElement>('span[aria-hidden="true"]')!;
+    // jsdom has no layout: a column of 0px cuts nothing, so the commit that
+    // carries no detail shows no button
+    expect(tooltipButton(card, t.Mod.ExpandDetail())).toBeNull();
+
+    // the column of the title is narrower than the line the text needs
+    ResizeObserverStub.of(box).resize(180);
+    ResizeObserverStub.of(probe).resize(480);
+    await flushEffects();
+
+    // the row offers to open the commit: the expanded row prints the whole title
+    const expand = tooltipButton(card, t.Mod.ExpandDetail());
+    expect(expand).not.toBeNull();
+    expand!.click();
+    await flushEffects();
     expect(tooltipButton(card, t.Mod.CollapseDetail())).not.toBeNull();
   });
 });
@@ -508,12 +550,15 @@ describe("TestModManagerCardColumn", () => {
     // every card of the list sits in the same column
     expect(box.querySelectorAll('[data-slot="card"]')).toHaveLength(MODS.length);
 
-    // a wide container: the cards keep the 3/5 ratio, then stop at max-w-240
-    ResizeObserverStub.instances[0].resize(1400);
+    // a wide container: the cards keep the 3/5 ratio, then stop at max-w-240.
+    // The element that measures itself is the box around the column, the
+    // commit rows below it add observers of their own
+    const container = target.firstElementChild as HTMLElement;
+    ResizeObserverStub.of(container).resize(1400);
     await flushEffects();
     expect(box.classList.contains("w-3/5")).toBe(true);
 
-    ResizeObserverStub.instances[0].resize(1700);
+    ResizeObserverStub.of(container).resize(1700);
     await flushEffects();
     expect(box.classList.contains("max-w-240")).toBe(true);
 
