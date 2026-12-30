@@ -18,4 +18,4 @@ def load_rules():
     The modules imported here are the rule files: importing one runs its
     @cleanup_rule decorators.
     """
-    from alasio.deploy_dev.cleanup.dep import cleanup_http, cleanup_nn, cleanup_stdlib  # noqa: F401
+    from alasio.deploy_dev.cleanup.dep import cleanup_asgi, cleanup_http, cleanup_nn, cleanup_stdlib  # noqa: F401
