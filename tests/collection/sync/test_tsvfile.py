@@ -5,7 +5,7 @@ import os
 
 import pytest
 
-from alasio.collection.sync.tsvfile import ImageStat, TsvFile
+from alasio.collection.sync.tsvfile import ImageStat, ManifestError, TsvFile
 from alasio.ext.path import PathStr
 from alasio.ext.path.atomic import atomic_read_bytes, atomic_read_text, is_tmp_file
 from alasio.logger import logger
@@ -107,6 +107,146 @@ class TestReadText:
 WARNING | Invalid line 2 in "{tsv.file}": expected 3 tab-separated columns, got 1: 'bad line'
 WARNING | Duplicate file "a.png" at line 3 in "{tsv.file}", row discarded
 """
+
+
+class TestStrictReadText:
+    """Tests for TsvFile.read_text() in strict mode"""
+
+    def test_strict_valid_rows(self, root):
+        """Valid WebP rows are loaded without warnings"""
+        tsv = TsvFile(root.joinpath(MANIFEST))
+        content = (
+            f'{SHA1_B}\t20\tb.webp\n'
+            f'{SHA1_A}\t10\ta.webp\n'
+        )
+
+        with logger.mock_capture_writer() as capture:
+            tsv.read_text(content, strict=True)
+
+        assert capture.concat() == ''
+        assert tsv.rows == {
+            'b.webp': stat('b.webp', SHA1_B, 20),
+            'a.webp': stat('a.webp', SHA1_A, 10),
+        }
+
+    def test_strict_blank_lines(self, root):
+        """Blank lines are skipped in strict mode too"""
+        tsv = TsvFile(root.joinpath(MANIFEST))
+
+        tsv.read_text(f'\n{SHA1_A}\t10\ta.webp\n\n', strict=True)
+
+        assert tsv.rows == {'a.webp': stat('a.webp', SHA1_A, 10)}
+
+    def test_strict_uppercase_extension(self, root):
+        """The extension is compared without case, a WebP name in upper case is kept"""
+        tsv = TsvFile(root.joinpath(MANIFEST))
+
+        tsv.read_text(f'{SHA1_A}\t10\ta.WEBP\n', strict=True)
+
+        assert tsv.rows == {'a.WEBP': stat('a.WEBP')}
+
+    def test_lenient_keeps_other_extension(self, root):
+        """A lenient reader keeps a row of another extension without a warning"""
+        tsv = TsvFile(root.joinpath(MANIFEST))
+
+        with logger.mock_capture_writer() as capture:
+            tsv.read_text(f'{SHA1_A}\t10\ta.png\n')
+
+        assert capture.concat() == ''
+        assert tsv.rows == {'a.png': stat('a.png')}
+
+    @pytest.mark.parametrize(
+        'line, reason',
+        [
+            (
+                f'{SHA1_A}\t10',
+                'expected 3 tab-separated columns, got 2',
+            ),
+            (
+                f'{SHA1_A}\t10\ta.webp\textra',
+                'expected 3 tab-separated columns, got 4',
+            ),
+            (
+                f'{"g" * 40}\t10\ta.webp',
+                "Expected `str` matching regex '^[0-9a-f]{40}$' - at `$.sha1`",
+            ),
+            (
+                f'{SHA1_A.upper()}\t10\ta.webp',
+                "Expected `str` matching regex '^[0-9a-f]{40}$' - at `$.sha1`",
+            ),
+            (
+                f'{SHA1_A}\t-1\ta.webp',
+                'Expected `int` >= 0 - at `$.size`',
+            ),
+            (
+                f'{SHA1_A}\t10\t',
+                'Filename cannot be empty',
+            ),
+            (
+                f'{SHA1_A}\t10\tdir/a.webp',
+                'Filename should not contain character: "/"',
+            ),
+            (
+                f'{SHA1_A}\t10\tCON',
+                'Filename cannot be reserved system name: CON',
+            ),
+            (
+                f'{SHA1_A}\t10\ta.',
+                'Filename cannot end with a <dot>',
+            ),
+            (
+                f'{SHA1_A}\t10\ta.png',
+                'file extension must be ".webp", got "a.png"',
+            ),
+            (
+                f'{SHA1_A}\t10\ta',
+                'file extension must be ".webp", got "a"',
+            ),
+        ],
+        ids=[
+            'missing_column', 'extra_column', 'bad_sha1', 'uppercase_sha1', 'negative_size',
+            'empty_name', 'subdirectory', 'reserved_name', 'trailing_dot', 'png_extension',
+            'no_extension',
+        ],
+    )
+    def test_strict_invalid_line(self, root, line, reason):
+        """An invalid line raises ManifestError with the file, the line number and the reason"""
+        tsv = TsvFile(root.joinpath(MANIFEST))
+        previous = stat('old.webp')
+        tsv.set_file('old.webp', previous)
+        content = (
+            f'{SHA1_C}\t30\tc.webp\n'
+            f'{line}\n'
+            f'{SHA1_B}\t20\tb.webp\n'
+        )
+
+        with logger.mock_capture_writer() as capture:
+            with pytest.raises(ManifestError) as e:
+                tsv.read_text(content, strict=True)
+
+        assert e.value.file == tsv.file
+        assert e.value.line == 2
+        assert e.value.reason == reason
+        assert str(e.value) == f'Invalid line 2 in "{tsv.file}": {reason}'
+        # the rows in memory are left as they were
+        assert tsv.rows == {'old.webp': previous}
+        assert capture.concat() == ''
+
+    def test_strict_duplicate_file(self, root):
+        """A duplicated file name raises ManifestError instead of keeping the first row"""
+        tsv = TsvFile(root.joinpath(MANIFEST))
+        content = (
+            f'{SHA1_A}\t10\ta.webp\n'
+            f'{SHA1_B}\t20\ta.webp\n'
+        )
+
+        with pytest.raises(ManifestError) as e:
+            tsv.read_text(content, strict=True)
+
+        assert e.value.line == 2
+        assert e.value.reason == 'Duplicate file "a.webp"'
+        assert str(e.value) == f'Invalid line 2 in "{tsv.file}": Duplicate file "a.webp"'
+        assert tsv.rows == {}
 
 
 class TestRead:
@@ -321,6 +461,41 @@ WARNING | Invalid line 2 in "{tsv.file}": expected 3 tab-separated columns, got 
 WARNING | Invalid line 3 in "{tsv.file}": Expected `str` matching regex '^[0-9a-f]{{40}}$' - at `$.sha1`: '{"g" * 40}\\t20\\tb.png'
 WARNING | Duplicate file "c.png" at line 5 in "{tsv.file}", row discarded
 """
+
+
+class TestStrictRead:
+    """Tests for TsvFile.read() in strict mode"""
+
+    def test_read_strict_valid_rows(self, fs, root):
+        """Valid rows are loaded from the file without warnings"""
+        tsv = TsvFile(root.joinpath(MANIFEST))
+        fs.create_file(tsv.file, contents=f'{SHA1_A}\t10\ta.webp\n')
+
+        with logger.mock_capture_writer() as capture:
+            tsv.read(strict=True)
+
+        assert capture.concat() == ''
+        assert tsv.rows == {'a.webp': stat('a.webp')}
+
+    def test_read_strict_invalid_line(self, fs, root):
+        """strict is passed through to read_text(), a broken file raises"""
+        tsv = TsvFile(root.joinpath(MANIFEST))
+        fs.create_file(tsv.file, contents=f'bad line\n{SHA1_A}\t10\ta.webp\n')
+
+        with pytest.raises(ManifestError) as e:
+            tsv.read(strict=True)
+
+        assert e.value.line == 1
+        assert e.value.reason == 'expected 3 tab-separated columns, got 1'
+
+    def test_read_strict_missing_file(self, root):
+        """A missing file has no manifest to refuse, strict read gives empty rows"""
+        tsv = TsvFile(root.joinpath(MANIFEST))
+        tsv.set_file('old.webp', stat('old.webp'))
+
+        tsv.read(strict=True)
+
+        assert tsv.rows == {}
 
 
 class TestWrite:

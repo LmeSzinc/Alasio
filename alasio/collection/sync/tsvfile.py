@@ -4,13 +4,16 @@ Tab-separated index file of the collection images.
 A TsvFile indexes the direct files of one directory: one line per file with
 the sha1, the file size and the file name separated by tabs, without a header.
 Reading validates the rows with the msgspec constraints of ImageStat and the
-project filename rules, logs invalid lines as warnings and drops them. Writing
-sorts the rows by file name and writes LF terminated UTF-8 lines atomically.
+project filename rules, logs invalid lines as warnings and drops them. Strict
+reading raises ManifestError instead, the gate of the CI that refuses a broken
+manifest. Writing sorts the rows by file name and writes LF terminated UTF-8
+lines atomically.
 """
 import msgspec
 from typing_extensions import Annotated
 
 from alasio.ext.path.atomic import atomic_read_text, atomic_write
+from alasio.ext.path.calc import get_suffix
 from alasio.ext.path.validate import validate_filename
 from alasio.logger import logger
 
@@ -18,6 +21,32 @@ from alasio.logger import logger
 SHA1_PATTERN = r'^[0-9a-f]{40}$'
 # A row holds exactly sha1, size and file name separated by tabs
 COLUMN_COUNT = 3
+# Extension of the file names a manifest indexes: the sync encodes every image
+# as lossless WebP, so a row naming another format is not a generated image
+WEBP_EXTENSION = '.webp'
+
+
+class ManifestError(ValueError):
+    """
+    A manifest.tsv the strict reader refuses.
+
+    Attributes:
+        file (PathStr): Absolute path of the TSV file
+        line (int): 1-based line number of the offending line
+        reason (str): Why the line is refused
+    """
+
+    def __init__(self, file, line, reason):
+        """
+        Args:
+            file (PathStr): Absolute path of the TSV file
+            line (int): 1-based line number of the offending line
+            reason (str): Why the line is refused
+        """
+        self.file = file
+        self.line = line
+        self.reason = reason
+        super().__init__(f'Invalid line {line} in "{file}": {reason}')
 
 
 class ImageStat(msgspec.Struct):
@@ -51,14 +80,18 @@ class TsvFile:
         self.file = file
         self.rows = {}
 
-    def read(self):
+    def read(self, strict=False):
         """
         Read the TSV file into rows, replacing the rows in memory.
 
         A missing file gives empty rows, other contents are parsed by
         read_text().
 
+        Args:
+            strict (bool): Passed through to read_text()
+
         Raises:
+            ManifestError: If strict is True and a line is invalid or duplicated
             IsADirectoryError: If the TSV path is a directory
             UnicodeDecodeError: If the file is not valid UTF-8
         """
@@ -67,9 +100,9 @@ class TsvFile:
         except FileNotFoundError:
             self.rows = {}
             return
-        self.read_text(content)
+        self.read_text(content, strict=strict)
 
-    def read_text(self, content):
+    def read_text(self, content, strict=False):
         """
         Parse TSV text into rows, replacing the rows in memory.
 
@@ -81,42 +114,85 @@ class TsvFile:
         This allows loading a manifest from git or another source without a
         temporary file.
 
+        Strict reading is the gate of the CI, which refuses a broken manifest
+        instead of repairing it: an invalid or duplicated line raises
+        ManifestError, and the file name must carry the `.webp` extension the
+        sync writes. A lenient reader keeps accepting a file name of another
+        extension, only the CI gate refuses it.
+
         Args:
             content (str): TSV text
+            strict (bool): True to raise ManifestError on an invalid or
+                duplicated line, and to require the `.webp` extension of the
+                file names
+
+        Raises:
+            ManifestError: If strict is True and a line is invalid or duplicated
         """
         rows = {}
         for line_number, line in enumerate(content.splitlines(), 1):
             if not line:
                 continue
-            parts = line.split('\t')
-            if len(parts) != COLUMN_COUNT:
-                logger.warning(
-                    f'Invalid line {line_number} in "{self.file}": '
-                    f'expected {COLUMN_COUNT} tab-separated columns, got {len(parts)}: {line!r}'
-                )
-                continue
-            sha1, size, file = parts
-            try:
-                stat = msgspec.convert(
-                    {
-                        'sha1': sha1,
-                        'size': size,
-                        'file': file,
-                    },
-                    type=ImageStat,
-                    strict=False,
-                )
-                validate_filename(stat.file)
-            except (msgspec.ValidationError, ValueError) as e:
-                logger.warning(f'Invalid line {line_number} in "{self.file}": {e}: {line!r}')
+            stat = self._parse_line(line, line_number, strict)
+            if stat is None:
                 continue
             if stat.file in rows:
+                if strict:
+                    raise ManifestError(
+                        self.file, line_number, f'Duplicate file "{stat.file}"'
+                    )
                 logger.warning(
                     f'Duplicate file "{stat.file}" at line {line_number} in "{self.file}", row discarded'
                 )
                 continue
             rows[stat.file] = stat
         self.rows = rows
+
+    def _parse_line(self, line, line_number, strict):
+        """
+        Parse one non-empty line of the manifest.
+
+        Args:
+            line (str): Line of the TSV text without the line terminator
+            line_number (int): 1-based line number of the line, for the error
+                and the warning
+            strict (bool): True to require the `.webp` extension of the file name
+
+        Returns:
+            ImageStat | None: Row of a valid line, None when the line is invalid
+                and strict is False
+
+        Raises:
+            ManifestError: If the line is invalid and strict is True
+        """
+        try:
+            parts = line.split('\t')
+            if len(parts) != COLUMN_COUNT:
+                raise ValueError(
+                    f'expected {COLUMN_COUNT} tab-separated columns, got {len(parts)}'
+                )
+            sha1, size, file = parts
+            stat = msgspec.convert(
+                {
+                    'sha1': sha1,
+                    'size': size,
+                    'file': file,
+                },
+                type=ImageStat,
+                strict=False,
+            )
+            validate_filename(stat.file)
+            if strict and get_suffix(stat.file).lower() != WEBP_EXTENSION:
+                raise ValueError(
+                    f'file extension must be "{WEBP_EXTENSION}", got "{stat.file}"'
+                )
+        except ValueError as e:
+            # msgspec.ValidationError is a ValueError as well
+            if strict:
+                raise ManifestError(self.file, line_number, str(e)) from None
+            logger.warning(f'Invalid line {line_number} in "{self.file}": {e}: {line!r}')
+            return None
+        return stat
 
     def write(self):
         """
