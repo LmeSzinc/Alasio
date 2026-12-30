@@ -65,7 +65,7 @@
         // the old session notice is moot once a new session is established
         clearSessionNotice();
         try {
-          await goto("/", { replaceState: true });
+          await goto("/", { replace: true });
         } catch (err) {
           // A failed or superseded navigation leaves the form usable again: the
           // cookie is already set, so a retry logs in at once instead of

@@ -70,7 +70,7 @@ describe("TestConfigRouteWithoutName", () => {
     await openRoute({ b: config("cfg_b", 2, 1), a: config("cfg_a", 1, 1) });
 
     expect(goto).toHaveBeenCalledTimes(1);
-    expect(goto).toHaveBeenCalledWith("/config/cfg_a/overview", { replaceState: true });
+    expect(goto).toHaveBeenCalledWith("/config/cfg_a/overview", { replace: true });
   });
 
   it("paints nothing while the list is on its way", async () => {

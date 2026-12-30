@@ -856,7 +856,7 @@ describe("TestReconnect", () => {
 
     FakeWebSocket.last!.serverClose(4001);
     await vi.advanceTimersByTimeAsync(0);
-    expect(goto).toHaveBeenCalledWith("/auth", { replaceState: true });
+    expect(goto).toHaveBeenCalledWith("/auth", { replace: true });
     expect(sessionNotice.value).toEqual({ kind: "expired", error: null });
     expect(client.topics).toEqual({});
     expect(client.topicReady).toEqual({});
@@ -874,7 +874,7 @@ describe("TestReconnect", () => {
     FakeWebSocket.last!.serverClose(4001, "alasio:auth-failed");
     await vi.advanceTimersByTimeAsync(0);
 
-    expect(goto).toHaveBeenCalledWith("/auth", { replaceState: true });
+    expect(goto).toHaveBeenCalledWith("/auth", { replace: true });
     expect(routeState.public).toBe(true);
     expect(sessionNotice.value).toEqual({ kind: "expired", error: null });
     expect(client.topics).toEqual({});
@@ -895,7 +895,7 @@ describe("TestReconnect", () => {
     await vi.advanceTimersByTimeAsync(0);
 
     expect(vi.mocked(globalThis.fetch)).toHaveBeenCalled();
-    expect(goto).toHaveBeenCalledWith("/auth", { replaceState: true });
+    expect(goto).toHaveBeenCalledWith("/auth", { replace: true });
   });
 
   it("keeps the page and reconnects when the session is still valid (probe 200)", async () => {
@@ -1002,7 +1002,7 @@ describe("TestReconnect", () => {
     FakeWebSocket.last!.serverClose(4001);
     await vi.advanceTimersByTimeAsync(0);
 
-    expect(goto).toHaveBeenCalledWith("/auth", { replaceState: true });
+    expect(goto).toHaveBeenCalledWith("/auth", { replace: true });
     // The session is rejected: the client refuses to connect until the
     // login page has taken over.
     expect(routeState.public).toBe(true);

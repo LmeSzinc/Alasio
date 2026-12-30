@@ -43,9 +43,9 @@
       }
       const config = firstConfig(serverData);
       if (config) {
-        goto(configOverviewPath(config.name), { replaceState: true });
+        goto(configOverviewPath(config.name), { replace: true });
       } else {
-        goto("/dev/config", { replaceState: true });
+        goto("/dev/config", { replace: true });
       }
     }
   });
@@ -57,19 +57,19 @@
   function onCardClick(nav: string, card: string) {
     navRpc.call("set_nav", { name: nav });
     ui.setNav(nav, card);
-    goto(`/config/${config_name}/arg`, { replaceState: true });
+    goto(`/config/${config_name}/arg`, { replace: true });
   }
 
   function onOverviewClick() {
     navRpc.call("set_nav", { name: "" });
     ui.setOverview();
-    goto(`/config/${config_name}/overview`, { replaceState: true });
+    goto(`/config/${config_name}/overview`, { replace: true });
   }
 
   function onDeviceClick() {
     navRpc.call("set_nav", { name: "" });
     ui.setDevice();
-    goto(`/config/${config_name}/device`, { replaceState: true });
+    goto(`/config/${config_name}/device`, { replace: true });
   }
 
   // Auto select overview when opened_nav is empty

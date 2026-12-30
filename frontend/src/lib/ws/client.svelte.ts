@@ -677,7 +677,7 @@ export class WebsocketManager {
     // failures of a session that is already over is noise.
     this.#rpcCallbacks.clear();
     this.#cancelScrollFlush();
-    if (navigate) goto("/auth", { replaceState: true });
+    if (navigate) goto("/auth", { replace: true });
   }
 
   /**

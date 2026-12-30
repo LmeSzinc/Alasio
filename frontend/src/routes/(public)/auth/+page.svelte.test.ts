@@ -278,7 +278,7 @@ describe("TestLoginSubmission", () => {
 
     pressButton();
 
-    await vi.waitFor(() => expect(goto).toHaveBeenCalledWith("/", { replaceState: true }));
+    await vi.waitFor(() => expect(goto).toHaveBeenCalledWith("/", { replace: true }));
     // a resubmission would mint a second token while the navigation is in
     // flight, so the form stays busy
     pressButton();
@@ -292,7 +292,7 @@ describe("TestLoginSubmission", () => {
 
     pressButton();
 
-    await vi.waitFor(() => expect(goto).toHaveBeenCalledWith("/", { replaceState: true }));
+    await vi.waitFor(() => expect(goto).toHaveBeenCalledWith("/", { replace: true }));
     expect(sessionNotice.value).toBeNull();
     expect(isSessionEnded()).toBe(false);
   });

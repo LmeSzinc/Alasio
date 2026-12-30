@@ -109,7 +109,7 @@ describe("TestEntryNavigation", () => {
     await pushConfigs({ b: config("cfg_b", 2, 1), a: config("cfg_a", 1, 2), c: config("cfg_c", 1, 1) });
 
     expect(goto).toHaveBeenCalledTimes(1);
-    expect(goto).toHaveBeenCalledWith("/config/cfg_c/overview", { replaceState: true });
+    expect(goto).toHaveBeenCalledWith("/config/cfg_c/overview", { replace: true });
   });
 
   it("opens the configuration only once when the topic pushes again meanwhile", async () => {
@@ -141,7 +141,7 @@ describe("TestEntryNoConfig", () => {
     await flushEffects();
 
     expect(goto).toHaveBeenCalledTimes(1);
-    expect(goto).toHaveBeenCalledWith("/dev/config", { replaceState: true });
+    expect(goto).toHaveBeenCalledWith("/dev/config", { replace: true });
     // the fallback is silent: the page it leaves behind still paints nothing
     expect(text(target)).toBe("");
   });
@@ -154,7 +154,7 @@ describe("TestEntryNoConfig", () => {
     await flushEffects();
 
     expect(goto).toHaveBeenCalledTimes(1);
-    expect(goto).toHaveBeenCalledWith("/config/cfg_a/overview", { replaceState: true });
+    expect(goto).toHaveBeenCalledWith("/config/cfg_a/overview", { replace: true });
   });
 
   it("ignores a configuration that arrives after the config manager took over", async () => {
@@ -165,6 +165,6 @@ describe("TestEntryNoConfig", () => {
     await pushConfigs({ a: config("cfg_a", 1, 1) });
 
     expect(goto).toHaveBeenCalledTimes(1);
-    expect(goto).toHaveBeenCalledWith("/dev/config", { replaceState: true });
+    expect(goto).toHaveBeenCalledWith("/dev/config", { replace: true });
   });
 });

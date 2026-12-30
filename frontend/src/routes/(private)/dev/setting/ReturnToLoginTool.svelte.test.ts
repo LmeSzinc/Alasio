@@ -66,7 +66,7 @@ describe("TestReturnToLogin", () => {
 
     button.click();
 
-    await vi.waitFor(() => expect(goto).toHaveBeenCalledWith("/auth", { replaceState: true }));
+    await vi.waitFor(() => expect(goto).toHaveBeenCalledWith("/auth", { replace: true }));
     expect(mocks.logout).toHaveBeenCalledTimes(1);
     expect(toast.error).not.toHaveBeenCalled();
     // the login page shows the reason the user is there

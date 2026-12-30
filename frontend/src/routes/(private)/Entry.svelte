@@ -42,9 +42,9 @@
     if (navigating) return;
     navigating = true;
     try {
-      // replaceState: a page without a configuration is not a place to come
+      // replace: a page without a configuration is not a place to come
       // back to, the browser's back button belongs to the visited pages
-      await goto(path, { replaceState: true });
+      await goto(path, { replace: true });
     } catch (error) {
       // A superseded navigation (the user clicked a configuration of the
       // sidebar first) leaves this page anyway; a failed one stays here, so a

@@ -40,7 +40,7 @@
         // the logout already happened: a navigation that fails (a superseded
         // one) is only logged, a reload still reaches the login page
         try {
-          await goto("/auth", { replaceState: true });
+          await goto("/auth", { replace: true });
         } catch (err) {
           console.error("Navigation to the login page failed:", err);
         }
