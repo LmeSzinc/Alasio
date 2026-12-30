@@ -20,5 +20,5 @@ def load_rules():
     """
     from alasio.deploy_dev.cleanup.dep import (  # noqa: F401
         cleanup_adb, cleanup_asgi, cleanup_async, cleanup_file, cleanup_http, cleanup_log, cleanup_nn, cleanup_numpy,
-        cleanup_packaging, cleanup_pywin32, cleanup_stdlib, cleanup_text
+        cleanup_packaging, cleanup_pywin32, cleanup_stdlib, cleanup_text, cleanup_zope
     )
