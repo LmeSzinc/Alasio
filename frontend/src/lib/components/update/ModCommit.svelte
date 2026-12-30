@@ -35,6 +35,7 @@
     <div class="flex justify-end">
       {#if item.detail}
         <Button
+          class="text-muted-foreground"
           variant="ghost"
           size="icon-sm"
           title={expanded ? t.Mod.CollapseDetail() : t.Mod.ExpandDetail()}
