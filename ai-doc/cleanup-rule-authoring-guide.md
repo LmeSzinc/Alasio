@@ -15,9 +15,10 @@
 1. **分发名**：去 PyPI 查（`https://pypi.org/pypi/<dist>/json`），登记名用 PEP 503 归一化（`alasio.deploy.simple_pip.pip_list.normalize_name`）。注意分发名与导入包名不同（`opencv-python` → `cv2`，`pywin32` → `win32`/`pythonwin`/`adodbapi` 等，`mxnet-alas` → `mxnet`）。
 2. **参考发布包里实际安装的版本**：只读扫描 `.dist-info` / `.egg-info`（如 `D:\AlasRelease\Alas_2.0.3\Alasio\toolkit\Lib\site-packages`、`AzurLaneAutoScript`、`StarRailCopilot`、`E:\ProgramData\Pycharm\py38deps\envs`），确认当前使用的版本，规则至少要覆盖它们。
 3. **拟定检查的版本范围**并写进 docstring。原则：
-   - **排除古早版本**，不写古早版本的兼容分支。一般从实际使用版本的 major 起：`mxnet 1.0.0 ~ 2.0.0b1`、`onnxruntime 1.0.0 ~ 1.32.0`；只有少量版本的（如 `mxnet-alas`）写全区间 `0.0.1 ~ 0.0.5`。
-   - 范围要覆盖“当前使用版本 → 该 major 的起点”到“当前最新版本（含重要预发布）”；版本多到成百上千 beta（如 `gluoncv` 1500+ 每日 beta）时按过滤规则抽样，并在文档说明抽样方式。
-   - 范围写两处：规则函数 docstring 的 `Tested versions: x ~ y`，以及 `doc/` 计划文档的候选/结论表。规则只对范围内版本负责；范围外布局变化按“缺失即 no-op”容忍，但不保证。
+   - **最低检查版本**：从 PyPI JSON API 取每个 release 的 `upload_time_iso_8601`，只考虑 **2020-01-01 及之后发布**的版本；同时排除明显的早期版本（如 `0.0.1`、`0.0.2` 这类 `0.0.x` 占位号）。例外：项目一直使用 `0.0.x` 版本号时（如 `mxnet-alas 0.0.1 ~ 0.0.5`）全部检查，不按版本号形态排除。
+   - **实际使用版本优先**：参考发布包里实际安装的版本必须落在范围内；若它早于 2020 或属于 `0.0.x`（而项目并非一直用 `0.0.x`），则以实际安装版本作为最低边界。
+   - **上限**取检查时的 PyPI 最新版本（含重要预发布，如 `2.0.0b1`）；版本多到成百上千 beta（如 `gluoncv` 1500+ 每日 beta）时按上述时间/版本规则过滤抽样，并在文档说明抽样方式。
+   - 范围写两处：规则函数 docstring 的 `Tested versions: x ~ y`，以及 `doc/` 计划文档的候选/结论表。规则只对范围内版本负责；范围外（更早的版本）不再分析、不写兼容分支，布局变化按“缺失即 no-op”容忍，但不保证。
    - 区间与版本差异的写法（必须使用列表，版本号在前）：
 
      ```text

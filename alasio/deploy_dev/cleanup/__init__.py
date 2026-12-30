@@ -32,7 +32,7 @@ Usage:
 
 from alasio.deploy.simple_pip.pip_list import normalize_name
 # Importing the rule modules fills the registry
-from alasio.deploy_dev.cleanup import cleanup_nn, cleanup_stdlib  # noqa: F401
+from alasio.deploy_dev.cleanup import cleanup_http, cleanup_nn, cleanup_stdlib  # noqa: F401
 from alasio.deploy_dev.cleanup.generic import cleanup_generic as _cleanup_generic
 from alasio.deploy_dev.cleanup.path import (
     CleanupPath, CleanupRoot, FolderRoot, TreeRoot, installed_distributions, rm, rmtree
