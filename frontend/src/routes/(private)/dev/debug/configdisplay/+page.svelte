@@ -6,8 +6,8 @@
     type CardData,
     type ConfigViewData,
     type InfoData,
-    cardIsFolded,
-    cardIsFullyAdvanced,
+    cardIsAllAdvanced,
+    viewCardAdvanced,
   } from "$lib/components/arg/utils.svelte";
   import { sidebarRowClass } from "$lib/components/sidebar-accordion";
   import { ScrollAreaOnBackground } from "$lib/components/ui/scroll-area";
@@ -190,12 +190,12 @@
     ),
   ]);
 
-  // --- 5. Nav sidebar test: weakened rows of fully advanced cards ---
+  // --- 5. Nav sidebar test: cog mark of fully advanced cards ---
   // The rows of the configuration navigation (see ConfigNav / NavButton): a
-  // card whose every setting is advanced is weakened while it is not the
-  // active one (muted label and a faint cog left of the scheduler badge), the
-  // active row keeps its full style. ConfigNav takes the flag from
-  // cardIsFullyAdvanced() for the shown nav and from nav.index.json otherwise.
+  // card whose every setting is advanced carries a blue cog left of the
+  // scheduler badge while its label keeps the style of any other row, the
+  // active one included. ConfigNav takes the flag from cardIsAllAdvanced() for
+  // the shown nav and from nav.index.json otherwise.
   type NavRow = {
     key: string;
     name: string;
@@ -209,7 +209,7 @@
     return [
       { key: "StopCondition", name: "StopCondition", active: false, scheduler: false },
       { key: "Campaign", name: "Campaign", active: false, scheduler: true },
-      { key: "FullAdvanced", name: "Full Advanced", active: false, advanced: cardIsFullyAdvanced(fullAdvanced) },
+      { key: "FullAdvanced", name: "Full Advanced", active: false, advanced: cardIsAllAdvanced(fullAdvanced) },
       {
         key: "FullAdvancedTask",
         name: "Full Advanced · task",
@@ -217,7 +217,7 @@
         scheduler: true,
         advanced: true,
       },
-      { key: "GroupAdvanced", name: "Group Advanced", active: false, advanced: cardIsFullyAdvanced(groupAdvanced) },
+      { key: "GroupAdvanced", name: "Group Advanced", active: false, advanced: cardIsAllAdvanced(groupAdvanced) },
       { key: "Current", name: "Current card", active: true, scheduler: false },
       {
         key: "CurrentAdvanced",
@@ -231,8 +231,10 @@
 
   // --- 6. Nav × card fold linkage ---
   // The navigation hides a card whose settings are all behind the advanced
-  // toggle (cardIsFolded(), the rule that folds the card into a bar on the
-  // page), except the selected one. Both sides read one mock: the cards are the
+  // toggle (viewCardAdvanced(), the rule that folds the card
+  // into a bar on the page), except the selected one. The row of the card that
+  // a changed level 1 row brings back keeps its cog: the card is still one of
+  // advanced settings only. Both sides read one mock: the cards are the
   // ConfigArg view of the nav, whose row names the nav at `_info.nav`, and the
   // rows carry the static `advanced` mark of the generated nav index. Editing
   // the level 1 row of the folded card brings the card back on the page and in
@@ -270,12 +272,16 @@
     "card-LinkageFold": linkageCards[1],
   }));
   const linkageRows = $derived(
-    ["card-LinkagePlain", "card-LinkageFold"].map((cardKey) => ({
-      key: cardKey,
-      name: cardKey === "card-LinkagePlain" ? "Linkage · plain card" : "Linkage · folded card",
-      active: linkageSelected === cardKey,
-      folded: cardIsFolded(linkageView, "main", cardKey, linkageMarks[cardKey]),
-    })),
+    ["card-LinkagePlain", "card-LinkageFold"].map((cardKey) => {
+      const marks = viewCardAdvanced(linkageView, "main", cardKey, linkageMarks[cardKey]);
+      return {
+        key: cardKey,
+        name: cardKey === "card-LinkagePlain" ? "Linkage · plain card" : "Linkage · folded card",
+        active: linkageSelected === cardKey,
+        advanced: marks.advanced,
+        folded: marks.folded,
+      };
+    }),
   );
 </script>
 
@@ -374,12 +380,12 @@
       <h2 class="text-xl font-semibold">5. Nav Sidebar Test</h2>
       <p class="text-sm text-muted-foreground">
         The rows of the configuration navigation (<code class="rounded bg-muted px-1">ConfigNav</code> /
-        <code class="rounded bg-muted px-1">NavButton</code>): a card whose settings are all advanced is weakened while
-        it is not the active one, with a muted label and a faint cog left of the scheduler badge; the active row keeps
-        its full text style while its cog stays as the mark of the card.
-        <code class="rounded bg-muted px-1">Full Advanced</code> is weakened by
-        <code class="rounded bg-muted px-1">cardIsFullyAdvanced()</code>,
-        <code class="rounded bg-muted px-1">Group Advanced</code> is not (it holds a plain group).
+        <code class="rounded bg-muted px-1">NavButton</code>): a card whose settings are all advanced carries a blue cog
+        left of the scheduler badge while its label keeps the style of any other row, the active one included (the cog
+        stays on the active row as the mark of the card).
+        <code class="rounded bg-muted px-1">Full Advanced</code> carries the cog by
+        <code class="rounded bg-muted px-1">cardIsAllAdvanced()</code>,
+        <code class="rounded bg-muted px-1">Group Advanced</code> does not (it holds a plain group).
       </p>
       <!-- The column mirrors the configuration sidebar: the card surface of the
            column and the accent surface of the expanded nav group holding the
@@ -402,17 +408,18 @@
     <section class="space-y-3">
       <h2 class="text-xl font-semibold">6. Nav × Card Fold Linkage</h2>
       <p class="text-sm text-muted-foreground">
-        The row of a card that folds into a bar on the page is hidden in the navigation (<code
+        The row of a card that folds into a bar on the page is hidden in the navigation, except the selected one (<code
           class="rounded bg-muted px-1"
         >
-          cardIsFolded()
-        </code>), except the selected one. The fold state is read from the
+          viewCardAdvanced()
+        </code>). Both marks of a row are read from the
         <code class="rounded bg-muted px-1">ConfigArg</code>
         snapshot while its
         <code class="rounded bg-muted px-1">_info.nav</code> names the displayed nav, and from the static
         <code class="rounded bg-muted px-1">advanced</code> mark of the nav index otherwise. Tick the level 1 row of the folded
-        card to bring the card back on the page and in the navigation at once; untick the snapshot switch to see the static
-        mark take over (a snapshot of another nav may not drive the fold).
+        card to bring the card back on the page and in the navigation at once: the row it keeps carries the blue cog of a
+        card of advanced settings only; untick the snapshot switch to see the static mark take over (a snapshot of another
+        nav may not drive the fold).
       </p>
       <label class="flex items-center gap-2 text-sm">
         <input type="checkbox" bind:checked={linkageNavMatches} data-slot="linkage-nav-matches" />
@@ -430,7 +437,7 @@
                   <NavButton
                     name={row.name}
                     active={row.active}
-                    advanced={row.folded}
+                    advanced={row.advanced}
                     onclick={() => (linkageSelected = row.key)}
                   />
                 {/if}

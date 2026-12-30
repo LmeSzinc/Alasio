@@ -140,12 +140,14 @@ describe("TestNavSidebarDemo", () => {
     return label!.closest("button")!;
   }
 
-  it("weakens the inactive row of a fully advanced card", async () => {
+  it("marks the inactive row of a fully advanced card with the cog", async () => {
     const target = await mountPage();
     const row = navRow(target, "Full Advanced");
 
-    expect(row.classList.contains("font-normal")).toBe(true);
-    expect(row.classList.contains("text-muted-foreground/70")).toBe(true);
+    // the cog marks the card, the label keeps the style of any other row
+    expect(row.classList.contains("font-medium")).toBe(true);
+    expect(row.classList.contains("text-foreground/80")).toBe(true);
+    expect(row.classList.contains("text-muted-foreground/70")).toBe(false);
     expect(row.querySelector('[data-slot="nav-advanced-cog"]')).not.toBeNull();
     // the card does not display a Scheduler group, so it carries no badge
     expect(row.querySelector('[data-slot="nav-scheduler-badge"]')).toBeNull();
@@ -158,11 +160,19 @@ describe("TestNavSidebarDemo", () => {
       element.getAttribute("data-slot"),
     );
 
-    expect(row.classList.contains("text-muted-foreground/70")).toBe(true);
     expect(children).toEqual(["nav-advanced-cog", "nav-scheduler-badge"]);
   });
 
-  it("does not weaken the row of a card with plain settings", async () => {
+  it("paints the cog in the blue tone of the advanced setting", async () => {
+    const target = await mountPage();
+    const cog = navRow(target, "Full Advanced").querySelector('[data-slot="nav-advanced-cog"] svg')!;
+
+    expect(cog.getAttribute("class")).toContain("text-blue");
+    // the same tone the badge of an advanced row of the card wears
+    expect(cog.classList.contains("text-muted-foreground/50")).toBe(false);
+  });
+
+  it("marks only the card of advanced settings, not the one with plain rows", async () => {
     const target = await mountPage();
     const row = navRow(target, "Group Advanced");
 
@@ -242,7 +252,11 @@ describe("TestNavCardFoldLinkage", () => {
     // the card unfolds on the page and its row comes back in the navigation
     await bringBackFoldedCard(target);
 
-    expect(linkageRow(target, "Linkage · folded card")).not.toBeNull();
+    // the row it keeps is marked by the cog alone, its label reads as any other
+    const row = linkageRow(target, "Linkage · folded card");
+    expect(row).not.toBeNull();
+    expect(row!.querySelector('[data-slot="nav-advanced-cog"] svg')!.getAttribute("class")).toContain("text-blue");
+    expect(row!.classList.contains("text-foreground/80")).toBe(true);
   });
 
   it("falls back to the static mark for a snapshot of another nav", async () => {

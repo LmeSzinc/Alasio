@@ -404,47 +404,91 @@ export function dashboardExpandedEntries(groupData: Record<string, ArgData>, isA
 }
 
 /**
- * Whether the card shows nothing at all while its advanced settings are closed.
+ * The advanced marks of a card of the navigation.
  *
- * A card that would only show a folded bar instead of the card: every row is
- * behind the toggle, a changed level 1 row keeps its card normal so a change
- * the user made never disappears into the toggle. An empty or all-hidden group
- * is not content.
+ * `advanced`: every row of the card waits behind its advanced toggle, so the
+ * row carries the cog that marks an advanced setting. The mark names the shape
+ * of the card and stays while a changed level 1 row brings the content on
+ * screen.
+ *
+ * `folded`: nothing of the card shows in plain sight either, so the card folds
+ * into a bar on the page and its row is hidden in the navigation.
+ */
+export type CardAdvancedMarks = {
+  /** Every row of the card waits behind the advanced toggle */
+  advanced: boolean;
+  /** Nothing of the card shows in plain sight, not even a changed level 1 row */
+  folded: boolean;
+};
+
+/**
+ * The advanced marks of a card, see CardAdvancedMarks.
+ *
+ * A card that would only show a folded bar instead of the card is folded: every
+ * row is behind the toggle, a changed level 1 row keeps its card normal so a
+ * change the user made never disappears into the toggle. An empty or all-hidden
+ * group is not content.
  *
  * The summary row of a dashboard group is its only row, the generated `_info`
  * row carries the level of the group.
  *
- * A card with a Scheduler group is never folded: its header holds Enable and
- * NextRun, which are running state, not advanced settings.
+ * A card with a Scheduler group is never advanced nor folded: its header holds
+ * Enable and NextRun, which are running state, not advanced settings.
+ *
+ * @param cardData Card data of the ConfigArg topic, undefined for a card of
+ *     another nav
+ * @returns (object): The marks of the card, both false without a card or for a
+ *     Scheduler card
+ */
+function cardAdvancedMarks(cardData: CardData | undefined): CardAdvancedMarks {
+  if (!cardData || cardData.Scheduler) return { advanced: false, folded: false };
+  let hasAdvanced = false;
+  let hasPlain = false;
+  let hasChanged = false;
+  for (const [groupKey, group] of Object.entries(cardData)) {
+    if (groupKey === "_info") continue;
+    const groupData = group as Record<string, ArgData>;
+    const info = groupData._info as ArgData | undefined;
+    // the rows the card shows: the summary row of a dashboard group is its only one
+    const rows: [0 | 1 | 2, boolean][] = info?.dashboard
+      ? [[getAdvancedLevel(info), isGroupModified(groupData)]]
+      : Object.entries(groupData)
+          .filter(([argKey]) => !argKey.startsWith("_"))
+          .map(([, arg]) => [getAdvancedLevel(arg), isArgModified(arg)] as [0 | 1 | 2, boolean]);
+    for (const [level, modified] of rows) {
+      if (level === 0) hasPlain = true;
+      else hasAdvanced = true;
+      // only a level 1 row carries a default, a change of it stays in sight
+      if (level === 1 && modified) hasChanged = true;
+    }
+  }
+  const advanced = hasAdvanced && !hasPlain;
+  return { advanced, folded: advanced && !hasChanged };
+}
+
+/**
+ * Whether every row of the card waits behind its advanced toggle.
+ *
+ * The card shows the cog of an advanced setting while this holds, even when a
+ * changed level 1 row keeps its content on screen (see cardAdvancedMarks()).
+ *
+ * @param cardData Card data of the ConfigArg topic, undefined for a card of
+ *     another nav
+ * @returns True when the card holds advanced settings only
+ */
+export function cardIsAllAdvanced(cardData: CardData | undefined): boolean {
+  return cardAdvancedMarks(cardData).advanced;
+}
+
+/**
+ * Whether the card shows nothing at all while its advanced settings are closed.
  *
  * @param cardData Card data of the ConfigArg topic, undefined for a card of
  *     another nav
  * @returns True when the card holds advanced content only
  */
 export function cardIsFullyAdvanced(cardData: CardData | undefined): boolean {
-  if (!cardData) return false;
-  if (cardData.Scheduler) return false;
-  let hasAdvanced = false;
-  let hasVisibleContent = false;
-  for (const [groupKey, group] of Object.entries(cardData)) {
-    if (groupKey === "_info") continue;
-    const groupData = group as Record<string, ArgData>;
-    const info = groupData._info as ArgData | undefined;
-    if (info?.dashboard) {
-      // the summary row of a dashboard group is the only row it shows
-      const level = getAdvancedLevel(info);
-      if (level > 0) hasAdvanced = true;
-      if (level === 0 || (level === 1 && isGroupModified(groupData))) hasVisibleContent = true;
-      continue;
-    }
-    for (const [argKey, arg] of Object.entries(groupData)) {
-      if (argKey.startsWith("_")) continue;
-      const level = getAdvancedLevel(arg);
-      if (level > 0) hasAdvanced = true;
-      if (level === 0 || (level === 1 && isArgModified(arg))) hasVisibleContent = true;
-    }
-  }
-  return hasAdvanced && !hasVisibleContent;
+  return cardAdvancedMarks(cardData).folded;
 }
 
 /**
@@ -475,10 +519,8 @@ export function viewCard(view: ConfigViewData | undefined, cardKey: string): Car
 }
 
 /**
- * Whether a card is folded away in the navigation.
+ * The advanced marks of a card of the navigation.
  *
- * A card folds away while its settings are all behind the advanced toggle, the
- * same rule that folds it into a bar on the page (see cardIsFullyAdvanced()).
  * Only a snapshot naming the displayed nav decides; every other snapshot (of
  * another nav, or none yet) falls back to the static `advanced` mark of the
  * generated nav index. The mark is the conservative upper bound of the live
@@ -492,17 +534,18 @@ export function viewCard(view: ConfigViewData | undefined, cardKey: string): Car
  *   staticAdvanced: `advanced` mark of the nav index
  *
  * Returns:
- *   True when the card is folded away while it is not the selected card
+ *   The marks, see CardAdvancedMarks
  */
-export function cardIsFolded(
+export function viewCardAdvanced(
   view: ConfigViewData | undefined,
   navName: string,
   cardKey: string,
   staticAdvanced: boolean,
-): boolean {
-  if (!view || view._info?.nav !== navName) return staticAdvanced;
+): CardAdvancedMarks {
+  const fallback: CardAdvancedMarks = { advanced: staticAdvanced, folded: staticAdvanced };
+  if (!view || view._info?.nav !== navName) return fallback;
   const card = viewCard(view, cardKey);
-  return card ? cardIsFullyAdvanced(card) : staticAdvanced;
+  return card ? cardAdvancedMarks(card) : fallback;
 }
 
 /**

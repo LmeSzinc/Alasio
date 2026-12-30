@@ -2,7 +2,9 @@ import { describe, expect, it } from "vitest";
 import {
   type ArgData,
   type CardData,
+  type ConfigViewData,
   type InfoData,
+  cardIsAllAdvanced,
   cardIsFullyAdvanced,
   dashboardExpandedEntries,
   getAdvancedLevel,
@@ -14,6 +16,7 @@ import {
   isDashboardInternalArg,
   isDashboardPairArg,
   isGroupModified,
+  viewCardAdvanced,
   visibleEntries,
 } from "./utils.svelte";
 
@@ -424,5 +427,92 @@ describe("TestCardIsFullyAdvanced", () => {
     expect(cardIsFullyAdvanced(card({ Empty: {}, Group: { A: { ...defaultedArg(1, 1, false), advanced: 2 } } }))).toBe(
       true,
     );
+  });
+});
+
+/**
+ * The cog mark of the navigation: a card whose every row waits behind the
+ * advanced toggle keeps the mark while a changed level 1 row brings its content
+ * back on screen, so the row it keeps reads as an advanced card.
+ */
+describe("TestCardIsAllAdvanced", () => {
+  function card(groups: Record<string, Record<string, ArgData>>): CardData {
+    return { _info: { group: "Group", arg: "_info", card: "card" }, ...groups } as unknown as CardData;
+  }
+
+  it("is false without a card or without advanced content", () => {
+    expect(cardIsAllAdvanced(undefined)).toBe(false);
+    expect(cardIsAllAdvanced(card({ Plain: { A: defaultedArg(1, 1) } }))).toBe(false);
+    expect(cardIsAllAdvanced(card({}))).toBe(false);
+  });
+
+  it("is true when every row is advanced, at its default or changed", () => {
+    const unchanged = card({ Group: { A: { ...defaultedArg(1, 1), advanced: 1 } } });
+    const changed = card({ Group: { A: { ...defaultedArg(1, 2), advanced: 1 } } });
+    expect(cardIsAllAdvanced(unchanged)).toBe(true);
+    expect(cardIsAllAdvanced(changed)).toBe(true);
+    // the changed card is on screen, the mark names the shape of the card only
+    expect(cardIsFullyAdvanced(changed)).toBe(false);
+  });
+
+  it("is false while a plain row is on the card", () => {
+    const mixed = card({
+      Group: {
+        Plain: defaultedArg(1, 1),
+        Advanced: { ...defaultedArg(2, 2, false), advanced: 2 },
+      },
+    });
+    expect(cardIsAllAdvanced(mixed)).toBe(false);
+  });
+
+  it("never marks a card with a Scheduler group", () => {
+    const withScheduler = {
+      ...card({ Group: { A: { ...defaultedArg(1, 1, false), advanced: 2 } } }),
+      Scheduler: { Enable: defaultedArg(1, 1, false) },
+    } as unknown as CardData;
+    expect(cardIsAllAdvanced(withScheduler)).toBe(false);
+  });
+});
+
+/**
+ * The marks of a card of the navigation read from the ConfigArg snapshot: the
+ * live snapshot of the displayed nav decides both marks, every other snapshot
+ * falls back to the static `advanced` mark of the generated nav index.
+ */
+describe("TestViewCardAdvanced", () => {
+  /** A nav view holding one card: a single level 1 advanced row */
+  function view(nav: string, value: any): ConfigViewData {
+    const card = {
+      _info: { group: "Fold", arg: "_info", card: "card-Adv" },
+      Fold: { Row: { ...defaultedArg(value, false), advanced: 1 } },
+    } as unknown as CardData;
+    return { _info: { nav }, "card-Adv": card };
+  }
+
+  it("falls back to the static mark of the nav index", () => {
+    // no snapshot yet, and a snapshot of another nav
+    expect(viewCardAdvanced(undefined, "main", "card-Adv", true)).toEqual({ advanced: true, folded: true });
+    expect(viewCardAdvanced(view("other", false), "main", "card-Adv", true)).toEqual({
+      advanced: true,
+      folded: true,
+    });
+    expect(viewCardAdvanced(view("main", false), "main", "missing", true)).toEqual({
+      advanced: true,
+      folded: true,
+    });
+    // a card of plain settings is not marked by the index either
+    expect(viewCardAdvanced(undefined, "main", "card-Plain", false)).toEqual({ advanced: false, folded: false });
+  });
+
+  it("folds a card of advanced rows only while its level 1 row is at its default", () => {
+    expect(viewCardAdvanced(view("main", false), "main", "card-Adv", true)).toEqual({
+      advanced: true,
+      folded: true,
+    });
+    // the changed row brings the card back, the cog mark stays
+    expect(viewCardAdvanced(view("main", true), "main", "card-Adv", true)).toEqual({
+      advanced: true,
+      folded: false,
+    });
   });
 });

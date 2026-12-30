@@ -5,10 +5,10 @@
     type CardData,
     type ConfigViewData,
     type I18nTextData,
-    cardIsFolded,
     i18nTextToLines,
     i18nTextToOneLine,
     viewCard,
+    viewCardAdvanced,
   } from "$lib/components/arg/utils.svelte";
   import SafeBold from "$lib/components/aside/SafeBold.svelte";
   import {
@@ -59,7 +59,10 @@
     key: string;
     name: I18nTextData;
     scheduler: boolean | undefined;
-    // folded away while it is not the selected card, see cardIsFolded()
+    // every row of the card is behind the advanced toggle, the row carries the
+    // cog of an advanced card, see viewCardAdvanced()
+    advanced: boolean;
+    // folded away while it is not the selected card, see viewCardAdvanced()
     folded: boolean;
   };
   type NavItem = { key: string; name: I18nTextData; cards: CardItem[] };
@@ -114,14 +117,19 @@
         name: navLines.length ? navLines : navKey,
         cards: Object.entries(navEntry)
           .filter(([cardKey]) => cardKey !== "_info")
-          .map(([cardKey, card]) => ({
-            key: cardKey,
-            name: card.i18n,
-            scheduler: getSchedulerState(card.scheduler === true, viewCard(view, cardKey)),
-            // A card whose settings are all behind the advanced toggle is folded
-            // away in the sidebar: a changed level 1 row brings it back
-            folded: cardIsFolded(view, navKey, cardKey, card.advanced === true),
-          })),
+          .map(([cardKey, card]) => {
+            const marks = viewCardAdvanced(view, navKey, cardKey, card.advanced === true);
+            return {
+              key: cardKey,
+              name: card.i18n,
+              scheduler: getSchedulerState(card.scheduler === true, viewCard(view, cardKey)),
+              // A card whose settings are all behind the advanced toggle is folded
+              // away in the sidebar: a changed level 1 row brings it back, and it
+              // keeps the cog of an advanced card
+              advanced: marks.advanced,
+              folded: marks.folded,
+            };
+          }),
       };
     });
   });
@@ -284,13 +292,14 @@
                 {#each nav.cards as card (card.key)}
                   {const active = $derived(card.key === ui.card_indicate && nav.key === ui.nav_name)}
                   <!-- A card whose settings are all behind the advanced toggle is
-                       folded away while it is not the selected one -->
+                       folded away while it is not the selected one; the row it keeps
+                       once a changed level 1 row brings it back carries its cog -->
                   {#if !card.folded || active}
                     <NavButton
                       name={card.name}
                       {active}
                       scheduler={card.scheduler}
-                      advanced={card.folded}
+                      advanced={card.advanced}
                       onclick={() => handleCardClick(nav.key, card.key)}
                       ondblclick={() => ui.triggerFlash(card.key)}
                     />

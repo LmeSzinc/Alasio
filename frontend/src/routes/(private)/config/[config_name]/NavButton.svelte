@@ -27,10 +27,9 @@
     // - undefined: not a task, or the state is not known, no mark
     scheduler?: boolean | undefined;
     // True when every setting of the card is behind its advanced toggle: the
-    // inactive row is weakened (muted text) so a page of them still shows which
-    // cards hold anything in plain sight, and the row carries a faint cog left
-    // of the scheduler badge. The active row keeps its full text style, the
-    // cog stays as the mark of the card.
+    // row carries a blue cog left of the scheduler badge, the tone the advanced
+    // setting wears everywhere else. The label keeps its normal style, the cog
+    // alone marks the card: a weakened label would say the same thing twice.
     advanced?: boolean;
     onclick?: () => void;
     ondblclick?: () => void;
@@ -50,9 +49,7 @@
     sidebarRowClass,
     active
       ? "font-semibold text-primary hover:bg-card dark:hover:bg-card"
-      : advanced
-        ? "font-normal text-muted-foreground/70 hover:bg-card/80 dark:hover:bg-card"
-        : "font-medium text-foreground/80 hover:bg-card/80 dark:hover:bg-card",
+      : "font-medium text-foreground/80 hover:bg-card/80 dark:hover:bg-card",
   )}
   {...restprops}
 >
@@ -71,9 +68,12 @@
     <!-- The cog of a card whose settings are all advanced, in the same size-4
          box as the scheduler badge so the badges of the rows line up. It stays
          on screen while the row is active: the mark of the card must not come
-         and go with the scroll position. -->
+         and go with the scroll position. The blue tone is the one of the
+         advanced badge on the rows of the card and of the toggle that reveals
+         them (AdvancedBadge / CardEnable), so the mark reads as the same
+         setting on both sides of the page. -->
     <span data-slot="nav-advanced-cog" class="flex size-4 shrink-0 items-center justify-center" aria-hidden="true">
-      <Cog class="size-3 text-muted-foreground/50" />
+      <Cog class="size-3 text-blue" />
     </span>
   {/if}
   {#if scheduler !== undefined}

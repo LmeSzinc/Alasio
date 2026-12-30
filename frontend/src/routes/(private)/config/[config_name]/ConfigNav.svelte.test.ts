@@ -197,8 +197,8 @@ describe("TestConfigNavMultilineName", () => {
 
 /**
  * The navigation hides a card whose settings are all behind the advanced toggle
- * (cardIsFolded()). The static `advanced` mark of the generated index is the
- * fallback; the live snapshot of the displayed nav decides once it is here.
+ * (viewCardAdvanced()). The static `advanced` mark of the generated index is
+ * the fallback; the live snapshot of the displayed nav decides once it is here.
  */
 function deliverFoldNav() {
   FakeWebSocket.last!.serverMessage(
@@ -270,11 +270,21 @@ describe("TestConfigNavAdvancedFold", () => {
     expect(navCard(target, "Advanced")).toBeUndefined();
 
     // the level 1 row is changed away from its default: the card is no longer
-    // folded and its row comes back
+    // folded and its row comes back, carrying the cog of a card whose settings
+    // are all behind the toggle
     deliverArgs("main", { "card-Adv": foldCard(true) });
     await flushEffects();
 
-    expect(navCard(target, "Advanced")).toBeDefined();
+    const row = navCard(target, "Advanced");
+    expect(row).toBeDefined();
+    expect(row!.querySelector('[data-slot="nav-advanced-cog"]')).not.toBeNull();
+    // the cog alone marks the card, the label keeps its normal style
+    expect(row!.className).toContain("text-foreground/80");
+    expect(row!.className).not.toContain("text-muted-foreground/70");
+
+    // the card of plain settings keeps its row and carries no cog
+    const plain = navCard(target, "Plain");
+    expect(plain!.querySelector('[data-slot="nav-advanced-cog"]')).toBeNull();
   });
 
   it("ignores the snapshot of another nav", async () => {
