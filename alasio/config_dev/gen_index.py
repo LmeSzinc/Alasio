@@ -1,3 +1,4 @@
+from alasio.config_dev.gen.gen_collection_git import GenCollectionGit
 from alasio.config_dev.gen.gen_config import remove_stale_file
 from alasio.config_dev.gen.gen_config_generated import GenConfigGenerated
 from alasio.config_dev.gen.gen_config_index import GenConfigIndex
@@ -22,6 +23,7 @@ class IndexGenerator(
     GenTaskEntry,
     GenModEntry,
     GenGui,
+    GenCollectionGit,
     GenMigrateIndex,
 ):
     """
@@ -129,6 +131,10 @@ class IndexGenerator(
         # mod_entry.yaml, the declaration of the mod itself: written last, so
         # the file only follows the model once the config of the mod is valid
         self.generate_mod_entry(gitadd=gitadd)
+
+        # collection/.gitignore and collection/.gitattributes, written for a mod
+        # that has a collection folder: the git rules of the images it holds
+        self.generate_collection_git(gitadd=gitadd)
 
         # gui.py, the entry of the mod: only updated when the mod ships one
         self.generate_gui_file(gitadd=gitadd)
