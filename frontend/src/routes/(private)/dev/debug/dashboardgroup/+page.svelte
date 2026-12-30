@@ -174,7 +174,7 @@
   const sections = $state<Section[]>([
     {
       title: "Amount",
-      help: "DashboardAmount: one number, the row reads the value only. The edit button right of it opens the whole record: Value and the Time it was recorded at.",
+      help: "DashboardAmount: one number, the row reads the value with the time the record was last written at as its tail (`8654 - 5m ago`, cut to `8654 - 5...` -> `8654` when the row is too narrow). The edit button right of it opens the whole record: Value and the Time it was recorded at.",
       card: demoCard("Amount", "Gems", "#eb8efe", {
         Value: arg("Amount", "Value", "input-int", 8654, { ge: 0 }),
         Time: timeArg("Amount", 5 * 60 * 1000),

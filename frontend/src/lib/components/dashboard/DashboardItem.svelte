@@ -5,7 +5,7 @@
   import ColorDot from "./ColorDot.svelte";
   import FlashArrow from "./FlashArrow.svelte";
   import PrettyValue from "./PrettyValue.svelte";
-  import ReadableTime from "./ReadableTime.svelte";
+  import TimeTail from "./TimeTail.svelte";
 
   let {
     data,
@@ -213,22 +213,17 @@
     <!-- Info -->
     <!-- Arg Name - Time -->
     <!--
-      The name is the primary text, the time is the tail, and the line degrades
-      in one direction only as the item gets narrower:
+      The name is the primary text, the time is the tail (see TimeTail), and
+      the line degrades in one direction only as the item gets narrower:
         "Oil - 3h ago" -> "Oil - 3..." -> "Oil" -> "O.."
       "O.. - ..." must never show up: an ellipsized name next to an ellipsized
       time spends the row on two pieces of text that both stop carrying
       information, while either of them alone still would.
 
-      So the name does not yield at all (`max-w-full shrink-0`), it only gets
-      clamped by the row, and the tail is the one that gives up room. Dropping
-      the tail is all or nothing, never a bare separator left behind: the tail
-      is worth showing from `basis-[2.5em]` (separator, one character and the
-      ellipsis) up, and a flex line only takes the items whose hypothetical
-      size fits, so a tail with less room than that wraps onto a second line,
-      which `h-4` (the `text-xs` line-height) plus `overflow-hidden` clips
-      away. Above that minimum the tail grows to the whole time and ellipsizes
-      down to it, so the separator can only be seen together with the time.
+      So the name does not yield to the time (`max-w-full shrink-0`), it only
+      gets clamped by the row, and the tail is the one that gives up room.
+      `h-4` (the `text-xs` line-height) plus `overflow-hidden` clips away the
+      second flex line the tail wraps onto when the row runs out of room.
     -->
     <div
       class={cn(
@@ -239,10 +234,7 @@
       <span class="max-w-full shrink-0 truncate" title={displayName}>
         {displayName}
       </span>
-      <span class="max-w-max min-w-0 grow basis-[2.5em] truncate">
-        <span class="opacity-50">-</span>
-        <ReadableTime {time} class="inline" />
-      </span>
+      <TimeTail {time} />
     </div>
   </div>
 </div>

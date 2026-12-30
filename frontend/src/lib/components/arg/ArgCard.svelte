@@ -1,7 +1,8 @@
 <script lang="ts">
-  import StaticDatetime from "../arginput/StaticDatetime.svelte";
+  import { formatToLocal, tzOffset } from "../arginput/dateutils.svelte";
   import DashboardEdit from "../dashboard/DashboardEdit.svelte";
   import PrettyValue from "../dashboard/PrettyValue.svelte";
+  import TimeTail from "../dashboard/TimeTail.svelte";
   import type { DashboardEditEvent } from "../dashboard/dashboardEdit";
   import AdvancedCardBar from "./AdvancedCardBar.svelte";
   import Arg from "./Arg.svelte";
@@ -149,6 +150,9 @@
            `dashboard_expand`: the card then shows its settings below the summary row -->
       {const expanded = $derived(dashboardType !== "" && info?.dashboard_expand === true)}
       {const pairText = $derived(dashboardType === "Planner" ? getDashboardPairText(groupData) : "")}
+      <!-- The exact time behind the relative tail of a dashboard group, as the
+           time of a record reads in its edit dialog -->
+      {const timeTitle = $derived(groupData.Time ? `${formatToLocal(groupData.Time.value)} ${tzOffset}` : undefined)}
       <!-- A group whose rows are all behind the advanced toggle keeps no
            separator of its own while the toggle is closed -->
       {const rows = $derived(
@@ -162,24 +166,37 @@
         <hr />
         {#if dashboardType}
           <!-- Dashboard: one summary row, every editable arg lives in the dialog
-               of the edit button, the settings also in rows while it is expanded -->
-          <LayoutHorizontalLike data={groupData._info as ArgData}>
+               of the edit button, the settings also in rows while it is expanded.
+               The value line carries the time of the record as its tail, the way
+               a dashboard item carries its name (see TimeTail):
+                 "8654 - 5m ago" -> "8654 - 5..." -> "8654" -> "86..."
+               The value does not yield to the time (`max-w-full shrink-0`), the
+               tail gives up its room first, and `h-6` plus `overflow-hidden`
+               clips away the second flex line the tail wraps onto when the row
+               runs out of room. -->
+          <!-- The pair summary of a Planner is a line of its own under the value:
+               a group without one keeps no bottom row at all -->
+          {#snippet pairLine()}
+            <div class="truncate text-xs text-muted-foreground" title={pairText}>{pairText}</div>
+          {/snippet}
+          <LayoutHorizontalLike data={groupData._info as ArgData} PlaceholderSnippet={pairText ? pairLine : undefined}>
             {#snippet InputSnippet()}
               <!-- The record editor sits right of the value: its dialog edits every
                    editable arg of the group (see dashboardFields) as one batch -->
               <div class="flex w-full min-w-0 items-center gap-x-1">
-                <PrettyValue data={groupData} variant="primary" class="min-w-0 flex-1 text-left" />
+                <div
+                  class="flex h-6 min-w-0 flex-1 flex-wrap content-start items-baseline gap-1 overflow-hidden text-left"
+                >
+                  <PrettyValue data={groupData} variant="primary" class="max-w-full shrink-0" />
+                  {#if groupData.Time}
+                    <TimeTail
+                      time={groupData.Time.value}
+                      title={timeTitle}
+                      class="text-[0.8em] text-muted-foreground"
+                    />
+                  {/if}
+                </div>
                 <DashboardEdit data={groupData} {handleEdit} {handleMultiEdit} />
-              </div>
-            {/snippet}
-            {#snippet PlaceholderSnippet()}
-              <div class="flex flex-col gap-y-0.5">
-                {#if pairText}
-                  <div class="truncate text-xs text-muted-foreground" title={pairText}>{pairText}</div>
-                {/if}
-                {#if groupData.Time}
-                  <StaticDatetime data={groupData.Time} class="justify-start" />
-                {/if}
               </div>
             {/snippet}
           </LayoutHorizontalLike>

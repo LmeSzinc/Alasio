@@ -18,6 +18,7 @@ import { t } from "$lib/i18n";
 import { flushEffects } from "$lib/test-utils/flush-effects";
 import ArgCard from "./ArgCard.svelte";
 import type { ArgData, CardData } from "./utils.svelte";
+import { formatToLocal, tzOffset } from "../arginput/dateutils.svelte";
 
 // The card dialog renders arg inputs, and bits-ui observes its floating layers
 vi.mock("svelte-sonner", () => ({
@@ -1041,5 +1042,84 @@ describe("TestArgCardFullyAdvanced", () => {
     expect(card.classList.contains("animate-flash-primary")).toBe(true);
     // the expanded state stays after the flash ends
     expect(target.textContent).toContain("MaxThreads");
+  });
+});
+
+/**
+ * The time of a record reads like the time of a dashboard item: the tail of the
+ * line that leads with the value ("8654 - 5m ago", the item reads
+ * "Oil - 5m ago"), and the exact time stays in the tooltip of that tail. The
+ * pairs of a Planner keep their line below the value.
+ */
+describe("TestArgCardDashboardTime", () => {
+  /** A record of makeAmountCard recorded the given time ago */
+  function makeRecordCard(msAgo: number): CardData {
+    const card = makeAmountCard();
+    card.Emotion1.Time.value = new Date(Date.now() - msAgo).toISOString();
+    return card;
+  }
+
+  /** The box the value line and the edit button share, right of the row name */
+  function valueBox(target: HTMLElement): HTMLElement {
+    return editButton(target)!.parentElement!;
+  }
+
+  /** Root of the summary row: the value line and, for a Planner, its pairs below */
+  function summaryRow(target: HTMLElement): HTMLElement {
+    return target.querySelector<HTMLElement>('[data-slot="card-content"] > div')!;
+  }
+
+  it("carries the time of the record as the tail of the value line", async () => {
+    const target = await mountCard(makeRecordCard(5 * 60 * 1000));
+    const box = valueBox(target);
+    const text = box.textContent!.replace(/\s+/g, " ").trim();
+
+    expect(text).toContain("119");
+    expect(text).toContain(t.Dashboard.MinutesAgo({ time: 5 }));
+    // the value leads, the separator and the time follow it
+    expect(text).toMatch(/^119\s*-\s*/);
+  });
+
+  it("keeps no absolute time on the card and no line of its own for it", async () => {
+    const target = await mountCard(makeRecordCard(5 * 60 * 1000));
+
+    expect(target.textContent).not.toMatch(/\d{4}-\d{2}-\d{2}/);
+    // the value line is the whole summary row of a record
+    expect(summaryRow(target).children).toHaveLength(1);
+  });
+
+  it("shows the exact time in the tooltip of the tail", async () => {
+    const card = makeRecordCard(5 * 60 * 1000);
+    const target = await mountCard(card);
+    const tail = valueBox(target).querySelector<HTMLElement>('[class*="basis-[2.5em]"]')!;
+
+    expect(tail).not.toBeNull();
+    expect(tail.getAttribute("title")).toBe(`${formatToLocal(card.Emotion1.Time.value)} ${tzOffset}`);
+  });
+
+  it("shows no time tail on a record without a time", async () => {
+    const card = makeRecordCard(5 * 60 * 1000);
+    delete (card.Emotion1 as Record<string, any>).Time;
+    const target = await mountCard(card);
+    const text = valueBox(target).textContent!.replace(/\s+/g, " ").trim();
+
+    expect(text).toBe("119");
+  });
+
+  it("keeps the pairs of a Planner below a value line that carries its time", async () => {
+    const card = makeCard();
+    card.Planner.Time.value = new Date(Date.now() - 5 * 60 * 1000).toISOString();
+    const target = await mountCard(card);
+    const box = valueBox(target);
+
+    expect(box.textContent).toContain("80.00%");
+    expect(box.textContent).toContain(">5d");
+    expect(box.textContent).toContain(t.Dashboard.MinutesAgo({ time: 5 }));
+
+    // the pairs are a line of their own under the value, without the time
+    const rows = [...summaryRow(target).children];
+    expect(rows).toHaveLength(2);
+    expect(rows[1].textContent).toContain("8 / 10");
+    expect(rows[1].textContent).not.toContain(t.Dashboard.MinutesAgo({ time: 5 }));
   });
 });
