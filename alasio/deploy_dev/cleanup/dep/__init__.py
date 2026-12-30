@@ -19,5 +19,5 @@ def load_rules():
     @cleanup_rule decorators.
     """
     from alasio.deploy_dev.cleanup.dep import (  # noqa: F401
-        cleanup_asgi, cleanup_async, cleanup_http, cleanup_log, cleanup_nn, cleanup_stdlib
+        cleanup_asgi, cleanup_async, cleanup_http, cleanup_log, cleanup_nn, cleanup_stdlib, cleanup_text
     )
