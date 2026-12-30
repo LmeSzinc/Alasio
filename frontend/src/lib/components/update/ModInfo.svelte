@@ -199,15 +199,17 @@
     {:else}
       <!-- the header row and the commits share one box: the gap of the card
            content would otherwise split the two and push the first commit far
-           below the header -->
-      <div>
+           below the header. The columns live in one variable the header and
+           the rows share: the metadata columns give way as the card narrows,
+           the commit title keeps a floor and never collapses -->
+      <div style="--commit-cols: minmax(60px, 9%) minmax(56px, 11%) minmax(0, 17%) minmax(96px, 1fr) 28px">
         <div
-          class="grid grid-cols-[90px_110px_160px_minmax(0,1fr)_28px] items-center gap-x-2 border-b pb-1 text-xs text-muted-foreground"
+          class="grid grid-cols-[var(--commit-cols)] items-center gap-x-2 border-b pb-1 text-xs text-muted-foreground"
         >
-          <span>{t.Mod.Version()}</span>
-          <span>{t.Mod.Author()}</span>
-          <span>{t.Mod.Time()}</span>
-          <span>{t.Mod.CommitTitle()}</span>
+          <span class="truncate">{t.Mod.Version()}</span>
+          <span class="truncate">{t.Mod.Author()}</span>
+          <span class="truncate">{t.Mod.Time()}</span>
+          <span class="truncate">{t.Mod.CommitTitle()}</span>
           <span></span>
         </div>
         <div>
