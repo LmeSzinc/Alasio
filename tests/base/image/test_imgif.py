@@ -3,11 +3,15 @@ Tests for the imageio version branch of alasio.base.image.imgif.
 
 The branch is decided once at import: an imageio before 2.21.3 takes the
 `fps` argument, a newer one only takes the frame duration.
+
+imageio is an optional dependency of the project: a run without it skips the
+file, the module under test imports imageio itself.
 """
 import importlib
 
-import imageio
 import pytest
+
+imageio = pytest.importorskip('imageio')
 
 import alasio.base.image.imgif as imgif
 
