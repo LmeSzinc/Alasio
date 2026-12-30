@@ -1,6 +1,6 @@
 <script lang="ts">
   import { untrack } from "svelte";
-  import ListTodo from "@lucide/svelte/icons/list-todo";
+  import Calendar from "@lucide/svelte/icons/calendar";
   import {
     type CardData,
     type ConfigViewData,
@@ -16,11 +16,11 @@
     SidebarAccordionContent,
     SidebarAccordionItem,
     SidebarAccordionTrigger,
+    SidebarIconButton,
     SidebarRow,
     SidebarRowIndicator,
     sidebarRowClass,
   } from "$lib/components/sidebar-accordion";
-  import { Button } from "$lib/components/ui/button";
   import { t } from "$lib/i18n";
   import { HeaderContext } from "$lib/slotcontext.svelte";
   import { cn } from "$lib/utils.js";
@@ -229,33 +229,36 @@
       the entry here and the group triggers below line up by construction.
       The device page keeps its route but has no entry in the sidebar.
     -->
-    <div class="relative flex items-center">
-      <SidebarRow active={ui.isOverview} onclick={onOverviewClick} class="min-w-0 flex-1 pr-8">
+    <div class="flex items-center">
+      <SidebarRow active={ui.isOverview} onclick={onOverviewClick} class="min-w-0 flex-1">
         <SafeBold active={ui.isOverview} text={t.Overview.OverviewTitle()} normalClass="font-medium" />
       </SidebarRow>
       <!--
         Entry of the task list page: a sibling of the row button (never a
-        nested button), floating over its right end. The row reserves the
-        right padding for it; the icon fills with the theme color while the
-        task list page is the current one.
+        nested button), laid out beside it instead of floating over it, so the
+        overview row keeps the whole left area and the icon owns its own box
+        on the right without either button stealing the edge clicks of the
+        other. The button paints its own underline indicator and icon color
+        while the task list page is the current one (SidebarIconButton).
       -->
-      <Button
-        variant="ghost"
-        size="icon-xs"
+      <SidebarIconButton
         data-slot="taskqueue-entry"
         aria-label={t.TaskQueue.Title()}
         title={t.TaskQueue.Title()}
-        aria-current={ui.isTaskQueue ? "page" : undefined}
+        active={ui.isTaskQueue}
         class={cn(
-          "absolute top-1/2 right-2 -translate-y-1/2",
-          ui.isTaskQueue
-            ? "bg-primary text-primary-foreground hover:bg-primary/80 hover:text-primary-foreground"
-            : "text-muted-foreground hover:bg-accent hover:text-primary",
+          // The icon shares the vertical axis of the accordion chevrons below:
+          // a chevron is a 16px icon ending 12px off the nav right edge
+          // (4px mx-1 + 8px pr-2), this 14px icon ends 13px off it inside a
+          // 24px wide button inset 8px by mr-2, so both centers fall on the
+          // same line. -ml-1 cancels the right margin of the row, so the two
+          // hit boxes meet without a dead strip between them
+          "mr-2 -ml-1",
         )}
         onclick={onTaskQueueClick}
       >
-        <ListTodo class="size-3.5" aria-hidden="true" />
-      </Button>
+        <Calendar class="size-3.5" aria-hidden="true" />
+      </SidebarIconButton>
     </div>
   </div>
 

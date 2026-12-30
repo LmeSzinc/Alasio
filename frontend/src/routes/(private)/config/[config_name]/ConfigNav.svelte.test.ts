@@ -338,9 +338,17 @@ function tasksEntry(target: HTMLElement): HTMLButtonElement {
   return target.querySelector<HTMLButtonElement>('[data-slot="taskqueue-entry"]')!;
 }
 
-/** The overview row button (the sibling of the entry inside the wrapper) */
+/** The underline indicator below the entry icon */
+function tasksEntryIndicator(target: HTMLElement): HTMLElement {
+  return tasksEntry(target).querySelector<HTMLElement>('[data-slot="sidebar-icon-button-indicator"]')!;
+}
+
+/** The overview row button: the row that carries the select indicator */
 function overviewRow(target: HTMLElement): HTMLButtonElement {
-  return tasksEntry(target).parentElement!.querySelector<HTMLButtonElement>("button")!;
+  const row = Array.from(target.querySelectorAll<HTMLButtonElement>("button")).find((button) =>
+    button.querySelector(':scope > div[aria-hidden="true"]'),
+  );
+  return row!;
 }
 
 /** Mounts the shell fixture, which renders the header the nav declares */
@@ -362,12 +370,23 @@ describe("TestConfigNavTaskQueueEntry", () => {
     expect(entry).not.toBeNull();
     expect(entry.getAttribute("aria-label")).toBe(t.TaskQueue.Title());
     expect(entry.getAttribute("title")).toBe(t.TaskQueue.Title());
-    expect(entry.querySelector("svg.lucide-list-todo")).not.toBeNull();
-    // ghost while another page is current: no theme fill, no aria-current
+    expect(entry.querySelector("svg.lucide-calendar")).not.toBeNull();
+    // muted while another page is current: no theme fill, no underline, no aria-current
     expect(entry.className).not.toContain("bg-primary");
+    expect(tasksEntryIndicator(target).className).toContain("bg-transparent");
+    // the indicator is the thick rounded bar of the overview row, and the
+    // button is as tall as a sidebar row so the whole line answers clicks
+    expect(tasksEntryIndicator(target).className).toContain("h-1");
+    expect(tasksEntryIndicator(target).className).toContain("rounded-full");
+    expect(entry.className).toContain("min-h-8");
     expect(entry.getAttribute("aria-current")).toBeNull();
-    // the row keeps its own box with the right padding reserved for the entry
-    expect(overviewRow(target).className).toContain("pr-8");
+    // the entry sits beside the row instead of floating over it: the two
+    // hit boxes share the width of the line and never overlap
+    const row = overviewRow(target);
+    expect(entry.parentElement).toBe(row.parentElement);
+    expect(row.parentElement!.className).toContain("flex");
+    expect(row.className).toContain("flex-1");
+    expect(entry.className).not.toContain("absolute");
   });
 
   it("opens the task list from the icon without firing the overview row", async () => {
@@ -383,7 +402,7 @@ describe("TestConfigNavTaskQueueEntry", () => {
     expect(onOverviewClick).toHaveBeenCalledTimes(1);
   });
 
-  it("fills the entry with the theme color on the task list page and drops the overview indicator", async () => {
+  it("marks the entry with a theme underline on the task list page", async () => {
     const target = await mountNav();
     // overview is the current page: the row is bold theme text
     expect(overviewRow(target).className).toContain("font-semibold");
@@ -392,9 +411,10 @@ describe("TestConfigNavTaskQueueEntry", () => {
     await flushEffects();
 
     const entry = tasksEntry(target);
-    expect(entry.className).toContain("bg-primary");
-    expect(entry.className).toContain("text-primary-foreground");
+    expect(entry.className).toContain("text-primary");
     expect(entry.getAttribute("aria-current")).toBe("page");
+    // the entry is not filled: the underline below the icon marks the page
+    expect(tasksEntryIndicator(target).className).toContain("bg-primary");
     // the overview row is no longer the current row
     expect(overviewRow(target).className).toContain("font-medium");
     expect(overviewRow(target).className).not.toContain("font-semibold");

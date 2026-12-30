@@ -6,6 +6,7 @@ import Container from "./SidebarContent.svelte";
 import Header from "./SidebarHeader.svelte";
 import Row from "./SidebarRow.svelte";
 import Indicator from "./SidebarRowIndicator.svelte";
+import IconButton from "./SidebarIconButton.svelte";
 import Title from "./SidebarTitle.svelte";
 
 export {
@@ -18,6 +19,7 @@ export {
   Header as SidebarHeader,
   Title as SidebarTitle,
   Indicator as SidebarRowIndicator,
+  IconButton as SidebarIconButton,
 };
 
 export { sidebarRowClass, sidebarRowIndicatorClass } from "./row";
