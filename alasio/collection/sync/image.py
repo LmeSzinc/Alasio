@@ -13,8 +13,11 @@ on opencv 4 ~ 4.11, whose cv2.imdecode has no GIF decoder, is read through the
 opencv video reader, the same path image_load() takes, while animated WebP on
 those versions raises `OpencvVersionTooLow`. `write()` refuses to flatten an
 animated GIF/WebP, to convert an indexed/palette image or to re-encode a lossy
-JPEG/WebP unless `force` is given. A file whose content is not any known image
-encoding raises `ImageNotSupported`, or is deleted by `load(force=True)`.
+JPEG/WebP unless `force` is given. An existing WebP target which already is a
+legal asset (see validate_webp()) is never overwritten: its bytes are kept and
+write() only records their size and sha1; a target which is not a legal asset
+is overwritten with a logged warning. A file whose content is not any known
+image encoding raises `ImageNotSupported`, or is deleted by `load(force=True)`.
 Temporary files are written next to the target and moved into place atomically,
 so an interrupted write leaves neither a half file nor a `.tmp` file behind.
 """
@@ -35,6 +38,7 @@ from alasio.ext.path.atomic import (
     atomic_read_bytes, atomic_remove, atomic_rename, atomic_replace_tmp, file_remove, file_write, to_tmp_file
 )
 from alasio.ext.path.calc import get_suffix
+from alasio.logger import logger
 
 # File signatures of the formats whose metadata is inspected before decoding
 PNG_SIGNATURE = b'\x89PNG\r\n\x1a\n'
@@ -56,6 +60,25 @@ WEBP_VP8_CHUNK = b'VP8 '
 WEBP_VP8L_CHUNK = b'VP8L'
 WEBP_ANMF_CHUNK = b'ANMF'
 WEBP_FRAME_HEADER_SIZE = 16
+# WebP container markers and the chunks which make a file something else than
+# one lossless single frame asset, see validate_webp()
+WEBP_RIFF = b'RIFF'
+WEBP_FOURCC = b'WEBP'
+WEBP_VP8X_CHUNK = b'VP8X'
+WEBP_ALPH_CHUNK = b'ALPH'
+WEBP_ANIM_CHUNK = b'ANIM'
+WEBP_EXCLUDED_CHUNKS = {
+    WEBP_VP8_CHUNK: 'lossy VP8 bitstream',
+    WEBP_ALPH_CHUNK: 'alpha plane of a lossy bitstream',
+    WEBP_ANIM_CHUNK: 'animation chunk',
+    WEBP_ANMF_CHUNK: 'animation frame chunk',
+}
+# Signature byte and minimum payload size of a VP8L bitstream header
+WEBP_VP8L_SIGNATURE = 0x2F
+WEBP_VP8L_HEADER_SIZE = 5
+# Size of the VP8X payload and the animation flag of its first byte
+WEBP_VP8X_PAYLOAD_SIZE = 10
+WEBP_VP8X_ANIMATION_FLAG = 0x02
 # Image file suffixes and the format their content must be
 EXTENSION_FORMATS = {
     '.png': 'png',
@@ -272,7 +295,8 @@ def _iter_webp_chunks(data, start, end):
         end (int): Offset just after the last chunk
 
     Yields:
-        tuple[bytes, bytes]: FourCC and payload of each chunk
+        tuple[bytes, int, int]: FourCC, offset of the payload start and offset
+            just after the payload of each chunk
 
     Raises:
         ImageBroken: If a chunk header or payload is truncated
@@ -287,7 +311,7 @@ def _iter_webp_chunks(data, start, end):
         payload_end = payload_start + size
         if payload_end > end:
             raise ImageBroken('Truncated WebP chunk')
-        yield fourcc, data[payload_start:payload_end]
+        yield fourcc, payload_start, payload_end
         pos = payload_end
         if size & 1 and pos < end:
             pos += 1
@@ -313,12 +337,12 @@ def _webp_info(data):
     Raises:
         ImageBroken: If the RIFF container is malformed or holds no image data
     """
-    if len(data) < 12 or data[:4] != b'RIFF' or data[8:12] != b'WEBP':
+    if len(data) < 12 or data[:4] != WEBP_RIFF or data[8:12] != WEBP_FOURCC:
         raise ImageBroken('Invalid WebP header')
     frames = 0
     first_lossy = False
     first_frame_found = False
-    for fourcc, payload in _iter_webp_chunks(data, 12, len(data)):
+    for fourcc, start, end in _iter_webp_chunks(data, 12, len(data)):
         if fourcc == WEBP_VP8_CHUNK:
             if frames == 0:
                 frames = 1
@@ -331,12 +355,12 @@ def _webp_info(data):
             if not first_frame_found:
                 first_frame_found = True
         elif fourcc == WEBP_ANMF_CHUNK:
-            if len(payload) < WEBP_FRAME_HEADER_SIZE:
+            if end - start < WEBP_FRAME_HEADER_SIZE:
                 raise ImageBroken('Truncated WebP animation frame')
             frames += 1
             if frames == 1:
                 frame_lossy = None
-                for sub_fourcc, _ in _iter_webp_chunks(payload, WEBP_FRAME_HEADER_SIZE, len(payload)):
+                for sub_fourcc, _, _ in _iter_webp_chunks(data, start + WEBP_FRAME_HEADER_SIZE, end):
                     if sub_fourcc == WEBP_VP8_CHUNK:
                         frame_lossy = True
                         break
@@ -389,6 +413,76 @@ def _inspect_image(data):
         frames, lossy = _webp_info(data)
         return image_format, frames, False, lossy
     return image_format, 1, False, False
+
+
+def _webp_asset_problem(data):
+    """
+    Explain why the content is not a legal WebP asset
+
+    The rules are the ones of validate_webp(): a `RIFF`/`WEBP` container whose
+    declared size covers the file exactly, chunks with a header and a payload
+    inside the file padded to an even size, exactly one `VP8L` chunk carrying
+    the `0x2f` signature, no `VP8 `, `ALPH`, `ANIM` or `ANMF` chunk and no
+    animation flag in `VP8X`. Meta chunks such as `ICCP`, `EXIF` or `XMP` and
+    unknown chunks are allowed, they do not change the pixels. The chunk table
+    is walked with the same _iter_webp_chunks() the source inspection uses, but
+    a malformed container is reported as a reason instead of raising.
+
+    Args:
+        data (bytes): Encoded image content
+
+    Returns:
+        str | None: None for a legal asset, otherwise a short reason
+    """
+    size = len(data)
+    if size < 12 or data[:4] != WEBP_RIFF or data[8:12] != WEBP_FOURCC:
+        return 'not a WebP container'
+    if struct.unpack_from('<I', data, 4)[0] + 8 != size:
+        return 'the declared RIFF size does not cover the file'
+
+    lossless = False
+    try:
+        for fourcc, start, end in _iter_webp_chunks(data, 12, size):
+            if fourcc == WEBP_VP8L_CHUNK:
+                if lossless:
+                    return 'more than one image chunk'
+                if end - start < WEBP_VP8L_HEADER_SIZE:
+                    return 'truncated VP8L bitstream header'
+                if data[start] != WEBP_VP8L_SIGNATURE:
+                    return 'invalid VP8L bitstream signature'
+                lossless = True
+            elif fourcc == WEBP_VP8X_CHUNK:
+                if end - start < WEBP_VP8X_PAYLOAD_SIZE:
+                    return 'truncated VP8X header'
+                if data[start] & WEBP_VP8X_ANIMATION_FLAG:
+                    return 'animation flag is set'
+            elif fourcc in WEBP_EXCLUDED_CHUNKS:
+                return WEBP_EXCLUDED_CHUNKS[fourcc]
+    except ImageBroken as error:
+        return str(error)
+    if not lossless:
+        return 'no VP8L bitstream'
+    return None
+
+
+def validate_webp(data):
+    """
+    Check whether the content is a legal WebP asset
+
+    The collection stores one kind of asset: a WebP file whose container holds
+    exactly one lossless (`VP8L`) bitstream and no animation. The check reads
+    the RIFF chunk headers of the file only, the bitstream is never decoded,
+    and a malformed container is reported as False instead of raising
+    ImageBroken, see _webp_asset_problem() for the rules and the reason of a
+    rejection.
+
+    Args:
+        data (bytes): Encoded image content
+
+    Returns:
+        bool: True for a lossless single frame WebP file
+    """
+    return _webp_asset_problem(data) is None
 
 
 def _same_path(path_a, path_b):
@@ -539,33 +633,39 @@ class CollectionImage:
         """
         Write the loaded image to the WebP target next to the source file
 
-        The source is always encoded to a lossless WebP, even when the source
-        itself is a WebP file, and the encoded bytes are compared with the
-        target when `skip_same` is True. The target is read once to know
-        whether it exists; the encoded WebP is written to a temporary file and
-        moved into place with `atomic_replace_tmp`. A WebP source whose suffix
-        is not lowercase is renamed to the target name before the target is
-        read, see _rename_webp_source(). Without `force`, a multi-frame
-        GIF/WebP, an indexed/palette image and a lossy JPEG/WebP
-        are refused. On success the size and sha1 of the encoded WebP are
-        recorded in `webp_size` and `webp_sha1`, so the caller does not need to
-        read the target file back.
+        The target is read first: when the WebP file already exists and passes
+        validate_webp() it already is a legal asset, its bytes are kept, the
+        image is neither encoded nor replaced, and write() returns False with
+        the size and sha1 of the existing file. Otherwise the source is encoded
+        to a lossless WebP, even when the source itself is a WebP file, and the
+        encoded bytes are compared with the target when `skip_same` is True.
+        A target which is not a legal WebP asset is overwritten, and a warning
+        with the reason is logged because such a file does not meet the project
+        requirement. The encoded WebP is written to a temporary file and moved
+        into place with `atomic_replace_tmp`. A WebP source whose suffix is not
+        lowercase is renamed to the target name before the target is read, see
+        _rename_webp_source(). Without `force`, a multi-frame GIF/WebP, an
+        indexed/palette image and a lossy JPEG/WebP are refused. On success the
+        size and sha1 of the WebP asset, encoded or kept, are recorded in
+        `webp_size` and `webp_sha1`, so the caller does not need to read the
+        target file back.
 
         Args:
             skip_same (bool): True to skip writing when the target already
                 equals the encoded bytes. Defaults to True.
-            force (bool): True to overwrite an existing target and to forcibly
-                convert an animated GIF/WebP to its first frame, an
-                indexed/palette image to RGB and a lossy JPEG/WebP to lossless
-                WebP. Defaults to False.
+            force (bool): True to overwrite an existing target whose content is
+                not a legal WebP asset and to forcibly convert an animated
+                GIF/WebP to its first frame, an indexed/palette image to RGB
+                and a lossy JPEG/WebP to lossless WebP. Defaults to False.
 
         Returns:
             bool: True when the WebP file was written, False when skipped
 
         Raises:
             ImageNotLoadedError: If load() was not called or release() was called
-            FileExistsError: If the target WebP exists, is not the loaded source
-                file, and force is False
+            FileExistsError: If the target WebP exists with content that is not
+                a legal WebP asset, is not the loaded source file, and force is
+                False
             AnimatedGifError: If the source is a multi-frame GIF and force is False
             AnimatedWebpError: If the source is an animated WebP and force is False
             IndexedColorError: If the source is indexed/palette and force is False
@@ -592,25 +692,42 @@ class CollectionImage:
                     f'Lossy {self.image_format} image is not allowed, use force=True to convert: "{self.file}"'
                 )
 
-        data = image_encode(self.image, ext='webp').tobytes()
-        webp_size = len(data)
-        webp_sha1 = sha1(data).hexdigest()
         self._rename_webp_source()
 
+        problem = None
         try:
             existing = atomic_read_bytes(self.webp_path)
         except FileNotFoundError:
             target_exists = False
         else:
             target_exists = True
-            if skip_same and existing == data:
-                self.webp_size = webp_size
-                self.webp_sha1 = webp_sha1
+            problem = _webp_asset_problem(existing)
+            if problem is None:
+                # The target already is a legal WebP asset: keep its bytes as
+                # they are, the encoded WebP must not replace them
+                self.webp_size = len(existing)
+                self.webp_sha1 = sha1(existing).hexdigest()
                 return False
+
+        data = image_encode(self.image, ext='webp').tobytes()
+        webp_size = len(data)
+        webp_sha1 = sha1(data).hexdigest()
+        if target_exists and skip_same and existing == data:
+            self.webp_size = webp_size
+            self.webp_sha1 = webp_sha1
+            return False
 
         same_file = _same_path(self.webp_path, self.source_file)
         if target_exists and not same_file and not force:
             raise FileExistsError(f'WebP target already exists and is not the loaded file: "{self.webp_file}"')
+
+        if target_exists:
+            # The target is a WebP file which does not meet the project
+            # requirement: it is overwritten, and the reason is reported so the
+            # owner of the file knows the local file was not compliant
+            logger.warning(
+                f'WebP target "{self.webp_file}" is not a legal WebP asset ({problem}), overwritten'
+            )
 
         tmp = to_tmp_file(self.webp_path)
         try:

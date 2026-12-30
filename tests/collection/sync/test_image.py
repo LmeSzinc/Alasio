@@ -14,7 +14,7 @@ import numpy as np
 import pytest
 
 import alasio.collection.sync.image as image_module
-from alasio.base.image.imfile import ImageBroken, ImageNotSupported, OpencvVersionTooLow, image_decode, image_encode
+from alasio.base.image.imfile import ImageBroken, ImageNotSupported, OpencvVersionTooLow, image_decode
 from alasio.base.image.version import OPENCV_IMDECODE_SUPPORT_ANIMATED_WEBP
 from alasio.collection.sync.error import (
     AnimatedImageError, AnimatedWebpError, ExtensionMismatchError, ImageNotLoadedError, IndexedColorError,
@@ -23,6 +23,7 @@ from alasio.collection.sync.error import (
 from alasio.collection.sync.image import CollectionImage
 from alasio.ext.path import PathStr
 from alasio.ext.path.atomic import atomic_read_bytes, is_tmp_file
+from alasio.logger import logger
 from alasio.testing.filesystem import fs  # noqa: F401
 
 pytestmark = [
@@ -831,33 +832,52 @@ class TestWritePng:
         assert atomic_read_bytes(ci.webp_path) == other
         assert sorted(os.listdir(os.path.dirname(ci.webp_path))) == ['a.png', 'a.webp']
 
-    def test_write_skip_same_false_conflict(self, fs, root):
-        """skip_same=False reports an existing target without overwriting it"""
+    def test_write_keeps_valid_target_with_skip_same_false(self, fs, root):
+        """A legal WebP target is kept even when skip_same is False"""
         ci = load_collection_image(fs, root, 'rgb.png', rel_path='a.png')
         assert ci.write() is True
         target_before = atomic_read_bytes(ci.webp_path)
+        assert image_module.validate_webp(target_before) is True
 
         ci2 = CollectionImage(root.joinpath('a.png'))
         ci2.load()
-        with pytest.raises(FileExistsError, match='a.webp'):
-            ci2.write(skip_same=False)
+        assert ci2.write(skip_same=False) is False
         assert atomic_read_bytes(ci.webp_path) == target_before
+        assert ci2.webp_size == len(target_before)
+        assert ci2.webp_sha1 == hashlib.sha1(target_before).hexdigest()
         assert sorted(os.listdir(os.path.dirname(ci.webp_path))) == ['a.png', 'a.webp']
 
+    def test_write_keeps_legal_target_without_encoding(self, fs, root, monkeypatch):
+        """A legal WebP target is neither overwritten nor encoded again"""
+        ci = load_collection_image(fs, root, 'rgb.png', rel_path='a.png')
+        other = FIXTURES['rgb.webp']
+        create_source(fs, root, 'a.webp', other)
+
+        def fail_encode(*args, **kwargs):
+            raise AssertionError('a legal WebP target must not be encoded again')
+
+        monkeypatch.setattr(image_module, 'image_encode', fail_encode)
+        assert ci.write(force=True) is False
+        assert atomic_read_bytes(ci.webp_path) == other
+        assert ci.webp_size == len(other)
+        assert ci.webp_sha1 == hashlib.sha1(other).hexdigest()
+
     def test_write_force_overwrites_existing_target(self, fs, root):
-        """force=True overwrites an existing WebP"""
+        """force=True overwrites an existing WebP which is not a legal asset"""
         ci = load_collection_image(fs, root, 'rgb.png', rel_path='a.png')
         other = FIXTURES['lossy.webp']
         create_source(fs, root, 'a.webp', other)
 
-        assert ci.write(force=True) is True
+        with logger.mock_capture_writer() as capture:
+            assert ci.write(force=True) is True
+        assert capture.concat() == overwrite_warning(ci.webp_path, 'lossy VP8 bitstream')
         target_after = atomic_read_bytes(ci.webp_path)
         assert target_after != other
         np.testing.assert_array_equal(decode_file(ci.webp_path), make_image(3))
         assert sorted(os.listdir(os.path.dirname(ci.webp_path))) == ['a.png', 'a.webp']
 
     def test_write_existing_target_uses_atomic_replace_tmp(self, fs, root, monkeypatch):
-        """Writing over an existing target uses atomic_replace_tmp"""
+        """Writing over an existing illegal target uses atomic_replace_tmp"""
         ci = load_collection_image(fs, root, 'rgb.png', rel_path='a.png')
         create_source(fs, root, 'a.webp', FIXTURES['lossy.webp'])
         original_replace = image_module.atomic_replace_tmp
@@ -868,7 +888,9 @@ class TestWritePng:
             return original_replace(tmp, target)
 
         monkeypatch.setattr(image_module, 'atomic_replace_tmp', tracking_replace)
-        assert ci.write(force=True) is True
+        with logger.mock_capture_writer() as capture:
+            assert ci.write(force=True) is True
+        assert capture.concat() == overwrite_warning(ci.webp_path, 'lossy VP8 bitstream')
         assert len(replace_calls) == 1
         assert replace_calls[0][1] == ci.webp_path
 
@@ -885,81 +907,54 @@ class TestWritePng:
         assert sorted(os.listdir(os.path.dirname(ci.webp_path))) == ['a.png']
         assert not os.path.exists(ci.webp_path)
 
-    def test_write_source_webp_encodes_and_rewrites_when_bytes_differ(self, fs, root, monkeypatch):
-        """A WebP source is encoded again and rewritten when the encoded bytes differ"""
-        # The extra chunk keeps the source different from the encoder output
+    def test_write_legal_webp_source_is_kept(self, fs, root, monkeypatch):
+        """A WebP source that already is a legal asset keeps its bytes as they are"""
+        # The unknown chunk does not make the file illegal
         data = FIXTURES['webp_with_junk.webp']
         ci = load_collection_image(fs, root, 'webp_with_junk.webp', rel_path='a.webp')
-        encoded = image_encode(ci.image, ext='webp').tobytes()
-        assert encoded != data
-
-        original = image_module.image_encode
-        calls = []
-
-        def counting_encode(image, ext='webp', encode=None):
-            calls.append(ext)
-            return original(image, ext=ext, encode=encode)
-
-        monkeypatch.setattr(image_module, 'image_encode', counting_encode)
-        assert ci.write() is True
-        assert calls == ['webp']
-        rewritten = atomic_read_bytes(ci.source_file)
-        assert rewritten == encoded
-        assert webp_chunks(rewritten) == [b'VP8L']
-        np.testing.assert_array_equal(decode_file(ci.source_file), make_image(3))
-        assert sorted(os.listdir(os.path.dirname(ci.source_file))) == ['a.webp']
-
-    def test_write_source_webp_skips_when_encoded_bytes_equal(self, fs, root, monkeypatch):
-        """A WebP source is skipped only when the target already equals the encoded bytes"""
-        # The extra chunk makes the first write rewrite the source to the encoded bytes
-        ci = load_collection_image(fs, root, 'webp_with_junk.webp', rel_path='a.webp')
-        assert ci.write() is True
-        target_before = atomic_read_bytes(ci.source_file)
-
-        ci2 = CollectionImage(root.joinpath('a.webp'))
-        ci2.load()
-
-        def fail(*args, **kwargs):
-            raise AssertionError('the file should not be written')
-
-        monkeypatch.setattr(image_module, 'file_write', fail)
-        assert ci2.write() is False
-        assert atomic_read_bytes(ci.source_file) == target_before
-
-    def test_write_source_webp_skip_same_false_rewrites_source(self, fs, root, monkeypatch):
-        """skip_same=False re-encodes a WebP source into itself"""
-        # The extra chunk keeps the source different from the encoder output
-        original_data = FIXTURES['webp_with_junk.webp']
-        ci = load_collection_image(fs, root, 'webp_with_junk.webp', rel_path='a.webp')
-        original_replace = image_module.atomic_replace_tmp
-        calls = []
-
-        def tracking_replace(tmp, target):
-            calls.append((str(tmp), str(target)))
-            return original_replace(tmp, target)
-
-        monkeypatch.setattr(image_module, 'atomic_replace_tmp', tracking_replace)
-        assert ci.write(skip_same=False) is True
-        assert len(calls) == 1
-        assert calls[0][1] == ci.source_file
-        rewritten = atomic_read_bytes(ci.source_file)
-        assert rewritten != original_data
-        assert webp_chunks(rewritten) == [b'VP8L']
-        np.testing.assert_array_equal(decode_file(ci.source_file), make_image(3))
-        assert sorted(os.listdir(os.path.dirname(ci.source_file))) == ['a.webp']
-
-    def test_write_webp_with_extra_chunk_is_rewritten(self, fs, root):
-        """A lossless WebP with an extra chunk is rewritten to the encoded bytes"""
-        data = FIXTURES['webp_with_junk.webp']
-        ci = load_collection_image(fs, root, 'webp_with_junk.webp', rel_path='junk.webp')
         assert ci.lossy is False
         assert ci.frames == 1
+        assert ci.image is not None
+        assert image_module.validate_webp(data) is True
 
-        assert ci.write() is True
+        def fail_encode(*args, **kwargs):
+            raise AssertionError('a legal WebP asset must not be encoded again')
+
+        monkeypatch.setattr(image_module, 'image_encode', fail_encode)
+        assert ci.write() is False
+        assert ci.write(skip_same=False) is False
+        assert ci.write(force=True) is False
+        assert atomic_read_bytes(ci.source_file) == data
+        assert ci.webp_size == len(data)
+        assert ci.webp_sha1 == hashlib.sha1(data).hexdigest()
+        assert sorted(os.listdir(os.path.dirname(ci.source_file))) == ['a.webp']
+
+    def test_write_illegal_webp_source_is_rewritten(self, fs, root):
+        """A WebP source which is not a legal asset is rewritten into a lossless WebP"""
+        data = FIXTURES['lossy.webp']
+        ci = load_collection_image(fs, root, 'lossy.webp', rel_path='a.webp')
+        expected = ci.image.copy()
+        assert image_module.validate_webp(data) is False
+
+        with logger.mock_capture_writer() as capture:
+            assert ci.write(force=True) is True
+        assert capture.concat() == overwrite_warning(ci.webp_path, 'lossy VP8 bitstream')
+
         rewritten = atomic_read_bytes(ci.source_file)
-        assert len(rewritten) < len(data)
+        assert rewritten != data
         assert webp_chunks(rewritten) == [b'VP8L']
-        np.testing.assert_array_equal(decode_file(ci.source_file), make_image(3))
+        assert image_module.validate_webp(rewritten) is True
+        np.testing.assert_array_equal(decode_file(ci.source_file), expected)
+        assert sorted(os.listdir(os.path.dirname(ci.source_file))) == ['a.webp']
+
+    def test_write_webp_with_extra_chunk_is_kept(self, fs, root):
+        """A lossless WebP with an unknown chunk is a legal asset and is kept"""
+        data = FIXTURES['webp_with_junk.webp']
+        ci = load_collection_image(fs, root, 'webp_with_junk.webp', rel_path='junk.webp')
+        assert image_module.validate_webp(data) is True
+
+        assert ci.write() is False
+        assert atomic_read_bytes(ci.source_file) == data
         assert sorted(os.listdir(os.path.dirname(ci.source_file))) == ['junk.webp']
 
     def test_write_grayscale_is_allowed(self, fs, root):
@@ -980,22 +975,38 @@ class TestWritePng:
 class TestRenameWebpSource:
     """Tests for renaming a WebP source to the lowercase target name"""
 
-    def test_write_renames_uppercase_source(self, fs, root):
-        """A `.WEBP` source is renamed to the lowercase name the manifest records"""
-        source = create_source(fs, root, 'map/A.WEBP', FIXTURES['webp_with_junk.webp'])
+    def test_write_renames_uppercase_legal_source(self, fs, root):
+        """A `.WEBP` legal asset is renamed to the lowercase name, its bytes stay"""
+        data = FIXTURES['rgb.webp']
+        source = create_source(fs, root, 'map/A.WEBP', data)
         ci = CollectionImage(source)
         ci.load()
 
-        assert ci.write() is True
+        assert ci.write() is False
 
         target = root.joinpath('map/A.webp')
         assert ci.webp_file == target
         assert ci.source_file == target
         assert sorted(os.listdir(os.path.dirname(str(target)))) == ['A.webp']
+        assert atomic_read_bytes(target) == data
+        assert ci.webp_size == len(data)
+        assert ci.webp_sha1 == hashlib.sha1(data).hexdigest()
+
+    def test_write_renames_uppercase_illegal_source_and_rewrites(self, fs, root):
+        """A `.WEBP` source of illegal content is renamed, then written as lossless"""
+        ci = load_collection_image(fs, root, 'lossy.webp', rel_path='map/A.WEBP')
+        expected = ci.image.copy()
+
+        with logger.mock_capture_writer() as capture:
+            assert ci.write(force=True) is True
+        target = root.joinpath('map/A.webp')
+        assert capture.concat() == overwrite_warning(target, 'lossy VP8 bitstream')
+
+        assert ci.source_file == target
+        assert sorted(os.listdir(os.path.dirname(str(target)))) == ['A.webp']
         rewritten = atomic_read_bytes(target)
-        assert rewritten[:4] == b'RIFF'
         assert webp_chunks(rewritten) == [b'VP8L']
-        np.testing.assert_array_equal(decode_file(target), make_image(3))
+        np.testing.assert_array_equal(decode_file(target), expected)
 
     def test_write_renames_when_bytes_are_equal(self, fs, root):
         """The source is renamed even when the write is skipped for equal bytes"""
@@ -1069,7 +1080,9 @@ class TestWriteLossy:
         data = FIXTURES['lossy.webp']
         ci = load_collection_image(fs, root, 'lossy.webp', rel_path='photo.webp')
         expected = ci.image.copy()
-        assert ci.write(force=True) is True
+        with logger.mock_capture_writer() as capture:
+            assert ci.write(force=True) is True
+        assert capture.concat() == overwrite_warning(ci.webp_path, 'lossy VP8 bitstream')
         content = atomic_read_bytes(ci.source_file)
         assert content != data
         assert webp_chunks(content) == [b'VP8L']
@@ -1108,7 +1121,9 @@ class TestWriteWebpAnimated:
         ci = load_collection_image(fs, root, fixture, rel_path='anim.webp')
         assert ci.lossy is expected_lossy
         expected = ci.image.copy()
-        assert ci.write(force=True) is True
+        with logger.mock_capture_writer() as capture:
+            assert ci.write(force=True) is True
+        assert capture.concat() == overwrite_warning(ci.webp_path, 'animation flag is set')
         content = atomic_read_bytes(ci.source_file)
         assert webp_chunks(content) == [b'VP8L']
         np.testing.assert_array_equal(decode_file(ci.source_file), expected)
@@ -1135,3 +1150,61 @@ class TestWriteIndexed:
         assert ci.write(force=True) is True
         np.testing.assert_array_equal(decode_file(ci.webp_path), expected)
         assert sorted(os.listdir(os.path.dirname(ci.webp_path))) == [rel_path, 'palette.webp']
+
+
+def overwrite_warning(path, reason):
+    """
+    Build the log line of overwriting a target which is not a legal WebP asset
+
+    Args:
+        path (PathStr): Absolute path of the WebP target
+        reason (str): Reason reported by the asset check
+
+    Returns:
+        str: Complete captured log line
+    """
+    return f'WARNING | WebP target "{path}" is not a legal WebP asset ({reason}), overwritten\n'
+
+
+class TestWriteWarning:
+    """Tests for the warning logged when an illegal WebP target is overwritten"""
+
+    def test_overwriting_illegal_target_warns(self, fs, root):
+        """Overwriting a target which is not a legal WebP asset logs its reason"""
+        ci = load_collection_image(fs, root, 'rgb.png', rel_path='a.png')
+        create_source(fs, root, 'a.webp', FIXTURES['lossy.webp'])
+
+        with logger.mock_capture_writer() as capture:
+            assert ci.write(force=True) is True
+
+        assert capture.concat() == overwrite_warning(ci.webp_path, 'lossy VP8 bitstream')
+
+    def test_rewriting_illegal_webp_source_warns(self, fs, root):
+        """Re-encoding an illegal WebP source into itself logs the same warning"""
+        ci = load_collection_image(fs, root, 'lossy.webp', rel_path='photo.webp')
+
+        with logger.mock_capture_writer() as capture:
+            assert ci.write(force=True) is True
+
+        assert capture.concat() == overwrite_warning(ci.webp_path, 'lossy VP8 bitstream')
+
+    def test_keeping_legal_target_does_not_warn(self, fs, root):
+        """A legal WebP target is kept without a warning"""
+        ci = load_collection_image(fs, root, 'rgb.png', rel_path='a.png')
+        assert ci.write() is True
+
+        ci2 = CollectionImage(root.joinpath('a.png'))
+        ci2.load()
+        with logger.mock_capture_writer() as capture:
+            assert ci2.write(skip_same=False) is False
+
+        assert capture.concat() == ''
+
+    def test_writing_missing_target_does_not_warn(self, fs, root):
+        """Converting a source to a missing WebP target does not warn"""
+        ci = load_collection_image(fs, root, 'rgb.png', rel_path='a.png')
+
+        with logger.mock_capture_writer() as capture:
+            assert ci.write() is True
+
+        assert capture.concat() == ''
