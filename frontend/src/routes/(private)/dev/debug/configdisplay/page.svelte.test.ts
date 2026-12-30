@@ -167,8 +167,9 @@ describe("TestNavSidebarDemo", () => {
     const target = await mountPage();
     const cog = navRow(target, "Full Advanced").querySelector('[data-slot="nav-advanced-cog"] svg')!;
 
-    expect(cog.getAttribute("class")).toContain("text-blue");
-    // the same tone the badge of an advanced row of the card wears
+    // the tone of the advanced setting, at the weight of the enabled scheduler
+    // badge next to it (text-primary/70), so the mark does not outshout it
+    expect(cog.getAttribute("class")).toContain("text-blue/70");
     expect(cog.classList.contains("text-muted-foreground/50")).toBe(false);
   });
 
@@ -255,7 +256,7 @@ describe("TestNavCardFoldLinkage", () => {
     // the row it keeps is marked by the cog alone, its label reads as any other
     const row = linkageRow(target, "Linkage · folded card");
     expect(row).not.toBeNull();
-    expect(row!.querySelector('[data-slot="nav-advanced-cog"] svg')!.getAttribute("class")).toContain("text-blue");
+    expect(row!.querySelector('[data-slot="nav-advanced-cog"] svg')!.getAttribute("class")).toContain("text-blue/70");
     expect(row!.classList.contains("text-foreground/80")).toBe(true);
   });
 

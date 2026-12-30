@@ -71,9 +71,11 @@
          and go with the scroll position. The blue tone is the one of the
          advanced badge on the rows of the card and of the toggle that reveals
          them (AdvancedBadge / CardEnable), so the mark reads as the same
-         setting on both sides of the page. -->
+         setting on both sides of the page; it carries the 70% of the enabled
+         scheduler badge beside it (text-primary/70), a thin sky stroke at full
+         strength would outshout the state mark of the row. -->
     <span data-slot="nav-advanced-cog" class="flex size-4 shrink-0 items-center justify-center" aria-hidden="true">
-      <Cog class="size-3 text-blue" />
+      <Cog class="size-3 text-blue/70" />
     </span>
   {/if}
   {#if scheduler !== undefined}
