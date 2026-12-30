@@ -2,6 +2,8 @@ import { untrack } from "svelte";
 
 // special value to avoid going to overview
 const NAV_DEVICE = "__nav_device__";
+// special value to avoid going to overview: the task queue page
+const NAV_TASK_QUEUE = "__nav_task_queue__";
 
 // NAV 逻辑：
 // nav 展开有多个 card title, card title 有主题色竖线的 indicator
@@ -35,8 +37,12 @@ class UIState {
     return this.opened_nav === NAV_DEVICE;
   }
 
+  get isTaskQueue() {
+    return this.opened_nav === NAV_TASK_QUEUE;
+  }
+
   get isNav() {
-    return this.opened_nav && !this.isDevice;
+    return this.opened_nav && !this.isDevice && !this.isTaskQueue;
   }
 
   setNav(nav_name: string, card_name: string) {
@@ -70,6 +76,19 @@ class UIState {
       this.card_scroll = "";
       this.card_indicate = "";
       this.opened_nav = NAV_DEVICE;
+      this.flash_target = "";
+      this.flash_trigger = 0;
+      this.scroll_trigger = 0;
+    });
+  }
+
+  setTaskQueue() {
+    untrack(() => {
+      this.nav_name = "";
+      this.card_name = "";
+      this.card_scroll = "";
+      this.card_indicate = "";
+      this.opened_nav = NAV_TASK_QUEUE;
       this.flash_target = "";
       this.flash_trigger = 0;
       this.scroll_trigger = 0;

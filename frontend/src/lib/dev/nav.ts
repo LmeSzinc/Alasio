@@ -81,6 +81,7 @@ export function devNavGroups(): DevNavGroup[] {
             { path: "/dev/debug/aside", name: "Config Aside" },
             { path: "/dev/debug/restartstatus", name: "Restart Status" },
             { path: "/dev/debug/scheduler", name: "Scheduler" },
+            { path: "/dev/debug/taskqueue", name: "TaskQueue" },
             { path: "/dev/debug/preview", name: "Preview" },
             { path: "/dev/debug/dashboard", name: "Dashboard" },
             { path: "/dev/debug/dashboardgroup", name: "Dashboard Group" },

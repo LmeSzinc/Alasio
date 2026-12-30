@@ -16,6 +16,7 @@
   import ConfigName from "./ConfigName.svelte";
   import FitText from "./FitText.svelte";
   import NextRun from "./NextRun.svelte";
+  import { workerStateLabel } from "./status";
   import type { RestartPhase, TaskItem } from "./types";
 
   /**
@@ -62,21 +63,7 @@
   const isSheet = $derived(mode === "sheet");
 
   // The label of the worker state, as the status at the right of the title row
-  const statusText = $derived.by(() => {
-    if (workerState === "idle") return t.Scheduler.Idle();
-    if (workerState === "starting") return t.Scheduler.Starting();
-    if (workerState === "running") return t.Scheduler.Running();
-    if (workerState === "disconnected") return t.Scheduler.Disconnected();
-    if (workerState === "error") return t.Scheduler.Error();
-    if (workerState === "scheduler-stopping") return t.Scheduler.SchedulerStopping();
-    if (workerState === "scheduler-waiting") return t.Scheduler.SchedulerWaiting();
-    if (workerState === "killing") return t.Scheduler.Killing();
-    if (workerState === "force-killing") return t.Scheduler.ForceKilling();
-    if (workerState === "restarting") return t.Scheduler.Restarting();
-    if (workerState === "updating") return t.Scheduler.Updating();
-    if (workerState === "resuming") return t.Scheduler.Resuming();
-    return workerState;
-  });
+  const statusText = $derived(workerStateLabel(workerState));
   // Status sizes, largest first: the label steps down to text-xs when it does
   // not fit the reserve at text-sm
   const STATUS_SIZES = [

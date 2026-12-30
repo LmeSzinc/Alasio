@@ -1,8 +1,10 @@
 <script lang="ts">
   import { onDestroy, untrack } from "svelte";
   import { goto } from "$app/navigation";
-  import type { ConfigTopicLike, WORKER_STATE } from "$lib/components/aside/types";
-  import { Scheduler, type TaskQueueData, type TaskQueueI18n, type TaskRunningData } from "$lib/components/scheduler";
+  import { page } from "$app/state";
+  import type { ConfigTopicLike } from "$lib/components/aside/types";
+  import { Scheduler } from "$lib/components/scheduler";
+  import { useTaskQueue } from "$lib/components/scheduler/queue.svelte";
   import { ScrollArea } from "$lib/components/ui/scroll-area";
   import { NavContext, type NavLayout } from "$lib/slotcontext.svelte";
   import { useTopic } from "$lib/ws";
@@ -72,6 +74,31 @@
     goto(`/config/${config_name}/device`, { replace: true });
   }
 
+  function onTaskQueueClick() {
+    navRpc.call("set_nav", { name: "" });
+    ui.setTaskQueue();
+    goto(`/config/${config_name}/taskqueue`, { replace: true });
+  }
+
+  // Track the route only: the click sets the ui state first and the route
+  // follows, so reacting to the state would reset it before the route lands
+  // and the auto select effect below would cancel the navigation to the
+  // overview. The mark is dropped when a history / page navigation leaves the
+  // task queue. Runs before the auto select effect, so a reload on /taskqueue is
+  // not sent back to the overview.
+  let lastPath = page.url.pathname;
+  $effect(() => {
+    const path = page.url.pathname;
+    untrack(() => {
+      if (path.endsWith("/taskqueue")) {
+        if (!ui.isTaskQueue) ui.setTaskQueue();
+      } else if (lastPath.endsWith("/taskqueue") && ui.isTaskQueue) {
+        ui.setOverview();
+      }
+      lastPath = path;
+    });
+  });
+
   // Auto select overview when opened_nav is empty
   $effect(() => {
     if (!ui.opened_nav) {
@@ -81,34 +108,8 @@
     }
   });
 
-  // Scheduler
-  const workerClient = useTopic<Record<string, WORKER_STATE> | undefined>("Worker");
-  const workerState = $derived(workerClient.data?.[config_name] || "idle");
-
-  const taskQueueClient = useTopic<TaskQueueData>("TaskQueue");
-  const taskQueueI18nClient = useTopic<TaskQueueI18n>("TaskQueueI18n");
-  const taskRunningClient = useTopic<TaskRunningData>("TaskRunning");
-
-  // translate task name
-  function getTaskName(task: string | null | undefined) {
-    if (!task) {
-      return "";
-    }
-    const i18n = taskQueueI18nClient.data;
-    if (!i18n) {
-      return task;
-    }
-    return i18n[task] || task;
-  }
-  const taskRunning = $derived(getTaskName(taskRunningClient.data));
-  // The queue lists feed both the task rows and the summary counts of the
-  // scheduler, so the two can never disagree
-  const taskPending = $derived(
-    (taskQueueClient.data?.pending || []).map((task) => ({ ...task, TaskName: getTaskName(task.TaskName) })),
-  );
-  const taskWaiting = $derived(
-    (taskQueueClient.data?.waiting || []).map((task) => ({ ...task, TaskName: getTaskName(task.TaskName) })),
-  );
+  // Scheduler queues
+  const queue = useTaskQueue(() => config_name);
 </script>
 
 {#snippet nav(layout: NavLayout)}
@@ -117,15 +118,15 @@
       class="pb-0"
       mode={layout}
       {config_name}
-      {workerState}
-      {taskRunning}
-      {taskPending}
-      {taskWaiting}
+      workerState={queue.workerState}
+      taskRunning={queue.taskRunning}
+      taskPending={queue.taskPending}
+      taskWaiting={queue.taskWaiting}
       {onOverviewClick}
     />
     <div class="mx-3 border-t border-border"></div>
     <ScrollArea class="min-h-0 w-full flex-1" bind:viewportRef={navViewport}>
-      <ConfigNav {onCardClick} {onOverviewClick} {onDeviceClick} viewport={navViewport} />
+      <ConfigNav {onCardClick} {onOverviewClick} {onDeviceClick} {onTaskQueueClick} viewport={navViewport} />
     </ScrollArea>
   </div>
 {/snippet}

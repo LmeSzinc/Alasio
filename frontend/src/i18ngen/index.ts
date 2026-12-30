@@ -11,6 +11,7 @@ import * as Language from "./Language";
 import * as Mod from "./Mod";
 import * as Overview from "./Overview";
 import * as Scheduler from "./Scheduler";
+import * as TaskQueue from "./TaskQueue";
 import * as Theme from "./Theme";
 import * as Update from "./Update";
 import * as WebsocketTest from "./WebsocketTest";
@@ -28,6 +29,7 @@ export const t = {
   Mod,
   Overview,
   Scheduler,
+  TaskQueue,
   Theme,
   Update,
   WebsocketTest,

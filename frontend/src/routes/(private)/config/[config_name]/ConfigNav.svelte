@@ -1,5 +1,6 @@
 <script lang="ts">
   import { untrack } from "svelte";
+  import ListTodo from "@lucide/svelte/icons/list-todo";
   import {
     type CardData,
     type ConfigViewData,
@@ -19,6 +20,7 @@
     SidebarRowIndicator,
     sidebarRowClass,
   } from "$lib/components/sidebar-accordion";
+  import { Button } from "$lib/components/ui/button";
   import { t } from "$lib/i18n";
   import { HeaderContext } from "$lib/slotcontext.svelte";
   import { cn } from "$lib/utils.js";
@@ -30,12 +32,13 @@
     onCardClick?: (nav_name: string, card_name: string) => void;
     onOverviewClick?: () => void;
     onDeviceClick?: () => void;
+    onTaskQueueClick?: () => void;
     viewport?: HTMLElement | null;
     class?: string;
   };
 
   // Assign props to reactive variables, providing default empty functions for callbacks.
-  let { onCardClick, onOverviewClick, onDeviceClick, viewport, class: className }: $props = $props();
+  let { onCardClick, onOverviewClick, onDeviceClick, onTaskQueueClick, viewport, class: className }: $props = $props();
 
   // --- WebSocket & RPC Setup ---
   // ConfigNav topic data: {nav_name: {card_name: {i18n, scheduler?}}}
@@ -189,7 +192,7 @@
   // The accordion content mounts without animation, measure after the DOM is laid out
   $effect(() => {
     const opened = ui.opened_nav;
-    if (!opened || ui.isDevice) return;
+    if (!opened || ui.isDevice || ui.isTaskQueue) return;
     requestAnimationFrame(() => {
       scrollNavToFit(opened);
     });
@@ -204,6 +207,7 @@
     const navData = topicClient.data;
     if (ui.isOverview) return t.Overview.OverviewTitle();
     if (ui.isDevice) return t.Device.DeviceTitle();
+    if (ui.isTaskQueue) return t.TaskQueue.Title();
     // The header is a bar of a fixed height, so a nav name of multiple lines
     // is flattened here; the navigation below shows the lines one under the other
     return i18nTextToOneLine(navData?.[ui.nav_name]?._info?.i18n) || ui.nav_name;
@@ -225,9 +229,34 @@
       the entry here and the group triggers below line up by construction.
       The device page keeps its route but has no entry in the sidebar.
     -->
-    <SidebarRow active={ui.isOverview} onclick={onOverviewClick}>
-      <SafeBold active={ui.isOverview} text={t.Overview.OverviewTitle()} normalClass="font-medium" />
-    </SidebarRow>
+    <div class="relative flex items-center">
+      <SidebarRow active={ui.isOverview} onclick={onOverviewClick} class="min-w-0 flex-1 pr-8">
+        <SafeBold active={ui.isOverview} text={t.Overview.OverviewTitle()} normalClass="font-medium" />
+      </SidebarRow>
+      <!--
+        Entry of the task list page: a sibling of the row button (never a
+        nested button), floating over its right end. The row reserves the
+        right padding for it; the icon fills with the theme color while the
+        task list page is the current one.
+      -->
+      <Button
+        variant="ghost"
+        size="icon-xs"
+        data-slot="taskqueue-entry"
+        aria-label={t.TaskQueue.Title()}
+        title={t.TaskQueue.Title()}
+        aria-current={ui.isTaskQueue ? "page" : undefined}
+        class={cn(
+          "absolute top-1/2 right-2 -translate-y-1/2",
+          ui.isTaskQueue
+            ? "bg-primary text-primary-foreground hover:bg-primary/80 hover:text-primary-foreground"
+            : "text-muted-foreground hover:bg-accent hover:text-primary",
+        )}
+        onclick={onTaskQueueClick}
+      >
+        <ListTodo class="size-3.5" aria-hidden="true" />
+      </Button>
+    </div>
   </div>
 
   {#if navItems.length}

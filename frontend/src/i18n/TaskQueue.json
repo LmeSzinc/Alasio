@@ -1,0 +1,44 @@
+{
+  "Today": {
+    "en-US": "Today",
+    "zh-CN": "今天",
+    "ja-JP": "今日",
+    "zh-TW": "今天",
+    "es-ES": "Hoy"
+  },
+  "Tomorrow": {
+    "en-US": "Tomorrow",
+    "zh-CN": "明天",
+    "ja-JP": "明日",
+    "zh-TW": "明天",
+    "es-ES": "Mañana"
+  },
+  "Later": {
+    "en-US": "Much later",
+    "zh-CN": "很久以后",
+    "ja-JP": "ずっと後",
+    "zh-TW": "很久以後",
+    "es-ES": "Mucho más tarde"
+  },
+  "Pending": {
+    "en-US": "Pending",
+    "zh-CN": "队列中",
+    "ja-JP": "実行待ち",
+    "zh-TW": "隊列中",
+    "es-ES": "En cola"
+  },
+  "Total": {
+    "en-US": "{count} tasks",
+    "zh-CN": "共 {count} 个任务",
+    "ja-JP": "全 {count} 件",
+    "zh-TW": "共 {count} 個任務",
+    "es-ES": "{count} tareas"
+  },
+  "Title": {
+    "en-US": "Task Queue",
+    "zh-CN": "任务队列",
+    "ja-JP": "タスクキュー",
+    "zh-TW": "任務隊列",
+    "es-ES": "Cola de tareas"
+  }
+}

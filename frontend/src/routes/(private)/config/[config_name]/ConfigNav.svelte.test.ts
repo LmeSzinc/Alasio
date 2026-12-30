@@ -20,6 +20,8 @@ import { flushEffects } from "$lib/test-utils/flush-effects";
 import { websocketClient } from "$lib/ws";
 import { routeState } from "$lib/ws/route-state.svelte";
 import ConfigNav from "./ConfigNav.svelte";
+import ConfigNavHeaderFixture from "./ConfigNavHeaderFixture.svelte";
+import { t } from "$lib/i18n";
 import { uiState as ui } from "./state.svelte";
 
 vi.stubGlobal("WebSocket", FakeWebSocket);
@@ -323,5 +325,91 @@ describe("TestConfigNavAdvancedFold", () => {
     await flushEffects();
 
     expect(onCardClick).toHaveBeenCalledWith("main", "card-Plain");
+  });
+});
+
+/**
+ * The overview row carries the entry of the task list page: an icon button at
+ * its right end. It is a sibling of the row button, so a click on the icon
+ * opens the task list instead of the overview, and it fills with the theme
+ * color while the task list page is the current one.
+ */
+function tasksEntry(target: HTMLElement): HTMLButtonElement {
+  return target.querySelector<HTMLButtonElement>('[data-slot="taskqueue-entry"]')!;
+}
+
+/** The overview row button (the sibling of the entry inside the wrapper) */
+function overviewRow(target: HTMLElement): HTMLButtonElement {
+  return tasksEntry(target).parentElement!.querySelector<HTMLButtonElement>("button")!;
+}
+
+/** Mounts the shell fixture, which renders the header the nav declares */
+async function mountHeaderNav(): Promise<HTMLElement> {
+  const target = document.createElement("div");
+  document.body.appendChild(target);
+  mounted.push(mount(ConfigNavHeaderFixture, { target }));
+  await flushEffects();
+  FakeWebSocket.last!.serverOpen();
+  await flushEffects();
+  return target;
+}
+
+describe("TestConfigNavTaskQueueEntry", () => {
+  it("renders the entry icon at the right end of the overview row", async () => {
+    const target = await mountNav();
+
+    const entry = tasksEntry(target);
+    expect(entry).not.toBeNull();
+    expect(entry.getAttribute("aria-label")).toBe(t.TaskQueue.Title());
+    expect(entry.getAttribute("title")).toBe(t.TaskQueue.Title());
+    expect(entry.querySelector("svg.lucide-list-todo")).not.toBeNull();
+    // ghost while another page is current: no theme fill, no aria-current
+    expect(entry.className).not.toContain("bg-primary");
+    expect(entry.getAttribute("aria-current")).toBeNull();
+    // the row keeps its own box with the right padding reserved for the entry
+    expect(overviewRow(target).className).toContain("pr-8");
+  });
+
+  it("opens the task list from the icon without firing the overview row", async () => {
+    const onTaskQueueClick = vi.fn();
+    const onOverviewClick = vi.fn();
+    const target = await mountNav({ onTaskQueueClick, onOverviewClick });
+
+    tasksEntry(target).click();
+    expect(onTaskQueueClick).toHaveBeenCalledTimes(1);
+    expect(onOverviewClick).not.toHaveBeenCalled();
+
+    overviewRow(target).click();
+    expect(onOverviewClick).toHaveBeenCalledTimes(1);
+  });
+
+  it("fills the entry with the theme color on the task list page and drops the overview indicator", async () => {
+    const target = await mountNav();
+    // overview is the current page: the row is bold theme text
+    expect(overviewRow(target).className).toContain("font-semibold");
+
+    ui.setTaskQueue();
+    await flushEffects();
+
+    const entry = tasksEntry(target);
+    expect(entry.className).toContain("bg-primary");
+    expect(entry.className).toContain("text-primary-foreground");
+    expect(entry.getAttribute("aria-current")).toBe("page");
+    // the overview row is no longer the current row
+    expect(overviewRow(target).className).toContain("font-medium");
+    expect(overviewRow(target).className).not.toContain("font-semibold");
+    // its indicator is transparent
+    const indicator = overviewRow(target).querySelector<HTMLElement>('div[aria-hidden="true"]')!;
+    expect(indicator.className).toContain("bg-transparent");
+  });
+
+  it("shows the task list title in the header on the task list page", async () => {
+    const target = await mountHeaderNav();
+    const header = target.querySelector<HTMLElement>('[data-slot="header"]')!;
+    expect(header.textContent?.trim()).toBe(t.Overview.OverviewTitle());
+
+    ui.setTaskQueue();
+    await flushEffects();
+    expect(header.textContent?.trim()).toBe(t.TaskQueue.Title());
   });
 });

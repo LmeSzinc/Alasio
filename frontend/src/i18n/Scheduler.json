@@ -1,10 +1,80 @@
 {
+  "PendingCount": {
+    "en-US": "{count} pending",
+    "zh-CN": "{count} 个队列中",
+    "ja-JP": "{count} 件実行待ち",
+    "zh-TW": "{count} 個隊列中",
+    "es-ES": "{count} pendientes"
+  },
+  "WaitingCount": {
+    "en-US": "{count} waiting",
+    "zh-CN": "{count} 个等待中",
+    "ja-JP": "{count} 件待機中",
+    "zh-TW": "{count} 個等待中",
+    "es-ES": "{count} en espera"
+  },
+  "NoTask": {
+    "en-US": "No Task",
+    "zh-CN": "无任务",
+    "ja-JP": "タスクなし",
+    "zh-TW": "無任務",
+    "es-ES": "Sin tarea"
+  },
+  "Start": {
+    "en-US": "Start",
+    "zh-CN": "启动",
+    "ja-JP": "開始",
+    "zh-TW": "啟動",
+    "es-ES": "Iniciar"
+  },
+  "Kill": {
+    "en-US": "Stop",
+    "zh-CN": "停止",
+    "ja-JP": "停止",
+    "zh-TW": "停止",
+    "es-ES": "Detener"
+  },
+  "SchedulerStop": {
+    "en-US": "Gracefully stop at next task checkpoint",
+    "zh-CN": "在下一个任务检查点优雅停止",
+    "ja-JP": "次のタスクチェックポイントで優雅に停止",
+    "zh-TW": "在下一個任務檢查點優雅停止",
+    "es-ES": "Detener elegantemente en el próximo punto de control"
+  },
+  "SchedulerContinue": {
+    "en-US": "Continue running",
+    "zh-CN": "继续运行",
+    "ja-JP": "実行を継続",
+    "zh-TW": "繼續運行",
+    "es-ES": "Continuar ejecución"
+  },
+  "KillKeepResume": {
+    "en-US": "Stop now",
+    "zh-CN": "立即停止",
+    "ja-JP": "今すぐ停止",
+    "zh-TW": "立即停止",
+    "es-ES": "Detener ahora"
+  },
+  "KillNoResume": {
+    "en-US": "Stop now (no resume after restart)",
+    "zh-CN": "立即停止（重启后不再恢复）",
+    "ja-JP": "今すぐ停止（再起動後に再開しない）",
+    "zh-TW": "立即停止（重啟後不再恢復）",
+    "es-ES": "Detener ahora (sin reanudar tras el reinicio)"
+  },
+  "CancelResume": {
+    "en-US": "Cancel resume",
+    "zh-CN": "取消恢复",
+    "ja-JP": "再開を取消",
+    "zh-TW": "取消恢復",
+    "es-ES": "Cancelar reanudación"
+  },
   "Idle": {
     "en-US": "Idle",
-    "zh-CN": "空闲",
-    "ja-JP": "待機中",
-    "zh-TW": "空閒",
-    "es-ES": "Inactivo"
+    "zh-CN": "Idle",
+    "ja-JP": "Idle",
+    "zh-TW": "Idle",
+    "es-ES": "Idle"
   },
   "Starting": {
     "en-US": "Starting",
@@ -82,75 +152,5 @@
     "ja-JP": "再開待ち",
     "zh-TW": "等待恢復",
     "es-ES": "En espera de reanudación"
-  },
-  "PendingCount": {
-    "en-US": "{count} pending",
-    "zh-CN": "{count} 个队列中",
-    "ja-JP": "{count} 件実行待ち",
-    "zh-TW": "{count} 個隊列中",
-    "es-ES": "{count} pendientes"
-  },
-  "WaitingCount": {
-    "en-US": "{count} waiting",
-    "zh-CN": "{count} 个等待中",
-    "ja-JP": "{count} 件待機中",
-    "zh-TW": "{count} 個等待中",
-    "es-ES": "{count} en espera"
-  },
-  "NoTask": {
-    "en-US": "No Task",
-    "zh-CN": "无任务",
-    "ja-JP": "タスクなし",
-    "zh-TW": "無任務",
-    "es-ES": "Sin tarea"
-  },
-  "Start": {
-    "en-US": "Start",
-    "zh-CN": "启动",
-    "ja-JP": "開始",
-    "zh-TW": "啟動",
-    "es-ES": "Iniciar"
-  },
-  "Kill": {
-    "en-US": "Stop",
-    "zh-CN": "停止",
-    "ja-JP": "停止",
-    "zh-TW": "停止",
-    "es-ES": "Detener"
-  },
-  "SchedulerStop": {
-    "en-US": "Gracefully stop at next task checkpoint",
-    "zh-CN": "在下一个任务检查点优雅停止",
-    "ja-JP": "次のタスクチェックポイントで優雅に停止",
-    "zh-TW": "在下一個任務檢查點優雅停止",
-    "es-ES": "Detener elegantemente en el próximo punto de control"
-  },
-  "SchedulerContinue": {
-    "en-US": "Continue running",
-    "zh-CN": "继续运行",
-    "ja-JP": "実行を継続",
-    "zh-TW": "繼續運行",
-    "es-ES": "Continuar ejecución"
-  },
-  "KillKeepResume": {
-    "en-US": "Stop now",
-    "zh-CN": "立即停止",
-    "ja-JP": "今すぐ停止",
-    "zh-TW": "立即停止",
-    "es-ES": "Detener ahora"
-  },
-  "KillNoResume": {
-    "en-US": "Stop now (no resume after restart)",
-    "zh-CN": "立即停止（重启后不再恢复）",
-    "ja-JP": "今すぐ停止（再起動後に再開しない）",
-    "zh-TW": "立即停止（重啟後不再恢復）",
-    "es-ES": "Detener ahora (sin reanudar tras el reinicio)"
-  },
-  "CancelResume": {
-    "en-US": "Cancel resume",
-    "zh-CN": "取消恢复",
-    "ja-JP": "再開を取消",
-    "zh-TW": "取消恢復",
-    "es-ES": "Cancelar reanudación"
   }
 }
