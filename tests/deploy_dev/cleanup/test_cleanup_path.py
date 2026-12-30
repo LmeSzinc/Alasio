@@ -10,6 +10,7 @@ import os
 import pytest
 
 from alasio.deploy_dev.cleanup.path import CleanupPath, FolderRoot, TreeRoot, installed_distributions
+from alasio.ext.path.calc import joinpath
 from alasio.testing.filesystem import fs  # noqa: F401
 
 
@@ -27,7 +28,9 @@ def site(fs):
     Returns:
         str: Path of the folder
     """
-    folder = f'{fs.root_dir.path}/site'
+    # joinpath() keeps the POSIX root "/" as it is, an f-string would build
+    # "//site" out of the root and the name
+    folder = joinpath(fs.root_dir.path, 'site')
     fs.create_dir(folder)
     return folder
 
