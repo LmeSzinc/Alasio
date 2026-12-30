@@ -197,30 +197,35 @@
     {:else if items.length === 0}
       <div class="text-sm text-muted-foreground">{t.Mod.NoHistory()}</div>
     {:else}
-      <div
-        class="mb-1 grid grid-cols-[90px_110px_160px_minmax(0,1fr)_28px] items-center gap-x-2 border-b pb-1 text-xs text-muted-foreground"
-      >
-        <span>{t.Mod.Version()}</span>
-        <span>{t.Mod.Author()}</span>
-        <span>{t.Mod.Time()}</span>
-        <span>{t.Mod.CommitTitle()}</span>
-        <span></span>
-      </div>
+      <!-- the header row and the commits share one box: the gap of the card
+           content would otherwise split the two and push the first commit far
+           below the header -->
       <div>
-        {#each visibleItems as item (item.version)}
-          <ModCommit {item} />
-        {/each}
-        {#if items.length > PREVIEW_COUNT}
-          <div class="flex justify-center">
-            <Button variant="ghost" size="xs" onclick={() => (showAll = !showAll)}>
-              {#if showAll}
-                {t.Mod.CollapseAll()}
-              {:else}
-                {t.Mod.ExpandAll()}
-              {/if}
-            </Button>
-          </div>
-        {/if}
+        <div
+          class="grid grid-cols-[90px_110px_160px_minmax(0,1fr)_28px] items-center gap-x-2 border-b pb-1 text-xs text-muted-foreground"
+        >
+          <span>{t.Mod.Version()}</span>
+          <span>{t.Mod.Author()}</span>
+          <span>{t.Mod.Time()}</span>
+          <span>{t.Mod.CommitTitle()}</span>
+          <span></span>
+        </div>
+        <div>
+          {#each visibleItems as item (item.version)}
+            <ModCommit {item} />
+          {/each}
+          {#if items.length > PREVIEW_COUNT}
+            <div class="flex justify-center">
+              <Button variant="ghost" size="xs" onclick={() => (showAll = !showAll)}>
+                {#if showAll}
+                  {t.Mod.CollapseAll()}
+                {:else}
+                  {t.Mod.ExpandAll()}
+                {/if}
+              </Button>
+            </div>
+          {/if}
+        </div>
       </div>
     {/if}
   </Card.Content>
