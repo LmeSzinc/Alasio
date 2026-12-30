@@ -108,6 +108,22 @@ WARNING | Invalid line 2 in "{tsv.file}": expected 3 tab-separated columns, got 
 WARNING | Duplicate file "a.png" at line 3 in "{tsv.file}", row discarded
 """
 
+    def test_read_text_duplicate_file_by_case(self, root):
+        """A row differing only by case from a previous row is warned and dropped"""
+        tsv = TsvFile(root.joinpath(MANIFEST))
+        content = (
+            f'{SHA1_A}\t10\tA.webp\n'
+            f'{SHA1_B}\t20\ta.webp\n'
+        )
+
+        with logger.mock_capture_writer() as capture:
+            tsv.read_text(content)
+
+        assert tsv.rows == {'A.webp': stat('A.webp')}
+        assert capture.concat() == f"""\
+WARNING | Duplicate file "a.webp", differs only by case from "A.webp" at line 2 in "{tsv.file}", row discarded
+"""
+
 
 class TestStrictReadText:
     """Tests for TsvFile.read_text() in strict mode"""
@@ -137,12 +153,26 @@ class TestStrictReadText:
 
         assert tsv.rows == {'a.webp': stat('a.webp', SHA1_A, 10)}
 
-    def test_strict_uppercase_extension(self, root):
-        """The extension is compared without case, a WebP name in upper case is kept"""
+    @pytest.mark.parametrize('name', ['a.WEBP', 'a.Webp', 'a.WEBp'])
+    def test_strict_uppercase_extension(self, root, name):
+        """A file name without the lowercase `.webp` suffix is refused"""
         tsv = TsvFile(root.joinpath(MANIFEST))
 
-        tsv.read_text(f'{SHA1_A}\t10\ta.WEBP\n', strict=True)
+        with pytest.raises(ManifestError) as e:
+            tsv.read_text(f'{SHA1_A}\t10\t{name}\n', strict=True)
 
+        assert e.value.line == 1
+        assert e.value.reason == f'file extension must be ".webp", got "{name}"'
+        assert tsv.rows == {}
+
+    def test_lenient_keeps_uppercase_extension(self, root):
+        """A lenient reader keeps a `.WEBP` row without a warning"""
+        tsv = TsvFile(root.joinpath(MANIFEST))
+
+        with logger.mock_capture_writer() as capture:
+            tsv.read_text(f'{SHA1_A}\t10\ta.WEBP\n')
+
+        assert capture.concat() == ''
         assert tsv.rows == {'a.WEBP': stat('a.WEBP')}
 
     def test_lenient_keeps_other_extension(self, root):
@@ -246,6 +276,21 @@ class TestStrictReadText:
         assert e.value.line == 2
         assert e.value.reason == 'Duplicate file "a.webp"'
         assert str(e.value) == f'Invalid line 2 in "{tsv.file}": Duplicate file "a.webp"'
+        assert tsv.rows == {}
+
+    def test_strict_duplicate_file_by_case(self, root):
+        """Two rows naming the same file with a different case raise ManifestError"""
+        tsv = TsvFile(root.joinpath(MANIFEST))
+        content = (
+            f'{SHA1_A}\t10\tA.webp\n'
+            f'{SHA1_B}\t20\ta.webp\n'
+        )
+
+        with pytest.raises(ManifestError) as e:
+            tsv.read_text(content, strict=True)
+
+        assert e.value.line == 2
+        assert e.value.reason == 'Duplicate file "a.webp", differs only by case from "A.webp"'
         assert tsv.rows == {}
 
 

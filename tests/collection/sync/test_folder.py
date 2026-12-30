@@ -291,6 +291,38 @@ WARNING | Invalid name "{name}" in "{base}": {error}
         assert folder.images == {}
         assert folder.folders == {}
 
+    @pytest.mark.parametrize(
+        'kept, ignored, is_dir',
+        [
+            ('A.png', 'a.png', False),
+            ('A.webp', 'a.webp', False),
+            ('Map', 'map', True),
+        ],
+        ids=['image_files', 'webp_files', 'subdirectories'],
+    )
+    def test_scan_case_collision(self, fs, folder, kept, ignored, is_dir):
+        """The first of two names differing only by case is kept, the other is ignored"""
+        base = folder.folder
+        for name in (kept, ignored):
+            if is_dir:
+                fs.create_file(base.joinpath(f'{name}/a.png'), contents=FIXTURES['rgb.png'])
+            else:
+                fs.create_file(base.joinpath(name), contents=FIXTURES['rgb.png'])
+        fs.create_file(base.joinpath('other.png'), contents=FIXTURES['rgb.png'])
+
+        with logger.mock_capture_writer() as capture:
+            folder.scan()
+
+        assert capture.concat() == f"""\
+WARNING | Name "{ignored}" differs only by case from "{kept}" in "{base}", ignored
+"""
+        if is_dir:
+            assert list(folder.folders) == [kept]
+            assert list(folder.images) == ['other.png']
+        else:
+            assert folder.folders == {}
+            assert list(folder.images) == [kept, 'other.png']
+
 
 class TestSync:
     """Tests for CollectionFolder.sync()"""
@@ -498,3 +530,62 @@ class TestSync:
         folder.sync()
 
         assert list(folder.manifest.rows) == ['a.webp']
+
+    def test_sync_renames_uppercase_webp_source(self, fs, folder):
+        """A `.WEBP` source is renamed to the lowercase name the manifest records"""
+        fs.create_file(folder.folder.joinpath('A.WEBP'), contents=FIXTURES['rgb.webp'])
+
+        folder.scan()
+        folder.sync()
+
+        webp_file = folder.folder.joinpath('A.webp')
+        expected = stat_of(webp_file)
+        assert expected.file == 'A.webp'
+        assert folder.manifest.rows == {'A.webp': expected}
+        assert sorted(os.listdir(folder.folder)) == ['A.webp', 'manifest.tsv']
+        assert atomic_read_text(folder.manifest_file) == (
+            f'{expected.sha1}\t{expected.size}\tA.webp\n'
+        )
+
+    def test_sync_encodes_source_of_existing_webp(self, fs, folder):
+        """The WebP file of a source is only encoded when no other source provides it"""
+        fs.create_file(folder.folder.joinpath('a.png'), contents=FIXTURES['rgb.png'])
+        fs.create_file(folder.folder.joinpath('a.webp'), contents=FIXTURES['rgb.webp'])
+
+        folder.scan()
+        with logger.mock_capture_writer() as capture:
+            folder.sync()
+
+        assert capture.concat() == ''
+        expected = stat_of(folder.folder.joinpath('a.webp'))
+        assert folder.manifest.rows == {'a.webp': expected}
+
+    def test_sync_skips_sources_with_the_same_webp_target(self, fs, folder):
+        """A `a.png` and a `a.jpg` share the `a.webp` target and are both skipped"""
+        fs.create_file(folder.folder.joinpath('a.png'), contents=FIXTURES['rgb.png'])
+        fs.create_file(folder.folder.joinpath('a.jpg'), contents=FIXTURES['rgb.jpg'])
+
+        folder.scan()
+        with logger.mock_capture_writer() as capture:
+            folder.sync()
+
+        assert capture.concat() == f"""\
+WARNING | Image "a.png" writes the same WebP "a.webp" as "a.jpg" in "{folder.folder}", all ignored
+"""
+        assert folder.manifest.rows == {}
+        assert sorted(os.listdir(folder.folder)) == ['a.jpg', 'a.png']
+
+    def test_sync_skips_sources_with_case_colliding_targets(self, fs, folder):
+        """A `A.png` writes a target that collides with the existing `a.webp`"""
+        fs.create_file(folder.folder.joinpath('A.png'), contents=FIXTURES['rgb.png'])
+        fs.create_file(folder.folder.joinpath('a.webp'), contents=FIXTURES['rgb.webp'])
+
+        folder.scan()
+        with logger.mock_capture_writer() as capture:
+            folder.sync()
+
+        assert capture.concat() == f"""\
+WARNING | Image "a.webp" writes the same WebP "a.webp" as "A.png" in "{folder.folder}", all ignored
+"""
+        assert folder.manifest.rows == {}
+        assert sorted(os.listdir(folder.folder)) == ['A.png', 'a.webp']

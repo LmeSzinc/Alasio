@@ -32,7 +32,7 @@ from alasio.collection.sync.error import (
     AnimatedGifError, AnimatedWebpError, ExtensionMismatchError, ImageNotLoadedError, IndexedColorError, LossyImageError
 )
 from alasio.ext.path.atomic import (
-    atomic_read_bytes, atomic_remove, atomic_replace_tmp, file_remove, file_write, to_tmp_file
+    atomic_read_bytes, atomic_remove, atomic_rename, atomic_replace_tmp, file_remove, file_write, to_tmp_file
 )
 from alasio.ext.path.calc import get_suffix
 
@@ -412,8 +412,9 @@ class CollectionImage:
     Attributes:
         file (PathStr): Absolute path of the image file
         source_file (PathStr): Absolute path of the source image, same as `file`
-        webp_file (PathStr): Absolute path of the WebP target, `file` itself if
-            the source is already a `.webp` file
+            until write() renames a WebP source to the lowercase target name
+        webp_file (PathStr): Absolute path of the WebP target, the source path
+            with the lowercase `.webp` suffix
         webp_path (PathStr): Absolute path of the WebP target, same as `webp_file`
         image (np.ndarray): Decoded RGB image, None before load() or after release()
         size (int): Byte size of the loaded source file, None before load()
@@ -433,13 +434,11 @@ class CollectionImage:
         """
         self.file = file
         self.source_file = file
-        suffix = get_suffix(file)
-        if suffix.lower() == '.webp':
-            self.webp_file = file
-            self.webp_path = file
-        else:
-            self.webp_file = file.with_suffix('.webp')
-            self.webp_path = self.webp_file
+        # The target always carries the lowercase `.webp` suffix the manifest
+        # records: a `.WEBP` source is renamed to the target name by write(), so
+        # the name on the disk matches the row on a case-sensitive file system
+        self.webp_file = file.with_suffix('.webp')
+        self.webp_path = self.webp_file
 
         self.image = None
         self.size = None
@@ -544,8 +543,10 @@ class CollectionImage:
         itself is a WebP file, and the encoded bytes are compared with the
         target when `skip_same` is True. The target is read once to know
         whether it exists; the encoded WebP is written to a temporary file and
-        moved into place with `atomic_replace_tmp`. Without `force`, a
-        multi-frame GIF/WebP, an indexed/palette image and a lossy JPEG/WebP
+        moved into place with `atomic_replace_tmp`. A WebP source whose suffix
+        is not lowercase is renamed to the target name before the target is
+        read, see _rename_webp_source(). Without `force`, a multi-frame
+        GIF/WebP, an indexed/palette image and a lossy JPEG/WebP
         are refused. On success the size and sha1 of the encoded WebP are
         recorded in `webp_size` and `webp_sha1`, so the caller does not need to
         read the target file back.
@@ -594,6 +595,7 @@ class CollectionImage:
         data = image_encode(self.image, ext='webp').tobytes()
         webp_size = len(data)
         webp_sha1 = sha1(data).hexdigest()
+        self._rename_webp_source()
 
         try:
             existing = atomic_read_bytes(self.webp_path)
@@ -620,6 +622,35 @@ class CollectionImage:
         self.webp_size = webp_size
         self.webp_sha1 = webp_sha1
         return True
+
+    def _rename_webp_source(self):
+        """
+        Rename a WebP source whose suffix is not lowercase to the target name.
+
+        The manifest records the lowercase `.webp` suffix only, so a source
+        named `A.WEBP` is renamed to `A.webp`: on Windows the rename only
+        changes the case of the name of the same file, on Linux and Mac it
+        renames the file. The loaded image and its metadata stay valid, the
+        source path is updated to the target.
+
+        Raises:
+            FileExistsError: If the target is another file of the folder, e.g. a
+                `A.WEBP` and a `A.webp` next to each other on a case-sensitive
+                file system
+        """
+        if self.source_file == self.webp_file:
+            return
+        if get_suffix(self.source_file).lower() != '.webp':
+            return
+        # The target is the same file on a case-insensitive file system, where
+        # the folder lists the source name only; a case-sensitive file system
+        # lists the target name as well when another file already holds it
+        if self.webp_file.name in os.listdir(os.path.dirname(str(self.webp_path))):
+            raise FileExistsError(
+                f'WebP target already exists and is not the loaded file: "{self.webp_file}"'
+            )
+        atomic_rename(self.source_file, self.webp_path)
+        self.source_file = self.webp_path
 
     def release(self):
         """

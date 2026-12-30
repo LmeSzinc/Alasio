@@ -277,17 +277,19 @@ class TestConstructor:
             ('a.png', 'a.webp'),
             ('dir/a.PNG', 'dir/a.webp'),
             ('dir/a.webp', 'dir/a.webp'),
-            ('dir/a.WEBP', 'dir/a.WEBP'),
+            ('dir/a.WEBP', 'dir/a.webp'),
+            ('dir/a.Webp', 'dir/a.webp'),
             ('dir/a', 'dir/a.webp'),
         ],
     )
     def test_webp_target_suffix(self, root, rel_path, webp_rel_path):
-        """The WebP target replaces the suffix, or stays the source of a webp file"""
+        """The WebP target always carries the lowercase suffix the manifest records"""
         file = root.joinpath(rel_path)
         ci = CollectionImage(file)
         assert ci.webp_file == root.joinpath(webp_rel_path)
         assert ci.webp_path == root.joinpath(webp_rel_path)
-        if rel_path.lower().endswith('.webp'):
+        assert ci.source_file == file
+        if rel_path.endswith('.webp'):
             assert ci.webp_path == ci.source_file
 
     def test_repr(self, root):
@@ -973,6 +975,58 @@ class TestWritePng:
         ci = load_collection_image(fs, root, 'rgba.png')
         assert ci.write() is True
         np.testing.assert_array_equal(decode_file(ci.webp_path), make_image(3))
+
+
+class TestRenameWebpSource:
+    """Tests for renaming a WebP source to the lowercase target name"""
+
+    def test_write_renames_uppercase_source(self, fs, root):
+        """A `.WEBP` source is renamed to the lowercase name the manifest records"""
+        source = create_source(fs, root, 'map/A.WEBP', FIXTURES['webp_with_junk.webp'])
+        ci = CollectionImage(source)
+        ci.load()
+
+        assert ci.write() is True
+
+        target = root.joinpath('map/A.webp')
+        assert ci.webp_file == target
+        assert ci.source_file == target
+        assert sorted(os.listdir(os.path.dirname(str(target)))) == ['A.webp']
+        rewritten = atomic_read_bytes(target)
+        assert rewritten[:4] == b'RIFF'
+        assert webp_chunks(rewritten) == [b'VP8L']
+        np.testing.assert_array_equal(decode_file(target), make_image(3))
+
+    def test_write_renames_when_bytes_are_equal(self, fs, root):
+        """The source is renamed even when the write is skipped for equal bytes"""
+        first = load_collection_image(fs, root, 'rgb.png', rel_path='a.png')
+        assert first.write() is True
+        encoded = atomic_read_bytes(first.webp_path)
+        source = create_source(fs, root, 'B.WEBP', encoded)
+        ci = CollectionImage(source)
+        ci.load()
+
+        assert ci.write() is False
+
+        assert ci.source_file == root.joinpath('B.webp')
+        assert sorted(os.listdir(os.path.dirname(str(source)))) == ['B.webp', 'a.png', 'a.webp']
+        assert atomic_read_bytes(root.joinpath('B.webp')) == encoded
+
+    def test_write_uppercase_source_with_lowercase_target_conflict(self, fs, root):
+        """A `.WEBP` source next to a `.webp` of another image raises FileExistsError"""
+        data = FIXTURES['rgb.webp']
+        source = create_source(fs, root, 'A.WEBP', data)
+        other = FIXTURES['lossy.webp']
+        create_source(fs, root, 'A.webp', other)
+        ci = CollectionImage(source)
+        ci.load()
+
+        with pytest.raises(FileExistsError, match='A.webp'):
+            ci.write()
+
+        assert atomic_read_bytes(source) == data
+        assert atomic_read_bytes(root.joinpath('A.webp')) == other
+        assert sorted(os.listdir(os.path.dirname(str(source)))) == ['A.WEBP', 'A.webp']
 
 
 class TestWriteLossy:

@@ -116,35 +116,42 @@ class TsvFile:
 
         Strict reading is the gate of the CI, which refuses a broken manifest
         instead of repairing it: an invalid or duplicated line raises
-        ManifestError, and the file name must carry the `.webp` extension the
-        sync writes. A lenient reader keeps accepting a file name of another
-        extension, only the CI gate refuses it.
+        ManifestError, and the file name must carry the lowercase `.webp`
+        extension the sync writes. A lenient reader keeps accepting a file name
+        of another extension, only the CI gate refuses it.
+
+        File names are compared ignoring case: two rows naming the same file
+        with a different case (`A.webp` and `a.webp`) would collide on a
+        case-insensitive file system, so the later row is a duplicate.
 
         Args:
             content (str): TSV text
             strict (bool): True to raise ManifestError on an invalid or
-                duplicated line, and to require the `.webp` extension of the
-                file names
+                duplicated line, and to require the lowercase `.webp` extension
+                of the file names
 
         Raises:
             ManifestError: If strict is True and a line is invalid or duplicated
         """
         rows = {}
+        seen = {}
         for line_number, line in enumerate(content.splitlines(), 1):
             if not line:
                 continue
             stat = self._parse_line(line, line_number, strict)
             if stat is None:
                 continue
-            if stat.file in rows:
+            lower = stat.file.lower()
+            first = seen.get(lower)
+            if first is not None:
+                reason = f'Duplicate file "{stat.file}"'
+                if first != stat.file:
+                    reason += f', differs only by case from "{first}"'
                 if strict:
-                    raise ManifestError(
-                        self.file, line_number, f'Duplicate file "{stat.file}"'
-                    )
-                logger.warning(
-                    f'Duplicate file "{stat.file}" at line {line_number} in "{self.file}", row discarded'
-                )
+                    raise ManifestError(self.file, line_number, reason)
+                logger.warning(f'{reason} at line {line_number} in "{self.file}", row discarded')
                 continue
+            seen[lower] = stat.file
             rows[stat.file] = stat
         self.rows = rows
 
@@ -156,7 +163,7 @@ class TsvFile:
             line (str): Line of the TSV text without the line terminator
             line_number (int): 1-based line number of the line, for the error
                 and the warning
-            strict (bool): True to require the `.webp` extension of the file name
+            strict (bool): True to require the lowercase `.webp` extension
 
         Returns:
             ImageStat | None: Row of a valid line, None when the line is invalid
@@ -182,7 +189,7 @@ class TsvFile:
                 strict=False,
             )
             validate_filename(stat.file)
-            if strict and get_suffix(stat.file).lower() != WEBP_EXTENSION:
+            if strict and get_suffix(stat.file) != WEBP_EXTENSION:
                 raise ValueError(
                     f'file extension must be "{WEBP_EXTENSION}", got "{stat.file}"'
                 )

@@ -83,13 +83,15 @@ class CollectionFolder:
         wrapped into CollectionImage and stored in self.images keyed by file
         name, direct subdirectories are wrapped into CollectionFolder and
         stored in self.folders keyed by directory name. Other files,
-        manifest.tsv included, and symbolic links are ignored. Subdirectories
-        are not scanned recursively, call scan() on each child folder when
-        needed.
+        manifest.tsv included, and symbolic links are ignored. Names differing
+        only by case collide on a case-insensitive file system: the names are
+        visited in sorted order, the first one is kept and every other one is
+        logged as a warning and ignored, image files and subdirectories alike.
+        Subdirectories are not scanned recursively, call scan() on each child
+        folder when needed.
         """
         folder = self.folder
-        images = {}
-        folders = {}
+        entries = {}
         for entry in folder.iter_entry():
             name = entry.name
             try:
@@ -99,13 +101,29 @@ class CollectionFolder:
                 continue
             try:
                 if entry.is_dir(follow_symlinks=False):
-                    folders[name] = CollectionFolder(self.repo, self.path.joinpath(name))
+                    entries[name] = True
                     continue
                 if entry.is_file(follow_symlinks=False) and get_suffix(name).lower() in IMAGE_SUFFIXES:
-                    images[name] = CollectionImage(folder.joinpath(name))
+                    entries[name] = False
             except FileNotFoundError:
                 # The entry disappeared while the directory was being listed
                 continue
+        images = {}
+        folders = {}
+        seen = {}
+        for name in sorted(entries):
+            lower = name.lower()
+            first = seen.get(lower)
+            if first is not None:
+                logger.warning(
+                    f'Name "{name}" differs only by case from "{first}" in "{self.folder}", ignored'
+                )
+                continue
+            seen[lower] = name
+            if entries[name]:
+                folders[name] = CollectionFolder(self.repo, self.path.joinpath(name))
+            else:
+                images[name] = CollectionImage(folder.joinpath(name))
         self.images = images
         self.folders = folders
 
@@ -167,7 +185,7 @@ class CollectionFolder:
         #    size and sha1 are recorded on the image by write(), so the WebP
         #    files do not have to be read back to build the local index.
         local = {}
-        for _, image in sorted(self.images.items()):
+        for image in self._sources():
             image.load()
             image.write(force=True)
             image.release()
@@ -199,3 +217,43 @@ class CollectionFolder:
         if merged != manifest.rows:
             manifest.rows = merged
             manifest.write()
+
+    def _sources(self):
+        """
+        List the images to encode into the WebP files of this folder.
+
+        Every image writes the WebP file named after its lowercase target, so
+        several images of one folder can share one target: a `a.png` next to a
+        `a.jpg` both write `a.webp`, and a `A.png` next to a `a.webp` write
+        `A.webp` and `a.webp`, names that collide on a case-insensitive file
+        system. A target written twice is logged as a warning and every source
+        of it is skipped instead of overwriting each other. The WebP file of a
+        source is the target itself and is only encoded when no other source
+        provides it.
+
+        Returns:
+            list: CollectionImage to encode, in file name order
+        """
+        sources = {}
+        seen = {}
+        for _, image in sorted(self.images.items()):
+            target = image.webp_file.name
+            lower = target.lower()
+            first = seen.get(lower)
+            if first is None:
+                seen[lower] = image
+                sources[lower] = image
+                continue
+            # The WebP file of a source is the target itself, so a source and
+            # the WebP file it writes name the same image
+            first_is_target = first.source_file.name == first.webp_file.name
+            image_is_target = image.source_file.name == target
+            if first.webp_file.name == target and first_is_target != image_is_target:
+                sources[lower] = first if image_is_target else image
+                continue
+            logger.warning(
+                f'Image "{image.file.name}" writes the same WebP "{target}" as '
+                f'"{first.file.name}" in "{self.folder}", all ignored'
+            )
+            sources[lower] = None
+        return [image for image in sources.values() if image is not None]
