@@ -116,12 +116,12 @@ else:
 
 ### 4.1 规则函数
 
-- 文件：`alasio/deploy_dev/cleanup/cleanup_<domain>.py`（adb、http、text、numpy、misc、packaging、pywin32、zope、nn 等按域分；一个分发只属于一个文件）。
+- 文件：`alasio/deploy_dev/cleanup/dep/cleanup_<domain>.py`（adb、http、asgi、async、log、text、file、numpy、misc、packaging、pywin32、zope、nn、alasio 等按域分；一个分发只属于一个文件）。
 - 签名：`cleanup_xxx(root, version)`，装饰器 `@cleanup_rule('name')` 或多别名 `@cleanup_rule('opencv-python', 'opencv-python-headless')`、`@cleanup_rule('mxnet', 'mxnet-alas')`。
 - 函数体只写路径操作，不写声明式模式表：`(root / 'pkg/tests').folder_rmtree()`、`(root / 'pkg/testing.py').file_remove()`；必须保留的关键文件用 `(root / 'pkg/__init__.py').must_exist()` 声明。不存在的目录自动 no-op。
 - docstring 必须包含：删什么/为什么、`Tested versions: x ~ y`、`- 版本 说明` 列表、Args（`root`、`version`）。代码注释用英文。
 - 模块 docstring 只写一句话说明领域，**不写 Usage 或大段总述**；每个删除项的依据写在对应 `folder_rmtree()` / `file_remove()` 行的正上方，保留项的原因写在对应 `must_exist()` 行上方；不引用历史文档章节。
-- 在 `cleanup/__init__.py` 中加 `from alasio.deploy_dev.cleanup import cleanup_<domain>  # noqa: F401` 以触发注册；**不得把 `cleanup_xx` 规则函数加入 `__all__` 或对外导出**（规则函数是内部函数，调用方只用 `cleanup_distribution()` / `cleanup_all()`）。
+- 规则模块由 `cleanup/dep/__init__.py::load_rules()`（`@alasio.backport.once.run_once` 装饰）在第一次 `rule_of()`（定义在 `cleanup/__init__.py`，顶层导入 `load_rules`，无局部 import）时显式导入（`from alasio.deploy_dev.cleanup.dep import cleanup_http, cleanup_nn, cleanup_stdlib`），**不会在导入 `alasio.deploy_dev.cleanup` 时加载**；新增规则文件时把模块名加进 `load_rules()` 的导入列表。测试从 `alasio.deploy_dev.cleanup.dep.cleanup_<domain>` 导入规则函数。**不得把 `cleanup_xx` 规则函数加入 `__all__` 或对外导出**（规则函数是内部函数，调用方只用 `cleanup_distribution()` / `cleanup_all()`）。
 
 - **检查过但没有可删文件的依赖也要注册空规则**：写一个函数体只有 docstring 的 `cleanup_xxx`（`@cleanup_rule('<name>')`），写明 `Tested versions: x ~ y` 与 `- 版本 说明`，说明为什么没有可删内容（运行期读取的数据、未启用的候选等）。不要直接不写规则：后来者需要从注册表与 docstring 看出这个库已经检查过。
 

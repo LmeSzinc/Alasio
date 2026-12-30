@@ -25,7 +25,7 @@ alasio.deploy_dev.cleanup.registry: the release cleanup calls them directly.
 
 Usage:
     from alasio.deploy_dev.cleanup import FolderRoot
-    from alasio.deploy_dev.cleanup.cleanup_stdlib import cleanup_python_lib
+    from alasio.deploy_dev.cleanup.dep.cleanup_stdlib import cleanup_python_lib
 
     root = FolderRoot(toolkit / 'Lib')
     cleanup_python_lib(root.path, '3.13')

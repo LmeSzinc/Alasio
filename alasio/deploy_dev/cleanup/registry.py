@@ -8,12 +8,13 @@ distributions it cleans:
     def cleanup_h11(root, version):
         ...
 
-The rule files of the package are imported by
-alasio.deploy_dev.cleanup, so importing the package fills the registry with
-every rule the project ships.
+The rule modules live in alasio.deploy_dev.cleanup.dep and are not imported
+by the package: the load_rules() of the package imports them on the first
+rule_of() lookup, so the rules register only when a caller really cleans a
+distribution.
 
 Usage:
-    from alasio.deploy_dev.cleanup.registry import RULES, cleanup_rule, rule_of
+    from alasio.deploy_dev.cleanup.registry import RULES, cleanup_rule
 """
 
 from alasio.deploy.simple_pip.pip_list import normalize_name
@@ -57,18 +58,3 @@ def cleanup_rule(*names):
         return func
 
     return decorator
-
-
-def rule_of(distribution):
-    """
-    The cleanup rule of a distribution.
-
-    Args:
-        distribution (str): Name of the distribution, any case and separator
-            style
-
-    Returns:
-        Callable | None: The rule, None when the distribution has no rule of
-            its own and is cleaned with the generic rules only
-    """
-    return RULES.get(normalize_name(distribution))

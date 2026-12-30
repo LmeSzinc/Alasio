@@ -3,21 +3,27 @@ Tests for the registry of the cleanup rules (alasio/deploy_dev/cleanup/registry.
 and the two entry points that run the rules (alasio/deploy_dev/cleanup/__init__.py).
 """
 import os
+import subprocess
+import sys
+from pathlib import Path
 
 import pytest
 
-from alasio.deploy_dev.cleanup import RULES, FolderRoot, TreeRoot, cleanup_all, cleanup_distribution, registry, rule_of
+from alasio.deploy_dev.cleanup import (
+    RULES, FolderRoot, TreeRoot, cleanup_all, cleanup_distribution, dep, registry, rule_of
+)
 from alasio.testing.filesystem import fs  # noqa: F401
 
 
 @pytest.fixture
 def rules(monkeypatch):
     """
-    An empty registry for one test.
+    An empty registry for one test, with the lazy loader disabled.
 
-    The rules of the project are registered on import of their modules: a test
-    that registers rules of its own starts from an empty registry so the rules
-    of the project neither answer nor collide.
+    The rule modules of the project register on import and are loaded on the
+    first lookup: the fixture keeps the loader from importing them and starts
+    from an empty registry so the rules of the project neither answer nor
+    collide.
 
     Args:
         monkeypatch (MonkeyPatch): Pytest fixture
@@ -27,6 +33,7 @@ def rules(monkeypatch):
     """
     empty = {}
     monkeypatch.setattr(registry, 'RULES', empty)
+    monkeypatch.setattr(dep.load_rules, 'has_run', True)
     return empty
 
 
@@ -178,7 +185,29 @@ class TestCleanupAll:
         assert calls == ['0.14.0']
         assert not os.path.exists(f'{site}/h11/tests')
 
-    def test_the_project_registers_its_rules_on_import(self):
-        """The rules of the project are in the registry of the package."""
-        assert isinstance(RULES, dict)
+
+class TestLazyLoading:
+    """Importing the package loads no rule, the first lookup does."""
+
+    def test_import_then_lookup(self):
+        code = (
+            'import sys\n'
+            'import alasio.deploy_dev.cleanup as cleanup\n'
+            'loaded = sorted(n for n in sys.modules if n.startswith("alasio.deploy_dev.cleanup.dep.cleanup_"))\n'
+            'print("IMPORT", len(cleanup.RULES), loaded)\n'
+            'rule = cleanup.rule_of("h11")\n'
+            'print("LOOKUP", len(cleanup.RULES) > 0, rule.__name__)\n'
+        )
+        result = subprocess.run(
+            [sys.executable, '-c', code],
+            capture_output=True, text=True,
+            cwd=str(Path(__file__).resolve().parents[3]),
+        )
+        assert result.returncode == 0, result.stderr
+        lines = {line.split(' ', 1)[0]: line for line in result.stdout.splitlines()}
+        assert lines['IMPORT'].strip() == 'IMPORT 0 []'
+        assert lines['LOOKUP'].strip() == 'LOOKUP True cleanup_h11'
+
+    def test_the_project_registers_its_rules_on_lookup(self):
+        assert rule_of('h11') is not None
         assert all(callable(rule) for rule in RULES.values())

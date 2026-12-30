@@ -15,11 +15,13 @@ The package holds:
   folder of the file system and TreeRoot for the install tree of a wheel
 - registry.py: the decorator that registers a rule of a distribution
 - generic.py: the rules of every distribution (documentation, Cython sources)
-- cleanup_stdlib.py: the rules of the bundled standard library and tcl runtime
-- cleanup_*.py: the rules of the distributions, by domain
+- dep/cleanup_stdlib.py: the rules of the bundled standard library and tcl
+  runtime
+- dep/cleanup_*.py: the rules of the distributions, by domain
 
-The rule functions are internal: importing the modules fills the registry and
-the callers use cleanup_distribution() and cleanup_all().
+The rule functions are internal: importing the package imports no rule module
+and leaves the registry empty, the first lookup in cleanup_distribution() or
+cleanup_all() imports the rule modules and fills the registry.
 
 Usage:
     from alasio.deploy_dev.cleanup import FolderRoot, cleanup_all
@@ -31,13 +33,30 @@ Usage:
 """
 
 from alasio.deploy.simple_pip.pip_list import normalize_name
-# Importing the rule modules fills the registry
-from alasio.deploy_dev.cleanup import cleanup_http, cleanup_nn, cleanup_stdlib  # noqa: F401
+from alasio.deploy_dev.cleanup import registry
+from alasio.deploy_dev.cleanup.dep import load_rules
 from alasio.deploy_dev.cleanup.generic import cleanup_generic as _cleanup_generic
 from alasio.deploy_dev.cleanup.path import (
     CleanupPath, CleanupRoot, FolderRoot, TreeRoot, installed_distributions, rm, rmtree
 )
-from alasio.deploy_dev.cleanup.registry import RULES, cleanup_rule, rule_of
+from alasio.deploy_dev.cleanup.registry import RULES, cleanup_rule
+
+
+def rule_of(distribution):
+    """
+    The cleanup rule of a distribution, loading the rule modules on the first
+    lookup.
+
+    Args:
+        distribution (str): Name of the distribution, any case and separator
+            style
+
+    Returns:
+        Callable | None: The rule, None when the distribution has no rule of
+            its own and is cleaned with the generic rules only
+    """
+    load_rules()
+    return registry.RULES.get(normalize_name(distribution))
 
 
 def cleanup_distribution(root, distribution, version):

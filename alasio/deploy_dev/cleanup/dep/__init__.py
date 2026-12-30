@@ -1,0 +1,21 @@
+"""
+The cleanup rules of the dependencies, imported when a rule is looked up.
+
+The rule modules of this package register their functions with the decorator
+of alasio.deploy_dev.cleanup.registry when they are imported. Importing
+alasio.deploy_dev.cleanup does not import them, so the registry stays empty
+until the first lookup imports them through load_rules().
+"""
+
+from alasio.backport.once import run_once
+
+
+@run_once
+def load_rules():
+    """
+    Import the rule modules of the package once, filling the registry.
+
+    The modules imported here are the rule files: importing one runs its
+    @cleanup_rule decorators.
+    """
+    from alasio.deploy_dev.cleanup.dep import cleanup_http, cleanup_nn, cleanup_stdlib  # noqa: F401

@@ -11,7 +11,7 @@ import os
 import pytest
 
 from alasio.deploy_dev.cleanup import FolderRoot, TreeRoot, cleanup_distribution, rule_of
-from alasio.deploy_dev.cleanup.cleanup_http import (
+from alasio.deploy_dev.cleanup.dep.cleanup_http import (
     cleanup_certifi, cleanup_chardet, cleanup_charset_normalizer, cleanup_h2, cleanup_h11, cleanup_hpack,
     cleanup_httpcore2, cleanup_httpx2, cleanup_hyperframe, cleanup_idna, cleanup_multidict, cleanup_propcache,
     cleanup_pyjwt, cleanup_pysocks, cleanup_pyzmq, cleanup_requests, cleanup_truststore, cleanup_urllib3, cleanup_yarl,

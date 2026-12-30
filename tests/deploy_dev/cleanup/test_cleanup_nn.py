@@ -13,7 +13,7 @@ import os
 import pytest
 
 from alasio.deploy_dev.cleanup import FolderRoot, TreeRoot, cleanup_distribution, rule_of
-from alasio.deploy_dev.cleanup.cleanup_nn import (
+from alasio.deploy_dev.cleanup.dep.cleanup_nn import (
     cleanup_cnocr, cleanup_gluoncv, cleanup_mxnet, cleanup_onnxruntime, cleanup_pponnxcr
 )
 from alasio.testing.filesystem import fs  # noqa: F401

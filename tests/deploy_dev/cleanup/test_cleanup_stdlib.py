@@ -12,7 +12,7 @@ import os
 import pytest
 
 from alasio.deploy_dev.cleanup import FolderRoot, TreeRoot
-from alasio.deploy_dev.cleanup.cleanup_stdlib import cleanup_python_lib, cleanup_tcl
+from alasio.deploy_dev.cleanup.dep.cleanup_stdlib import cleanup_python_lib, cleanup_tcl
 from alasio.testing.filesystem import fs  # noqa: F401
 
 # The standard library files of the tests: the parts the rules remove and the
