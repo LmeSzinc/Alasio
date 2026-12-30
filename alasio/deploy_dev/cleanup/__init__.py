@@ -3,7 +3,7 @@ Clean the files a distribution or the bundled python ships but a runtime never
 reads.
 
 One table of rules serves the two trees the project cleans: the Lib folder and
-the site-packages folder of a release (alasio.deploy_dev.release.cleanup) and
+the site-packages folder of a release (release.py) and
 the install tree of the wheel a pack is built from (PackWheel.tree). The
 footprint of a pack is therefore the footprint the release cleanup leaves
 behind, and a dependency update no longer installs the removed licenses,
@@ -15,6 +15,8 @@ The package holds:
   folder of the file system and TreeRoot for the install tree of a wheel
 - registry.py: the decorator that registers a rule of a distribution
 - generic.py: the rules of every distribution (documentation, Cython sources)
+- release.py: the release cleanup steps that run the rules on a release tree
+- cli.py: command line entry of the release cleanup
 - dep/cleanup_stdlib.py: the rules of the bundled standard library and tcl
   runtime
 - dep/cleanup_*.py: the rules of the distributions, by domain

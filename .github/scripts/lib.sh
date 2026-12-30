@@ -262,7 +262,7 @@ release_cleanup() {
   py="$(toolkit_python "$root/toolkit")"
   [ -f "$py" ] || die "toolkit Python is missing: $py"
   # PYTHONDONTWRITEBYTECODE keeps the cleanup from writing new __pycache__
-  (cd "$root" && PYTHONDONTWRITEBYTECODE=1 "$py" -m alasio.deploy_dev.release.cleanup --root "$(native_path "$root")") ||
+  (cd "$root" && PYTHONDONTWRITEBYTECODE=1 "$py" -m alasio.deploy_dev.cleanup.cli --root "$(native_path "$root")") ||
     die "release cleanup failed: $root"
   say "release cleanup OK: $root"
 }

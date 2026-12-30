@@ -1,4 +1,3 @@
-import argparse
 import os
 
 from alasio.config.entry.mod_entry import ModEntry
@@ -277,27 +276,3 @@ def cleanup(root: str):
 
     # verify
     report_missing(cleaner.missing)
-
-
-def main(argv=None):
-    """
-    Command line entry of the release cleanup
-
-    Args:
-        argv (list[str]): Command line arguments. Defaults to None,
-            sys.argv[1:]
-    """
-    parser = argparse.ArgumentParser(
-        description='Cleanup a release folder before packing it into an archive',
-    )
-    parser.add_argument(
-        '--root',
-        required=True,
-        help='path to the release folder',
-    )
-    args = parser.parse_args(argv)
-    cleanup(args.root)
-
-
-if __name__ == '__main__':
-    main()

@@ -1,5 +1,6 @@
 """
-Tests for the release cleanup (alasio/deploy_dev/release/cleanup.py):
+Tests for the release cleanup (alasio/deploy_dev/cleanup/release.py) and its
+command line entry (alasio/deploy_dev/cleanup/cli.py):
 
 - ``cleanup_electron_locales``, the electron locale packs kept for the GUI
   languages;
@@ -11,7 +12,8 @@ import pytest
 
 from alasio.config.entry.mod_entry import ModEntry
 from alasio.deploy_dev.cleanup import FolderRoot
-from alasio.deploy_dev.release.cleanup import (
+from alasio.deploy_dev.cleanup.cli import main
+from alasio.deploy_dev.cleanup.release import (
     cleanup, cleanup_electron, cleanup_electron_locales, cleanup_python_packages, probe_python_version, report_missing
 )
 from alasio.ext.path import PathStr
@@ -277,7 +279,7 @@ class TestProbePythonVersion:
             calls.append(executable)
             return {'version_info': [3, 8]}
 
-        monkeypatch.setattr('alasio.deploy_dev.release.cleanup.probe_python', fake_probe)
+        monkeypatch.setattr('alasio.deploy_dev.cleanup.release.probe_python', fake_probe)
         assert probe_python_version(PathStr.new('/toolkit')) == '3.8'
         assert calls == [str(PathStr.new('/toolkit') / 'python.exe')]
 
@@ -289,7 +291,7 @@ class TestProbePythonVersion:
             calls.append(executable)
             return {'version_info': [3, 13]}
 
-        monkeypatch.setattr('alasio.deploy_dev.release.cleanup.probe_python', fake_probe)
+        monkeypatch.setattr('alasio.deploy_dev.cleanup.release.probe_python', fake_probe)
         assert probe_python_version(PathStr.new('/toolkit')) == '3.13'
         assert calls == [str(PathStr.new('/toolkit') / 'python')]
 
@@ -297,7 +299,7 @@ class TestProbePythonVersion:
         def fake_probe(executable):
             raise AssertionError('the probe must not run')
 
-        monkeypatch.setattr('alasio.deploy_dev.release.cleanup.probe_python', fake_probe)
+        monkeypatch.setattr('alasio.deploy_dev.cleanup.release.probe_python', fake_probe)
         assert probe_python_version(PathStr.new('/missing-toolkit')) == ''
 
 
@@ -338,3 +340,13 @@ class TestCleanupRelease:
                      'toolkit/Lib/site-packages/h11/__init__.py',
                      'toolkit/tcl/tk8.6/tk.tcl'):
             assert os.path.exists(f'{RELEASE}/{path}')
+
+
+class TestCli:
+    """The command line entry runs the release cleanup on --root."""
+
+    def test_main_runs_cleanup_on_the_root(self, monkeypatch):
+        calls = []
+        monkeypatch.setattr('alasio.deploy_dev.cleanup.cli.cleanup', calls.append)
+        main(['--root', '/release'])
+        assert calls == ['/release']
