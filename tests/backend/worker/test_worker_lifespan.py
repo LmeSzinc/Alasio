@@ -1016,6 +1016,32 @@ WARNING | [WorkerManager] No exit status to read for "cfg_lost_status": pid=4321
 """
 
 
+class TestOnWorkerInfo:
+    """The lines of the manager are streamed as regular log lines of the config."""
+
+    def test_the_event_is_a_regular_log_line(self, manager):
+        """
+        The frontend draws a manager line like a line of the worker
+
+        The event carries the level and the message of a regular log line: a
+        raw event would hide the time the line was logged at.
+        """
+        events = []
+        manager.on_config_event = events.append
+        with logger.mock_capture_writer() as capture:
+            manager.on_worker_info('cfg_info', '[WorkerManager] Starting worker: cfg_info')
+
+        assert capture.concat() == 'INFO | [WorkerManager] Starting worker: cfg_info\n'
+        assert len(events) == 1
+        event = events[0]
+        assert event.t == 'Log'
+        assert event.c == 'cfg_info'
+        assert event.v['l'] == 'INFO'
+        assert event.v['m'] == '[WorkerManager] Starting worker: cfg_info'
+        assert isinstance(event.v['t'], float)
+        assert 'r' not in event.v
+
+
 class TestProcessWaitExit:
     """Reading the exit status only once the process is reapable"""
 

@@ -581,9 +581,13 @@ class WorkerManager(metaclass=Singleton):
     def on_worker_info(self, config: str, msg: str):
         """
         Callback when logging worker info
+
+        The line is streamed to the log of the config as a regular log event,
+        so the frontend draws it like the lines of the worker: the time of the
+        line and its message, the level is the color of the row.
         """
         logger.info(msg)
-        event = logger.backend_event(msg, raw=1)
+        event = logger.backend_event(msg)
         event = ConfigEvent(t='Log', c=config, v=event)
         self.on_config_event(event)
 
