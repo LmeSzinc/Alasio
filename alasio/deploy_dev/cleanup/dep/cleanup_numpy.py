@@ -20,6 +20,8 @@ def cleanup_matplotlib(root, version):
       `mpl_toolkits/axes_grid1/tests`, `mpl_toolkits/axisartist/tests` and
       `mpl_toolkits/mplot3d/tests`
     - 3.8.0rc1 ~ 3.11.2 `*.pyi` stubs ship, candidates not enabled
+    - 2.2.5 ~ 3.11.2 `matplotlib/testing/conftest.py` ships, a pytest plugin
+      loaded by pytest only, removed with the test suite
 
     Args:
         root (CleanupPath): Root and tree to clean
@@ -36,6 +38,9 @@ def cleanup_matplotlib(root, version):
     # Sample data of the documentation and examples: only
     # `cbook.get_sample_data()` reads it, on an explicit call
     (root / 'matplotlib/mpl-data/sample_data').folder_rmtree()
+    # The pytest plugin of matplotlib/testing, loaded by pytest only and
+    # imported by no module of the package
+    (root / 'matplotlib/testing/conftest.py').file_remove()
     # The anchors: the package itself and the testing helpers of the runtime
     (root / 'matplotlib/__init__.py').must_exist()
     (root / 'matplotlib/testing/__init__.py').must_exist()
@@ -184,12 +189,15 @@ def cleanup_scipy(root, version):
 @cleanup_rule('shapely')
 def cleanup_shapely(root, version):
     """
-    Remove the tests of shapely, keep the geometry library and its helper.
+    Remove the tests and pytest configs of shapely, keep the library.
 
     Tested versions: 1.7b1 ~ 2.2.0rc1
 
     - 1.7b1 ~ 2.0rc1 `shapely/examples` ships, candidates not enabled
-    - 1.8rc1 ~ 2.0.7 `shapely/geometry/conftest.py` ships, a pytest config
+    - 1.8rc1 ~ 2.0.7 `shapely/geometry/conftest.py` ships, a pytest doctest
+      config
+    - 2.1.0rc1 ~ 2.2.0 `shapely/conftest.py` ships, a pytest and
+      scipy-doctest config
     - 2.0a1 ~ 2.2.0rc1 `shapely/tests` and `shapely/testing.py` ship
     - 1.7b1 ~ 2.0b2 `*.c`, `*.pxi` (1.7b1 ~ 1.8.5) and `*.pyx` ship,
       2.0a1 ~ 2.2.0rc1 `*.pxd` ship, 2.2.0 ~ 2.2.0rc1 `*.lib` ship,
@@ -206,6 +214,10 @@ def cleanup_shapely(root, version):
         (root / 'shapely/testing.py').must_exist()
     # The test suite of shapely, not imported by the package
     tests.folder_rmtree()
+    # The pytest configuration of the source checkout, loaded by pytest only
+    (root / 'shapely/conftest.py').file_remove()
+    # The doctest configuration of the geometry package, loaded by pytest only
+    (root / 'shapely/geometry/conftest.py').file_remove()
     # The anchor: the package of the geometry library
     (root / 'shapely/__init__.py').must_exist()
 

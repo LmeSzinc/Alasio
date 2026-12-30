@@ -14,6 +14,9 @@ def cleanup_pip(root, version):
 
     - 23.0 ~ 24.1b1 `pip/_vendor/colorama/tests` ships, not imported by pip
     - 26.2.2 ~ 26.3.1 `pip/_vendor/certifi/tests` ships, not imported by pip
+    - 26.3 ~ 26.3.1 the vendored platformdirs ships `testing.py` and
+      `pytest_plugin.py`, the plugin is not imported by pip and both files are
+      dead
 
     Args:
         root (CleanupPath): Root and tree to clean
@@ -23,6 +26,12 @@ def cleanup_pip(root, version):
     (root / 'pip/_vendor/colorama/tests').folder_rmtree()
     # The tests of the vendored certifi, no module of pip imports them
     (root / 'pip/_vendor/certifi/tests').folder_rmtree()
+    # The pytest plugin of the vendored platformdirs and the testing helper
+    # it imports: nothing of pip imports the plugin
+    (root / 'pip/_vendor/platformdirs/pytest_plugin.py').file_remove()
+    # The testing helper of the vendored platformdirs, imported by the dead
+    # pytest plugin only
+    (root / 'pip/_vendor/platformdirs/testing.py').file_remove()
     # The anchor: the package of pip
     (root / 'pip/__init__.py').must_exist()
 

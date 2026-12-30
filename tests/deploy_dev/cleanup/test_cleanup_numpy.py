@@ -38,6 +38,7 @@ MATPLOTLIB_FILES = (
     'matplotlib/cbook.py',
     'matplotlib/testing/__init__.py',
     'matplotlib/testing/decorators.py',
+    'matplotlib/testing/conftest.py',
     'matplotlib/mpl-data/fonts/ttf/DejaVuSans.ttf',
     'matplotlib/mpl-data/stylelib/classic.mplstyle',
     'matplotlib/mpl-data/sample_data/grace_hopper.jpg',
@@ -112,6 +113,7 @@ SHAPELY_FILES = (
     'shapely/__init__.py',
     'shapely/geometry/__init__.py',
     'shapely/geometry/conftest.py',
+    'shapely/conftest.py',
     'shapely/testing.py',
     'shapely/tests/__init__.py',
     'shapely/tests/test_geometry.py',
@@ -172,6 +174,7 @@ class TestCleanupMatplotlib:
             'mpl_toolkits/axes_grid1/tests/test_axes_grid1.py',
             'mpl_toolkits/axisartist/tests/test_axislines.py',
             'mpl_toolkits/mplot3d/tests/test_axes3d.py',
+            'matplotlib/testing/conftest.py',
         ])
         root = cleanup_distribution(TreeRoot(tree), 'matplotlib', '3.4.3')
         assert sorted(tree) == []
@@ -184,6 +187,7 @@ class TestCleanupMatplotlib:
         root = FolderRoot(site)
         cleanup_distribution(root, 'matplotlib', '3.4.3')
         for path in ('matplotlib/tests', 'matplotlib/mpl-data/sample_data',
+                     'matplotlib/testing/conftest.py',
                      'mpl_toolkits/tests', 'mpl_toolkits/axes_grid1/tests',
                      'mpl_toolkits/axisartist/tests', 'mpl_toolkits/mplot3d/tests'):
             assert not os.path.exists(f'{site}/{path}')
@@ -389,7 +393,6 @@ class TestCleanupShapely:
         assert sorted(tree) == [
             'shapely/__init__.py',
             'shapely/geometry/__init__.py',
-            'shapely/geometry/conftest.py',
             'shapely/testing.py',
         ]
         assert root.missing == []
@@ -405,11 +408,15 @@ class TestCleanupShapely:
         tree = make_tree([
             'shapely/__init__.py',
             'shapely/geometry/__init__.py',
+            'shapely/geometry/conftest.py',
             'shapely/examples/plot.py',
         ])
-        original = sorted(tree)
         root = cleanup_distribution(TreeRoot(tree), 'shapely', '1.8.5')
-        assert sorted(tree) == original
+        assert sorted(tree) == [
+            'shapely/__init__.py',
+            'shapely/examples/plot.py',
+            'shapely/geometry/__init__.py',
+        ]
         assert root.missing == []
 
     def test_cleans_a_folder(self, fs):
@@ -419,8 +426,9 @@ class TestCleanupShapely:
         root = FolderRoot(site)
         cleanup_distribution(root, 'shapely', '2.0.1')
         assert not os.path.exists(f'{site}/shapely/tests')
+        assert not os.path.exists(f'{site}/shapely/conftest.py')
+        assert not os.path.exists(f'{site}/shapely/geometry/conftest.py')
         assert os.path.exists(f'{site}/shapely/testing.py')
-        assert os.path.exists(f'{site}/shapely/geometry/conftest.py')
         assert root.missing == []
 
     def test_the_rule_is_registered(self):

@@ -41,6 +41,9 @@ PIP_FILES = (
     'pip/_vendor/certifi/__init__.py',
     'pip/_vendor/certifi/tests/__init__.py',
     'pip/_vendor/certifi/tests/test_certify.py',
+    'pip/_vendor/platformdirs/__init__.py',
+    'pip/_vendor/platformdirs/pytest_plugin.py',
+    'pip/_vendor/platformdirs/testing.py',
 )
 
 SETUPTOOLS_FILES = (
@@ -79,6 +82,7 @@ class TestCleanupPip:
             'pip/_internal/cli/main.py',
             'pip/_vendor/certifi/__init__.py',
             'pip/_vendor/colorama/__init__.py',
+            'pip/_vendor/platformdirs/__init__.py',
         ]
         assert root.missing == []
 
@@ -86,6 +90,8 @@ class TestCleanupPip:
         tree = make_tree([
             'pip/_vendor/colorama/tests/ansi_test.py',
             'pip/_vendor/certifi/tests/test_certify.py',
+            'pip/_vendor/platformdirs/pytest_plugin.py',
+            'pip/_vendor/platformdirs/testing.py',
         ])
         root = cleanup_distribution(TreeRoot(tree), 'pip', '26.3.1')
         assert sorted(tree) == []
@@ -99,8 +105,11 @@ class TestCleanupPip:
         cleanup_distribution(root, 'pip', '24.1.2')
         assert not os.path.exists(f'{site}/pip/_vendor/colorama/tests')
         assert not os.path.exists(f'{site}/pip/_vendor/certifi/tests')
+        assert not os.path.exists(f'{site}/pip/_vendor/platformdirs/pytest_plugin.py')
+        assert not os.path.exists(f'{site}/pip/_vendor/platformdirs/testing.py')
         assert os.path.exists(f'{site}/pip/__init__.py')
         assert os.path.exists(f'{site}/pip/_vendor/colorama/__init__.py')
+        assert os.path.exists(f'{site}/pip/_vendor/platformdirs/__init__.py')
         assert root.missing == []
 
     def test_the_rule_is_registered(self):
