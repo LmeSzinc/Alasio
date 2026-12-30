@@ -9,6 +9,7 @@
  * Every fixture is built in local time so the assertions hold in any timezone.
  */
 import { describe, expect, it } from "vitest";
+import { DEFAULT_TIME, DEFAULT_TIME_DISPLAY, DEFAULT_TIME_MS } from "../arg/utils.svelte";
 import { buildAgenda, formatClock, formatDate, formatFullTime, LATER_DAYS } from "./agenda";
 import type { TaskItem } from "../scheduler/types";
 
@@ -45,6 +46,13 @@ describe("TestFormatting", () => {
   it("keeps the month and day unpadded but the clock padded", () => {
     expect(formatFullTime(local(2026, 8, 15, 1, 3, 20))).toBe("2026/8/15 01:03:20");
     expect(formatFullTime(local(2026, 12, 31, 23, 59, 59))).toBe("2026/12/31 23:59:59");
+  });
+
+  it("shows the default time sentinel as the default time, not the local timezone", () => {
+    // The sentinel is 2020-01-01T00:00:00Z: in any timezone but UTC the local
+    // conversion would move it to another date or clock
+    expect(formatFullTime(DEFAULT_TIME_MS)).toBe(DEFAULT_TIME_DISPLAY);
+    expect(formatClock(DEFAULT_TIME_MS)).toBe("00:00:00");
   });
 });
 
@@ -101,6 +109,19 @@ describe("TestBuildAgendaNowGroup", () => {
     const groups = buildAgenda(NOW, { taskWaiting: [task("Due", NOW)] });
     expect(kinds(groups)).toEqual(["now"]);
     expect(groups[0].rows[0]).toMatchObject({ shortTime: "12:00:00", fullTime: "2026/12/30 12:00:00" });
+  });
+
+  it("shows the default time sentinel of a never scheduled task as the default time", () => {
+    const groups = buildAgenda(NOW, {
+      // The topic sends the sentinel as ISO, an epoch second is accepted too
+      taskPending: [{ TaskName: "Never", NextRun: DEFAULT_TIME }],
+      taskWaiting: [task("DefaultWaiting", DEFAULT_TIME_MS)],
+    });
+    expect(kinds(groups)).toEqual(["now"]);
+    expect(groups[0].rows).toEqual([
+      { name: "Never", kind: "pending", shortTime: null, fullTime: DEFAULT_TIME_DISPLAY },
+      { name: "DefaultWaiting", kind: "waiting", shortTime: "00:00:00", fullTime: DEFAULT_TIME_DISPLAY },
+    ]);
   });
 
   it("keeps a row with an unusable timestamp visible in the now group", () => {

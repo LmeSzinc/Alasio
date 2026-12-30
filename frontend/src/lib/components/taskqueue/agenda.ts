@@ -1,3 +1,4 @@
+import { DEFAULT_TIME_DISPLAY, DEFAULT_TIME_MS } from "../arg/utils.svelte";
 import type { TaskItem } from "../scheduler/types";
 
 /** Where an agenda row comes from */
@@ -15,7 +16,10 @@ export interface AgendaRow {
    * pending rows, whose label follows from the kind ("running" / "queued").
    */
   shortTime: string | null;
-  /** Full date-time column, `YYYY/M/D HH:mm:ss`; empty for a running task */
+  /**
+   * Full date-time column, `YYYY/M/D HH:mm:ss`; the default time sentinel
+   * (a task never scheduled) keeps its own display; empty for a running task
+   */
   fullTime: string;
 }
 
@@ -73,8 +77,23 @@ function dayNumber(ms: number): number {
 
 const pad = (value: number) => String(value).padStart(2, "0");
 
-/** Local `HH:mm:ss` of a timestamp (the short time column) */
+/** Clock of the default time display, `00:00:00` */
+const DEFAULT_TIME_CLOCK = DEFAULT_TIME_DISPLAY.slice(-8);
+
+/**
+ * Whether a timestamp is the default time sentinel of the config layer.
+ *
+ * The sentinel is the fixed instant `2020-01-01T00:00:00Z` of a task that was
+ * never scheduled; it is shown as its own wall clock instead of being shifted
+ * into the local timezone.
+ */
+function isDefaultTime(ms: number): boolean {
+  return ms === DEFAULT_TIME_MS;
+}
+
+/** Short time column: local `HH:mm:ss`, `00:00:00` for the default time */
 export function formatClock(ms: number): string {
+  if (isDefaultTime(ms)) return DEFAULT_TIME_CLOCK;
   const date = new Date(ms);
   return `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
 }
@@ -85,8 +104,9 @@ export function formatDate(ms: number): string {
   return `${date.getFullYear()}/${date.getMonth() + 1}/${date.getDate()}`;
 }
 
-/** Local `YYYY/M/D HH:mm:ss` of a timestamp (the full time column) */
+/** Full time column: local `YYYY/M/D HH:mm:ss`, the default time as `2020-01-01 00:00:00` */
 export function formatFullTime(ms: number): string {
+  if (isDefaultTime(ms)) return DEFAULT_TIME_DISPLAY;
   const date = new Date(ms);
   return `${date.getFullYear()}/${date.getMonth() + 1}/${date.getDate()} ${formatClock(ms)}`;
 }
@@ -110,6 +130,10 @@ function sortByAt(entries: Planned[]): Planned[] {
  * Every timestamped row carries both columns: the short clock time and the
  * full date-time; the running and pending rows leave the short column to
  * their kind ("running" / "queued").
+ *
+ * A NextRun carrying the default time sentinel of the config layer (a task
+ * never scheduled) keeps the sentinel wall clock `2020-01-01 00:00:00`
+ * instead of being converted into the local timezone.
  *
  * Args:
  *     now (int): Epoch milliseconds of the current time (Date.now())
