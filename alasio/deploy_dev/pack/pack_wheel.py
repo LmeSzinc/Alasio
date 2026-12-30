@@ -14,18 +14,21 @@ the .dist-info directory is found the same way, the .data/purelib and
 .data/platlib members install below site-packages with the category prefix
 stripped, the executable bit of a member is kept, and the RECORD is the one of
 an installation (RecordManager: the installed paths, no pyc rows, the RECORD
-itself without a hash) with INSTALLER written as "pip". A wheel that ships
-bytecode (__pycache__/**, *.pyc) or a .data category that installs outside of
-site-packages (.data/scripts, .data/headers, .data/data) is not a pack target
-and raises ValueError: the footprint of a version is the source level install
-(a pyc embeds the machine of the install and changes on every recompile, and
-an index that recorded one could never stay consistent with the disk), and a
-pack rooted at site-packages cannot carry the files of the other roots of the
-install scheme. Every install path (the markers included) passes the cross
-platform rules of the pack format (PackCache.validate_record_path: a relative
-path, no traversal, no name or length that a platform rejects, see
-_validate_path), so a record of a wheel is never a path that cannot be
-unpacked somewhere. The
+itself without a hash) with INSTALLER written as "pip". The tree is cleaned
+with the rules of the release cleanup (alasio.deploy_dev.cleanup) before
+INSTALLER and RECORD are written: the documentation, Cython sources and test
+suites the rules remove are not part of the footprint of the pack. A wheel
+that ships bytecode (__pycache__/**, *.pyc) or a .data category that installs
+outside of site-packages (.data/scripts, .data/headers, .data/data) is not a
+pack target and raises ValueError: the footprint of a version is the source
+level install (a pyc embeds the machine of the install and changes on every
+recompile, and an index that recorded one could never stay consistent with
+the disk), and a pack rooted at site-packages cannot carry the files of the
+other roots of the install scheme. Every install path (the markers included)
+passes the cross platform rules of the pack format
+(PackCache.validate_record_path: a relative path, no traversal, no name or
+length that a platform rejects, see _validate_path), so a record of a wheel
+is never a path that cannot be unpacked somewhere. The
 pure python gate of the channel (no compiled extension, pure wheel tags) is
 the business of the pack server, not of this encoder.
 
@@ -77,11 +80,13 @@ from alasio.deploy.pack.pack_model import FileInfo
 from alasio.deploy.simple_pip.pip_install import DATA_CATEGORIES, SimplePip, zip_item_is_executable
 from alasio.deploy.simple_pip.pip_list import iter_metadata_headers
 from alasio.deploy.simple_pip.whl_record import RecordManager
+from alasio.deploy_dev.cleanup import TreeRoot, cleanup_distribution
 from alasio.deploy_dev.pack._pack_cache import PACK_POOL, PackCache, PlainCache
 from alasio.deploy_dev.pack.encode_base import PACK_AREA, PACK_AREA_DIR, PackEncodeBase
 from alasio.deploy_dev.pack.pack_full import PackFull, _dfs_path_key, apply_encoding
 from alasio.ext.cache import cached_property
 from alasio.ext.path import PathStr
+from alasio.logger import logger
 
 # The cache of the wheel pipeline: the same PackCache the git pipeline uses
 # (_pack_cache.PACK_CACHE), but an instance of its own. The tables of the two
@@ -163,8 +168,9 @@ class PackWheel(PackEncodeBase):
             normalized form of it
         cache (PackCache): Cache of the pack (the encodings and the validated
             paths), WHEEL_CACHE by default
+        cleaned (list[str]): Paths the cleanup rules removed from the install
+            tree, in the order removed
     """
-
     def __init__(self, wheel, pack_version=None, cache=None):
         """
         Args:
@@ -196,6 +202,8 @@ class PackWheel(PackEncodeBase):
         # PackEncodeBase.__init__: the encodings and the validated paths of the
         # wheels live on an instance of their own, see the module docstring
         self.cache = WHEEL_CACHE if cache is None else cache
+        # the paths the cleanup rules remove from the install tree
+        self.cleaned = []
         # the identity of the version, read from the wheel now: a caller that
         # read the version of the pack reads it before anything is encoded
         self.dist_info, self.name, self.current_version = self._read_metadata()
@@ -246,6 +254,11 @@ class PackWheel(PackEncodeBase):
         lists every file of the tree with its checksum, RecordManager
         writes it (LF, sorted rows, the RECORD row itself without a hash).
 
+        The tree is cleaned before INSTALLER and RECORD are written: the
+        generic and distribution cleanup rules remove their paths and the
+        removed paths are kept in cleaned, while a required file the wheel
+        does not ship is logged as a warning.
+
         The paths are validated while the tree is built, before anything is
         encoded: the pack encoder would reject an unsafe path at the
         assembly of the pack, this fails with the name of the member
@@ -288,6 +301,18 @@ class PackWheel(PackEncodeBase):
                     mode=1 if zip_item_is_executable(member) else 0,
                     sha1=sha1(content).digest(),
                 )
+
+        # Clean the install tree with the rules of the release cleanup before
+        # INSTALLER and RECORD are written: the files an installation
+        # generates are not part of the footprint of a wheel and RECORD lists
+        # the remaining files of the tree.
+        root = TreeRoot(tree, name=self.name, version=self.current_version)
+        cleanup_distribution(root, self.name, self.current_version)
+        self.cleaned = list(root.removed)
+        if root.missing:
+            logger.warning(
+                f'Cleanup rules of "{self.name}=={self.current_version}" require '
+                f'missing files: {", ".join(root.missing)}')
 
         # INSTALLER is written by the installation, not taken from the
         # archive: an installation overwrites a member of the same name

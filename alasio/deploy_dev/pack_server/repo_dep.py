@@ -23,6 +23,10 @@ wheels of the pins the repo publishes: the two steps read the same kind of
 files, though a name is fetched by one of them only, a pack dep is not
 published to the pip index, see RepoBase.deps.
 
+The install tree of every packed wheel is cleaned by the rules of
+alasio.deploy_dev.cleanup (PackWheel): a package rebuild reports the files
+removed from its wheel in one summary line.
+
 The bytes of a pack only depend on the wheel of its version, so the pack of an
 earlier run is kept as it is: the identity of the file is read back (kept_pack)
 and a file of another format, of another version pair, or a file that cannot be
@@ -60,6 +64,9 @@ from alasio.logger import logger
 
 # file of the full pack of a version, in the folder of the version
 FULL_PACK_FILE = 'full.pack'
+
+# Number of removed paths named in the cleanup summary of a rebuilt pack
+CLEANED_SAMPLE = 5
 
 
 class RepoDep:
@@ -304,7 +311,8 @@ class RepoDep:
             target_pack = None
             target_checksum = identity.index_checksum
         else:
-            target_pack = PackWheel(wheel_files[(name, target.version)])
+            target_pack = _build_pack(
+                name, target.version, wheel_files[(name, target.version)])
             logger.info(f'Writing full pack: "{file}"')
             atomic_write_stream(file, target_pack.iter_pack_data())
             # read the identity back from the file: the same read the kept
@@ -340,10 +348,40 @@ class RepoDep:
                 logger.info(f'Update pack exists, skipped: "{file}"')
                 continue
             if new_pack is None:
-                new_pack = PackWheel(wheel_files[(name, target.version)])
-            old_pack = PackWheel(wheel_files[(name, version)])
+                new_pack = _build_pack(
+                    name, target.version, wheel_files[(name, target.version)])
+            old_pack = _build_pack(name, version, wheel_files[(name, version)])
             logger.info(f'Writing update pack: {version} -> {target.version}, "{file}"')
             atomic_write_stream(file, PackWheelUpdate(new_pack, old_pack).iter_pack_data())
+
+
+def _build_pack(name, version, wheel):
+    """
+    Build the pack of a wheel and report the files the cleanup removed.
+
+    The cleanup rules are applied while PackWheel materializes the install
+    tree. A wheel with no removed file adds no log line; a wheel whose tree
+    lost files reports the count and the first examples, so an operator can
+    see the footprint cleanup is active on the channel.
+
+    Args:
+        name (str): Name of the dependency
+        version (str): Version of the dependency
+        wheel (str | PathStr): Path of the wheel
+
+    Returns:
+        PackWheel: Pack of the wheel
+    """
+    pack = PackWheel(wheel)
+    cleaned = pack.cleaned
+    if cleaned:
+        examples = ', '.join(cleaned[:CLEANED_SAMPLE])
+        if len(cleaned) > CLEANED_SAMPLE:
+            examples += ', ...'
+        unit = 'file' if len(cleaned) == 1 else 'files'
+        logger.info(
+            f'Cleanup of "{name}=={version}" removed {len(cleaned)} {unit}: {examples}')
+    return pack
 
 
 def _role_of(info, pin):

@@ -197,6 +197,88 @@ class TestInstallTree:
         assert not any('readme' in path for path in pack.tree)
 
 
+class TestCleanup:
+    """The install tree of a pack is the tree of a release cleanup."""
+
+    @staticmethod
+    def h11_files(version='0.14.0'):
+        """
+        Files of an h11 wheel with the paths its cleanup rule removes.
+
+        Args:
+            version (str): Version of the wheel. Defaults to '0.14.0'
+
+        Returns:
+            dict[str, bytes]: {member of the wheel: content}
+        """
+        return {
+            'h11/__init__.py': b'',
+            'h11/_connection.py': b'class Connection:\n    pass\n',
+            'h11/tests/__init__.py': b'',
+            'h11/tests/test_connection.py': b'def test_connection():\n    pass\n',
+            'h11/_speedups.pyx': b'x = 1\n',
+            f'h11-{version}.dist-info/LICENSE': b'MIT License\n',
+        }
+
+    def test_registered_distribution_cleanup(self, fs):
+        """The rule of h11 and the generic rules shape the pack tree."""
+        wheel = build_wheel(
+            '/w/h11-0.14.0-py3-none-any.whl', self.h11_files(), name='h11', version='0.14.0')
+        pack = PackWheel(wheel)
+        removed = {
+            'h11/tests/__init__.py',
+            'h11/tests/test_connection.py',
+            'h11/_speedups.pyx',
+            'h11-0.14.0.dist-info/LICENSE',
+        }
+        assert set(pack.cleaned) == removed
+        assert set(pack.tree).isdisjoint(removed)
+        assert set(pack.fileinfo).isdisjoint(removed)
+        assert {'h11/__init__.py', 'h11/_connection.py',
+                'h11-0.14.0.dist-info/METADATA',
+                'h11-0.14.0.dist-info/RECORD'} <= set(pack.tree)
+
+        # RECORD lists the remaining tree, the cleaned files are not rows
+        record = pack.tree['h11-0.14.0.dist-info/RECORD'].content.decode('utf-8')
+        record_paths = {row.partition(',')[0] for row in record.splitlines()}
+        assert record_paths == set(pack.tree)
+        assert record_paths.isdisjoint(removed)
+
+        decoder = PackDecodeBase(b''.join(pack.iter_pack_data()))
+        decoder.validate()
+        assert set(decoder.fileinfo).isdisjoint(removed)
+        assert 'h11/__init__.py' in decoder.fileinfo
+        assert 'h11/_connection.py' in decoder.fileinfo
+
+    def test_unregistered_distribution_only_generic(self, fs):
+        """A distribution without a rule keeps its tests, generic rules still apply."""
+        files = {
+            'demo/__init__.py': b'',
+            'demo/readme.md': b'# demo\n',
+            'demo/tests/test_core.py': b'def test_core():\n    pass\n',
+            'demo/_speedups.pyx': b'x = 1\n',
+        }
+        pack = PackWheel(build_demo(files=files))
+        assert set(pack.cleaned) == {'demo/readme.md', 'demo/_speedups.pyx'}
+        assert 'demo/tests/test_core.py' in pack.tree
+
+    def test_plain_wheel_has_no_cleanup(self, fs):
+        """A wheel that ships no removable file reports an empty cleaned list."""
+        assert PackWheel(build_demo()).cleaned == []
+
+    def test_missing_required_file_warns(self, fs):
+        """A required path the wheel does not ship is logged, not raised."""
+        files = {'h11/tests/test_connection.py': b'def test_connection():\n    pass\n'}
+        wheel = build_wheel(
+            '/w/h11-0.14.0-py3-none-any.whl', files, name='h11', version='0.14.0')
+        with logger.mock_capture_writer() as capture:
+            pack = PackWheel(wheel)
+        assert capture.concat() == (
+            'WARNING | Cleanup rules of "h11==0.14.0" require missing files: '
+            'h11/__init__.py\n')
+        assert pack.cleaned == ['h11/tests/test_connection.py']
+
+
 class TestInitMarkers:
     """A folder of python modules without an __init__.py is not a package."""
 

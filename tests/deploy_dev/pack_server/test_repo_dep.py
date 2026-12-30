@@ -226,6 +226,32 @@ def register_demo_wheel(mirror, version='1.0', core=b'DEMO = 1\n'):
     return content
 
 
+def register_h11_wheel(mirror, version='0.14.0'):
+    """
+    Build a wheel of h11 on the fake filesystem and register it in the mirror.
+
+    Args:
+        mirror (MockMirror): Mirror to register the wheel in
+        version (str): Version of the wheel. Defaults to '0.14.0'
+
+    Returns:
+        bytes: Content of the wheel
+    """
+    path = f'/w/h11-{version}-py3-none-any.whl'
+    files = {
+        'h11/__init__.py': b'',
+        'h11/_connection.py': b'class Connection:\n    pass\n',
+        'h11/tests/__init__.py': b'',
+        'h11/tests/test_connection.py': b'def test_connection():\n    pass\n',
+        'h11/_speedups.pyx': b'x = 1\n',
+        f'h11-{version}.dist-info/LICENSE': b'MIT License\n',
+    }
+    build_wheel(path, files, name='h11', version=version)
+    content = file_read_bytes(path)
+    mirror.register('h11', version, content=content)
+    return content
+
+
 def install_tree(pack, name):
     """
     The files a client holds after unpacking the pack of a wheel.
@@ -649,6 +675,121 @@ INFO | Dependency packs of "Author_Repo_master" generated
         assert job.error == []
         assert read_tree(client) == install_tree(new_pack, 'httpx')
         assert not client.joinpath('.pack/workspace').exists()
+
+
+class TestCleanup:
+    """The dependency packs carry the cleaned install tree."""
+
+    @staticmethod
+    def removed_paths(version):
+        """
+        Paths the cleanup rules remove from the h11 wheel of a version.
+
+        Args:
+            version (str): Version of the wheel
+
+        Returns:
+            set[str]: Removed paths
+        """
+        return {
+            f'h11-{version}.dist-info/LICENSE',
+            'h11/tests/__init__.py',
+            'h11/tests/test_connection.py',
+            'h11/_speedups.pyx',
+        }
+
+    @staticmethod
+    def entry(name='h11'):
+        """
+        Build the entry declaring a dependency as pack_deps.
+
+        Args:
+            name (str): Dependency name. Defaults to 'h11'
+
+        Returns:
+            str: Content of the mod entry file
+        """
+        return f'Mod:\n  name: m\nUpdate:\n  pack_deps:\n  - {name}\n'
+
+    def test_full_pack_is_cleaned(self, fs, run_dir, mirror):
+        """The full pack omits the cleaned paths and logs their summary."""
+        register_h11_wheel(mirror, '0.14.0')
+        repo = make_repo(
+            {'c1': requirement('h11==0.14.0')}, entry=self.entry())
+
+        with logger.mock_capture_writer() as capture:
+            DepFlow(repo, client=mirror.client).run()
+
+        cleanup_lines = [
+            line for line in capture.concat().splitlines()
+            if line.startswith('INFO | Cleanup of ')
+        ]
+        assert len(cleanup_lines) == 1
+        prefix = 'INFO | Cleanup of "h11==0.14.0" removed 4 files: '
+        assert cleanup_lines[0].startswith(prefix)
+        assert set(cleanup_lines[0][len(prefix):].split(', ')) == self.removed_paths('0.14.0')
+
+        full = join_path(channel_folder(run_dir, 'h11'), '0.14.0', 'full.pack')
+        decoder = PackDecodeBase(file_read_bytes(full))
+        decoder.validate()
+        assert set(decoder.fileinfo).isdisjoint(self.removed_paths('0.14.0'))
+        assert 'h11/__init__.py' in decoder.fileinfo
+        assert 'h11/_connection.py' in decoder.fileinfo
+
+    def test_update_pack_is_cleaned(self, fs, run_dir, mirror):
+        """Both versions of an update pack are cleaned and summarized."""
+        register_h11_wheel(mirror, '0.13.0')
+        register_h11_wheel(mirror, '0.14.0')
+        repo = make_repo(
+            {
+                'c1': requirement('h11==0.13.0'),
+                'c2': requirement('h11==0.14.0'),
+            },
+            entry=self.entry(),
+        )
+
+        with logger.mock_capture_writer() as capture:
+            DepFlow(repo, client=mirror.client).run()
+
+        cleanup_lines = [
+            line for line in capture.concat().splitlines()
+            if line.startswith('INFO | Cleanup of ')
+        ]
+        assert len(cleanup_lines) == 2
+        assert cleanup_lines[0].startswith(
+            'INFO | Cleanup of "h11==0.14.0" removed 4 files: ')
+        assert cleanup_lines[1].startswith(
+            'INFO | Cleanup of "h11==0.13.0" removed 4 files: ')
+
+        update = join_path(
+            channel_folder(run_dir, 'h11'), '0.14.0', 'update_0.13.0.pack')
+        decoder = PackDecodeBase(file_read_bytes(update))
+        decoder.validate()
+        removed = self.removed_paths('0.13.0') | self.removed_paths('0.14.0')
+        assert set(decoder.fileinfo).isdisjoint(removed)
+        assert 'h11-0.14.0.dist-info/METADATA' in decoder.fileinfo
+
+    def test_summary_truncates_examples(self, fs, run_dir, mirror):
+        """The summary lists a bounded number of removed paths."""
+        files = {'h11/__init__.py': b''}
+        files.update({f'h11/stub_{index}.pyx': b'x = 1\n' for index in range(6)})
+        path = build_wheel(
+            '/w/h11-0.14.0-py3-none-any.whl', files, name='h11', version='0.14.0')
+        mirror.register('h11', '0.14.0', content=file_read_bytes(path))
+        repo = make_repo(
+            {'c1': requirement('h11==0.14.0')}, entry=self.entry())
+
+        with logger.mock_capture_writer() as capture:
+            DepFlow(repo, client=mirror.client).run()
+
+        cleanup_line = next(
+            line for line in capture.concat().splitlines()
+            if line.startswith('INFO | Cleanup of ')
+        )
+        assert cleanup_line == (
+            'INFO | Cleanup of "h11==0.14.0" removed 6 files: '
+            'h11/stub_0.pyx, h11/stub_1.pyx, h11/stub_2.pyx, h11/stub_3.pyx, '
+            'h11/stub_4.pyx, ...')
 
 
 class TestKeptPacks:
