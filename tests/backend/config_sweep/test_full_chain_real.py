@@ -8,15 +8,22 @@ entry, the entry prepares a second interpreter and imports the runtime, the
 pass reads the real indexes and model files, writes the config on the real
 disk, and the parent replays the result that comes back through the pipe.
 
-The install is the checkout itself: the project root is the repository root and
-the mod is the shipped ``ExampleMod`` found next to it, which is the layout of
-an installed tree. Nothing of the mod is copied, and the test checks that
-nothing of it is written: the tree the pass reads is snapshotted before the run
-and compared after it. The only file of the test is ``<root>/config/{name}.db``,
-created here and removed afterwards. The child starts with bytecode writing
-turned off (``PYTHONDONTWRITEBYTECODE`` is set before the spawn, so the flag
-holds whether the child is forked or spawned), and loading the models therefore
-leaves no bytecode cache next to them either.
+The project root of the test is a folder of the disposable temp of the
+repository: the config folder of the checkout is the one the real backends of
+other tests run on (the gui.py chain, the bind conflict probe), whose lifespan
+scans every `.db` it holds and creates the tables of the file it scans, which a
+config this test is creating would collide with. The root owns a config folder
+of the test alone, and the shipped ``ExampleMod`` is exposed next to it by a
+link (a symbolic link on posix, a junction on Windows, neither of them copies
+the mod): the pass reads the real index and model files of the checkout, which
+keeps the layout of an installed tree. The only database of the test is
+``<root>/config/{name}.db``, and the root goes away with the test. The test
+checks that nothing of the mod is written: the tree the pass reads is
+snapshotted before the run and compared after it. The
+child starts with bytecode writing turned off (``PYTHONDONTWRITEBYTECODE`` is
+set before the spawn, so the flag holds whether the child is forked or
+spawned), and loading the models therefore leaves no bytecode cache next to
+them either.
 
 Only CI runs this file: it spawns a second interpreter and writes a config
 database to the real disk, the parts the rest of the suite deliberately keeps
@@ -27,7 +34,9 @@ broken index, a missing model file or a change of the sweep chain fails here
 even though every stubbed test still passes.
 """
 import os
+import shutil
 import sqlite3
+import uuid
 
 import msgspec
 import pytest
@@ -36,7 +45,6 @@ from alasio.backend.config_sweep.manager import SWEEP_NAME, ConfigSweepManager
 from alasio.config.table.config import AlasioConfigTable
 from alasio.config.table.key import AlasioKeyTable
 from alasio.ext import env
-from alasio.ext.path.atomic import atomic_remove
 from alasio.logger import logger
 
 pytestmark = [
@@ -69,20 +77,21 @@ ROWS = (
 )
 
 
-def config_file(config_name):
+def config_file(root, config_name):
     """
-    The file the config of this run is stored in, under the real project root.
+    The file the config of this run is stored in, under the project root.
 
     Args:
+        root (PathStr): Project root of the run
         config_name (str): Config name, also the name of its file
 
     Returns:
         PathStr: The database file
     """
-    return env.ALASIO_ROOT.joinpath(f'config/{config_name}.db')
+    return root.joinpath(f'config/{config_name}.db')
 
 
-def make_config(config_name):
+def make_config(root, config_name):
     """
     Create the database of a config that records ExampleMod and the rows.
 
@@ -90,13 +99,14 @@ def make_config(config_name):
     a change of this test too.
 
     Args:
+        root (PathStr): Project root of the run
         config_name (str): Name of the config, also the name of its file
 
     Returns:
         PathStr: The database file
     """
-    file = config_file(config_name)
-    os.makedirs(str(env.ALASIO_ROOT.joinpath('config')), exist_ok=True)
+    file = config_file(root, config_name)
+    os.makedirs(str(root.joinpath('config')), exist_ok=True)
     conn = sqlite3.connect(str(file))
     try:
         for table in (AlasioKeyTable, AlasioConfigTable):
@@ -140,11 +150,9 @@ def snapshot_tree(folder):
     file rewritten there, or one added to it (a pack written next to its json)
     changes the snapshot.
 
-    Bytecode caches stay out of the snapshot. The tree belongs to the checkout,
-    so any process that imports the mod may add a cache to it, and an assertion
-    that counted the caches would depend on whether that other process ran in
-    between. A cache is a reading of a source file, never an edit of the mod,
-    so a tree without them is the tree the run was handed.
+    Bytecode caches stay out of the snapshot: a cache is a reading of a source
+    file, never an edit of the mod, so a tree without them is the tree the run
+    was handed.
 
     Args:
         folder (PathStr): Root of the tree to read
@@ -164,26 +172,68 @@ def snapshot_tree(folder):
     return out
 
 
-def remove_config(config_name):
+def link_mod(source, target):
     """
-    Delete the database of the run, and the folder when this test made it.
+    Expose a folder of the checkout at a path of the test root
 
-    The file is removed through the atomic primitive, which retries on Windows:
-    the child that wrote it has ended by the time the run reports itself
-    stopped, but a handle of the ending process -- or the scan of a freshly
-    written file by the security software of the machine -- can outlive it for
-    a moment, and Windows refuses to unlink a file another handle holds.
+    POSIX uses a symbolic link. Windows uses a junction: it aliases the folder
+    without the privilege a symbolic link needs, which a CI runner does not
+    always grant.
 
     Args:
-        config_name (str): Name of the config, also the name of its file
+        source (PathStr): Folder of the checkout to expose
+        target (PathStr): Path of the link to create
     """
-    atomic_remove(str(config_file(config_name)))
+    if os.name == 'nt':
+        import _winapi
+        _winapi.CreateJunction(str(source), str(target))
+    else:
+        os.symlink(str(source), str(target), target_is_directory=True)
+
+
+def unlink_mod(target):
+    """
+    Remove the link a test root exposes a folder of the checkout with
+
+    The link goes away by itself, never by a recursive delete of the root: a
+    recursive delete follows the link into the checkout.
+
+    Args:
+        target (PathStr): Path of the link
+    """
+    if os.name == 'nt':
+        # A junction is an empty folder entry, removed by rmdir
+        os.rmdir(str(target))
+    else:
+        os.unlink(str(target))
+
+
+@pytest.fixture
+def install_root():
+    """
+    The project root of the test, a folder of the disposable temp of the repo
+
+    A sweep opens its config in `<root>/config/{name}.db` and the mods next to
+    the root (MOD_FOLDERS), so the config folder of the checkout belongs to the
+    backends other tests start (the gui.py chain, the bind conflict probe):
+    their lifespan scans every `.db` of the checkout config folder and creates
+    the `alasio` table of the file it scans, which would collide with a config
+    this test is creating. The root is a folder of the disposable temp of the
+    repository with a config folder of its own and the shipped mod exposed next
+    to it by a link, and it goes away with the test.
+
+    Returns:
+        generator: Yields PathStr of the root
+    """
+    root = env.ALASIO_TEMP.joinpath(f'sweep_real/{os.getpid()}/{uuid.uuid4().hex[:8]}')
+    os.makedirs(str(root.joinpath('config')), exist_ok=True)
+    mod = root.joinpath(EXAMPLE_MOD_FOLDER)
+    link_mod(env.ALASIO_ROOT.joinpath(EXAMPLE_MOD_FOLDER), mod)
     try:
-        # Only an empty folder goes away: a checkout that keeps configs of its
-        # own keeps them, and this call is a no-op there
-        os.rmdir(str(env.ALASIO_ROOT.joinpath('config')))
-    except OSError:
-        pass
+        yield root
+    finally:
+        unlink_mod(mod)
+        shutil.rmtree(str(root), ignore_errors=True)
 
 
 def wait_for_end(manager, timeout=60):
@@ -244,52 +294,51 @@ class TestExampleModInstall:
     """
 
     def test_the_child_sweeps_the_shipped_mod_under_the_root_it_was_handed(
-            self, manager, capture, monkeypatch):
+            self, manager, capture, monkeypatch, install_root):
         """The rows of the config are validated by the models of ExampleMod."""
         # The sweep validates the values on its own, so a cache written next to
         # the model files would only be a reading of them. The snapshot skips
-        # the caches anyway: another worker of the pool may import the mod.
+        # the caches anyway.
         monkeypatch.setenv('PYTHONDONTWRITEBYTECODE', '1')
         config_name = f'sweep_real_{os.getpid()}'
-        try:
-            db_file = make_config(config_name)
-            mod_tree = env.ALASIO_ROOT.joinpath(f'{EXAMPLE_MOD_FOLDER}/module/config')
-            before = snapshot_tree(mod_tree)
+        db_file = make_config(install_root, config_name)
+        mod_tree = install_root.joinpath(f'{EXAMPLE_MOD_FOLDER}/module/config')
+        before = snapshot_tree(mod_tree)
 
-            started, reason = manager.sweep_start((config_name,), project_root=str(env.ALASIO_ROOT))
-            assert (started, reason) == (True, 'Success')
-            assert wait_for_end(manager) == '', capture.concat()
+        started, reason = manager.sweep_start((config_name,), project_root=str(install_root))
+        assert (started, reason) == (True, 'Success')
+        assert wait_for_end(manager) == '', capture.concat()
 
-            result, = manager.take_results()
-            assert (result.config, result.mod, result.error) == (config_name, EXAMPLE_MOD_NAME, '')
-            assert (result.scanned, result.checked, result.validated, result.compacted,
-                    result.removed, result.failed, result.skipped) == (4, 3, 1, 1, 1, 0, 0)
+        result, = manager.take_results()
+        assert (result.config, result.mod, result.error) == (config_name, EXAMPLE_MOD_NAME, '')
+        assert (result.scanned, result.checked, result.validated, result.compacted,
+                result.removed, result.failed, result.skipped) == (4, 3, 1, 1, 1, 0, 0)
 
-            # One event per row that was written, removed or failed, in table order
-            events = {(event.task, event.group): event for event in result.events}
-            assert list(events) == [
-                ('RestartDevice', 'Scheduler'),
-                ('Alas', 'Game'),
-                ('NoSuchTask', 'NoSuchGroup'),
-            ]
-            broken = events[('RestartDevice', 'Scheduler')]
-            assert (broken.new, broken.removed) == (RESET, False)
-            assert broken.errors, 'the malformed value must be reported'
-            compacted = events[('Alas', 'Game')]
-            assert (compacted.new, compacted.removed, compacted.errors) == (RESET, False, ())
-            removed = events[('NoSuchTask', 'NoSuchGroup')]
-            assert (removed.new, removed.removed) == (None, True)
+        # One event per row that was written, removed or failed, in table order
+        events = {(event.task, event.group): event for event in result.events}
+        assert list(events) == [
+            ('RestartDevice', 'Scheduler'),
+            ('Alas', 'Game'),
+            ('NoSuchTask', 'NoSuchGroup'),
+        ]
+        broken = events[('RestartDevice', 'Scheduler')]
+        assert (broken.new, broken.removed) == (RESET, False)
+        assert broken.errors, 'the malformed value must be reported'
+        compacted = events[('Alas', 'Game')]
+        assert (compacted.new, compacted.removed, compacted.errors) == (RESET, False, ())
+        removed = events[('NoSuchTask', 'NoSuchGroup')]
+        assert (removed.new, removed.removed) == (None, True)
 
-            # The row the model rejected and the row it accepted are both the
-            # bytes this model writes now, and the leftover is gone
-            assert read_rows(db_file) == {
-                ('RestartDevice', 'Scheduler'): RESET,
-                ('Alas', 'Game'): RESET,
-                ('Device', 'Emulator'): RESET,
-            }
+        # The row the model rejected and the row it accepted are both the
+        # bytes this model writes now, and the leftover is gone
+        assert read_rows(db_file) == {
+            ('RestartDevice', 'Scheduler'): RESET,
+            ('Alas', 'Game'): RESET,
+            ('Device', 'Emulator'): RESET,
+        }
 
-            lines = capture.concat()
-            assert lines == f"""\
+        lines = capture.concat()
+        assert lines == f"""\
 INFO | [ConfigSweep] Starting sweep: 1 configs
 WARNING | Config data validated at "{config_name}" RestartDevice.Scheduler: MessagePack data is malformed: trailing characters (byte 1)
 INFO | Config data compacted at "{config_name}" Alas.Game
@@ -298,8 +347,6 @@ INFO | [ConfigSweep] "{config_name}" (mod="{EXAMPLE_MOD_NAME}"): rows=4 checked=
 INFO | [WorkerManager] Worker stopped: config_sweep, exitcode=0
 """
 
-            # The pass only read the mod: no model file rewritten there, and no
-            # file added next to them
-            assert snapshot_tree(mod_tree) == before
-        finally:
-            remove_config(config_name)
+        # The pass only read the mod: no model file rewritten there, and no
+        # file added next to them
+        assert snapshot_tree(mod_tree) == before
