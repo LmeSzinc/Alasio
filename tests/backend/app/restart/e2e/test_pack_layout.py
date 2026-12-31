@@ -50,6 +50,30 @@ MIRROR = f'http://{GENERATED_HOST}/pack/Author_Repo_master/packrepo'
 CHANNEL_FOLDER = 'pack/Author_Repo_master/packrepo'
 
 
+class NoDep:
+    """
+    The dependency step of the scenario, a repo that declares no pack dependency
+
+    The generator reads the published snapshots of that step: a repo without a
+    pack dependency publishes none, and no version carries a snapshot.
+    """
+
+    published = {}
+
+    @staticmethod
+    def published_of(commit):
+        """
+        Read the dependency snapshot a version published.
+
+        Args:
+            commit (str): Commit sha1 of the version
+
+        Returns:
+            None: No version of the scenario publishes a snapshot
+        """
+        return None
+
+
 def build_repo():
     """
     Build the two versions of the scenario with a real commit chain.
@@ -96,7 +120,7 @@ async def prepare_generated(fs, project, omit_update=False):
     # the packs of the tree and the publication of the version: the two steps
     # of the flow that write the channel the client reads
     base = RepoBase(repo, CONFIG)
-    pack = RepoPack(base, None)
+    pack = RepoPack(base, NoDep())
     pack.run()
     RepoLatest(base, pack).run()
     if omit_update:
