@@ -315,14 +315,22 @@ class TestGracefulClose:
         """The FIN goes out first, the descriptor is closed after the reader
 
         `SHUT_WR` leaves the receive direction open: the FIN of the device is
-        what wakes the reader, and closing the read side here may drop it.
+        what wakes the reader, and closing the read side here may drop it. The
+        read direction is taken down after the join and before the close: the
+        reader can end with the last bytes of the device still unread, and a
+        close that holds unread data sends a RST the device reads as a broken
+        connection instead of its end.
         """
         reader_ended = threading.Event()
         sock = _HalfCloseSocket(reader_ended)
 
         AdbProtocolTCP._graceful_close(sock, self.reader(reader_ended))
 
-        assert sock.calls == [('shutdown', socket.SHUT_WR), ('close', True)]
+        assert sock.calls == [
+            ('shutdown', socket.SHUT_WR),
+            ('shutdown', socket.SHUT_RDWR),
+            ('close', True),
+        ]
 
     @pytest.mark.manual_connection_logs
     def test_a_device_that_does_not_answer_is_given_the_timeout(self, monkeypatch):
@@ -398,7 +406,7 @@ class TestGracefulClose:
 
         AdbProtocolTCP._graceful_close(sock, None)
 
-        assert sock.calls == [('shutdown', socket.SHUT_WR), ('close',)]
+        assert sock.calls == [('shutdown', socket.SHUT_WR), ('shutdown', socket.SHUT_RDWR), ('close',)]
 
 
 class TestDisconnectOfAHealthyDevice:

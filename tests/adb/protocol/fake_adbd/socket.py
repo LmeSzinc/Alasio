@@ -297,6 +297,8 @@ class FakeAdbd(FakeAdbdModel):
         self._sockets = []
         self._closed = False
         self._write_credit = {}
+        # Ids of the streams this device already closed with a CLSE of its own
+        self._closed_streams = set()
         self._server = socket.socket(socket.AF_INET6 if ':' in host else socket.AF_INET, socket.SOCK_STREAM)
         self._server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         self._server.bind((host, 0))
@@ -595,15 +597,20 @@ class FakeAdbd(FakeAdbdModel):
             elif command == WRTE:
                 written = self.record_write(data)
                 if self.close_after_writes and written >= self.close_after_writes:
-                    self._send(sock, CLSE, arg1, arg0)
+                    self._send_close(sock, arg1, arg0)
                 elif self.answer_write_okay:
                     self._send(sock, OKAY, arg1, arg0)
             elif command == CLSE:
                 self.record_client_close(arg0, arg1)
-                # the peer of a closed stream answers with its own CLSE: our id
-                # is arg0 of the message we send, the id of the peer is arg1
-                if self.answer_close_clse:
-                    self._send(sock, CLSE, arg1, arg0)
+                # the peer of a closed stream answers with its own CLSE: the
+                # device answers the CLSE of the host only for a stream it has
+                # not closed itself, a stream that both sides sent a CLSE for
+                # is gone and adbd no longer knows its id
+                with self._lock:
+                    closed = arg1 in self._closed_streams
+                    self._closed_streams.discard(arg1)
+                if self.answer_close_clse and not closed:
+                    self._send_close(sock, arg1, arg0)
             elif command == OKAY:
                 with self._lock:
                     self.write_okays += 1
@@ -688,7 +695,7 @@ class FakeAdbd(FakeAdbdModel):
                 with self._lock:
                     self.stream_writes += 1
             if session.close:
-                self._send(sock, CLSE, remote_id, local_id)
+                self._send_close(sock, remote_id, local_id)
         finally:
             if credit is not None:
                 with self._lock:
@@ -711,6 +718,23 @@ class FakeAdbd(FakeAdbdModel):
             with self._lock:
                 self.write_stalls.append(remote_id)
             credit.acquire()
+
+    def _send_close(self, sock, remote_id, local_id):
+        """
+        Send the CLSE of the device for one of its streams.
+
+        The stream is remembered as closed by the device, so the CLSE the host
+        answers with is not answered a second time: adbd destroys a stream once
+        both sides sent their CLSE and forgets the id.
+
+        Args:
+            sock (socket.socket): Connection the CLSE goes to
+            remote_id (int): Stream id of the device
+            local_id (int): Stream id of the host
+        """
+        with self._lock:
+            self._closed_streams.add(remote_id)
+        self._send(sock, CLSE, remote_id, local_id)
 
     # ---------------------------------------------------------------- wire
 

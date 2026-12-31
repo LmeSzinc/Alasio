@@ -435,11 +435,11 @@ class AdbProtocolTCP:
     @staticmethod
     def _close_socket(sock: "socket.socket | None"):
         """
-        Close a socket of this thread, sending a FIN instead of a RST.
+        Close a socket, sending a FIN instead of a RST.
 
-        The caller must be the only thread that uses the socket: the thread
-        that opened it, or the dispatch thread that read it. A close from
-        another thread is what `_graceful_close()` exists to avoid.
+        The caller is the only thread that still uses the socket: the thread
+        that opened it, the dispatch thread that read it, or disconnect() after
+        the join of that thread.
 
         Args:
             sock (socket.socket): Socket to close, None is ignored
@@ -472,8 +472,8 @@ class AdbProtocolTCP:
         python/cpython#154224 for the macOS case.
 
         A device that does not answer the FIN is given
-        `DISCONNECT_JOIN_TIMEOUT` seconds. The read direction is then taken
-        down before the close, because a close alone does not end a read that
+        `DISCONNECT_JOIN_TIMEOUT` seconds. The read direction is taken down
+        before the close, because a close alone does not end a read that
         already waits on the descriptor on every platform, and the thread is
         joined once more before the call returns.
 
@@ -493,20 +493,13 @@ class AdbProtocolTCP:
                     pass
                 if thread is not None and thread.is_alive() and thread is not current_thread():
                     thread.join(timeout=DISCONNECT_JOIN_TIMEOUT)
-                    if thread.is_alive():
-                        # the device did not answer the FIN: take the read
-                        # direction down before the close, a close from another
-                        # thread would leave the read waiting on the descriptor
-                        # on some platforms until the device answers
-                        try:
-                            sock.shutdown(socket.SHUT_RDWR)
-                        except (OSError, AttributeError):
-                            pass
             finally:
-                try:
-                    sock.close()
-                except OSError:
-                    pass
+                # the dispatch thread can end on the detached connection before
+                # it read the last bytes of the device, so the close goes
+                # through _close_socket(): a close that still holds unread data
+                # sends a RST the device reads as a broken connection instead of
+                # the end of the connection
+                AdbProtocolTCP._close_socket(sock)
 
         if thread is None or thread is current_thread() or not thread.is_alive():
             return

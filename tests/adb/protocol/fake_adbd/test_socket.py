@@ -29,7 +29,11 @@ import time
 import pytest
 
 from tests.adb.protocol.fake_adbd import socket as fake_adbd_socket
+from tests.adb.protocol.fake_adbd.model import ShellReply
 from tests.adb.protocol.fake_adbd.socket import FakeAdbd
+from tests.adb.protocol.fake_adbd.wire import (
+    ADB_MAX_PAYLOAD, CLSE, CNXN, HEADER, HEADER_SIZE, OKAY, OPEN, encode_message
+)
 
 pytestmark = [
     pytest.mark.parallel,
@@ -260,3 +264,75 @@ class TestClose:
 
         assert live_threads(adbd) == []
         assert adbd.connections == 0
+
+
+def recv_exact(sock, size):
+    """
+    Read exactly `size` bytes of one connection.
+
+    Args:
+        sock (socket.socket): Connection to the device
+        size (int): Bytes to read
+
+    Returns:
+        bytes: The bytes, in order
+    """
+    chunks = []
+    while size:
+        chunk = sock.recv(size)
+        assert chunk, 'the device closed the connection'
+        chunks.append(chunk)
+        size -= len(chunk)
+    return b''.join(chunks)
+
+
+def recv_message(sock):
+    """
+    Read one message of the device.
+
+    Args:
+        sock (socket.socket): Connection to the device
+
+    Returns:
+        tuple: (command, arg0, arg1, data)
+    """
+    header = recv_exact(sock, HEADER_SIZE)
+    value, arg0, arg1, length, _, _ = HEADER.unpack(header)
+    return value.to_bytes(4, 'little'), arg0, arg1, recv_exact(sock, length)
+
+
+class TestCloseAnswer:
+    """The CLSE of a stream that both sides closed"""
+
+    def test_the_answer_of_the_host_is_not_answered_again(self):
+        """adbd forgets a stream once both sides sent their CLSE
+
+        The device closes a stream when its command ends and the host answers
+        with a CLSE of its own. A device that answered that CLSE a second time
+        would leave a message on the wire for a stream the host no longer
+        knows, on a connection the host may already be closing.
+        """
+        with FakeAdbd(responder=lambda command, shell_v2: ShellReply(stdout=b'x')) as adbd:
+            sock = socket.create_connection(('127.0.0.1', adbd.port), timeout=CLOSE_TIMEOUT)
+            try:
+                sock.sendall(encode_message(CNXN, 0x01000000, ADB_MAX_PAYLOAD, b'host::\x00'))
+                assert recv_message(sock)[0] == CNXN
+
+                sock.sendall(encode_message(OPEN, 1, 0, b'shell:echo\x00'))
+                command, remote_id, _, _ = recv_message(sock)
+                assert command == OKAY
+
+                # a command that ended sends its output and its own CLSE
+                while True:
+                    command, arg0, _, _ = recv_message(sock)
+                    if command == CLSE:
+                        break
+                assert arg0 == remote_id
+
+                # the host answers the CLSE of the device, nothing answers that
+                sock.sendall(encode_message(CLSE, 1, remote_id))
+                sock.settimeout(0.3)
+                with pytest.raises(socket.timeout):
+                    sock.recv(1)
+            finally:
+                sock.close()
