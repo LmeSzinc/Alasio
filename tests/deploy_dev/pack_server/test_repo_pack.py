@@ -110,10 +110,26 @@ PACKDEP_DATA_SECOND = encode_packdep(PACKDEP_ENTRIES_SECOND)
 
 
 class FakeDepGen:
-    """The interface PackFull reads from the dependency step: the published snapshots."""
+    """
+    The interface RepoPack reads from the dependency step: the published snapshots.
+
+    The mock repos of this module are plain git trees without a dependency
+    file, so the step publishes the snapshot of the version being packed only:
+    no version of the window published one before it, and a snapshot of an old
+    version is not a thing this step can answer (None, see
+    RepoDep.snapshot_pins).
+    """
 
     def __init__(self, published):
         self.published = published
+
+    def snapshot_pins(self, commit):
+        """No old version of the mock repo published a dependency snapshot."""
+        return None
+
+    def published_of(self, commit):
+        """No old version of the mock repo published a dependency snapshot."""
+        return None
 
 
 class PackFlow:
@@ -992,9 +1008,9 @@ class TestExistingPacks:
         real_pack_update = repo_pack.PackUpdate
 
         class CountingPackUpdate:
-            def __init__(self, pack, old):
+            def __init__(self, pack, old, **kwargs):
                 built.append(old)
-                self.update = real_pack_update(pack, old)
+                self.update = real_pack_update(pack, old, **kwargs)
 
             def iter_pack_data(self):
                 return self.update.iter_pack_data()

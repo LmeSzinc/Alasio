@@ -216,7 +216,8 @@ class RepoPack:
         for index, old in enumerate(lookback, start=1):
             file = self.version_folder.joinpath(f'update_{old}.pack')
             identity = None if unknown else kept_pack(
-                file, pack.pack_version, pack.current_version, old, expected=expected)
+                file, pack.pack_version, pack.current_version, old,
+                expected=self._expected_packdep(pack, old))
             if identity is not None:
                 logger.info(f'[{index}/{total}] Update pack exists, skipped: "{file}"')
                 kept.append(str(file))
@@ -232,7 +233,7 @@ class RepoPack:
             f'{len(kept)} kept, {written} to write')
         return kept, missing
 
-    def _expected_packdep(self, pack):
+    def _expected_packdep(self, pack, old=''):
         """
         The generated file record a kept pack must carry.
 
@@ -243,9 +244,18 @@ class RepoPack:
         a run that publishes no dependency channel also removes the file from
         the kept pack.
 
+        An update pack records the diff of the snapshots of its two versions,
+        so a version that pins the versions of the latest commit carries the
+        very same snapshot, the file did not change and the diff records
+        nothing of it: the record must be absent then. Every other pair records
+        the snapshot of the new version.
+
         Args:
             pack (PackFull): The version being packed, its packdep is encoded
                 on first use and shared by every kept check of the run
+            old (str, optional): Commit sha1 of the version an update pack
+                updates from, empty for the full pack. Defaults to '', the full
+                pack
 
         Returns:
             dict[str, tuple[int, bytes] | None]: {PACKDEP_PATH: (size, sha1)}
@@ -254,6 +264,10 @@ class RepoPack:
         packdep = pack.packdep
         if not packdep:
             return {PACKDEP_PATH: None}
+        if old:
+            pins = {name: version for name, (version, _) in self.dep.published.items()}
+            if self.dep.snapshot_pins(old) == pins:
+                return {PACKDEP_PATH: None}
         return {PACKDEP_PATH: (len(packdep), sha1(packdep).digest())}
 
     def _write_full_pack(self, pack):
@@ -305,11 +319,11 @@ class RepoPack:
             self.base.touch(file)
             kept = kept_pack(
                 file, pack.pack_version, pack.current_version, old,
-                expected=self._expected_packdep(pack))
+                expected=self._expected_packdep(pack, old))
             if kept is not None:
                 logger.info(f'[{index}/{total}] Update pack exists, skipped: "{file}"')
                 continue
             logger.info(f'[{index}/{total}] Packing update pack from {old}')
-            update = PackUpdate(pack, old)
+            update = PackUpdate(pack, old, old_dep=self.dep.published_of(old))
             logger.info(f'Writing update pack: {old} -> {pack.current_version}, "{file}"')
             atomic_write_stream(file, update.iter_pack_data())

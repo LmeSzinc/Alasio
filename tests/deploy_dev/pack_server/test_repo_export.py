@@ -153,6 +153,16 @@ MSGDEP_WARNING = (
     'in the dependency file of the repo'
 )
 
+# the report of an old version whose dependency snapshot is rebuilt without a
+# wheel of the run: a dependency the latest commit no longer declares in
+# pack_deps has no channel of this run, so only the wheel the pip index
+# publishes (the latest pin) is in the private cache
+NO_WHEEL_WARNING = (
+    'WARNING | No wheel of "{name}=={version}" in the private cache of the run: the '
+    'dependency snapshot of a repo version that pinned it can not be rebuilt, an '
+    'update pack from it is built without the snapshot: "Author_Repo_master"'
+)
+
 # (name, target version, historical versions, touched release files)
 STANDARD_DEPS = (
     ('httpx', '0.28.1', ('0.27.8', '0.27.7'), 9),
@@ -233,7 +243,7 @@ def dependency_packs_log(run_dir, deps, skip=False):
     return '\n'.join(lines) + '\n'
 
 
-def packs_log(run_dir, latest, old_versions, skip=False, warning=None):
+def packs_log(run_dir, latest, old_versions, skip=False, warning=None, update_warnings=None):
     """Complete log of the repo tree pack section."""
     workspace = join_path(run_dir, WORKSPACE)
     folder = join_path(workspace, 'packrepo', latest)
@@ -258,6 +268,8 @@ def packs_log(run_dir, latest, old_versions, skip=False, warning=None):
         if warning:
             lines.append(warning.format(path=update))
         lines.append(f'INFO | [{index}/{total}] Packing update pack from {old}')
+        if old in (update_warnings or {}):
+            lines.append(update_warnings[old])
         lines.append(f'INFO | Writing update pack: {old} -> {latest}, "{update}"')
     lines.append(f'INFO | Packs of "Author_Repo_master" generated, latest={latest}')
     return '\n'.join(lines) + '\n'
@@ -367,10 +379,10 @@ def commit_log(
 def repo_log(
         run_dir, version='c3', pack_deps='httpx, alasio', wheel_warning=None,
         deps=STANDARD_DEPS, skip=False, pack_old=None, pack_warning=None,
-        repo_touched=6, deploy='copy', asar='copy', export_stop=None,
-        include_commit=True, manifest_files=14, manifest_private=37, kept=53,
-        removed=0, manifest_skip=False, del_lines=(),
-        published=STANDARD_PUBLISHED, pages=None):
+        pack_update_warnings=None, repo_touched=6, deploy='copy', asar='copy',
+        export_stop=None, include_commit=True, manifest_files=14,
+        manifest_private=37, kept=53, removed=0, manifest_skip=False,
+        del_lines=(), published=STANDARD_PUBLISHED, pages=None):
     """Complete log of one run of the repo flow, from wheels to commit."""
     if pack_old is None:
         pack_old = ('c2', 'c1') if version == 'c3' else ()
@@ -379,7 +391,9 @@ def repo_log(
     log = wheels_log(
         run_dir, version, pack_deps, wheel_warning, published=published, skip=skip)
     log += dependency_packs_log(run_dir, deps, skip=skip)
-    log += packs_log(run_dir, version, pack_old, skip=skip, warning=pack_warning)
+    log += packs_log(
+        run_dir, version, pack_old, skip=skip, warning=pack_warning,
+        update_warnings=pack_update_warnings)
     log += export_log(
         run_dir, version, deps, repo_touched, deploy=deploy, asar=asar, stop=export_stop)
     if include_commit:
@@ -517,6 +531,12 @@ class TestTree:
             wheel_warning=MSGDEP_WARNING, deps=(('alasio', '2.0.3', (), 8),),
             published=(('httpx', '0.28.1', ('py3-none-any',), 'http://mirror'),),
             pack_old=('c3', 'c2', 'c1'), repo_touched=4,
+            # the wheels of the pip index are the pure wheel of the latest pin
+            # only: the snapshots of c2 and c1 pin an older httpx
+            pack_update_warnings={
+                'c2': NO_WHEEL_WARNING.format(name='httpx', version='0.27.8'),
+                'c1': NO_WHEEL_WARNING.format(name='httpx', version='0.27.7'),
+            },
             export_stop='after_deps', include_commit=False)
         assert capture.concat() == expected
         assert not repo_file(run_dir, 'latest.pack').exists()

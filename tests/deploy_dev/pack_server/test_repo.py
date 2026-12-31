@@ -11,6 +11,7 @@ to an unpacked old version with UpdateJob and compared against the tree of the
 new version.
 """
 import os
+from hashlib import sha1
 
 import pytest
 import trio
@@ -18,6 +19,7 @@ import trio
 from alasio.config.entry.mod_entry import MOD_ENTRY_PATH
 from alasio.deploy.pack.decode_base import PackDecodeBase
 from alasio.deploy.pack.job_unpack import UnpackJob
+from alasio.deploy.pack.job_update import UpdateJob
 from alasio.deploy.pack.packdep import PACKDEP_PATH, decode_packdep
 from alasio.deploy.pack.server_file import LatestInfo
 from alasio.deploy_dev.pack import pack_wheel
@@ -2310,3 +2312,66 @@ that named them would download them or guess
 """
         assert plan == {
             'latest': 'c3', 'window': 3, 'kept': 3, 'missing': 0, 'barrier': 'c3'}
+
+
+class TestUpdateLedger:
+    """
+    The old side of a tree update pack is the ledger the previous run published.
+
+    The update of a version patches the local index pack of a client, so the
+    old side of the update pack has to carry the generated .pack/packdep.pack
+    of that version: a version whose snapshot the old side does not have is
+    another ledger than the one the client holds and its index record can never
+    be applied.
+    """
+
+    @staticmethod
+    def _publish(mirror, commits):
+        """Publish the versions of a mock repo, the flow of one server run."""
+        requirements = {commit: REQUIREMENTS[commit] for commit in commits}
+        gen = Repo(make_repo(requirements), make_config(), client=mirror.client)
+        with logger.mock_capture_writer():
+            gen.run()
+            gen.commit()
+        return gen
+
+    def test_update_pack_patches_the_published_ledger(self, fs, run_dir, mirror):
+        """The index record of an update pack is the index the client holds."""
+        register_wheels(mirror)
+        # the first run publishes c1: what a client that installed c1 holds
+        self._publish(mirror, ('c1',))
+        published = file_read_bytes(repo_file(run_dir, 'c1', 'full.pack'))
+        published_index = bytes(PackDecodeBase(published).extract_index_pack())
+        # the next run publishes c2, its update pack updates from c1
+        self._publish(mirror, ('c1', 'c2'))
+        update = PackDecodeBase(file_read_bytes(repo_file(run_dir, 'c2', 'update_c1.pack')))
+        update.validate()
+        ref = update.refinfo['.pack/index.pack']
+        assert (ref.size, ref.sha1) == (len(published_index), sha1(published_index).digest())
+
+    @pytest.mark.trio
+    async def test_update_applies_on_the_published_ledger(self, fs, run_dir, mirror):
+        """A client applies the update pack of a version that has a snapshot."""
+        register_wheels(mirror)
+        await trio.to_thread.run_sync(self._publish, mirror, ('c1',))
+        published = file_read_bytes(repo_file(run_dir, 'c1', 'full.pack'))
+        await trio.to_thread.run_sync(self._publish, mirror, ('c1', 'c2'))
+        full = PackDecodeBase(file_read_bytes(repo_file(run_dir, 'c2', 'full.pack')))
+        full.validate()
+        expected = {
+            path: bytes(full.catfile(info))
+            for path, info in full.fileinfo.items()
+            if info.edit != 2
+        }
+        expected['.pack/index.pack'] = bytes(full.extract_index_pack())
+
+        client = join_path(run_dir, 'client')
+        fs.create_dir(client)
+        with logger.mock_capture_writer():
+            assert await UnpackJob(published, root=client).run()
+        job = UpdateJob(
+            file_read_bytes(repo_file(run_dir, 'c2', 'update_c1.pack')), root=client)
+        with logger.mock_capture_writer():
+            assert await job.run()
+        assert job.error == []
+        assert read_tree(client) == expected

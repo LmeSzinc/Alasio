@@ -39,6 +39,11 @@ whose latest commit pin has a target. The repo tree pack carries them (see
 repo_pack): the client reads the version of every channel from there, never
 from a per dependency latest.pack.
 
+The published snapshot of a repository version is answered by published_of():
+the pins of the version with the index checksum of every channel, the form
+PackFull encodes into .pack/packdep.pack. An update pack rebuilds its old
+version with the snapshot that version published, see PackUpdate.
+
 Usage:
     from alasio.deploy_dev.pack_server.repo_base import RepoBase
     from alasio.deploy_dev.pack_server.repo_dep import RepoDep
@@ -52,11 +57,13 @@ Usage:
 import trio
 
 from alasio.deploy.pack.packdep import validate_packdep_name
+from alasio.deploy.pip_download._wheel import Wheel, is_pure_wheel
 from alasio.deploy.pip_download.pypi_file import DOWNLOAD_MODE_PY3_ANY
 from alasio.deploy_dev.pack.pack_wheel import PackWheel
 from alasio.deploy_dev.pack.pack_wheel_update import PackWheelUpdate
 from alasio.deploy_dev.pack_server.fetch_wheel import WheelFetcher, WheelNotFoundError
 from alasio.deploy_dev.pack_server.pack_check import PackChecksum, kept_pack
+from alasio.deploy_dev.pack_server.parse_dep import normalize_name
 from alasio.deploy_dev.pack_server.repo_base import DEFAULT_INDEX
 from alasio.ext.path.atomic import atomic_write_stream
 from alasio.ext.path.validate import validate_filename
@@ -67,6 +74,28 @@ FULL_PACK_FILE = 'full.pack'
 
 # Number of removed paths named in the cleanup summary of a rebuilt pack
 CLEANED_SAMPLE = 5
+
+
+class DepSnapshot:
+    """
+    The published dependency snapshot of one version of the repo.
+
+    The interface PackFull reads from its dependency step (dep_gen): the
+    mapping of RepoDep.published, taken for the version that is packed. The
+    update pack of a version is rebuilt with the snapshot the version itself
+    published, see RepoDep.published_of.
+    """
+
+    __slots__ = ('published',)
+
+    def __init__(self, published):
+        """
+        Args:
+            published (dict[str, tuple[str, bytes]]): {PEP 503 name: (version,
+                20 bytes index checksum)} of the version, the form
+                RepoDep.published answers
+        """
+        self.published = published
 
 
 class RepoDep:
@@ -88,6 +117,9 @@ class RepoDep:
         # run(), filled while the target full packs are written/kept. It is
         # read from the full packs, never from a per dependency latest.pack.
         self.published = {}
+        # {(name, version): index checksum} the versions this instance was
+        # asked about, see _index_checksum()
+        self._index_checksums = {}
 
     def run(self):
         """
@@ -106,6 +138,7 @@ class RepoDep:
             OSError: If a pack cannot be written
         """
         self.published = {}
+        self._index_checksums = {}
         deps = [info for info in self.base.deps.values() if info.pack_dep]
         if not deps:
             logger.info(f'No dependency to build of "{self.base.workspace.name}", skipped')
@@ -152,6 +185,7 @@ class RepoDep:
                 would be written by a run
         """
         self.published = {}
+        self._index_checksums = {}
         pending = []
         deps = [info for info in self.base.deps.values() if info.pack_dep]
         if not deps:
@@ -225,6 +259,7 @@ class RepoDep:
         if target_checksum is None:
             return False
         self.published[name] = (target.version, target_checksum)
+        self._index_checksums[(name, target.version)] = target_checksum
         return True
 
     async def _fetch(self, deps):
@@ -332,6 +367,7 @@ class RepoDep:
                 f'version, the dependency is left out of packdep: {e}')
             return
         self.published[name] = (target.version, target_checksum)
+        self._index_checksums[(name, target.version)] = target_checksum
 
         # 2. the update pack from every other version to the target. The
         # install tree of the old version is the old side of the update pack
@@ -351,8 +387,161 @@ class RepoDep:
                 new_pack = _build_pack(
                     name, target.version, wheel_files[(name, target.version)])
             old_pack = _build_pack(name, version, wheel_files[(name, version)])
+            # the index checksum of the old version: the target of the channel
+            # of an earlier run, see _index_checksum()
+            self._index_checksums[(name, version)] = bytes(old_pack.index_pack)[-20:]
             logger.info(f'Writing update pack: {version} -> {target.version}, "{file}"')
             atomic_write_stream(file, PackWheelUpdate(new_pack, old_pack).iter_pack_data())
+
+    def _index_checksum(self, name, version):
+        """
+        The index checksum of one version of a dependency channel.
+
+        The value the published snapshot of a repository version records for
+        the dependency: the 20 bytes trailing digest of the index section of
+        its full pack. It is a function of the pure python wheel of the version,
+        so every run on every machine answers the same value: the snapshot of a
+        repository version that an earlier run published is rebuilt from it,
+        see published_of.
+
+        The answer comes from, in order: the packs this run built, and the pure
+        python wheel of the version in the private cache, packed by the rules
+        of the channel. A file of the workspace is never read back for it: the
+        cached wheel is the verified input of the fetch step (WheelFetcher
+        checks it against the hash of its index link), the bytes of the pack
+        only depend on it. A version without a wheel in the cache has no
+        checksum here: the run fetched the wheels of the channels it builds and
+        of the published pins of the latest commit, nothing else. The answer is
+        remembered on the instance, the missing ones too.
+
+        Args:
+            name (str): PEP 503 normalized distribution name
+            version (str): Version of the dependency, e.g. '0.28.1'
+
+        Returns:
+            bytes | None: The 20 bytes index checksum, None when the private
+                cache has no pure python wheel of the version
+        """
+        key = (name, version)
+        if key in self._index_checksums:
+            return self._index_checksums[key]
+        wheel = self._cached_wheel(name, version)
+        if wheel is None:
+            logger.warning(
+                f'No wheel of "{name}=={version}" in the private cache of the run: the '
+                f'dependency snapshot of a repo version that pinned it can not be rebuilt, '
+                f'an update pack from it is built without the snapshot: '
+                f'"{self.base.workspace.name}"')
+            self._index_checksums[key] = None
+            return None
+        checksum = bytes(PackWheel(wheel).index_pack)[-20:]
+        self._index_checksums[key] = checksum
+        return checksum
+
+    def _cached_wheel(self, name, version):
+        """
+        The pure python wheel of one version in the private cache of the run.
+
+        Only a pure python wheel is a pack target, see DOWNLOAD_MODE_PY3_ANY:
+        the folder of a version the pip index publishes holds the wheel of
+        every platform and interpreter, and a compiled one is not the input of
+        a pack.
+
+        Args:
+            name (str): PEP 503 normalized distribution name
+            version (str): Version of the dependency
+
+        Returns:
+            PathStr | None: Path of the wheel, None when the cache has no pure
+                python wheel of the version
+        """
+        folder = self.base.wheel_cache_of(name, version)
+        for file in folder.iter_files(ext='.whl'):
+            if is_pure_wheel(Wheel(file.name).file_tags):
+                return file
+        return None
+
+    def snapshot_pins(self, commit):
+        """
+        The pins the published dependency snapshot of a repo version recorded.
+
+        The run that published the version wrote the pins its mod entry
+        declares in pack_deps and its dependency file pins, with the channels
+        that were left out of packdep dropped (see _write_dep_packs). The
+        declarations are the ones of the version itself, so a mod that renamed
+        its dependency file or changed its pack names is sampled as it asked.
+
+        Only the git repo is read: the pins say which versions the snapshot
+        recorded, not their checksums, so the answer is cheap and a caller that
+        only compares two versions asks nothing of the channels. Whether the
+        checksums of the pins can be rebuilt by this run is the question of
+        published_of().
+
+        Args:
+            commit (str): Commit sha1 of the version
+
+        Returns:
+            dict[str, str]: {PEP 503 name: version} of the snapshot, empty
+                when the version published no snapshot
+        """
+        wheel = self.base.wheel
+        names = {normalize_name(name) for name in wheel.repo_entry[commit].pack_deps}
+        pins = {}
+        for name, pin in wheel.commit_pins(commit).items():
+            if name not in names:
+                continue
+            try:
+                validate_packdep_name(name)
+                validate_filename(pin.version)
+            except ValueError:
+                # the run that published the version left the channel out of
+                # packdep, see _write_dep_packs
+                continue
+            pins[name] = pin.version
+        return pins
+
+    def published_of(self, commit):
+        """
+        The published dependency snapshot of one version of the repo.
+
+        The value the dependency step of that version carried in its published
+        attribute: the pins of snapshot_pins() with the index checksum of every
+        channel, the form PackFull encodes into .pack/packdep.pack. The pins of
+        the latest commit are the ones RepoDep.published answers, byte for byte
+        the same snapshot: a version that pins the same versions needs no
+        lookup of a wheel at all.
+
+        Every pin of a window commit is resolved: the versions of the channels
+        this run builds are fetched before the packs (see run()), and the
+        checksum of a version is a function of its wheel. The one gap is a
+        dependency the latest commit no longer pins or no longer declares in
+        pack_deps, whose version has no wheel in the private cache then.
+
+        Args:
+            commit (str): Commit sha1 of the version
+
+        Returns:
+            DepSnapshot | None: The snapshot, None when the version published no
+                snapshot or a wheel of one of its pins is missing from the
+                private cache of the run
+        """
+        pins = self.snapshot_pins(commit)
+        if not pins:
+            return None
+        latest = {name: version for name, (version, _) in self.published.items()}
+        if pins == latest:
+            # the pins did not change: the snapshot is the one this run
+            # publishes, the checksum of a version is a function of its wheel
+            return DepSnapshot(dict(self.published))
+        snapshot = {}
+        for name, version in pins.items():
+            # a pin without a checksum has no wheel of this run: _index_checksum
+            # reported it, the version is packed without the snapshot
+            checksum = self._index_checksum(name, version)
+            if checksum is None:
+                return None
+            snapshot[name] = (version, checksum)
+        return DepSnapshot(snapshot)
 
 
 def _build_pack(name, version, wheel):

@@ -127,6 +127,9 @@ class LookbackWheel:
         # the latest commit and the window of the commits to sample, the
         # same object the git flow uses
         self.lookback = PackRepoLookback(repo, config)
+        # {(blob sha1, pyproject): parser} of the dependency files read so far,
+        # shared by repo_dep and commit_pins
+        self._dep_parsers = {}
 
     @cached_property
     def scan_commit(self):
@@ -225,8 +228,6 @@ class LookbackWheel:
                 document, or two different versions of one name in the file
         """
         latest_commit = self.lookback.latest_commit
-        # {(blob sha1, pyproject): parser} of the revisions read so far
-        cache = {}
         out = {}
         for commit in self.scan_commit:
             path = self.repo_entry[commit].requirements_file
@@ -245,27 +246,83 @@ class LookbackWheel:
             if file.mode == _SYMLINK_MODE:
                 raise ValueError(
                     f'{path} at commit {commit} is a symlink, not a file')
-            pyproject = _is_pyproject(path)
-            key = (file.sha1, pyproject)
-            parser = cache.get(key)
-            if parser is None:
-                try:
-                    content = self.repo.cat(file.sha1).decoded.decode('utf-8')
-                except UnicodeDecodeError as e:
-                    raise ValueError(
-                        f'Failed to parse "{path}" at commit {commit}: {e}') from e
-                parser = PyprojectParser(content) if pyproject else RequirementsParser(content)
-                try:
-                    # the parse runs now, so a broken file names a commit here
-                    # instead of at the first read of the pins; the parser
-                    # keeps the result for the other commits of the revision
-                    _ = parser.dict_pins
-                except ValueError as e:
-                    raise ValueError(
-                        f'Failed to parse "{path}" at commit {commit}: {e}') from e
-                cache[key] = parser
-            out[commit] = parser
+            out[commit] = self._dep_parser(commit, path, file)
         return out
+
+    def _dep_parser(self, commit, path, file):
+        """
+        The parser of one revision of a dependency file.
+
+        The parse is shared by the commits that did not change the file: a
+        revision is parsed once per blob sha1 and file kind, see repo_dep and
+        commit_pins.
+
+        Args:
+            commit (str): Commit sha1 the file is read at, for the error message
+            path (str): Path of the dependency file in the repo
+            file (FileEntry): Entry of the file at that commit
+
+        Returns:
+            RequirementsParser | PyprojectParser: Parser of the file
+
+        Raises:
+            ValueError: If the file cannot be read: not UTF-8, not a TOML
+                document, or two different versions of one name in the file
+        """
+        pyproject = _is_pyproject(path)
+        key = (file.sha1, pyproject)
+        parser = self._dep_parsers.get(key)
+        if parser is not None:
+            return parser
+        try:
+            content = self.repo.cat(file.sha1).decoded.decode('utf-8')
+        except UnicodeDecodeError as e:
+            raise ValueError(
+                f'Failed to parse "{path}" at commit {commit}: {e}') from e
+        parser = PyprojectParser(content) if pyproject else RequirementsParser(content)
+        try:
+            # the parse runs now, so a broken file names a commit here
+            # instead of at the first read of the pins; the parser
+            # keeps the result for the other commits of the revision
+            _ = parser.dict_pins
+        except ValueError as e:
+            raise ValueError(
+                f'Failed to parse "{path}" at commit {commit}: {e}') from e
+        self._dep_parsers[key] = parser
+        return parser
+
+    def commit_pins(self, commit):
+        """
+        The pins of the dependency file one commit of the window declares.
+
+        The file is the one the entry of the commit names, read from the git
+        blob of that commit (see repo_dep), and the parse is shared with the
+        rest of the window. A commit that declares no dependency file, or does
+        not hold the one it declares, has no pins: the read is for the pins of
+        a version of the window, not the report of a declaration that is
+        missing at the latest commit.
+
+        Args:
+            commit (str): Commit sha1
+
+        Returns:
+            dict[str, DepInfo]: {PEP 503 normalized name: pin}, in the order
+                the file declares them, empty when the commit has no dependency
+                file. The mapping is the cached one of the parser of the file,
+                read only.
+
+        Raises:
+            ValueError: If the dependency file cannot be read, see repo_dep
+        """
+        path = self.repo_entry[commit].requirements_file
+        if not path:
+            return {}
+        file = self.repo.get_file(commit, path)
+        if file is None:
+            return {}
+        if file.mode == _SYMLINK_MODE:
+            raise ValueError(f'{path} at commit {commit} is a symlink, not a file')
+        return self._dep_parser(commit, path, file).dict_pins
 
     @cached_property
     def latest_deps(self):

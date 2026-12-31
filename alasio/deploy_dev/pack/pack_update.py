@@ -61,6 +61,7 @@ class PackUpdate(PackEncodeBase):
             new,
             old_commit,
             old_pack_version=PackEncodeBase.PACK_VERSION,
+            old_dep=None,
     ):
         """
         Args:
@@ -73,6 +74,16 @@ class PackUpdate(PackEncodeBase):
                 the old index pack and the old extra files, so the update pack
                 can cross a pack format change. Defaults to the current version
                 of PackEncodeBase, 0
+            old_dep (object, optional): The dependency step of the old version:
+                an object carrying the published snapshots of that version in
+                its published attribute, the interface PackFull reads from its
+                dep_gen (see RepoDep.published_of). The old index pack is the
+                ledger the update patches and the dictionary of its zstd patch,
+                so the rebuilt old side has to carry the generated
+                .pack/packdep.pack the published pack did: without it the old
+                index pack is another ledger than the one the client holds and
+                the update pack can not patch it. Defaults to None, the old
+                side publishes no snapshot
 
         Raises:
             ValueError: If new is not a PackFull of a full version
@@ -88,9 +99,12 @@ class PackUpdate(PackEncodeBase):
             )
         self.new = new
         # the old version is rebuilt from the git repo: its index pack is the
-        # index the clients hold and its extra files are the patch sources
+        # index the clients hold and its extra files are the patch sources.
+        # The encoder of an older format knows no dep_gen: the dependency step
+        # is only passed when there is one to pass
         encoder = self.OLD_ENCODERS.get(old_pack_version, PackFull)
-        self.old = encoder(new.repo, old_commit, pack_version=old_pack_version)
+        options = {} if old_dep is None else {'dep_gen': old_dep}
+        self.old = encoder(new.repo, old_commit, pack_version=old_pack_version, **options)
         # the update pack updates from the old version to the current one, and
         # is encoded in the format of the new pack
         self.pack_version = new.pack_version
