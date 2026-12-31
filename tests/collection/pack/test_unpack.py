@@ -1,12 +1,13 @@
 """
 Tests for alasio.collection.pack.unpack.
 """
+import os
 import zipfile
 from hashlib import sha1
 
 import pytest
 
-from alasio.collection.pack.unpack import CollectionUnpack
+from alasio.collection.pack.unpack import CollectionUnpack, MatchedMember
 from alasio.config.entry.mod_entry import ModEntry, ModEntryModel
 from alasio.ext import env
 from alasio.ext.path import PathStr
@@ -376,9 +377,182 @@ class TestUnpack:
             'collection/combat/manifest.tsv': manifest_text({'a.webp': b'webp-a'}),
         })
 
-        entries = unpack._manifest_entries('c1')
+        entries = unpack.manifest_entries('c1')
 
-        assert unpack._manifest_entries('c1') is entries
+        assert unpack.manifest_entries('c1') is entries
+
+
+class TestMatch:
+    """Tests for CollectionUnpack.match() and iter_matched()"""
+
+    def test_match_returns_members_without_writing(self, fs, unpack, repo, project):
+        """Matched members carry content and paths, the repository is untouched"""
+        register_commit(repo, 'c1', {
+            'collection/combat/manifest.tsv': manifest_text({'a.webp': b'webp-a'}),
+            'collection/combat/boss/manifest.tsv': manifest_text({'hp.webp': b'webp-hp'}),
+        })
+        archive = write_archive(fs, project, {
+            'anything/random.bin': b'webp-a',
+            'ignored.bin': b'undeclared',
+            'other/deep/name': b'webp-hp',
+        })
+
+        with logger.mock_capture_writer() as capture:
+            matched = unpack.match(archive)
+
+        assert all(isinstance(member, MatchedMember) for member in matched)
+        assert [(m.name, m.path, m.sha1, m.size, m.data) for m in matched] == [
+            (
+                'anything/random.bin', 'collection/combat/a.webp',
+                sha1(b'webp-a').hexdigest(), len(b'webp-a'), b'webp-a',
+            ),
+            (
+                'other/deep/name', 'collection/combat/boss/hp.webp',
+                sha1(b'webp-hp').hexdigest(), len(b'webp-hp'), b'webp-hp',
+            ),
+        ]
+        assert os.listdir(project) == ['archive.zip']
+        assert sorted_log_lines(capture) == [
+            'INFO | Ignored archive file "ignored.bin" (size not declared by the manifest)',
+        ]
+
+    def test_iter_matched_is_the_same_matching(self, fs, unpack, repo, project):
+        """iter_matched() yields the same members as match()"""
+        register_commit(repo, 'c1', {
+            'collection/combat/manifest.tsv': manifest_text({'a.webp': b'webp-a'}),
+        })
+        archive = write_archive(fs, project, {'a.bin': b'webp-a'})
+
+        with logger.mock_capture_writer():
+            matched = unpack.match(archive)
+        with logger.mock_capture_writer() as capture:
+            iterated = list(unpack.iter_matched(archive))
+
+        assert iterated == matched
+        assert capture.concat() == ''
+
+    def test_shared_content_yields_every_manifest_path(self, fs, unpack, repo, project):
+        """One archive member fills every manifest path expecting its content"""
+        register_commit(repo, 'c1', {
+            'collection/combat/manifest.tsv': manifest_text({
+                'a.webp': b'webp-a',
+                'copy.webp': b'webp-a',
+            }),
+        })
+        archive = write_archive(fs, project, {'x.bin': b'webp-a'})
+
+        with logger.mock_capture_writer() as capture:
+            matched = unpack.match(archive)
+
+        assert [member.path for member in matched] == [
+            'collection/combat/a.webp',
+            'collection/combat/copy.webp',
+        ]
+        assert [member.data for member in matched] == [b'webp-a', b'webp-a']
+        assert capture.concat() == ''
+        assert os.listdir(project) == ['archive.zip']
+
+    def test_duplicate_content_matched_once(self, fs, unpack, repo, project):
+        """The second archive member with matched content is ignored"""
+        register_commit(repo, 'c1', {
+            'collection/combat/manifest.tsv': manifest_text({'a.webp': b'webp-a'}),
+        })
+        archive = write_archive(fs, project, {
+            'first.bin': b'webp-a',
+            'second.bin': b'webp-a',
+        })
+
+        with logger.mock_capture_writer() as capture:
+            matched = unpack.match(archive)
+
+        assert [member.name for member in matched] == ['first.bin']
+        assert capture.concat() == 'INFO | Ignored archive file "second.bin" (content already extracted)\n'
+
+    def test_missing_declared_images_are_not_reported(self, fs, unpack, repo, project):
+        """Matching reports what the archive holds, not what the manifest misses"""
+        register_commit(repo, 'c1', {
+            'collection/combat/manifest.tsv': manifest_text({
+                'a.webp': b'webp-a',
+                'b.webp': b'webp-b',
+            }),
+        })
+        archive = write_archive(fs, project, {'a.bin': b'webp-a'})
+
+        with logger.mock_capture_writer() as capture:
+            matched = unpack.match(archive)
+
+        assert [member.path for member in matched] == ['collection/combat/a.webp']
+        assert capture.concat() == ''
+
+    def test_base_commit_selects_manifest(self, fs, unpack, repo, project):
+        """An explicit base commit matches against the manifests of that commit"""
+        repo.register_file('c0', 'collection/combat/manifest.tsv', manifest_text({'old.webp': b'webp-old'}).encode())
+        repo.register_commit('c0', message='old')
+        register_commit(repo, 'c1', {
+            'collection/combat/manifest.tsv': manifest_text({'new.webp': b'webp-new'}),
+        })
+        archive = write_archive(fs, project, {
+            'old.bin': b'webp-old',
+            'new.bin': b'webp-new',
+        })
+
+        with logger.mock_capture_writer() as capture:
+            matched = unpack.match(archive, base='c0')
+
+        assert [(member.name, member.path) for member in matched] == [
+            ('old.bin', 'collection/combat/old.webp'),
+        ]
+        assert capture.concat() == 'INFO | Ignored archive file "new.bin" (content not declared by the manifest)\n'
+
+    def test_empty_base_ignores_everything(self, fs, unpack, repo, project):
+        """The empty base declares no image, every archive file is ignored"""
+        register_commit(repo, 'c1', {
+            'collection/combat/manifest.tsv': manifest_text({'a.webp': b'webp-a'}),
+        })
+        archive = write_archive(fs, project, {'a.bin': b'webp-a'})
+
+        with logger.mock_capture_writer() as capture:
+            matched = unpack.match(archive, base='empty')
+
+        assert matched == []
+        assert capture.concat() == (
+            'INFO | No collection image declared by the manifest, every archive file is ignored\n'
+            'INFO | Ignored archive file "a.bin" (size not declared by the manifest)\n'
+        )
+
+    def test_read_budget_exhausted(self, fs, unpack, repo, project):
+        """A deflated archive expanding past the ratio limit spends the budget"""
+        content = b'\0' * 100000
+        register_commit(repo, 'c1', {
+            'collection/combat/manifest.tsv': manifest_text({'a.webp': content}),
+        })
+        archive = write_archive(fs, project, {
+            'big1.bin': content,
+            'big2.bin': content,
+        }, compression=zipfile.ZIP_DEFLATED)
+
+        with logger.mock_capture_writer() as capture:
+            matched = unpack.match(archive)
+
+        assert matched == []
+        assert capture.concat() == (
+            'WARNING | Archive read budget exhausted, remaining archive files are ignored\n'
+            'INFO | Ignored archive file "big1.bin" (read budget exhausted)\n'
+            'INFO | Ignored archive file "big2.bin" (read budget exhausted)\n'
+        )
+
+    def test_missing_archive(self, unpack, project):
+        """A missing archive raises FileNotFoundError"""
+        with pytest.raises(FileNotFoundError):
+            unpack.match(project.joinpath('missing.zip'))
+
+    def test_invalid_archive(self, fs, unpack, project):
+        """A file that is not a zip archive raises BadZipFile"""
+        file = project.joinpath('archive.zip')
+        fs.create_file(file, contents=b'not a zip archive')
+
+        with pytest.raises(zipfile.BadZipFile):
+            unpack.match(file)
 
 
 class TestNestedPrefix:
@@ -403,3 +577,20 @@ class TestNestedPrefix:
             'INFO | Extracted "mod.bin" to "ExampleMod/collection/combat/mod.webp"',
             'INFO | Ignored archive file "root.bin" (content not declared by the manifest)',
         ]
+
+    def test_match_uses_the_prefixed_tree(self, fs, repo, project):
+        """Matching only reads the manifests under the prefix of the mod"""
+        unpack = CollectionUnpack(repo, make_entry(project.joinpath('ExampleMod')))
+        register_commit(repo, 'c1', {
+            'collection/combat/manifest.tsv': manifest_text({'root.webp': b'webp-old'}),
+            'ExampleMod/collection/combat/manifest.tsv': manifest_text({'mod.webp': b'webp-mod'}),
+        })
+        archive = write_archive(fs, project, {'mod.bin': b'webp-mod', 'root.bin': b'webp-old'})
+
+        with logger.mock_capture_writer() as capture:
+            matched = unpack.match(archive)
+
+        assert [(member.name, member.path) for member in matched] == [
+            ('mod.bin', 'ExampleMod/collection/combat/mod.webp'),
+        ]
+        assert capture.concat() == 'INFO | Ignored archive file "root.bin" (content not declared by the manifest)\n'
