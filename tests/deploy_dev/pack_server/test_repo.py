@@ -24,7 +24,7 @@ from alasio.deploy.pack.packdep import PACKDEP_PATH, decode_packdep
 from alasio.deploy.pack.server_file import LatestInfo
 from alasio.deploy_dev.pack import pack_wheel
 from alasio.deploy_dev.pack._pack_cache import PackCache
-from alasio.deploy_dev.pack_server import cleanup, repo_dep
+from alasio.deploy_dev.pack_server import cleanup, pack_check
 from alasio.deploy_dev.pack_server.fetch_wheel import WheelNotFoundError
 from alasio.deploy_dev.pack_server.manifest import LocalManifest, Manifest, is_private_path
 from alasio.deploy_dev.pack_server.model import LookbackConfig, PackRepoModel, RepoConfig
@@ -1380,7 +1380,7 @@ class TestExistingPacks:
     """The packs and wheels of an earlier run are kept."""
 
     def test_existing_packs_are_kept(self, fs, run_dir, mirror, monkeypatch):
-        """A complete workspace is kept as it is: nothing is fetched or built again."""
+        """A complete workspace is kept as it is: nothing is fetched and no pack written again."""
         register_wheels(mirror)
         repo = make_repo()
         with logger.mock_capture_writer() as capture:
@@ -1389,19 +1389,11 @@ class TestExistingPacks:
         tree = read_tree(join_path(run_dir, WORKSPACE))
         requests = list(mirror.requests)
 
-        # no pack of a version may be built again: the encoders of the second
-        # run fail the test when they are constructed, the writes are collected
-        class NoBuild:
-            PACK_VERSION = pack_wheel.PackWheel.PACK_VERSION
-
-            def __init__(self, *args, **kwargs):
-                raise AssertionError('the pack must not be built again')
-
+        # the second run encodes the packs of the version to compare them with
+        # the files, and writes none of them: the writes are collected
         written = []
-        monkeypatch.setattr(repo_dep, 'PackWheel', NoBuild)
-        monkeypatch.setattr(repo_dep, 'PackWheelUpdate', NoBuild)
         monkeypatch.setattr(
-            repo_dep, 'atomic_write_stream', lambda file, data: written.append(str(file)))
+            pack_check, 'atomic_write_stream', lambda file, data: written.append(str(file)))
         with logger.mock_capture_writer() as capture:
             Repo(repo, make_config(), client=mirror.client).run()
         expected = repo_generation_log(

@@ -1,43 +1,52 @@
 """
-Read the identity of a pack file of the pack server.
+Read and write the pack files of the pack server.
 
-The pack server keeps the packs of an earlier run, see RepoPack and
-RepoDep: a pack is only built again when its file is missing, when it was
-encoded with another pack format, when it packs another version pair, or when
-the file cannot be read as a pack at all. Reading the identity of the file is
-what tells these cases apart, and the index pack checksum it carries is what
-latest.pack is built from when the full pack is kept. kept_pack() is the
-whole check of a caller, over the identity of the file.
+A pack is only written when the file on the disk does not hold its bytes: the
+run encodes the pack and compares it with the file, see pack_changed() and
+write_pack(). The bytes of a pack are a function of its inputs, and the inputs
+of a version are more than its name: the file list of a dependency pack is the
+install tree of its wheel after the cleanup rules of alasio.deploy_dev.cleanup
+ran on it, the file list of a repo pack carries the dependency snapshot of the
+run. A file that cannot be read, was encoded with another format, packs another
+version pair, or was built from another file list is therefore simply a file
+whose bytes differ: writing the pack again is the one answer that covers every
+one of them.
 
-This is the server side of the pack front: only the header, the version parts
-of the index section and its trailing checksum are read, a few hundred KB at
-most. The index section is decoded only when kept_pack() checks the records of
-the generated files (e.g. .pack/packdep.pack); the data section of a full pack
-is never read. The client decodes a pack with alasio/deploy/pack, the server
-generates and checks the packs, it never unpacks one.
+The comparison needs no field of the pack format: the trailing 20 bytes of a
+pack file are the sha1 of everything before them (see
+PackEncodeBase.iter_pack_data), so a file of the size of the pack whose body
+hashes to the trailing bytes carries the same bytes. Comparing reads the file
+once, hashes its body and compares the checksum the last chunk ends with.
+
+This is the server side of the pack front: the client decodes a pack with
+alasio/deploy/pack, the server generates and checks the packs, it never unpacks
+one. The identity of a pack file is still readable on its own, see
+PackChecksum: the release export names the checksum of an index pack the packs
+of the workspace hold.
 
 Usage:
-    from alasio.deploy_dev.pack_server.pack_check import PackChecksum, kept_pack
+    from alasio.deploy_dev.pack_server.pack_check import PackChecksum, write_pack
 
     checksum = PackChecksum.from_file(file)
-    checksum.current_version
-    kept = kept_pack(file, pack_version, current_version, old_version)
+    written = write_pack(file, pack)
 """
 
-import os
-import stat
+from hashlib import sha1
 
 from msgspec import Struct
 
-from alasio.deploy.pack.decode_base import PackDecodeBase, PackDecodeError
+from alasio.deploy.pack.decode_base import PackDecodeError
 from alasio.ext.algorithm.vint import decode_vint
-from alasio.ext.path.atomic import atomic_open
-from alasio.logger import logger
+from alasio.ext.path.atomic import atomic_open, atomic_write_stream
 
 # bytes read first from a pack file: the header, the length vint of the index
 # section and the two version parts behind it. A version is a commit sha1, the
 # parts are short: a longer one is not the pack of a version and is refused
 HEAD_SIZE = 256
+
+# the bytes a pack file ends with: the sha1 of everything before them, the
+# trailing checksum PackEncodeBase.iter_pack_data yields last
+PACK_TAIL_SIZE = 20
 
 
 class PackChecksum(Struct):
@@ -89,8 +98,6 @@ def read_pack_index(file):
 
     The index pack prefix is the header plus the index section, exactly the
     bytes a PackDecodeBase needs to decode the records without a data section.
-    It is returned for the callers that validate generated records of a kept
-    pack, see kept_pack.
 
     Args:
         file (str): Path of a pack file
@@ -207,91 +214,118 @@ def _read_versions(file, section):
     return versions[0], versions[1]
 
 
-def kept_pack(file, pack_version, current_version, old_version, expected=None):
+def same_pack(file, checksum, size):
     """
-    Check whether the pack of an earlier run at a path is kept.
+    Whether a pack file holds the bytes of the pack with this checksum and size.
 
-    The pack is kept when the file exists and is the pack of the version
-    pair, encoded with the current format: the bytes of a pack only depend
-    on the version it packs, so building it again is a waste of the
-    encoding time. A file of another format, of another version pair, or a
-    file that cannot be read as a pack is written again: the packs of a
-    version folder must all be the packs of that version, encoded with one
-    format. The pack server flows share the check, see RepoPack for the
-    git flow and RepoDep for the dependency flow.
+    The trailing 20 bytes of a pack file are the sha1 of everything before them
+    (PackEncodeBase.iter_pack_data). The file is read in one pass of chunks:
+    every chunk a next one follows is a part of the body and is hashed, and the
+    last chunk ends with the checksum of the pack. A file that is missing, of
+    another size, truncated, longer than the pack, encoded with another pack
+    format, packing another version pair, built from another file list, or
+    damaged in any byte of its body answers False.
 
-    expected is the record check of the generated files of a version (e.g.
-    .pack/packdep.pack): a kept pack that does not carry the expected
-    records is written again. A value None means the record must be absent,
-    which removes a generated file that a config no longer produces.
-
-    Only the identity of the file is read (PackChecksum) unless expected is
-    given: the data section of a full pack is never read, and the index
-    section is decoded only for the expected records.
+    The checksum the file stores proves nothing of the bytes in front of it: the
+    body of the file of an unchanged run is read and hashed, which is the price
+    of the answer.
 
     Args:
-        file (PathStr): Path of the pack file
-        pack_version (int): Pack format version of this run
-        current_version (str): Version the pack packs
-        old_version (str): Version the pack updates from, empty for the
-            full pack
-        expected (dict[str, tuple[int, bytes] | None], optional): Records the
-            kept pack must carry, keyed by path. A value is (size, sha1);
-            None means the record must be absent. Defaults to None, no
-            record check
+        file (str | PathStr): Path of the pack file
+        checksum (bytes): The trailing 20 bytes checksum of the pack
+        size (int): Size of the pack in bytes
 
     Returns:
-        PackChecksum | None: Identity of the kept file, None when the pack
-            has to be written by this run
+        bool: True when the file on the disk holds exactly these bytes
 
     Raises:
         ValueError: If the path exists but is not a file
+        OSError: If the file cannot be read
     """
+    # the smallest pack is a header and an index section, no file of the size
+    # of a checksum alone holds one
+    if size < PACK_TAIL_SIZE:
+        return False
     try:
-        st = os.stat(file)
+        with atomic_open(file, 'rb') as f:
+            digest = sha1()
+            total = 0
+            prev = b''
+            while True:
+                chunk = f.read(1 << 20)
+                if not chunk:
+                    break
+                if prev:
+                    # a chunk with another behind it is a part of the body
+                    digest.update(prev)
+                    total += len(prev)
+                prev = chunk
+            # the last chunk ends with the checksum of the pack, the bytes in
+            # front of it are the end of the body
+            total += len(prev)
+            digest.update(prev[:-PACK_TAIL_SIZE])
+            return (
+                total == size
+                and prev[-PACK_TAIL_SIZE:] == checksum
+                and digest.digest() == checksum
+            )
     except FileNotFoundError:
-        # the pack has to be written by this run
-        return None
-    if not stat.S_ISREG(st.st_mode):
-        raise ValueError(f'Pack path exists but is not a file: "{file}"')
-    try:
-        checksum, index_data = read_pack_index(file)
-    except PackDecodeError as e:
-        # nothing of a file the server cannot read can be kept: the pack
-        # is generated again, overwriting the file
-        logger.warning(f'Failed to read the existing pack, writing it again: {e}')
-        return None
-    if (checksum.pack_version != pack_version
-            or checksum.current_version != current_version
-            or checksum.old_version != old_version):
-        logger.warning(
-            f'Existing pack is not the pack of this version, writing it again: "{file}"')
-        return None
-    if expected:
-        try:
-            records = PackDecodeBase(index_data).fileinfo
-        except PackDecodeError as e:
-            logger.warning(
-                f'Failed to decode the index of the existing pack, writing it again: {e}')
-            return None
-        for path, value in expected.items():
-            info = records.get(path)
-            if value is None:
-                if info is None or info.edit == 2:
-                    continue
-                logger.warning(
-                    f'Existing pack carries the obsolete generated file, writing it again: '
-                    f'"{file}", path={path!r}')
-                return None
-            if info is None or info.edit == 2:
-                logger.warning(
-                    f'Existing pack misses the generated file, writing it again: '
-                    f'"{file}", path={path!r}')
-                return None
-            size, digest = value
-            if info.size != size or info.sha1 != digest:
-                logger.warning(
-                    f'Existing pack carries another generated file, writing it again: '
-                    f'"{file}", path={path!r}')
-                return None
-    return checksum
+        # a pack that is not there yet is the pack of the first run
+        return False
+    except IsADirectoryError:
+        raise ValueError(f'Pack path exists but is not a file: "{file}"') from None
+
+
+def pack_changed(file, pack):
+    """
+    Whether the pack file has to be written for the pack an encoder makes.
+
+    The pack is encoded to answer: the rows of its bytes are consumed and
+    dropped, so nothing is written on the disk. The cost is the encoding of the
+    pack, which is what a run has to pay anyway to learn whether the file on
+    the disk is still the pack of its inputs, see write_pack().
+
+    Args:
+        file (str | PathStr): Path of the pack file
+        pack (PackEncodeBase): The pack to encode, e.g. a PackFull, a PackWheel
+            or an update pack; its rows are emitted, nothing of it is written
+
+    Returns:
+        bool: True when the file on the disk is not this pack
+
+    Raises:
+        ValueError: If the path exists but is not a file
+        OSError: If the file cannot be read
+    """
+    size = 0
+    for row in pack.iter_pack_data():
+        size += len(row)
+    return not same_pack(file, pack.full_pack_checksum, size)
+
+
+def write_pack(file, pack):
+    """
+    Write the pack of an encoder to a file, unless the file already holds it.
+
+    A file of the same bytes is left as it is: an unchanged run does not write
+    its packs again, and a file the client of a mirror serves byte for byte
+    stays where it is. Every other file is replaced atomically, see
+    atomic_write_stream: a failed write never leaves a truncated pack at the
+    final path.
+
+    Args:
+        file (str | PathStr): Path of the pack file, its folder is created
+        pack (PackEncodeBase): The pack to encode and write
+
+    Returns:
+        bool: True when the file was written, False when it already held the
+            bytes of the pack
+
+    Raises:
+        ValueError: If the path exists but is not a file
+        OSError: If the file cannot be written
+    """
+    if not pack_changed(file, pack):
+        return False
+    atomic_write_stream(file, pack.iter_pack_data())
+    return True

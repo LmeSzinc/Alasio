@@ -27,11 +27,12 @@ The install tree of every packed wheel is cleaned by the rules of
 alasio.deploy_dev.cleanup (PackWheel): a package rebuild reports the files
 removed from its wheel in one summary line.
 
-The bytes of a pack only depend on the wheel of its version, so the pack of an
-earlier run is kept as it is: the identity of the file is read back (kept_pack)
-and a file of another format, of another version pair, or a file that cannot be
-read as a pack is written again. A run over a channel that is up to date builds
-nothing; its wheels are read from the cache, the network is not asked.
+Every pack is encoded by every run and compared with the file on the disk, see
+pack_check.write_pack: the wheels of the window are fetched first, so the
+encoding happens whatever the disk holds, and only the packs whose bytes differ
+from their file are written. The file list of a version is the install tree of
+its wheel after the cleanup rules ran on it, so a rule that changed writes the
+packs again without any version of any dependency changing.
 
 The run leaves the snapshots of the channels it generated on the instance (the
 `published` attribute): the version and the index checksum of every dependency
@@ -62,10 +63,9 @@ from alasio.deploy.pip_download.pypi_file import DOWNLOAD_MODE_PY3_ANY
 from alasio.deploy_dev.pack.pack_wheel import PackWheel
 from alasio.deploy_dev.pack.pack_wheel_update import PackWheelUpdate
 from alasio.deploy_dev.pack_server.fetch_wheel import WheelFetcher, WheelNotFoundError
-from alasio.deploy_dev.pack_server.pack_check import PackChecksum, kept_pack
+from alasio.deploy_dev.pack_server.pack_check import pack_changed, write_pack
 from alasio.deploy_dev.pack_server.parse_dep import normalize_name
 from alasio.deploy_dev.pack_server.repo_base import DEFAULT_INDEX
-from alasio.ext.path.atomic import atomic_write_stream
 from alasio.ext.path.validate import validate_filename
 from alasio.logger import logger
 
@@ -167,22 +167,22 @@ class RepoDep:
         """
         Report every pack of every dependency, and write nothing.
 
-        The decision is the one run() makes, on the same files: the identity of
-        a pack is read from the pack itself (kept_pack), so a pack of another
-        version, of another format, or a file that cannot be read as a pack is
-        reported as written, and a pack the disk proves is reported as kept.
+        The decision is the one run() makes: the packs are encoded from the pure
+        python wheels of the private cache and compared with their files (see
+        pack_check.pack_changed), so a pack the disk already holds is reported
+        as kept and every other pack as written. Nothing is written, and no
+        index page is read.
 
-        The wheels are not fetched and no index page is read: the versions of a
-        channel come from the pins of the entry, and the identity of a pack is
-        read from the file. The index checksum of a target full pack that would
-        be written is only known once it is built, so that channel is left out
-        of the snapshot this plan answers, see the returned names.
+        A version whose pure python wheel the private cache does not hold has no
+        pack to encode: its packs are reported as written, and a channel with
+        such a target leaves the snapshot this plan answers, see the returned
+        names.
 
         Returns:
             tuple[dict[str, tuple[str, str]], list[str]]: (published, pending):
-                the snapshot of the channels whose target full pack is on the
-                disk, and the names of the channels whose target full pack
-                would be written by a run
+                the snapshot of the channels whose target full pack can be
+                encoded, and the names of the channels whose target has no pack
+                to compare
         """
         self.published = {}
         self._index_checksums = {}
@@ -213,6 +213,11 @@ class RepoDep:
         """
         Report the packs of one dependency, in the order run() writes them.
 
+        The packs are encoded from the wheels of the private cache and compared
+        with their files, the check run() makes, see pack_check.pack_changed.
+        A version the private cache holds no pure python wheel of has no pack to
+        encode: its packs are reported as written.
+
         The order is the one of _write_dep_packs: the full pack of the target,
         then the update pack of every other version. The channel leaves the
         snapshot when its name or its version is not packdep-safe, the way
@@ -222,21 +227,27 @@ class RepoDep:
             info (DepBuildInfo): The dependency and its versions
 
         Returns:
-            bool: True when the target full pack is on the disk and the channel
-                is part of the snapshot of the run
+            bool: True when the target full pack could be encoded and the
+                channel is part of the snapshot of the run
         """
         name = info.name
         target = info.latest
         folder = self.base.packdep_folder.joinpath(name).joinpath(target.version)
 
+        wheel = self._cached_wheel(name, target.version)
+        new_pack = None if wheel is None else _build_pack(name, target.version, wheel)
         file = folder.joinpath(FULL_PACK_FILE)
-        identity = kept_pack(file, PackWheel.PACK_VERSION, target.version, '')
-        if identity is None:
+        if new_pack is None:
             logger.info(f'Would write full pack: "{file}"')
             target_checksum = None
         else:
-            logger.info(f'Full pack exists, skipped: "{file}"')
-            target_checksum = identity.index_checksum
+            if pack_changed(file, new_pack):
+                logger.info(f'Would write full pack: "{file}"')
+            else:
+                logger.info(f'Full pack exists, skipped: "{file}"')
+            # the encoding cached the checksum of the index pack: the snapshot
+            # of the channel names the pack the run would leave on the disk
+            target_checksum = new_pack.index_pack_checksum
 
         try:
             validate_packdep_name(name)
@@ -249,12 +260,17 @@ class RepoDep:
 
         for version in info.lookbacks:
             file = folder.joinpath(f'update_{version}.pack')
-            identity = kept_pack(file, PackWheel.PACK_VERSION, target.version, version)
-            if identity is not None:
-                logger.info(f'Update pack exists, skipped: "{file}"')
+            wheel = self._cached_wheel(name, version)
+            if new_pack is None or wheel is None:
+                logger.info(
+                    f'Would write update pack: {version} -> {target.version}, "{file}"')
                 continue
-            logger.info(
-                f'Would write update pack: {version} -> {target.version}, "{file}"')
+            old_pack = _build_pack(name, version, wheel)
+            if pack_changed(file, PackWheelUpdate(new_pack, old_pack)):
+                logger.info(
+                    f'Would write update pack: {version} -> {target.version}, "{file}"')
+                continue
+            logger.info(f'Update pack exists, skipped: "{file}"')
 
         if target_checksum is None:
             return False
@@ -318,9 +334,10 @@ class RepoDep:
         """
         Write the packs of one dependency, see the module docstring for the layout.
 
-        The full pack of the target version an earlier run wrote is kept as it
-        is, see kept_pack: only the packs that are missing are built, so a run
-        over a channel that is up to date builds nothing.
+        Every pack is encoded and compared with its file, see
+        pack_check.write_pack: the wheels of the window were fetched by run(), so
+        the encoding happens whatever the disk holds, and only the packs that do
+        not match their file are written.
 
         Args:
             info (DepBuildInfo): The dependency and its versions, its latest
@@ -339,21 +356,16 @@ class RepoDep:
         # channel: a client downloads it once and updates with update packs
         # afterwards, the versions of the window do not need one
         file = dep_folder.joinpath(target.version).joinpath(FULL_PACK_FILE)
-        identity = kept_pack(file, PackWheel.PACK_VERSION, target.version, '')
         self.base.touch(file)
-        if identity is not None:
-            logger.info(f'Full pack exists, skipped: "{file}"')
-            target_pack = None
-            target_checksum = identity.index_checksum
-        else:
-            target_pack = _build_pack(
-                name, target.version, wheel_files[(name, target.version)])
+        target_pack = _build_pack(
+            name, target.version, wheel_files[(name, target.version)])
+        if write_pack(file, target_pack):
             logger.info(f'Writing full pack: "{file}"')
-            atomic_write_stream(file, target_pack.iter_pack_data())
-            # read the identity back from the file: the same read the kept
-            # path does, so the published snapshot uses the checksum of the
-            # pack that is on the disk
-            target_checksum = PackChecksum.from_file(file).index_checksum
+        else:
+            logger.info(f'Full pack exists, skipped: "{file}"')
+        # the checksum of the index pack of the target: the encoding cached it,
+        # and the file of the disk holds the very same bytes either way
+        target_checksum = target_pack.index_pack_checksum
 
         # the snapshot of the channel, read from the target full pack: the
         # repo packdep is built from this, never from a per dependency
@@ -373,25 +385,19 @@ class RepoDep:
         # install tree of the old version is the old side of the update pack
         # (the wheel is the input of the pack build, a version of the window
         # has no full pack of its own), the pack of the target the new side,
-        # shared by every update pack of the dependency; the pack of a version
-        # pair that is already on the disk is kept, see kept_pack
-        new_pack = target_pack
+        # shared by every update pack of the dependency
         for version, pin in info.lookbacks.items():
             file = dep_folder.joinpath(target.version).joinpath(f'update_{version}.pack')
-            identity = kept_pack(file, PackWheel.PACK_VERSION, target.version, version)
             self.base.touch(file)
-            if identity is not None:
-                logger.info(f'Update pack exists, skipped: "{file}"')
-                continue
-            if new_pack is None:
-                new_pack = _build_pack(
-                    name, target.version, wheel_files[(name, target.version)])
             old_pack = _build_pack(name, version, wheel_files[(name, version)])
             # the index checksum of the old version: the target of the channel
             # of an earlier run, see _index_checksum()
             self._index_checksums[(name, version)] = bytes(old_pack.index_pack)[-20:]
-            logger.info(f'Writing update pack: {version} -> {target.version}, "{file}"')
-            atomic_write_stream(file, PackWheelUpdate(new_pack, old_pack).iter_pack_data())
+            if write_pack(file, PackWheelUpdate(target_pack, old_pack)):
+                logger.info(
+                    f'Writing update pack: {version} -> {target.version}, "{file}"')
+            else:
+                logger.info(f'Update pack exists, skipped: "{file}"')
 
     def _index_checksum(self, name, version):
         """
@@ -406,8 +412,8 @@ class RepoDep:
 
         The answer comes from, in order: the packs this run built, and the pure
         python wheel of the version in the private cache, packed by the rules
-        of the channel. A file of the workspace is never read back for it: the
-        cached wheel is the verified input of the fetch step (WheelFetcher
+        of the channel. A file of the workspace is never read back for it:
+        the cached wheel is the verified input of the fetch step (WheelFetcher
         checks it against the hash of its index link), the bytes of the pack
         only depend on it. A version without a wheel in the cache has no
         checksum here: the run fetched the wheels of the channels it builds and

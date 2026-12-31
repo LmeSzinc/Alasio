@@ -1,27 +1,25 @@
 """
-Tests for PackChecksum: read the identity of a pack file.
+Tests for the pack front of the pack server: the identity of a pack file, and
+the decision to write a pack.
 
-The pack server reads the identity of a kept pack file to decide whether it is
-the pack of the version pair, see kept_pack: the format version,
-the versions and the index pack checksum are read from the index section of
-the file, the data section is never read.
+A run encodes a pack and compares it with the file on the disk, see
+write_pack: the trailing 20 bytes of a pack file are the sha1 of everything
+before them, so the size and the trailing bytes of the file decide whether it
+already holds the pack. The identity of a file is read on its own, see
+PackChecksum: the format version, the versions and the index pack checksum are
+read from the index section, the data section is never read.
 """
-from hashlib import sha1
-
 import pytest
 
 from alasio.deploy.pack.decode_base import PackDecodeBase, PackDecodeError
-from alasio.deploy.pack.packdep import PACKDEP_PATH
-from alasio.deploy_dev.pack.encode_packdep import encode_packdep
 from alasio.deploy_dev.pack.pack_full import PackFull
 from alasio.deploy_dev.pack.pack_update import PackUpdate
-from alasio.deploy_dev.pack_server.pack_check import PackChecksum, kept_pack
+from alasio.deploy_dev.pack_server.pack_check import PACK_TAIL_SIZE, PackChecksum, pack_changed, same_pack, write_pack
 from alasio.ext import env
 from alasio.ext.algorithm.vint import encode_vint
 from alasio.ext.path import PathStr
 from alasio.ext.path.atomic import atomic_write, file_read_bytes
 from alasio.git.mock.mock_repo import MockGitRepo
-from alasio.logger import logger
 from alasio.testing.filesystem import fs  # noqa: F401
 
 pytestmark = [
@@ -76,7 +74,8 @@ def full_pack_file(fs, repo):
 
 # a generated dependency snapshot of the tests
 PACKDEP_ENTRIES = {'demo': ('1.0', bytes(range(20)))}
-PACKDEP_DATA = encode_packdep(PACKDEP_ENTRIES)
+# another snapshot of the same version: the file list of the pack changes
+PACKDEP_ENTRIES_OTHER = {'demo': ('1.0', bytes(range(20))), 'other': ('2.0', bytes(range(20)))}
 
 
 class FakeDepGen:
@@ -169,112 +168,179 @@ class TestPackChecksum:
             PackChecksum.from_file(file)
 
 
-class TestKeptPack:
-    """The keep decision of a pack server flow over the identity of a file."""
+class TestSamePack:
+    """The comparison of a pack file with the bytes of a pack."""
+
+    def test_same_bytes(self, full_pack_file):
+        """The file of a pack holds the pack of its size and trailing checksum."""
+        data = file_read_bytes(full_pack_file)
+        size, tail = len(data), data[-PACK_TAIL_SIZE:]
+        assert same_pack(full_pack_file, tail, size) is True
 
     def test_missing_file(self, fs):
-        """A pack that does not exist is written by this run."""
+        """A pack that does not exist is the pack to write."""
         file = PathStr.new(fs.root_dir.path).joinpath('nothing.pack')
-        assert kept_pack(file, 0, 'c2', '') is None
+        assert same_pack(file, b'\x00' * PACK_TAIL_SIZE, 128) is False
 
-    def test_kept(self, full_pack_file):
-        """The file of the version pair, encoded with the format, is kept."""
-        checksum = kept_pack(full_pack_file, 0, 'c2', '')
-        assert checksum.pack_version == 0
-        assert checksum.current_version == 'c2'
-        assert checksum.old_version == ''
-        decoder = PackDecodeBase(file_read_bytes(full_pack_file))
-        assert checksum.index_checksum == bytes(decoder.extract_index_pack())[-20:]
+    def test_another_size(self, full_pack_file):
+        """A file of another size is another pack."""
+        data = file_read_bytes(full_pack_file)
+        assert same_pack(full_pack_file, data[-PACK_TAIL_SIZE:], len(data) + 1) is False
+        assert same_pack(full_pack_file, data[-PACK_TAIL_SIZE:], len(data) - 1) is False
 
-    def test_another_format(self, fs, full_pack_file):
-        """A pack of another format is written again."""
-        with logger.mock_capture_writer() as capture:
-            assert kept_pack(full_pack_file, 1, 'c2', '') is None
-        assert capture.concat() == f"""\
-WARNING | Existing pack is not the pack of this version, writing it again: "{full_pack_file}"
-"""
+    def test_another_checksum(self, full_pack_file):
+        """A file of another trailing checksum is another pack."""
+        data = file_read_bytes(full_pack_file)
+        assert same_pack(full_pack_file, b'\x00' * PACK_TAIL_SIZE, len(data)) is False
 
-    def test_another_version(self, fs, full_pack_file):
-        """A pack of another version pair is written again."""
-        with logger.mock_capture_writer() as capture:
-            assert kept_pack(full_pack_file, 0, 'c2', 'c1') is None
-            assert kept_pack(full_pack_file, 0, 'c1', '') is None
-        assert capture.concat() == f"""\
-WARNING | Existing pack is not the pack of this version, writing it again: "{full_pack_file}"
-WARNING | Existing pack is not the pack of this version, writing it again: "{full_pack_file}"
-"""
+    def test_another_pack_of_the_same_version(self, full_pack_file, packdep_full_pack_file):
+        """Two packs of one version differ: the file list is part of the bytes."""
+        data = file_read_bytes(packdep_full_pack_file)
+        assert same_pack(full_pack_file, data[-PACK_TAIL_SIZE:], len(data)) is False
 
-    def test_not_a_pack(self, fs):
-        """A file that cannot be read as a pack is written again."""
+    def test_damaged_body(self, fs, full_pack_file):
+        """A body damaged under its trailing checksum is not the pack."""
+        data = bytearray(file_read_bytes(full_pack_file))
+        # the last byte of the body, the trailing checksum is left alone
+        data[-PACK_TAIL_SIZE - 1] ^= 0xFF
+        atomic_write(full_pack_file, bytes(data))
+        assert same_pack(
+            full_pack_file, bytes(data[-PACK_TAIL_SIZE:]), len(data)) is False
+
+    def test_file_shorter_than_the_checksum(self, fs):
+        """A file shorter than the trailing checksum is no pack."""
         file = PathStr.new(fs.root_dir.path).joinpath('nothing.pack')
+        atomic_write(file, b'PACK\x00')
+        assert same_pack(file, b'', 5) is False
+
+
+class TestPackChanged:
+    """Whether a pack file has to be written for the pack of an encoder."""
+
+    def test_missing_file(self, fs, repo):
+        """A pack that is not on the disk has to be written."""
+        file = PathStr.new(fs.root_dir.path).joinpath('full.pack')
+        assert pack_changed(file, PackFull(repo, 'c2')) is True
+
+    def test_nothing_is_written(self, fs, repo):
+        """The check consumes the encoding of the pack and writes nothing."""
+        file = PathStr.new(fs.root_dir.path).joinpath('full.pack')
+        assert pack_changed(file, PackFull(repo, 'c2')) is True
+        assert not file.exists()
+
+    def test_pack_of_the_file(self, fs, repo, full_pack_file):
+        """The file of the pack of the version holds that pack."""
+        assert pack_changed(full_pack_file, PackFull(repo, 'c2')) is False
+
+    def test_file_of_another_version(self, fs, repo, full_pack_file):
+        """The file of another version is written again."""
+        assert pack_changed(full_pack_file, PackFull(repo, 'c1')) is True
+
+    def test_file_of_another_snapshot(self, fs, repo, packdep_full_pack_file):
+        """The file of another dependency snapshot is written again."""
+        pack = PackFull(repo, 'c2', dep_gen=FakeDepGen(PACKDEP_ENTRIES))
+        assert pack_changed(packdep_full_pack_file, pack) is False
+        other = PackFull(repo, 'c2', dep_gen=FakeDepGen(PACKDEP_ENTRIES_OTHER))
+        assert pack_changed(packdep_full_pack_file, other) is True
+
+    def test_file_of_another_pack_format(self, fs, repo, full_pack_file):
+        """The file of another pack format is written again."""
+        assert pack_changed(full_pack_file, PackFull(repo, 'c2', pack_version=1)) is True
+
+    def test_file_of_another_version_pair(self, fs, repo, update_pack_file):
+        """The file of another version pair is written again."""
+        update = PackUpdate(PackFull(repo, 'c2'), 'c1')
+        assert pack_changed(update_pack_file, update) is False
+        assert pack_changed(update_pack_file, PackUpdate(PackFull(repo, 'c2'), 'c2')) is True
+        assert pack_changed(update_pack_file, PackFull(repo, 'c2')) is True
+
+    def test_file_that_is_not_a_pack(self, fs, repo):
+        """A file that is not a pack is written again."""
+        file = PathStr.new(fs.root_dir.path).joinpath('full.pack')
         atomic_write(file, b'NOPE' + b'\x00' * 60)
-        with logger.mock_capture_writer() as capture:
-            assert kept_pack(file, 0, 'c2', '') is None
-        assert capture.concat() == f"""\
-WARNING | Failed to read the existing pack, writing it again: Failed to read the pack: not a pack file: b'NOPE', "{file}"
-"""
+        assert pack_changed(file, PackFull(repo, 'c2')) is True
 
-    def test_not_a_file(self, fs):
+    def test_truncated_pack(self, fs, repo, full_pack_file):
+        """A pack that lost bytes is written again."""
+        data = file_read_bytes(full_pack_file)
+        atomic_write(full_pack_file, data[:-1])
+        assert pack_changed(full_pack_file, PackFull(repo, 'c2')) is True
+
+    def test_damaged_body(self, fs, repo, full_pack_file):
+        """A pack damaged under its trailing checksum is written again."""
+        data = bytearray(file_read_bytes(full_pack_file))
+        data[-PACK_TAIL_SIZE - 1] ^= 0xFF
+        atomic_write(full_pack_file, bytes(data))
+        assert pack_changed(full_pack_file, PackFull(repo, 'c2')) is True
+
+    def test_not_a_file(self, fs, repo):
         """A folder at the path of a pack is refused, not overwritten."""
         folder = PathStr.new(fs.root_dir.path).joinpath('full.pack')
         fs.create_dir(folder)
         with pytest.raises(ValueError, match='not a file'):
-            kept_pack(folder, 0, 'c2', '')
+            pack_changed(folder, PackFull(repo, 'c2'))
 
-    def test_expected_record_matches(self, packdep_full_pack_file):
-        """A pack that carries the expected generated record is kept."""
-        expected = {
-            PACKDEP_PATH: (len(PACKDEP_DATA), sha1(PACKDEP_DATA).digest()),
-        }
-        checksum = kept_pack(packdep_full_pack_file, 0, 'c2', '', expected=expected)
-        assert checksum is not None
-        assert checksum.current_version == 'c2'
 
-    def test_expected_record_mismatches(self, packdep_full_pack_file):
-        """A pack with another generated record is written again."""
-        other = b'PDEP\x00another-content'
-        with logger.mock_capture_writer() as capture:
-            assert kept_pack(
-                packdep_full_pack_file, 0, 'c2', '',
-                expected={PACKDEP_PATH: (len(other), sha1(other).digest())}) is None
-            assert kept_pack(
-                packdep_full_pack_file, 0, 'c2', '',
-                expected={PACKDEP_PATH: (len(PACKDEP_DATA), b'x' * 20)}) is None
-        assert capture.concat() == f"""\
-WARNING | Existing pack carries another generated file, writing it again: "{packdep_full_pack_file}", path='.pack/packdep.pack'
-WARNING | Existing pack carries another generated file, writing it again: "{packdep_full_pack_file}", path='.pack/packdep.pack'
-"""
+class TestWritePack:
+    """Write a pack to a file, unless the file already holds it."""
 
-    def test_expected_record_missing(self, full_pack_file):
-        """A pack that misses the expected generated record is written again."""
-        expected = {
-            PACKDEP_PATH: (len(PACKDEP_DATA), sha1(PACKDEP_DATA).digest()),
-        }
-        with logger.mock_capture_writer() as capture:
-            assert kept_pack(full_pack_file, 0, 'c2', '', expected=expected) is None
-        assert capture.concat() == f"""\
-WARNING | Existing pack misses the generated file, writing it again: "{full_pack_file}", path='.pack/packdep.pack'
-"""
+    @staticmethod
+    def _pack(repo, version='c2', **kwargs):
+        """The pack of a version, the encoder a run of the version builds."""
+        return PackFull(repo, version, **kwargs)
 
-    def test_expected_record_absent(self, full_pack_file, packdep_full_pack_file):
-        """A pack without the generated record is kept when it must be absent."""
-        with logger.mock_capture_writer() as capture:
-            assert kept_pack(
-                full_pack_file, 0, 'c2', '', expected={PACKDEP_PATH: None}) is not None
-            assert kept_pack(
-                packdep_full_pack_file, 0, 'c2', '', expected={PACKDEP_PATH: None}) is None
-        assert capture.concat() == f"""\
-WARNING | Existing pack carries the obsolete generated file, writing it again: "{packdep_full_pack_file}", path='.pack/packdep.pack'
-"""
+    def test_writes_a_missing_pack(self, fs, repo):
+        """A pack that is not on the disk is written."""
+        file = PathStr.new(fs.root_dir.path).joinpath('full.pack')
+        assert write_pack(file, self._pack(repo)) is True
+        assert PackChecksum.from_file(file).current_version == 'c2'
 
-    def test_expected_record_in_update_pack(self, fs, repo):
-        """The new side of an update pack carries the expected generated record."""
-        file = PathStr.new(fs.root_dir.path).joinpath('update_c1_packdep.pack')
-        new = PackFull(repo, 'c2', dep_gen=FakeDepGen(PACKDEP_ENTRIES))
-        atomic_write(file, b''.join(PackUpdate(new, 'c1').iter_pack_data()))
-        expected = {
-            PACKDEP_PATH: (len(PACKDEP_DATA), sha1(PACKDEP_DATA).digest()),
-        }
-        checksum = kept_pack(file, 0, 'c2', 'c1', expected=expected)
-        assert checksum is not None
-        assert checksum.old_version == 'c1'
+    def test_keeps_the_file_of_the_same_pack(self, fs, repo):
+        """The second run of a version leaves the pack of the first one."""
+        file = PathStr.new(fs.root_dir.path).joinpath('full.pack')
+        assert write_pack(file, self._pack(repo)) is True
+        data = file_read_bytes(file)
+        assert write_pack(file, self._pack(repo)) is False
+        assert file_read_bytes(file) == data
+
+    def test_writes_the_pack_of_another_snapshot(self, fs, repo):
+        """The pack of another dependency snapshot replaces the file."""
+        file = PathStr.new(fs.root_dir.path).joinpath('full.pack')
+        assert write_pack(
+            file, self._pack(repo, dep_gen=FakeDepGen(PACKDEP_ENTRIES))) is True
+        first = file_read_bytes(file)
+        assert write_pack(
+            file, self._pack(repo, dep_gen=FakeDepGen(PACKDEP_ENTRIES_OTHER))) is True
+        assert file_read_bytes(file) != first
+        assert PackDecodeBase(file_read_bytes(file)).current_version == 'c2'
+
+    def test_writes_the_pack_of_another_version(self, fs, repo):
+        """The pack of another version replaces the file of the earlier one."""
+        file = PathStr.new(fs.root_dir.path).joinpath('full.pack')
+        assert write_pack(file, self._pack(repo, 'c1')) is True
+        first = file_read_bytes(file)
+        assert write_pack(file, self._pack(repo)) is True
+        assert file_read_bytes(file) != first
+        assert PackChecksum.from_file(file).current_version == 'c2'
+
+    def test_replaces_a_file_that_is_not_a_pack(self, fs, repo):
+        """A file that holds no pack is replaced by the pack."""
+        file = PathStr.new(fs.root_dir.path).joinpath('full.pack')
+        atomic_write(file, b'NOPE' * 16)
+        assert write_pack(file, self._pack(repo)) is True
+        assert PackChecksum.from_file(file).current_version == 'c2'
+
+    def test_replaces_a_truncated_pack(self, fs, repo):
+        """A pack that lost bytes is written again."""
+        file = PathStr.new(fs.root_dir.path).joinpath('full.pack')
+        data = b''.join(self._pack(repo).iter_pack_data())
+        atomic_write(file, data[:-1])
+        assert write_pack(file, self._pack(repo)) is True
+        assert file_read_bytes(file) == data
+
+    def test_not_a_file(self, fs, repo):
+        """A folder at the path of a pack is refused, not overwritten."""
+        folder = PathStr.new(fs.root_dir.path).joinpath('full.pack')
+        fs.create_dir(folder)
+        with pytest.raises(ValueError, match='not a file'):
+            write_pack(folder, self._pack(repo))

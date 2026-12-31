@@ -23,7 +23,7 @@ from alasio.deploy.simple_pip.parse_req import DepInfo
 from alasio.deploy_dev.pack import pack_wheel
 from alasio.deploy_dev.pack._pack_cache import PackCache
 from alasio.deploy_dev.pack.pack_wheel import PackWheel
-from alasio.deploy_dev.pack_server import repo_base, repo_dep
+from alasio.deploy_dev.pack_server import pack_check, repo_base
 from alasio.deploy_dev.pack_server.fetch_wheel import WheelNotFoundError
 from alasio.deploy_dev.pack_server.model import LookbackConfig, PackRepoModel
 from alasio.deploy_dev.pack_server.pack_check import PackChecksum
@@ -793,10 +793,10 @@ class TestCleanup:
 
 
 class TestKeptPacks:
-    """The packs of an earlier run are kept, only the missing ones are built."""
+    """The packs of an earlier run are left on the disk, only the missing ones are written."""
 
     def test_complete_channel_is_kept(self, fs, run_dir, mirror, monkeypatch):
-        """A complete channel is kept as it is: nothing is built again."""
+        """A complete channel is left on the disk as it is: the run writes no pack again."""
         register_wheels(mirror)
         repo = make_repo()
         with logger.mock_capture_writer() as capture:
@@ -804,17 +804,12 @@ class TestKeptPacks:
         assert capture.concat() == dep_download_log(run_dir)
         tree = read_tree(channel_folder(run_dir, 'httpx'))
 
-        class NoBuild:
-            PACK_VERSION = PackWheel.PACK_VERSION
-
-            def __init__(self, *args, **kwargs):
-                raise AssertionError('the pack of the channel must not be built again')
-
+        # the second run encodes the packs of the channel to compare them with
+        # the files, and writes none of them: the writes are collected
         written = []
-        monkeypatch.setattr(repo_dep, 'PackWheel', NoBuild)
-        monkeypatch.setattr(repo_dep, 'PackWheelUpdate', NoBuild)
         monkeypatch.setattr(
-            repo_dep, 'atomic_write_stream', lambda file, data: written.append(str(file)))
+            pack_check, 'atomic_write_stream',
+            lambda file, data: written.append(str(file)))
         with logger.mock_capture_writer() as capture:
             DepFlow(repo, client=mirror.client).run()
         assert capture.concat() == dep_skip_log(run_dir)
@@ -823,7 +818,7 @@ class TestKeptPacks:
         assert read_tree(channel_folder(run_dir, 'httpx')) == tree
 
     def test_missing_update_pack_is_built(self, fs, run_dir, mirror, monkeypatch):
-        """Only the update pack that is missing is built again."""
+        """Only the update pack that is missing is written again."""
         register_wheels(mirror)
         repo = make_repo()
         with logger.mock_capture_writer() as capture:
@@ -833,23 +828,19 @@ class TestKeptPacks:
         data = file_read_bytes(target)
         target.atomic_remove()
 
-        built = []
-        real_update = repo_dep.PackWheelUpdate
+        written = []
+        real_write = pack_check.atomic_write_stream
 
-        class CountingUpdate:
-            def __init__(self, new_pack, old_pack):
-                built.append(True)
-                self._update = real_update(new_pack, old_pack)
+        def counting_write(file, rows):
+            written.append(str(file))
+            real_write(file, rows)
 
-            def iter_pack_data(self):
-                return self._update.iter_pack_data()
-
-        monkeypatch.setattr(repo_dep, 'PackWheelUpdate', CountingUpdate)
+        monkeypatch.setattr(pack_check, 'atomic_write_stream', counting_write)
         with logger.mock_capture_writer() as capture:
             DepFlow(repo, client=mirror.client).run()
         assert capture.concat() == dep_skip_log(run_dir, missing_update='0.27.7')
 
-        assert len(built) == 1
+        assert written == [str(target)]
         assert file_read_bytes(target) == data
 
     def test_pack_of_another_version_is_written_again(self, fs, run_dir, mirror):
@@ -878,7 +869,6 @@ INFO | Generating the dependency packs of "Author_Repo_master": 1 dependencies, 
 INFO | [1/1] Building dependency packs of "httpx": 3 versions, target=0.28.1
 INFO | Full pack exists, skipped: "{channel_folder(run_dir, 'httpx')}/0.28.1/full.pack"
 INFO | Update pack exists, skipped: "{channel_folder(run_dir, 'httpx')}/0.28.1/update_0.27.8.pack"
-WARNING | Existing pack is not the pack of this version, writing it again: "{channel_folder(run_dir, 'httpx')}/0.28.1/update_0.27.7.pack"
 INFO | Writing update pack: 0.27.7 -> 0.28.1, "{channel_folder(run_dir, 'httpx')}/0.28.1/update_0.27.7.pack"
 INFO | Dependency packs of "Author_Repo_master" generated
 """
@@ -915,8 +905,6 @@ INFO | Generating the dependency packs of "Author_Repo_master": 1 dependencies, 
 INFO | [1/1] Building dependency packs of "httpx": 3 versions, target=0.28.1
 INFO | Full pack exists, skipped: "{channel}/0.28.1/full.pack"
 INFO | Update pack exists, skipped: "{channel}/0.28.1/update_0.27.8.pack"
-WARNING | Failed to read the existing pack, writing it again: \
-Failed to read the pack: not a pack file: b'NOPE', "{file}"
 INFO | Writing update pack: 0.27.7 -> 0.28.1, "{file}"
 INFO | Dependency packs of "Author_Repo_master" generated
 """
@@ -950,7 +938,6 @@ INFO | [3/3] Fetching wheel of "httpx==0.27.7", index="http://mirror", role=hist
 INFO | Wheel exists, skipped: "{cache_folder(run_dir, 'httpx', '0.27.7')}/httpx-0.27.7-py3-none-any.whl"
 INFO | Generating the dependency packs of "Author_Repo_master": 1 dependencies, 3 versions
 INFO | [1/1] Building dependency packs of "httpx": 3 versions, target=0.28.1
-WARNING | Existing pack is not the pack of this version, writing it again: "{file}"
 INFO | Writing full pack: "{file}"
 INFO | Update pack exists, skipped: "{channel}/0.28.1/update_0.27.8.pack"
 INFO | Update pack exists, skipped: "{channel}/0.28.1/update_0.27.7.pack"

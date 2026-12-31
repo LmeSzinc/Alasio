@@ -16,14 +16,14 @@ update path to the latest one.
 The full pack of the version carries the generated files of the tree: the
 history of the version, and the dependency snapshot of repo_dep encoded as
 .pack/packdep.pack. The snapshot is an input of the version besides the commit:
-a kept full pack, or a kept update pack, that was built without it (or with
-another snapshot) is not the pack of this run, even when the pack format and
-the version pair match, see kept_pack.
+a pack of an earlier run that was built from another snapshot carries other
+bytes, and is written again, see pack_check.write_pack.
 
-The bytes of a pack only depend on the version it packs, so a pack that already
-exists is kept as it is: the run of an output folder that is already complete
-builds nothing again. A file of another format, of another version pair, or a
-file that cannot be read as a pack is written again.
+Every pack is encoded and compared with the file on the disk, see
+pack_check.write_pack: a file that already holds the bytes of the pack is left
+as it is, every other file is written again. The bytes are the whole identity
+of a pack: a file of another format, of another version pair, of another
+snapshot, or one that cannot be read as a pack all differ in their bytes.
 
 The version is not published here: repo_latest writes packrepo/latest.pack
 after every pack of the version is on the disk, it is the barrier a client
@@ -41,14 +41,10 @@ Usage:
     pack.run()
 """
 
-from hashlib import sha1
-
-from alasio.deploy.pack.packdep import PACKDEP_PATH
 from alasio.deploy_dev.pack.pack_full import PackFull
 from alasio.deploy_dev.pack.pack_update import PackUpdate
-from alasio.deploy_dev.pack_server.pack_check import kept_pack
+from alasio.deploy_dev.pack_server.pack_check import pack_changed, write_pack
 from alasio.ext.cache import cached_property
-from alasio.ext.path.atomic import atomic_write_stream
 from alasio.logger import logger
 
 
@@ -72,8 +68,10 @@ class RepoPack:
         """
         self.base = base
         self.dep = dep
-        # the pack and the kept checksum of the last run(), the input of
-        # repo_latest: latest.pack is written only from a completed run
+        # the pack of the last run(), the input of repo_latest: latest.pack is
+        # written only from a completed run. The run encodes the full pack of
+        # the version, so kept_checksum stays None and latest.pack takes the
+        # checksum the encoder cached, see PackEncodeBase.latest_pack
         self.pack = None
         self.kept_checksum = None
         # whether run() completed, the precondition of commit()
@@ -103,10 +101,10 @@ class RepoPack:
         Generate the packs of the latest version.
 
         Writes the full pack of the latest commit and an update pack from every
-        lookback commit to it. A pack of that version that already exists is
-        kept, see kept_pack: the kept check also verifies the generated
-        .pack/packdep.pack record, so a changed (or removed) dependency
-        snapshot writes the packs again.
+        lookback commit to it. Every pack is encoded and compared with its file,
+        see pack_check.write_pack: the packs whose bytes the disk already holds
+        are left as they are, the others, including the packs of a changed (or
+        removed) dependency snapshot, are written again.
 
         latest.pack is not written here: repo_latest writes it after every pack
         of the version is on the disk, and uses it as the publication barrier
@@ -146,12 +144,11 @@ class RepoPack:
         """
         Report every pack of the version, and write nothing.
 
-        The decision is the one run() makes, on the same files and with the
-        same check: kept_pack reads the identity of a pack from the pack itself,
-        and the generated file record it compares is the one run() expects
-        (see _expected_packdep). A pack of another version, of another format,
-        or a file that cannot be read as a pack is therefore reported as
-        written, not as kept.
+        The decision is the one run() makes, on the same files and with the same
+        check: a pack is encoded and compared with its file (see
+        pack_check.pack_changed), nothing of the encoding is written. A pack of
+        another version, of another format, of another snapshot or a file that
+        holds no pack is therefore reported as written, not as kept.
 
         The snapshot of the dependencies is an input of the version besides the
         commit: when a channel of the run has no target full pack, the run
@@ -186,26 +183,20 @@ class RepoPack:
         self.dep.published = {} if published is None else published
         pack = PackFull(self.base.repo, latest, dep_gen=self.dep)
         pending = list(pending)
-        if pending:
+        unknown = bool(pending)
+        if unknown:
             # a run writes the snapshot from the packs it builds, so every pack
             # of the version that carries it is written again
             logger.info(
                 f'The dependency snapshot is not final, the channels '
                 f'{", ".join(pending)} have no target full pack on the disk: '
                 f'every pack of the version is planned as written')
-            expected = None
-            unknown = True
-        else:
-            expected = self._expected_packdep(pack)
-            unknown = False
 
         kept = []
         missing = []
         written = 0
         file = self.full_pack_file
-        identity = None if unknown else kept_pack(
-            file, pack.pack_version, pack.current_version, '', expected=expected)
-        if identity is None:
+        if unknown or pack_changed(file, pack):
             logger.info(f'Would write full pack: "{file}"')
             missing.append(str(file))
             written += 1
@@ -215,10 +206,8 @@ class RepoPack:
 
         for index, old in enumerate(lookback, start=1):
             file = self.version_folder.joinpath(f'update_{old}.pack')
-            identity = None if unknown else kept_pack(
-                file, pack.pack_version, pack.current_version, old,
-                expected=self._expected_packdep(pack, old))
-            if identity is not None:
+            if not unknown and not pack_changed(
+                    file, PackUpdate(pack, old, old_dep=self.dep.published_of(old))):
                 logger.info(f'[{index}/{total}] Update pack exists, skipped: "{file}"')
                 kept.append(str(file))
                 continue
@@ -233,80 +222,38 @@ class RepoPack:
             f'{len(kept)} kept, {written} to write')
         return kept, missing
 
-    def _expected_packdep(self, pack, old=''):
-        """
-        The generated file record a kept pack must carry.
-
-        The packdep file is an input of the version besides the commit: a kept
-        full pack or update pack that was built without it (or with another
-        snapshot) is not the pack of this run, even when the pack format and
-        the version pair match. A None value means the file must be absent, so
-        a run that publishes no dependency channel also removes the file from
-        the kept pack.
-
-        An update pack records the diff of the snapshots of its two versions,
-        so a version that pins the versions of the latest commit carries the
-        very same snapshot, the file did not change and the diff records
-        nothing of it: the record must be absent then. Every other pair records
-        the snapshot of the new version.
-
-        Args:
-            pack (PackFull): The version being packed, its packdep is encoded
-                on first use and shared by every kept check of the run
-            old (str, optional): Commit sha1 of the version an update pack
-                updates from, empty for the full pack. Defaults to '', the full
-                pack
-
-        Returns:
-            dict[str, tuple[int, bytes] | None]: {PACKDEP_PATH: (size, sha1)}
-                or {PACKDEP_PATH: None}
-        """
-        packdep = pack.packdep
-        if not packdep:
-            return {PACKDEP_PATH: None}
-        if old:
-            pins = {name: version for name, (version, _) in self.dep.published.items()}
-            if self.dep.snapshot_pins(old) == pins:
-                return {PACKDEP_PATH: None}
-        return {PACKDEP_PATH: (len(packdep), sha1(packdep).digest())}
-
     def _write_full_pack(self, pack):
         """
         Write the full pack of the latest version to the version folder.
 
-        The full pack of an earlier run is kept as it is, see kept_pack: the
-        encoding of a full pack is the most expensive step of a run, and the
-        bytes of a pack only depend on the version. latest.pack is built from
-        the checksum of the kept file, see repo_latest.
+        The pack is encoded and compared with its file, see
+        pack_check.write_pack: a file of an earlier run that already holds the
+        bytes of the pack is left as it is, every other file is written again.
 
         Args:
             pack (PackFull): Pack of the latest version
 
         Returns:
-            bytes | None: Index pack checksum of the kept file, None when the
-                pack was written by this run: latest.pack takes the checksum
-                cached on the encoder then, see PackEncodeBase.latest_pack
+            bytes | None: None, latest.pack takes the index pack checksum the
+                encoder cached while it emitted the index section, see
+                PackEncodeBase.latest_pack
         """
         file = self.full_pack_file
         self.base.touch(file)
-        kept = kept_pack(
-            file, pack.pack_version, pack.current_version, '',
-            expected=self._expected_packdep(pack))
-        if kept is not None:
+        if write_pack(file, pack):
+            logger.info(f'Writing full pack: "{file}"')
+        else:
             logger.info(f'Full pack exists, skipped: "{file}"')
-            return kept.index_checksum
-        logger.info(f'Writing full pack: "{file}"')
-        atomic_write_stream(file, pack.iter_pack_data())
         return None
 
     def _write_update_packs(self, pack):
         """
         Write the update pack of every lookback commit to the version folder.
 
-        An update pack of an earlier run is kept like the full pack, see
-        kept_pack: only the packs of the version that are missing are built.
-        Every update pack is logged with its position in the lookback window, so
-        the overall progress of a run with many lookback commits is visible.
+        An update pack is encoded and compared with its file like the full
+        pack, see pack_check.write_pack. Every update pack is logged with its
+        position in the lookback window, so the overall progress of a run with
+        many lookback commits is visible.
 
         Args:
             pack (PackFull): Pack of the latest version, shared by every update
@@ -317,13 +264,9 @@ class RepoPack:
         for index, old in enumerate(commit_list, start=1):
             file = self.version_folder.joinpath(f'update_{old}.pack')
             self.base.touch(file)
-            kept = kept_pack(
-                file, pack.pack_version, pack.current_version, old,
-                expected=self._expected_packdep(pack, old))
-            if kept is not None:
+            update = PackUpdate(pack, old, old_dep=self.dep.published_of(old))
+            if not write_pack(file, update):
                 logger.info(f'[{index}/{total}] Update pack exists, skipped: "{file}"')
                 continue
             logger.info(f'[{index}/{total}] Packing update pack from {old}')
-            update = PackUpdate(pack, old, old_dep=self.dep.published_of(old))
             logger.info(f'Writing update pack: {old} -> {pack.current_version}, "{file}"')
-            atomic_write_stream(file, update.iter_pack_data())

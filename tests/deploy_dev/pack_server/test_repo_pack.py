@@ -29,7 +29,7 @@ from alasio.deploy.pack.packdep import PACKDEP_PATH
 from alasio.deploy.pack.server_file import LatestInfo
 from alasio.deploy_dev.pack.encode_packdep import encode_packdep
 from alasio.deploy_dev.pack.pack_full import PackFull
-from alasio.deploy_dev.pack_server import cleanup, repo_pack
+from alasio.deploy_dev.pack_server import cleanup, pack_check
 from alasio.deploy_dev.pack_server.gate import RunDirError, check_run_dir
 from alasio.deploy_dev.pack_server.model import ConfigError, LookbackConfig, PackRepoModel, RepoConfig
 from alasio.deploy_dev.pack_server.repo import Repo
@@ -446,22 +446,15 @@ class TestPackdep:
         assert bytes(update.catfile(info)) == PACKDEP_DATA
 
     def test_packdep_is_rebuilt_when_changed(self, fs, run_dir):
-        """A kept pack with another packdep snapshot is written again."""
+        """The pack of another packdep snapshot replaces the file of the run before."""
         repo = make_repo(VERSIONS)
         folder = join_path(run_dir, PACK_ROOT)
         with logger.mock_capture_writer() as capture:
             PackFlow(repo, dep=FakeDepGen(PACKDEP_ENTRIES)).run()
         assert capture.concat() == pack_run_log(folder, 'c3', ('c2', 'c1'))
-        warning = (
-            'WARNING | Existing pack carries another generated file, writing it again: '
-            '"{path}", path=\'.pack/packdep.pack\''
-        )
         with logger.mock_capture_writer() as capture:
             PackFlow(repo, dep=FakeDepGen(PACKDEP_ENTRIES_SECOND)).run()
-        expected = pack_run_log(
-            folder, 'c3', ('c2', 'c1'),
-            full=(warning,), updates={'c2': (warning,), 'c1': (warning,)})
-        assert capture.concat() == expected
+        assert capture.concat() == pack_run_log(folder, 'c3', ('c2', 'c1'))
 
         full = PackDecodeBase(file_read_bytes(
             join_path(run_dir, PACK_ROOT, 'c3', 'full.pack')))
@@ -471,22 +464,15 @@ class TestPackdep:
         assert bytes(update.catfile(update.fileinfo[PACKDEP_PATH])) == PACKDEP_DATA_SECOND
 
     def test_packdep_is_removed_when_not_given(self, fs, run_dir):
-        """A run without a dependency step removes the file from the kept packs."""
+        """A run without a dependency step removes the file from the packs."""
         repo = make_repo(VERSIONS)
         folder = join_path(run_dir, PACK_ROOT)
         with logger.mock_capture_writer() as capture:
             PackFlow(repo, dep=FakeDepGen(PACKDEP_ENTRIES)).run()
         assert capture.concat() == pack_run_log(folder, 'c3', ('c2', 'c1'))
-        warning = (
-            'WARNING | Existing pack carries the obsolete generated file, writing it again: '
-            '"{path}", path=\'.pack/packdep.pack\''
-        )
         with logger.mock_capture_writer() as capture:
             PackFlow(repo).run()
-        expected = pack_run_log(
-            folder, 'c3', ('c2', 'c1'),
-            full=(warning,), updates={'c2': (warning,), 'c1': (warning,)})
-        assert capture.concat() == expected
+        assert capture.concat() == pack_run_log(folder, 'c3', ('c2', 'c1'))
 
         full = PackDecodeBase(file_read_bytes(
             join_path(run_dir, PACK_ROOT, 'c3', 'full.pack')))
@@ -511,7 +497,7 @@ class TestPackdep:
         assert file_read_bytes(client.joinpath(PACKDEP_PATH)) == PACKDEP_DATA
 
     def test_packdep_kept_when_unchanged(self, fs, run_dir, monkeypatch):
-        """A complete output with the same snapshot is kept as it is."""
+        """A complete output with the same snapshot is left on the disk as it is."""
         repo = make_repo(VERSIONS)
         folder = join_path(run_dir, PACK_ROOT)
         with logger.mock_capture_writer() as capture:
@@ -519,14 +505,12 @@ class TestPackdep:
         assert capture.concat() == pack_run_log(folder, 'c3', ('c2', 'c1'))
         tree = read_tree(join_path(run_dir, PACK_ROOT))
 
-        class NoPackUpdate:
-            def __init__(self, *args, **kwargs):
-                raise AssertionError('the pack of the version must not be built again')
-
+        # the second run encodes the packs of the version to compare them with
+        # the files, and writes none of them: the writes are collected
         written = []
-        monkeypatch.setattr(repo_pack, 'PackUpdate', NoPackUpdate)
         monkeypatch.setattr(
-            repo_pack, 'atomic_write_stream', lambda file, data: written.append(str(file)))
+            pack_check, 'atomic_write_stream',
+            lambda file, data: written.append(str(file)))
         with logger.mock_capture_writer() as capture:
             PackFlow(repo, dep=FakeDepGen(PACKDEP_ENTRIES)).run()
         expected = pack_run_log(
@@ -939,7 +923,7 @@ class TestExistingPacks:
     """The packs of an earlier run are kept, latest.pack is written again."""
 
     def test_existing_packs_are_kept(self, fs, run_dir, monkeypatch):
-        """A complete output folder is kept as it is: nothing is built again."""
+        """A complete output folder is kept as it is: the run writes no pack again."""
         repo = make_repo(VERSIONS)
         folder = join_path(run_dir, PACK_ROOT)
         with logger.mock_capture_writer() as capture:
@@ -948,17 +932,12 @@ class TestExistingPacks:
         assert capture.concat() == expected
         tree = read_tree(join_path(run_dir, PACK_ROOT))
 
-        # no pack of the version may be built again: the encoder of the
-        # second run fails the test when it is constructed, and the writes
-        # are collected
-        class NoPackUpdate:
-            def __init__(self, *args, **kwargs):
-                raise AssertionError('the pack of the version must not be built again')
-
+        # the second run encodes the packs of the version to compare them with
+        # the files, and writes none of them: the writes are collected
         written = []
-        monkeypatch.setattr(repo_pack, 'PackUpdate', NoPackUpdate)
         monkeypatch.setattr(
-            repo_pack, 'atomic_write_stream', lambda file, data: written.append(str(file)))
+            pack_check, 'atomic_write_stream',
+            lambda file, data: written.append(str(file)))
         with logger.mock_capture_writer() as capture:
             generate(repo)
         expected = pack_run_log(
@@ -967,8 +946,8 @@ class TestExistingPacks:
         assert capture.concat() == expected
 
         assert written == []
-        # latest.pack is written again, from the checksum of the kept full
-        # pack: the file is the same as the one of the first run
+        # latest.pack is written again, from the checksum of the full pack of
+        # the disk: the file is the same as the one of the first run
         assert read_tree(join_path(run_dir, PACK_ROOT)) == tree
 
     def test_latest_pack_is_written_again(self, fs, run_dir):
@@ -993,7 +972,7 @@ class TestExistingPacks:
         assert file_read_bytes(latest) == data
 
     def test_missing_pack_is_built_again(self, fs, run_dir, monkeypatch):
-        """Only the pack that is missing is built again."""
+        """Only the pack that is missing is written again."""
         repo = make_repo(VERSIONS)
         folder = join_path(run_dir, PACK_ROOT)
         with logger.mock_capture_writer() as capture:
@@ -1003,29 +982,24 @@ class TestExistingPacks:
         data = file_read_bytes(target)
         os.remove(target)
 
-        # the lookback version of every pack that is built, in the order of the run
-        built = []
-        real_pack_update = repo_pack.PackUpdate
+        written = []
+        real_write = pack_check.atomic_write_stream
 
-        class CountingPackUpdate:
-            def __init__(self, pack, old, **kwargs):
-                built.append(old)
-                self.update = real_pack_update(pack, old, **kwargs)
+        def counting_write(file, rows):
+            written.append(str(file))
+            real_write(file, rows)
 
-            def iter_pack_data(self):
-                return self.update.iter_pack_data()
-
-        monkeypatch.setattr(repo_pack, 'PackUpdate', CountingPackUpdate)
+        monkeypatch.setattr(pack_check, 'atomic_write_stream', counting_write)
         with logger.mock_capture_writer() as capture:
             PackFlow(repo).run()
         expected = pack_run_log(folder, 'c3', ('c2', 'c1'), full='skip', updates={'c2': 'skip'})
         assert capture.concat() == expected
 
-        assert built == ['c1']
+        assert written == [target]
         assert file_read_bytes(target) == data
 
     def test_pack_of_another_format_is_written_again(self, fs, run_dir):
-        """A pack of another pack format is not kept: a version folder mixes no formats."""
+        """A pack of another pack format is written again: a folder mixes no formats."""
         repo = make_repo(VERSIONS)
         packs = join_path(run_dir, PACK_ROOT)
         with logger.mock_capture_writer() as capture:
@@ -1042,14 +1016,9 @@ class TestExistingPacks:
             data[4] = 1
             atomic_write(file, bytes(data))
 
-        warning = (
-            'WARNING | Existing pack is not the pack of this version, writing it again: "{path}"'
-        )
         with logger.mock_capture_writer() as capture:
             generate(repo)
-        expected = pack_run_log(
-            packs, 'c3', ('c2', 'c1'),
-            full=(warning,), updates={'c2': (warning,), 'c1': (warning,)})
+        expected = pack_run_log(packs, 'c3', ('c2', 'c1'))
         expected += commit_log(packs, 'c3', 4)
         assert capture.concat() == expected
 
@@ -1061,7 +1030,7 @@ class TestExistingPacks:
         assert info.checksum == full.index_checksum
 
     def test_pack_that_is_not_a_pack_is_written_again(self, fs, run_dir):
-        """A kept file that cannot be read as a pack is overwritten, the run goes on."""
+        """A file that holds no pack is replaced, the run goes on."""
         repo = make_repo(VERSIONS)
         with logger.mock_capture_writer() as capture:
             PackFlow(repo).run()
@@ -1077,7 +1046,6 @@ class TestExistingPacks:
 INFO | Generating packs of "Author_Repo_master": 3 versions, latest=c3
 INFO | Full pack exists, skipped: "{run_dir}/pack/Author_Repo_master/packrepo/c3/full.pack"
 INFO | [1/2] Update pack exists, skipped: "{run_dir}/pack/Author_Repo_master/packrepo/c3/update_c2.pack"
-WARNING | Failed to read the existing pack, writing it again: Failed to read the pack: not a pack file: b'NOPE', "{run_dir}/pack/Author_Repo_master/packrepo/c3/update_c1.pack"
 INFO | [2/2] Packing update pack from c1
 INFO | Writing update pack: c1 -> c3, "{run_dir}/pack/Author_Repo_master/packrepo/c3/update_c1.pack"
 INFO | Packs of "Author_Repo_master" generated, latest=c3
@@ -1087,7 +1055,7 @@ INFO | Packs of "Author_Repo_master" generated, latest=c3
         assert decoder.old_version == 'c1'
 
     def test_pack_of_another_version_is_written_again(self, fs, run_dir):
-        """A pack of another version pair is not kept, a version folder mixes no versions."""
+        """A pack of another version pair is written again, a folder mixes no versions."""
         repo = make_repo(VERSIONS)
         with logger.mock_capture_writer() as capture:
             PackFlow(repo).run()
@@ -1105,7 +1073,6 @@ INFO | Packs of "Author_Repo_master" generated, latest=c3
 INFO | Generating packs of "Author_Repo_master": 3 versions, latest=c3
 INFO | Full pack exists, skipped: "{run_dir}/pack/Author_Repo_master/packrepo/c3/full.pack"
 INFO | [1/2] Update pack exists, skipped: "{run_dir}/pack/Author_Repo_master/packrepo/c3/update_c2.pack"
-WARNING | Existing pack is not the pack of this version, writing it again: "{run_dir}/pack/Author_Repo_master/packrepo/c3/update_c1.pack"
 INFO | [2/2] Packing update pack from c1
 INFO | Writing update pack: c1 -> c3, "{run_dir}/pack/Author_Repo_master/packrepo/c3/update_c1.pack"
 INFO | Packs of "Author_Repo_master" generated, latest=c3

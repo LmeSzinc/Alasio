@@ -267,9 +267,9 @@ def packs_log(run_dir, latest, old_versions, skip=False, warning=None, update_wa
             continue
         if warning:
             lines.append(warning.format(path=update))
-        lines.append(f'INFO | [{index}/{total}] Packing update pack from {old}')
         if old in (update_warnings or {}):
             lines.append(update_warnings[old])
+        lines.append(f'INFO | [{index}/{total}] Packing update pack from {old}')
         lines.append(f'INFO | Writing update pack: {old} -> {latest}, "{update}"')
     lines.append(f'INFO | Packs of "Author_Repo_master" generated, latest={latest}')
     return '\n'.join(lines) + '\n'
@@ -753,16 +753,12 @@ class TestAppAsar:
             COMMIT_DUPLICATE, parents=['c1'], author_name='Author', message='')
         repo.register_branch('master', COMMIT_DUPLICATE)
         repo.register_head(COMMIT_DUPLICATE)
-        warning = (
-            'WARNING | Existing pack carries another generated file, writing it again: '
-            '"{path}", path=\'.pack/packdep.pack\''
-        )
         with logger.mock_capture_writer() as capture:
             run_commit(repo, config, mirror.client)
         expected = repo_log(
             run_dir, version='c1', pack_deps='alasio',
             deps=(('alasio', '2.0.4', (), 8),), published=(), pack_old=(),
-            pack_warning=warning, deploy='skip', asar='copy',
+            deploy='skip', asar='copy',
             manifest_files=3, manifest_private=18, kept=23, removed=5,
             del_lines=(
                 'INFO |   DEL     1/5              .wheel_cache/alasio/2.0.3/alasio-2.0.3-py3-none-any.whl',
@@ -922,8 +918,8 @@ class TestReuse:
             str(repo_root(run_dir).joinpath(APP_ASAR)),
         ]
 
-    def test_kept_pack_is_read_once(self, fs, run_dir, mirror, monkeypatch):
-        """A pack kept from an earlier run was not encoded by this one and is read once."""
+    def test_kept_pack_is_not_read_back(self, fs, run_dir, mirror, monkeypatch):
+        """A pack of an earlier run is decoded from the encoder: the file is not read back."""
         register_wheels(mirror)
         repo = make_repo()
         config = make_config()
@@ -943,7 +939,7 @@ class TestReuse:
         expected = repo_log(
             run_dir, skip=True, deploy='skip', asar='skip', manifest_skip=True)
         assert capture.concat() == expected
-        assert str(repo_file(run_dir, 'c3', 'full.pack')) in reads
+        assert str(repo_file(run_dir, 'c3', 'full.pack')) not in reads
 
 
 class TestCleanup:
