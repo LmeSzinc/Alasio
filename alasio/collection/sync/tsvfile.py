@@ -193,8 +193,9 @@ class TsvFile:
                 raise ValueError(
                     f'file extension must be "{WEBP_EXTENSION}", got "{stat.file}"'
                 )
-        except ValueError as e:
-            # msgspec.ValidationError is a ValueError as well
+        except (ValueError, msgspec.ValidationError) as e:
+            # msgspec.ValidationError is a ValueError only since a later release,
+            # 0.18.6 is the oldest version that supports python 3.8
             if strict:
                 raise ManifestError(self.file, line_number, str(e)) from None
             logger.warning(f'Invalid line {line_number} in "{self.file}": {e}: {line!r}')
