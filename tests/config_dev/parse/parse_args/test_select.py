@@ -190,3 +190,75 @@ option:
   - B
 """)
         assert 'must be None/bool/int/str' in str(e.value)
+
+
+class TestSelectWidth:
+    """The popup is one column wide, so "width" is its width relative to the
+    trigger: it can not be narrower than the trigger, so the values start at 1,
+    which is the trigger width and the default that is not stored.
+    """
+
+    def test_default_width_is_not_stored(self):
+        arg = parse_arg("""\
+dt: select
+value: option-A
+option: [option-A, option-B]
+""")
+        assert arg.width is UNSET
+        assert 'width' not in arg.to_dict()
+
+    @pytest.mark.parametrize('width', [1.5, 2, 2.5, 5, 5.0])
+    def test_width_scalar(self, width):
+        arg = parse_arg(f"""\
+dt: select
+value: option-A
+option: [option-A, option-B]
+width: {width}
+""")
+        assert arg.width == width
+
+    @pytest.mark.parametrize('dt', ['select', 'select-compact'])
+    def test_compact_validates_width_as_well(self, dt):
+        arg = parse_arg(f"""\
+dt: {dt}
+value: option-A
+option: [option-A, option-B]
+width: 3
+""")
+        assert arg.width == 3
+
+    def test_default_width_scalar_is_not_stored(self):
+        """A width of 1 is the trigger width, so it stays unset."""
+        arg = parse_arg("""\
+dt: select
+value: option-A
+option: [option-A, option-B]
+width: 1
+""")
+        assert arg.width is UNSET
+        assert 'width' not in arg.to_dict()
+
+    @pytest.mark.parametrize('width, message', [
+        ('-1', '"width" is invalid, Expected `int` >= 1'),
+        ('0', '"width" is invalid, Expected `int` >= 1'),
+        ('0.5', '"width" is invalid, Expected `float` >= 1.0'),
+        ('0.9', '"width" is invalid, Expected `float` >= 1.0'),
+        ('6', '"width" is invalid, Expected `int` <= 5'),
+        ('5.1', '"width" is invalid, Expected `float` <= 5.0'),
+        ('"wide"', '"width" is invalid, Expected `int | float`, got `str`'),
+        ('true', '"width" is invalid, Expected `int | float`, got `bool`'),
+        ('[1, 2]', '"width" is invalid, Expected `int | float`, got `array`'),
+        ('{group: 1}', '"width" is invalid, Expected `int | float`, got `object`'),
+    ], ids=[
+        'int-low', 'int-zero', 'float-low', 'float-below-min', 'int-high', 'float-high',
+        'str', 'bool', 'list', 'dict',
+    ])
+    def test_invalid_width_is_reported_through_the_pipeline(self, width, message):
+        with pytest.raises(DefinitionError) as e:
+            parse_arg(f"""\
+dt: select
+value: option-A
+option: [option-A, option-B]
+width: {width}
+""")
+        assert e.value.msg == message

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { type InputProps, useArgValue } from "$lib/components/arg/utils.svelte";
+  import { type ArgData, type InputProps, useArgValue } from "$lib/components/arg/utils.svelte";
   import * as Select from "$lib/components/ui/select";
   import { cn } from "$lib/utils";
 
@@ -12,6 +12,24 @@
     groupLabel,
   }: InputProps & { options?: any[]; groupLabel?: string } = $props();
   const arg = $derived(useArgValue<string>(data));
+  // The popup is one column wide, so its width is a single number in input box
+  // widths relative to the trigger width. A popup can not be narrower than its
+  // trigger, so 1 is both the minimum and the default: an unset width, the
+  // default width and a value outside 1~5 all keep the popup at the trigger
+  // width.
+  const MIN_POPUP_WIDTH = 1;
+  const MAX_POPUP_WIDTH = 5;
+
+  function resolvePopupWidth(width: ArgData["width"]): number | null {
+    if (typeof width !== "number" || !Number.isFinite(width)) return null;
+    if (width <= MIN_POPUP_WIDTH || width > MAX_POPUP_WIDTH) return null;
+    return width;
+  }
+
+  const popupWidth = $derived(resolvePopupWidth(data.width));
+  const contentStyle = $derived(
+    popupWidth === null ? undefined : `width: calc(var(--bits-floating-anchor-width) * ${popupWidth});`,
+  );
 
   let triggerEl: HTMLElement | null = $state(null);
 
@@ -86,7 +104,7 @@
       ></div>
     </Select.Trigger>
 
-    <Select.Content>
+    <Select.Content style={contentStyle}>
       <Select.Group>
         {#if groupLabel}
           <Select.GroupHeading>{groupLabel}</Select.GroupHeading>

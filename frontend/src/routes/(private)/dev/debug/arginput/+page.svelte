@@ -232,6 +232,14 @@
             option_i18n: { auto: "Auto", manual: "Manual", disabled: "Disabled" },
           }),
           Int: arg("Select", "Int", "select", 1, { name: "select (int)", option: [1, 2, 3] }),
+          // The popup is one column wide: width is the popup width relative to
+          // the trigger, 1 (the default) keeps it at the trigger width
+          Wide: arg("Select", "Wide", "select", "auto", {
+            name: "select (width 2)",
+            option: ["auto", "manual", "disabled"],
+            option_i18n: { auto: "Auto", manual: "Manual", disabled: "Disabled" },
+            width: 2,
+          }),
           // dt=secondary-select splits the options into groups: the left column
           // is a navigation aid (it is not stored), only an option commits
           Chapter: arg("Select", "Chapter", "secondary-select", "2-3", {

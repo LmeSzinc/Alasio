@@ -17,7 +17,9 @@ from alasio.config_dev.parse.parse_filter_utils import (
     validate_filter_order_select, validate_filter_order_select_group, validate_filter_regex
 )
 from alasio.config_dev.parse.parse_range import parse_range
-from alasio.config_dev.parse.parse_select_utils import validate_secondary_select, validate_secondary_select_width
+from alasio.config_dev.parse.parse_select_utils import (
+    validate_secondary_select, validate_secondary_select_width, validate_select_width
+)
 
 """
 The following dicts require manual maintain
@@ -493,18 +495,23 @@ def preprocess_arg(arg: dict) -> dict:
                   'filter-order-select', 'filter-order-select-group',
                   'filter-order-pair', 'filter-order-group', 'filter-regex']:
             arg['layout'] = 'vert'
-    # Only the two secondary select datatypes validate their width; other
-    # datatypes pass "width" through untouched to the frontend. The validated
-    # width omits the columns equal to the defaults, an all-default width comes
-    # back as an empty dict and is dropped: the frontend falls back to the
-    # defaults.
+    # Only the select datatypes validate their width; other datatypes pass
+    # "width" through untouched to the frontend. The validated width omits the
+    # values equal to the defaults (the columns of a secondary select, the
+    # trigger width of a select), an all-default width comes back as an empty
+    # dict and is dropped: the frontend falls back to the defaults.
     if dt in ('secondary-select', 'secondary-select-compact') and 'width' in arg:
         width = validate_secondary_select_width(arg['width'])
         if not width:
             arg.pop('width')
         else:
             arg['width'] = width
-
+    elif dt in ('select', 'select-compact') and 'width' in arg:
+        width = validate_select_width(arg['width'])
+        if width == 1:
+            arg.pop('width')
+        else:
+            arg['width'] = width
     return arg
 
 
@@ -579,10 +586,12 @@ class ArgData(Struct, omit_defaults=True, forbid_unknown_fields=True):
     # help is ignored, input follows name instead of right aligned
     layout: Union[Literal['hori', 'vert', 'vert-rev', 'desc'], UnsetType] = UNSET
     # Width of the frontend input, relative to one input box width (1 = one
-    # input box). Only dt="secondary-select" and dt="secondary-select-compact"
-    # validate it (see parse_select_utils.py); other datatypes pass it through
-    # untouched. A validated width omits the default columns and stays UNSET
-    # when every column is the default, the frontend falls back to them.
+    # input box). dt="secondary-select" and dt="secondary-select-compact"
+    # validate it as their two popup columns, dt="select" and dt="select-compact"
+    # validate it as their single popup width in 1~5 (see parse_select_utils.py);
+    # other datatypes pass it through untouched. A validated width omits the
+    # values equal to the defaults and stays UNSET when nothing is left, the
+    # frontend falls back to them.
     width: Any = UNSET
 
     # Msgspec constraints

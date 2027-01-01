@@ -89,10 +89,12 @@ export type ArgData = {
   layout?: "hori" | "vert" | "vert-rev" | "desc";
   /**
    * Width of the frontend input, relative to one input box width (1 = one
-   * input box). Only dt="secondary-select" and dt="secondary-select-compact"
+   * input box). dt="secondary-select" and dt="secondary-select-compact"
    * validate and read it as the two popup columns: `{ group: 0.65, option: 1 }`
-   * by default, or a single number for the option column. Other datatypes pass
-   * it through untouched.
+   * by default, or a single number for the option column. dt="select" and
+   * dt="select-compact" validate and read it as the single popup width in 1~5
+   * relative to the trigger, 1 is the trigger width and the default. Other
+   * datatypes pass it through untouched.
    */
   width?: any;
 

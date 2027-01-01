@@ -1,17 +1,21 @@
 """
-Unit tests of the dt="secondary-select" width model and validator.
+Unit tests of the dt="secondary-select" width model and the width validators of
+the select datatypes.
 
 The dt-specific pipeline tests live in tests/config_dev/parse/parse_args/, these
-tests call validate_secondary_select_width() directly, so its contract is pinned
-independently of the yaml pipeline: the msgspec Struct rejects unknown columns,
-wrong types and values outside 0.05~5, and columns left at their defaults are
-omitted.
+tests call validate_secondary_select_width() and validate_select_width()
+directly, so their contracts are pinned independently of the yaml pipeline: the
+msgspec Struct rejects unknown columns, wrong types and values outside 0.05~5,
+columns left at their defaults are omitted, and a select popup width is a single
+number in 1~5.
 """
 
 import pytest
 
 from alasio.config_dev.parse.base import DefinitionError
-from alasio.config_dev.parse.parse_select_utils import SecondarySelectWidth, validate_secondary_select_width
+from alasio.config_dev.parse.parse_select_utils import (
+    SecondarySelectWidth, validate_secondary_select_width, validate_select_width
+)
 
 
 def _assert_error(func, *args, message):
@@ -141,4 +145,45 @@ class TestValidateWidthScalar:
         _assert_error(
             validate_secondary_select_width, width,
             message=f'"width" is invalid, Expected `int | float | object`, got `{got}`',
+        )
+
+
+class TestValidateSelectWidth:
+    @pytest.mark.parametrize('width', [1, 2, 1.0, 1.5, 5, 5.0], ids=['1', '2', '1.0', '1.5', '5', '5.0'])
+    def test_valid_scalar(self, width):
+        result = validate_select_width(width)
+        assert result == width
+        assert type(result) is type(width)
+
+    @pytest.mark.parametrize('width, message', [
+        (-1, '"width" is invalid, Expected `int` >= 1'),
+        (0, '"width" is invalid, Expected `int` >= 1'),
+        (-0.5, '"width" is invalid, Expected `float` >= 1.0'),
+        (0.0, '"width" is invalid, Expected `float` >= 1.0'),
+        (0.9, '"width" is invalid, Expected `float` >= 1.0'),
+        (6, '"width" is invalid, Expected `int` <= 5'),
+        (5.1, '"width" is invalid, Expected `float` <= 5.0'),
+    ], ids=['int-low', 'int-zero', 'float-low', 'float-zero', 'float-below-min', 'int-high', 'float-high'])
+    def test_value_out_of_range(self, width, message):
+        _assert_error(validate_select_width, width, message=message)
+
+    @pytest.mark.parametrize('width, message', [
+        (float('nan'), '"width" is invalid, Expected `float` >= 1.0'),
+        (float('inf'), '"width" is invalid, Expected `float` <= 5.0'),
+        (float('-inf'), '"width" is invalid, Expected `float` >= 1.0'),
+    ], ids=['nan', 'inf', 'negative-inf'])
+    def test_value_must_be_finite(self, width, message):
+        _assert_error(validate_select_width, width, message=message)
+
+    @pytest.mark.parametrize('width, got', [
+        ('wide', 'str'),
+        (True, 'bool'),
+        (None, 'null'),
+        ([1], 'array'),
+        ({'group': 1}, 'object'),
+    ], ids=['str', 'bool', 'null', 'list', 'dict'])
+    def test_value_must_be_a_number(self, width, got):
+        _assert_error(
+            validate_select_width, width,
+            message=f'"width" is invalid, Expected `int | float`, got `{got}`',
         )
