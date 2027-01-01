@@ -280,6 +280,26 @@ class WeeklyPoints(a.DashboardSoftTotal):
     Total: e.Annotated[int, m.Meta(ge=0, le=25000)] = 0
 """
 
+    def test_dashboard_amount_reserve(self, fs):
+        """An AmountReserve group inherits the exported class and emits its own args"""
+        gen = make_generator(fs, yaml="""\
+Stamina:
+  parent: DashboardAmountReserve
+  args:
+    Value:
+      value: 0
+      range: 0~2000
+    Reserve: 0
+""")
+        group = gen.groups_data['Stamina']
+        group.dashboard = 'AmountReserve'
+        group.populate_dashboard()
+        assert definitions(model_code(gen)) == """\
+class Stamina(a.DashboardAmountReserve):
+    Value: e.Annotated[int, m.Meta(ge=0, le=2000)] = 0
+    Reserve: a.T_INT_GE0 = 0
+"""
+
     def test_parent_defined_later_in_file(self, fs):
         """A parent declared after the group inheriting it is rejected."""
         with pytest.raises(DefinitionError) as e:

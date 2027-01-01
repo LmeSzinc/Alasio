@@ -29,6 +29,7 @@ from alasio.config.alasio.mixin_model import Future12hMixin, Future1monthMixin, 
 from alasio.config.alasio.store_model import (
     DASHBOARD_VALUE_ERROR_MODE,
     DashboardAmount,
+    DashboardAmountReserve,
     DashboardBase,
     DashboardDynamicTotal,
     DashboardPlanner,

@@ -545,6 +545,121 @@ class DashboardSoftTotal(DashboardAmount):
         return f'{self.Value}/{self.Total}'
 
 
+class DashboardAmountReserve(DashboardAmount):
+    """
+    Dashboard an amount with a reserve amount, e.g. 123 (2000)
+
+    The reserve is a virtual value computed from what the player owns, e.g.
+    the amount of stamina granted by using every stamina item. The two values
+    are independent: neither bounds the other, nor does the game keep them in
+    any relation, so both may be any value inside their own range.
+
+    Typical usage:
+        Stamina:
+            parent: DashboardAmountReserve
+            args:
+                # optional, the range of `Reserve` is x>=0 by default
+                Reserve:
+                    range: "0~100000"
+
+    Write this in {nav}.args.yaml
+        Stamina:
+            parent: DashboardAmountReserve
+    """
+    Reserve: a.T_INT_GE0 = 0
+
+    @cached_property
+    def meta_reserve(self):
+        return self.get_meta('Reserve')
+
+    @batch_set
+    def add(self, value=1, error: DASHBOARD_VALUE_ERROR_MODE = 'drop'):
+        """
+        Add value to current value
+        Reserve remains unchanged
+        """
+        return self.set(self.Value + value, self.Reserve, error)
+
+    @batch_set
+    def sub(self, value=1, error: DASHBOARD_VALUE_ERROR_MODE = 'drop'):
+        """
+        Subtract value from current value
+        Reserve remains unchanged
+        """
+        return self.set(self.Value - value, self.Reserve, error)
+
+    @batch_set
+    def set(self, value, reserve, error: DASHBOARD_VALUE_ERROR_MODE = 'drop'):
+        """
+        Args:
+            value (int): value to set
+            reserve (int): reserve amount to set, independent of value
+            error (DASHBOARD_VALUE_ERROR_MODE):
+                'raise': raise error if value or reserve is out of range
+                'drop': drop current set operation, do nothing
+                'cap': cap value and reserve to range
+
+        Returns:
+            bool: True if value is set
+                False if value is capped or value is dropped
+        """
+        meta = self.meta
+        meta_reserve = self.meta_reserve
+        cap = cap_value(value, meta)
+        cap_reserve = cap_value(reserve, meta_reserve)
+        if error == 'raise':
+            if cap != value:
+                raise ValueError(
+                    f'{self.__class__.__name__}.set({value}, {reserve}) is out of range {meta.ge}~{meta.le}')
+            if cap_reserve != reserve:
+                raise ValueError(
+                    f'{self.__class__.__name__}.set({value}, {reserve}) is out of range '
+                    f'{meta_reserve.ge}~{meta_reserve.le}')
+            self.Value = value
+            self.Reserve = reserve
+            self.Time = getnow()
+            return True
+        elif error == 'drop':
+            if cap != value:
+                logger.warning(
+                    f'{self.__class__.__name__}.set({value}, {reserve}) is out of range '
+                    f'{meta.ge}~{meta.le}, drop set operation')
+                return False
+            if cap_reserve != reserve:
+                logger.warning(
+                    f'{self.__class__.__name__}.set({value}, {reserve}) is out of range '
+                    f'{meta_reserve.ge}~{meta_reserve.le}, drop set operation')
+                return False
+            self.Value = value
+            self.Reserve = reserve
+            self.Time = getnow()
+            return True
+        elif error == 'cap':
+            if cap != value:
+                logger.warning(
+                    f'{self.__class__.__name__}.set({value}, {reserve}) is out of range '
+                    f'{meta.ge}~{meta.le}, cap value to {cap}')
+            if cap_reserve != reserve:
+                logger.warning(
+                    f'{self.__class__.__name__}.set({value}, {reserve}) is out of range '
+                    f'{meta_reserve.ge}~{meta_reserve.le}, cap reserve to {cap_reserve}')
+            self.Value = cap
+            self.Reserve = cap_reserve
+            self.Time = getnow()
+            return cap == value and cap_reserve == reserve
+        else:
+            raise ValueError(f'Invalid error mode: {error}')
+
+    def pretty(self):
+        """
+        Return human-readable representation
+
+        Returns:
+            str:
+        """
+        return f'{self.Value} ({self.Reserve})'
+
+
 class DashboardProgress(DashboardBase):
     """
     Dashboard a progress in percent

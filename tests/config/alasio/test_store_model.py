@@ -9,7 +9,8 @@ import typing_extensions as e
 from alasio.base.servertime import ServerTime
 from alasio.base.timer import getnow
 from alasio.config.alasio.store_model import (
-    DashboardAmount, DashboardDynamicTotal, DashboardRemain, DashboardSoftTotal, DashboardTotal, cap_value
+    DashboardAmount, DashboardAmountReserve, DashboardDynamicTotal, DashboardRemain, DashboardSoftTotal, DashboardTotal,
+    cap_value
 )
 from alasio.config.const import DataInconsistent
 from alasio.logger import logger
@@ -170,6 +171,15 @@ class _DashboardSoftTotalWeekly(DashboardSoftTotal):
 
     Value: e.Annotated[int, m.Meta(ge=0, le=25000)] = 0
     Total: e.Annotated[int, m.Meta(ge=0, le=25000)] = 0
+
+
+class _DashboardAmountReserveLimited(DashboardAmountReserve):
+    """
+    Test helper: DashboardAmountReserve with ge=0, le=200 for Value, ge=0, le=2000 for Reserve
+    """
+
+    Value: e.Annotated[int, m.Meta(ge=0, le=200)] = 0
+    Reserve: e.Annotated[int, m.Meta(ge=0, le=2000)] = 0
 
 
 # ---- Tests: DashboardBase.is_expired ----
@@ -1398,3 +1408,203 @@ class TestDashboardSoftTotalInherited:
     def test_is_empty_at_ge(self):
         obj = _DashboardSoftTotalLimited(Value=0, Total=100)
         assert obj.is_empty() is True
+
+
+# ---- Tests: DashboardAmountReserve ----
+
+
+class TestDashboardAmountReserveSet:
+    """Test suite for DashboardAmountReserve.set"""
+
+    def test_set_both_within_range(self):
+        """set stores both values and updates Time"""
+        obj = _DashboardAmountReserveLimited(Value=0, Reserve=0)
+        result = obj.set(123, 2000)
+        assert result is True
+        assert obj.Value == 123
+        assert obj.Reserve == 2000
+        assert obj.Time > d.datetime(2020, 1, 1, 0, 0, tzinfo=d.timezone.utc)
+
+    def test_set_value_above_reserve(self):
+        """The two values are independent, value may exceed reserve"""
+        obj = _DashboardAmountReserveLimited(Value=0, Reserve=0)
+        result = obj.set(200, 1)
+        assert result is True
+        assert obj.Value == 200
+        assert obj.Reserve == 1
+
+    def test_set_reserve_above_value(self):
+        """The reserve may exceed value"""
+        obj = _DashboardAmountReserveLimited(Value=0, Reserve=0)
+        result = obj.set(1, 2000)
+        assert result is True
+        assert obj.Value == 1
+        assert obj.Reserve == 2000
+
+    def test_set_zero_values(self):
+        obj = _DashboardAmountReserveLimited(Value=50, Reserve=1000)
+        result = obj.set(0, 0)
+        assert result is True
+        assert obj.Value == 0
+        assert obj.Reserve == 0
+
+    def test_set_value_above_le_raises(self):
+        obj = _DashboardAmountReserveLimited(Value=0, Reserve=0)
+        with pytest.raises(ValueError, match="is out of range 0~200"):
+            obj.set(250, 1000, error="raise")
+
+    def test_set_reserve_above_le_raises(self):
+        obj = _DashboardAmountReserveLimited(Value=0, Reserve=0)
+        with pytest.raises(ValueError, match="is out of range 0~2000"):
+            obj.set(100, 2500, error="raise")
+
+    def test_set_value_below_ge_raises(self):
+        obj = _DashboardAmountReserveLimited(Value=50, Reserve=500)
+        with pytest.raises(ValueError, match="is out of range 0~200"):
+            obj.set(-1, 500, error="raise")
+
+    def test_set_reserve_below_ge_raises(self):
+        obj = _DashboardAmountReserveLimited(Value=50, Reserve=500)
+        with pytest.raises(ValueError, match="is out of range 0~2000"):
+            obj.set(50, -1, error="raise")
+
+    def test_set_value_above_le_caps_value_only(self):
+        obj = _DashboardAmountReserveLimited(Value=0, Reserve=0)
+        with logger.mock_capture_writer() as capture:
+            result = obj.set(250, 1000, error="cap")
+        assert result is False
+        assert obj.Value == 200
+        assert obj.Reserve == 1000
+        assert capture.concat() == (
+            'WARNING | _DashboardAmountReserveLimited.set(250, 1000) is out of range 0~200, cap value to 200\n')
+
+    def test_set_reserve_above_le_caps_reserve_only(self):
+        obj = _DashboardAmountReserveLimited(Value=0, Reserve=0)
+        with logger.mock_capture_writer() as capture:
+            result = obj.set(100, 2500, error="cap")
+        assert result is False
+        assert obj.Value == 100
+        assert obj.Reserve == 2000
+        assert capture.concat() == (
+            'WARNING | _DashboardAmountReserveLimited.set(100, 2500) is out of range 0~2000, cap reserve to 2000\n')
+
+    def test_set_both_above_le_caps_both(self):
+        obj = _DashboardAmountReserveLimited(Value=0, Reserve=0)
+        with logger.mock_capture_writer() as capture:
+            result = obj.set(250, 2500, error="cap")
+        assert result is False
+        assert obj.Value == 200
+        assert obj.Reserve == 2000
+        assert capture.concat() == """\
+WARNING | _DashboardAmountReserveLimited.set(250, 2500) is out of range 0~200, cap value to 200
+WARNING | _DashboardAmountReserveLimited.set(250, 2500) is out of range 0~2000, cap reserve to 2000
+"""
+
+    def test_set_value_above_le_drop(self):
+        obj = _DashboardAmountReserveLimited(Value=10, Reserve=1000)
+        with logger.mock_capture_writer() as capture:
+            result = obj.set(250, 500, error="drop")
+        assert result is False
+        assert obj.Value == 10
+        assert obj.Reserve == 1000
+        assert capture.concat() == (
+            'WARNING | _DashboardAmountReserveLimited.set(250, 500) is out of range 0~200, drop set operation\n')
+
+    def test_set_reserve_above_le_drop(self):
+        obj = _DashboardAmountReserveLimited(Value=10, Reserve=1000)
+        with logger.mock_capture_writer() as capture:
+            result = obj.set(50, 2500, error="drop")
+        assert result is False
+        assert obj.Value == 10
+        assert obj.Reserve == 1000
+        assert capture.concat() == (
+            'WARNING | _DashboardAmountReserveLimited.set(50, 2500) is out of range 0~2000, drop set operation\n')
+
+    def test_set_invalid_error_mode(self):
+        obj = _DashboardAmountReserveLimited(Value=0, Reserve=0)
+        with pytest.raises(ValueError, match="Invalid error mode"):
+            obj.set(10, 20, error="unknown")
+
+
+class TestDashboardAmountReserveMeta:
+    """Test suite for DashboardAmountReserve.meta and meta_reserve"""
+
+    def test_meta_of_value(self):
+        obj = _DashboardAmountReserveLimited(Value=0, Reserve=0)
+        assert obj.meta.ge == 0
+        assert obj.meta.le == 200
+
+    def test_meta_of_reserve(self):
+        obj = _DashboardAmountReserveLimited(Value=0, Reserve=0)
+        assert obj.meta_reserve.ge == 0
+        assert obj.meta_reserve.le == 2000
+
+
+class TestDashboardAmountReserveInherited:
+    """Test suite for DashboardAmountReserve inherited methods"""
+
+    def test_add_preserves_reserve(self):
+        obj = _DashboardAmountReserveLimited(Value=50, Reserve=1000)
+        result = obj.add()
+        assert result is True
+        assert obj.Value == 51
+        assert obj.Reserve == 1000
+
+    def test_add_caps_at_le(self):
+        obj = _DashboardAmountReserveLimited(Value=199, Reserve=2000)
+        with logger.mock_capture_writer() as capture:
+            result = obj.add(5, error="cap")
+        assert result is False
+        assert obj.Value == 200
+        assert obj.Reserve == 2000
+        assert capture.concat() == (
+            'WARNING | _DashboardAmountReserveLimited.set(204, 2000) is out of range 0~200, cap value to 200\n')
+
+    def test_sub_preserves_reserve(self):
+        obj = _DashboardAmountReserveLimited(Value=50, Reserve=1000)
+        result = obj.sub()
+        assert result is True
+        assert obj.Value == 49
+        assert obj.Reserve == 1000
+
+    def test_sub_caps_at_ge(self):
+        obj = _DashboardAmountReserveLimited(Value=1, Reserve=2000)
+        with logger.mock_capture_writer() as capture:
+            result = obj.sub(5, error="cap")
+        assert result is False
+        assert obj.Value == 0
+        assert obj.Reserve == 2000
+        assert capture.concat() == (
+            'WARNING | _DashboardAmountReserveLimited.set(-4, 2000) is out of range 0~200, cap value to 0\n')
+
+    def test_reset_keeps_reserve(self):
+        """DashboardAmountReserve inherits DashboardAmount.reset, the reserve is kept"""
+        obj = _DashboardAmountReserveLimited(Value=50, Reserve=1000)
+        obj.reset()
+        assert obj.Value == 0
+        assert obj.Reserve == 1000
+
+    def test_is_empty_uses_value_only(self):
+        obj = _DashboardAmountReserveLimited(Value=0, Reserve=2000)
+        assert obj.is_empty() is True
+        obj = _DashboardAmountReserveLimited(Value=1, Reserve=0)
+        assert obj.is_empty() is False
+
+    def test_is_full_uses_value_le_only(self):
+        """The reserve takes no part in is_full, only the le of Value does"""
+        obj = _DashboardAmountReserveLimited(Value=200, Reserve=0)
+        assert obj.is_full() is True
+        obj = _DashboardAmountReserveLimited(Value=199, Reserve=2000)
+        assert obj.is_full() is False
+
+
+class TestDashboardAmountReservePretty:
+    """Test suite for DashboardAmountReserve.pretty"""
+
+    def test_pretty_shows_reserve_in_parentheses(self):
+        obj = _DashboardAmountReserveLimited(Value=123, Reserve=2000)
+        assert obj.pretty() == '123 (2000)'
+
+    def test_pretty_with_zero_values(self):
+        obj = _DashboardAmountReserveLimited(Value=0, Reserve=0)
+        assert obj.pretty() == '0 (0)'

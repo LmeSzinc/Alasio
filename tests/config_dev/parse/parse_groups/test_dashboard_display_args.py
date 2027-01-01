@@ -44,6 +44,22 @@ SimulatedUniverse:
       hide: true
 """, 'Total', 'DynamicTotal'),
         ("""\
+Stamina:
+  parent: DashboardAmountReserve
+  args:
+    Value:
+      value: 0
+      hide: true
+""", 'Value', 'AmountReserve'),
+        ("""\
+Stamina:
+  parent: DashboardAmountReserve
+  args:
+    Reserve:
+      value: 0
+      hide: true
+""", 'Reserve', 'AmountReserve'),
+        ("""\
 Gems:
   parent: DashboardAmount
   args:
@@ -76,6 +92,7 @@ Planner:
       hide: true
 """, 'Eta', 'Planner'),
     ], ids=['soft-total-value', 'dynamic-total-value', 'dynamic-total-total',
+            'amount-reserve-value', 'amount-reserve-reserve',
             'amount-value', 'progress-value', 'planner-progress', 'planner-eta'])
     def test_hidden_display_arg_is_rejected(self, group_yaml, arg_name, dashboard_type):
         groups_text = YAML_DASHBOARD_BASE + group_yaml

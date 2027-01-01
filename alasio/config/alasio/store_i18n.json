@@ -81,6 +81,22 @@
       "es-ES": {"name": "Límite flexible"}
     }
   },
+  "DashboardAmountReserve": {
+    "_info": {
+      "zh-CN": {"name": "看板数值（附带储备）"},
+      "en-US": {"name": "Dashboard Amount Reserve"},
+      "ja-JP": {"name": "ダッシュボードの数値（予備）"},
+      "zh-TW": {"name": "看板數值（附帶儲備）"},
+      "es-ES": {"name": "Cantidad del panel con reserva"}
+    },
+    "Reserve": {
+      "zh-CN": {"name": "储备数量"},
+      "en-US": {"name": "Reserve"},
+      "ja-JP": {"name": "予備数量"},
+      "zh-TW": {"name": "儲備數量"},
+      "es-ES": {"name": "Reserva"}
+    }
+  },
   "DashboardProgress": {
     "_info": {
       "zh-CN": {"name": "看板进度"},

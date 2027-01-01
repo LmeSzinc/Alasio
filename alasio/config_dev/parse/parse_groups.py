@@ -23,6 +23,7 @@ DASHBOARD_DISPLAY_ARGS = {
     'Remain': ('Value',),
     'DynamicTotal': ('Value', 'Total'),
     'SoftTotal': ('Value', 'Total'),
+    'AmountReserve': ('Value', 'Reserve'),
     'Progress': ('Value',),
     'Planner': ('Progress', 'Eta'),
 }
