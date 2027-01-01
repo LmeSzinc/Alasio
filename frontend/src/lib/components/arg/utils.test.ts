@@ -245,6 +245,7 @@ describe("TestDashboardInternalArg", () => {
   it("hides the record value of every type but a planner", () => {
     expect(isDashboardInternalArg("Value", "Amount")).toBe(true);
     expect(isDashboardInternalArg("Value", "SoftTotal")).toBe(true);
+    expect(isDashboardInternalArg("Value", "AmountReserve")).toBe(true);
     expect(isDashboardInternalArg("Value", "Planner")).toBe(false);
   });
 
@@ -253,6 +254,12 @@ describe("TestDashboardInternalArg", () => {
     expect(isDashboardInternalArg("Total", "SoftTotal")).toBe(true);
     expect(isDashboardInternalArg("Total", "Amount")).toBe(false);
     expect(isDashboardInternalArg("Total", "Planner")).toBe(false);
+  });
+
+  it("hides the Reserve of an amount with a reserve only", () => {
+    expect(isDashboardInternalArg("Reserve", "AmountReserve")).toBe(true);
+    expect(isDashboardInternalArg("Reserve", "SoftTotal")).toBe(false);
+    expect(isDashboardInternalArg("Reserve", "Amount")).toBe(false);
   });
 
   it("hides the progress and eta of a planner only", () => {
@@ -324,6 +331,16 @@ describe("TestDashboardExpandedEntries", () => {
       Control: { task: "Task", group: "Group", arg: "Control", dt: "select", value: "auto" },
     };
     expect(keys(dashboardExpandedEntries(softTotal, false))).toEqual(["Control"]);
+  });
+
+  it("leaves the Reserve of an amount with a reserve to the summary row", () => {
+    const amountReserve = {
+      _info: dashboardInfo("AmountReserve"),
+      Value: { task: "Task", group: "Group", arg: "Value", dt: "input-int", value: 123 },
+      Reserve: { task: "Task", group: "Group", arg: "Reserve", dt: "input-int", value: 2000 },
+      Control: { task: "Task", group: "Group", arg: "Control", dt: "select", value: "auto" },
+    };
+    expect(keys(dashboardExpandedEntries(amountReserve, false))).toEqual(["Control"]);
   });
 
   it("leaves the progress, eta and pairs of a planner to the summary row", () => {

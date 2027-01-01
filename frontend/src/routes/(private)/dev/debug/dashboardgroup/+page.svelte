@@ -215,6 +215,15 @@
       }),
     },
     {
+      title: "AmountReserve",
+      help: "DashboardAmountReserve: the player's current amount with a reserve amount computed from the items they own, e.g. 123 (2000). The two values do not bound each other, the dialog edits both.",
+      card: demoCard("AmountReserve", "Stamina", "#ff7043", {
+        Value: arg("AmountReserve", "Value", "input-int", 123, { ge: 0 }),
+        Reserve: arg("AmountReserve", "Reserve", "input-int", 2000, { ge: 0 }),
+        Time: timeArg("AmountReserve", 5 * 60 * 1000),
+      }),
+    },
+    {
       title: "Progress",
       help: "DashboardProgress: a percentage bounded by 0~100, the limit is the arg constraint itself. The row still clamps a value out of range to 0-100 when one reaches it (150 reads 100.00%).",
       card: demoCard("Progress", "Campaign", "#1e88e5", {

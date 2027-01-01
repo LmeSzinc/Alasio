@@ -25,7 +25,8 @@ export type ArgData = {
 
   /**
    * Dashboard type if arg is dashboard arg (`dt` startswith "dashboard")
-   * Might be "Amount", "Total", "Remain", "DynamicTotal", "SoftTotal", "Progress", "Planner"
+   * Might be "Amount", "Total", "Remain", "DynamicTotal", "SoftTotal", "AmountReserve", "Progress",
+   * "Planner"
    */
   dashboard?: string;
   /**
@@ -362,9 +363,10 @@ export function isDashboardPairArg(argKey: string, groupData: Record<string, Arg
  * Args of a dashboard group its summary row renders itself.
  *
  * The value line prints the record Value of a record, or the Progress and Eta
- * of a planner; a record with a dynamic or soft total prints its Total as well;
- * the record time sits under them. They stay out of the rows a card expands, so
- * the same number is not shown twice.
+ * of a planner; a record with a dynamic or soft total prints its Total as well,
+ * an amount with a reserve prints its Reserve as well; the record time sits
+ * under them. They stay out of the rows a card expands, so the same number is
+ * not shown twice.
  *
  * @param argKey Arg name
  * @param dashboardType Dashboard type from `_info.dashboard`, e.g. "Planner"
@@ -377,6 +379,7 @@ export function isDashboardInternalArg(argKey: string, dashboardType: string): b
   // it is a regular arg and may be used as a Value/Total pair.
   if (argKey === "Value" && dashboardType !== "Planner") return true;
   if ((dashboardType === "DynamicTotal" || dashboardType === "SoftTotal") && argKey === "Total") return true;
+  if (dashboardType === "AmountReserve" && argKey === "Reserve") return true;
   if (dashboardType === "Planner" && (argKey === "Progress" || argKey === "Eta")) return true;
   return false;
 }

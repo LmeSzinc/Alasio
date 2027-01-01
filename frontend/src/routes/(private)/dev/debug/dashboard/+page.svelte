@@ -265,6 +265,41 @@
         value: new Date(Date.now() - 5 * 1000).toISOString(),
       },
     },
+    Stamina: {
+      _info: {
+        group: "Stamina",
+        arg: "_info",
+        task: "Dashboard",
+        dt: "dashboard-amount-reserve",
+        dashboard: "AmountReserve",
+        dashboard_color: "#ff7043",
+        name: "Stamina",
+        value: "",
+      },
+      Value: {
+        task: "Dashboard",
+        group: "Stamina",
+        arg: "Value",
+        dt: "input-int",
+        value: 123,
+        ge: 0,
+      },
+      Reserve: {
+        task: "Dashboard",
+        group: "Stamina",
+        arg: "Reserve",
+        dt: "input-int",
+        value: 2000,
+        ge: 0,
+      },
+      Time: {
+        task: "Dashboard",
+        group: "Stamina",
+        arg: "Time",
+        dt: "datetime",
+        value: new Date(Date.now() - 30 * 60 * 1000).toISOString(),
+      },
+    },
   };
 
   // The same items under distinct keys, more items than a single row holds
@@ -272,10 +307,10 @@
     [1, 2, 3].flatMap((copy) => Object.entries(baseItems).map(([name, data]) => [`${name}-${copy}`, data])),
   );
 
-  // The four value forms, one item each: a plain amount, an amount over its
-  // limit (`Total`), an amount over a dynamic total, and an amount over a soft
-  // total that it may pass. Names and times are long enough to squeeze the
-  // info line as well.
+  // The value forms, one item each: a plain amount, an amount over its limit
+  // (`Total`), an amount over a dynamic total, an amount over a soft total that
+  // it may pass, and an amount with an independent reserve. Names and times are
+  // long enough to squeeze the info line as well.
   const valueFormItems: Record<string, Record<string, ArgData>> = {
     Amount: {
       _info: {
@@ -402,6 +437,41 @@
         value: new Date(Date.now() - 30 * 60 * 1000).toISOString(),
       },
     },
+    AmountReserve: {
+      _info: {
+        group: "AmountReserve",
+        arg: "_info",
+        task: "Dashboard",
+        dt: "dashboard-amount-reserve",
+        dashboard: "AmountReserve",
+        dashboard_color: "#ff7043",
+        name: "Stamina",
+        value: "",
+      },
+      Value: {
+        task: "Dashboard",
+        group: "AmountReserve",
+        arg: "Value",
+        dt: "input-int",
+        value: 123,
+        ge: 0,
+      },
+      Reserve: {
+        task: "Dashboard",
+        group: "AmountReserve",
+        arg: "Reserve",
+        dt: "input-int",
+        value: 2000,
+        ge: 0,
+      },
+      Time: {
+        task: "Dashboard",
+        group: "AmountReserve",
+        arg: "Time",
+        dt: "datetime",
+        value: new Date(Date.now() - 30 * 60 * 1000).toISOString(),
+      },
+    },
   };
 
   // Card widths from the full container down to w-40, one card per step
@@ -476,6 +546,10 @@
     } else if (dashboard === "SoftTotal") {
       // The value may pass the soft total, the hard total of the value is the limit
       if (args.Value) args.Value.value = Math.round(Math.random() * (args.Value.le ?? 25000));
+    } else if (dashboard === "AmountReserve") {
+      // The two values are independent, both move on their own
+      if (args.Value) args.Value.value = Math.round(Math.random() * 200);
+      if (args.Reserve) args.Reserve.value = Math.round(Math.random() * 5000);
     } else if (args.Value) {
       args.Value.value = Math.round(Math.random() * 999999);
     }
@@ -588,11 +662,12 @@
     <div class="space-y-1">
       <h2 class="text-xl font-semibold">Value Forms by Width</h2>
       <p class="text-sm text-muted-foreground">
-        The four value forms only (Amount, Total, DynamicTotal, SoftTotal), from the full container width down to
-        <code class="rounded bg-muted px-1">w-40</code>. Both lines degrade in one direction only as the card gets
-        narrower. The value line reads <code class="rounded bg-muted px-1">1234 / 25000</code> &rarr;
+        The five value forms only (Amount, Total, DynamicTotal, SoftTotal, AmountReserve), from the full container width
+        down to <code class="rounded bg-muted px-1">w-40</code>. Both lines degrade in one direction only as the card
+        gets narrower. The value line reads <code class="rounded bg-muted px-1">1234 / 25000</code> &rarr;
         <code class="rounded bg-muted px-1">1234 / 2...</code> &rarr; <code class="rounded bg-muted px-1">1234</code>
-        &rarr; <code class="rounded bg-muted px-1">12...</code>, the info line
+        &rarr; <code class="rounded bg-muted px-1">12...</code>, the reserve form reads
+        <code class="rounded bg-muted px-1">123 (2000)</code> the same way, and the info line
         <code class="rounded bg-muted px-1">Oil - 3h ago</code> &rarr;
         <code class="rounded bg-muted px-1">Oil - 3...</code> &rarr; <code class="rounded bg-muted px-1">Oil</code>
         &rarr; <code class="rounded bg-muted px-1">O..</code>. Neither line ever shows a cut primary text next to a cut

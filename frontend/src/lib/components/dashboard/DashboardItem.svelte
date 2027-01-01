@@ -42,10 +42,10 @@
 
   /**
    * The number the item leads with, the one the arrow of the flash follows: the
-   * value of the value line. Amount / Total / Remain / DynamicTotal / SoftTotal
-   * read `Value`, Planner reads `Progress` (see PrettyValue). A record whose
-   * value is not a number (missing, empty, NaN, a non-numeric string) has no
-   * number to compare, so its update flashes without an arrow.
+   * value of the value line. Amount / Total / Remain / DynamicTotal / SoftTotal /
+   * AmountReserve read `Value`, Planner reads `Progress` (see PrettyValue). A
+   * record whose value is not a number (missing, empty, NaN, a non-numeric
+   * string) has no number to compare, so its update flashes without an arrow.
    *
    * @param record The args of one dashboard item
    * @returns The number, or null when the item carries none

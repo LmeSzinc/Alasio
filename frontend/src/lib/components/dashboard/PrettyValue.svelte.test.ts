@@ -1,11 +1,14 @@
 /**
- * Tests for the Progress, Planner and SoftTotal value forms of PrettyValue.svelte.
+ * Tests for the Progress, Planner, SoftTotal and AmountReserve value forms of
+ * PrettyValue.svelte.
  *
  * Progress renders a percentage; Planner renders a percentage followed by the
  * ETA; SoftTotal renders the value over the dynamic soft total, which the value
- * may pass, and never guesses a missing half ("NaN / NaN"). They are dashboard
- * types provided by the backend (DashboardProgress, DashboardPlanner and
- * DashboardSoftTotal).
+ * may pass, and never guesses a missing half ("NaN / NaN"); AmountReserve
+ * renders the value with an independent reserve in parentheses, e.g. "123
+ * (2000)", and never guesses a missing half either ("NaN (NaN)"). They are
+ * dashboard types provided by the backend (DashboardProgress, DashboardPlanner,
+ * DashboardSoftTotal and DashboardAmountReserve).
  */
 import { mount, unmount } from "svelte";
 import { afterEach, describe, expect, it } from "vitest";
@@ -65,6 +68,21 @@ function softTotalData(value: number, total: number): Record<string, ArgData> {
     },
     Value: { task: "Dashboard", group: "SoftTotal", arg: "Value", dt: "input-int", value, ge: 0, le: 25000 },
     Total: { task: "Dashboard", group: "SoftTotal", arg: "Total", dt: "static", value: total, ge: 0, le: 25000 },
+  };
+}
+
+function amountReserveData(value: number, reserve: number): Record<string, ArgData> {
+  return {
+    _info: {
+      task: "Dashboard",
+      group: "AmountReserve",
+      arg: "_info",
+      dt: "dashboard-amount-reserve",
+      dashboard: "AmountReserve",
+      value: "",
+    },
+    Value: { task: "Dashboard", group: "AmountReserve", arg: "Value", dt: "input-int", value, ge: 0 },
+    Reserve: { task: "Dashboard", group: "AmountReserve", arg: "Reserve", dt: "input-int", value: reserve, ge: 0 },
   };
 }
 
@@ -164,5 +182,44 @@ describe("TestPrettyValuePlanner", () => {
     const target = await mountValue(data);
     expect(target.textContent).toContain("98.22%");
     expect(target.textContent).toContain(">NaN");
+  });
+});
+
+describe("TestPrettyValueAmountReserve", () => {
+  /** Collapsed text of the mounted value line */
+  function text(target: HTMLElement): string {
+    return (target.textContent ?? "").replace(/\s+/g, " ");
+  }
+
+  it("renders the value with the reserve in parentheses", async () => {
+    const target = await mountValue(amountReserveData(123, 2000));
+    expect(text(target)).toContain("123 (2000)");
+    expect(text(target)).not.toContain("/");
+  });
+
+  it("renders the reserve even when it is larger than the value", async () => {
+    const target = await mountValue(amountReserveData(5, 2000));
+    expect(text(target)).toContain("5 (2000)");
+  });
+
+  it("renders the value even when it is larger than the reserve", async () => {
+    const target = await mountValue(amountReserveData(2000, 5));
+    expect(text(target)).toContain("2000 (5)");
+  });
+
+  it("renders NaN for both halves when the value is missing", async () => {
+    // Nothing is guessed: a record without a value is unknown as a whole,
+    // though the reserve row was delivered
+    const data = amountReserveData(123, 2000);
+    delete data.Value;
+    const target = await mountValue(data);
+    expect(text(target)).toContain("NaN (NaN)");
+  });
+
+  it("renders NaN for a missing reserve and keeps the value", async () => {
+    const data = amountReserveData(123, 2000);
+    delete data.Reserve;
+    const target = await mountValue(data);
+    expect(text(target)).toContain("123 (NaN)");
   });
 });

@@ -86,6 +86,29 @@
   </span>
 {/snippet}
 
+{#snippet valueReserve(val: string | number | undefined, reserve: string | number | undefined)}
+  <span class={cn("max-w-full shrink-0 truncate font-medium", variant === "primary" && "font-bold")}>
+    {val ?? "NaN"}
+  </span>
+  <!--
+    The reserve form reads "123 (2000)", the reserve amount computed from the
+    items the player owns, and degrades like the pair above:
+      "123 (2000)" -> "123 (2..." -> "123" -> "12..."
+    The parentheses are part of the tail, so a reserve never shows as a bare
+    "(2000)" without room for a character, and a missing half is never guessed:
+    an item without a value reads "NaN (NaN)".
+  -->
+  <span
+    class={cn(
+      "max-w-max min-w-0 grow basis-[2.5em] truncate text-[0.8em]",
+      mutedTransition && "transition-colors duration-200",
+      mutedClass,
+    )}
+  >
+    ({pairDenominator(val, reserve)})
+  </span>
+{/snippet}
+
 <!--
   One line high: the value row is a fixed `h-6`, and `overflow-hidden` clips the
   second flex line that the tail wraps onto when it runs out of room (see the
@@ -112,6 +135,11 @@
     <!-- 8000 / 23145, the value may exceed the total. Neither half is guessed:
          an item without a value reads "NaN / NaN". -->
     {@render valueTotal(data.Value?.value, data.Total?.value)}
+  {:else if dashboardType === "AmountReserve"}
+    <!-- 123 (2000): the value and a reserve amount computed from the items the
+         player owns. Neither bounds the other, neither half is guessed: an item
+         without a value reads "NaN (NaN)". -->
+    {@render valueReserve(data.Value?.value, data.Reserve?.value)}
   {:else if dashboardType === "Progress"}
     <!-- 86.54% -->
     <span class={cn("truncate font-medium", variant === "primary" && "font-bold")}>
